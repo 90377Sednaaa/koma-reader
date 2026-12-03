@@ -474,10 +474,45 @@ class CatalogProvider extends ChangeNotifier {
     }
   }
 
-  /// Vocabulary for the Manga Preferences genre chips: the union of every
-  /// source's static [ChapterSource.knownGenres] plus genres actually seen
-  /// in cached home/search entries (heals upstream tag renames). Deduped
-  /// by normalized key with the first contributor's spelling winning, so
+  /// Standard AniList/manga genre vocabulary so Manga Preferences always
+  /// exposes genre toggles even when no remote extensions have populated
+  /// cached entries yet.
+  static const List<String> defaultPreferenceGenres = [
+    'Action',
+    'Adventure',
+    "Boys' Love",
+    'Comedy',
+    'Drama',
+    'Ecchi',
+    'Fantasy',
+    "Girls' Love",
+    'Hentai',
+    'Historical',
+    'Horror',
+    'Isekai',
+    'Josei',
+    'Mahou Shoujo',
+    'Martial Arts',
+    'Mecha',
+    'Music',
+    'Mystery',
+    'Psychological',
+    'Romance',
+    'School',
+    'Sci-Fi',
+    'Seinen',
+    'Shoujo',
+    'Shounen',
+    'Slice of Life',
+    'Sports',
+    'Supernatural',
+    'Thriller',
+  ];
+
+  /// Vocabulary for the Manga Preferences genre chips: [defaultPreferenceGenres]
+  /// unioned with every source's static [ChapterSource.knownGenres] plus genres
+  /// actually seen in cached home/search entries (heals upstream tag renames).
+  /// Deduped by normalized key with the first contributor's spelling winning, so
   /// 'Sci-Fi' and 'Sci Fi' collapse into one chip.
   List<String> get preferenceGenres {
     final byKey = <String, String>{};
@@ -488,6 +523,9 @@ class CatalogProvider extends ChangeNotifier {
       byKey.putIfAbsent(key, () => label);
     }
 
+    for (final genre in defaultPreferenceGenres) {
+      absorb(genre);
+    }
     for (final source in orderedSources) {
       for (final genre in source.knownGenres) {
         absorb(genre);

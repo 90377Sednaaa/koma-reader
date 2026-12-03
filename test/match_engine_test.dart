@@ -304,6 +304,33 @@ void main() {
     expect(detailCalls, 0,
         reason: 'exact display-title hit must not pay sequential details() calls');
   });
+
+  test('cross-language fallback finds English title when Romaji returns unrelated hits, and strips edition tags', () async {
+    const frieren = AniListMedia(
+      id: 118586,
+      totalChapters: null,
+      totalVolumes: null,
+      titleRomaji: 'Sousou no Frieren',
+      titleEnglish: "Frieren: Beyond Journey's End",
+      titleNative: '葬送のフリーレン',
+      titleUserPreferred: 'Sousou no Frieren',
+      synonyms: [],
+      coverUrl: '',
+    );
+    final source = _QueryScriptedSource('sample_ext', {
+      'Sousou no Frieren': [
+        _entry('sample_ext', 'other', 'Unrelated Series'),
+      ],
+      "Frieren: Beyond Journey's End": [
+        _entry('sample_ext', 'frieren-1', "Frieren: Beyond Journey's End (Official)"),
+      ],
+    });
+
+    final match = await matchOnSource(media: frieren, source: source);
+    expect(match, isNotNull);
+    expect(match!.tier, MatchTier.exactTitle);
+    expect(match.entry!.key, 'frieren-1');
+  });
 }
 
 class _DetailsCountingMkSource extends _ScriptedSource {

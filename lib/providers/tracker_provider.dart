@@ -18,6 +18,7 @@ import '../tracker/anilist/anilist_api.dart';
 import '../tracker/anilist/anilist_models.dart';
 import '../tracker/anilist/anilist_oauth.dart'
     show anilistClientSecret;
+import '../tracker/matching/import_runner.dart';
 import '../tracker/matching/match_engine.dart';
 import '../tracker/matching/title_matcher.dart';
 import '../tracker/sync/progress_numbers.dart';
@@ -77,6 +78,18 @@ class TrackerProvider extends ChangeNotifier {
 
   bool _syncing = false;
   SyncReport? _lastReport;
+
+  ImportRunner? _activeBulkImport;
+  Future<ImportSummaryResult>? _inFlightBulkImport;
+  final ValueNotifier<ImportProgress?> bulkImportProgress =
+      ValueNotifier<ImportProgress?>(null);
+  ImportSummaryResult? _lastBulkImportSummary;
+
+  bool get isBulkImportRunning => _activeBulkImport != null;
+  ImportSummaryResult? get lastBulkImportSummary => _lastBulkImportSummary;
+  void clearLastBulkImportSummary() {
+    _lastBulkImportSummary = null;
+  }
 
   /// The cycle currently in flight, so overlapping triggers (the
   /// connect-time pull and an explicit "sync now") join ONE run instead of
@@ -279,6 +292,8 @@ class TrackerProvider extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _activeBulkImport?.cancel();
+    bulkImportProgress.dispose();
     _engine?.dispose();
     unawaited(_accountSub?.cancel());
     unawaited(_mappingsSub?.cancel());
@@ -825,15 +840,83 @@ class TrackerProvider extends ChangeNotifier {
       final index =
           resolveChapterIndexByNumber(chapters, mapping.progress.toDouble());
       if (index == null) return;
+      final completedIds = <String>[
+        for (var i = 0; i <= index; i++) chapters[i].id,
+        for (final ch in chapters)
+          if (ch.number > 0 && ch.number <= mapping.progress) ch.id,
+      ];
       await bookmarks.applyTrackerPosition(
         key: bookmarkKey,
         chapterId: chapters[index].id,
         chapterLabel: chapters[index].label,
         chapterIndex: index,
+        markCompletedChapterIds: completedIds,
       );
     } catch (_) {
       // Best-effort AND once per session: the attempts guard fired before
       // the fetch, so a failed resolve is not retried until restart.
     }
+  }
+
+  /// Starts (or joins) a bulk AniList library import owned by [TrackerProvider]
+  /// so navigating away from [AniListImportScreen] keeps the import running in
+  /// the background until it finishes or the user explicitly cancels it.
+  Future<ImportSummaryResult> startBulkImport({
+    required List<AniListMediaListEntry> targets,
+    BookmarkProvider? bookmarks,
+    CatalogProvider? catalog,
+    Map<int, Map<String, SourceMatch?>> cachedMatches = const {},
+    Map<int, String> pickedSources = const {},
+  }) {
+    final existing = _inFlightBulkImport;
+    if (existing != null) return existing;
+
+    final effectiveCatalog = catalog ?? _catalog;
+    if (effectiveCatalog == null || targets.isEmpty) {
+      return Future.value(const ImportSummaryResult(
+        total: 0,
+        checked: 0,
+        imported: [],
+        alreadyInLibrary: [],
+        notFound: [],
+        isCancelled: false,
+      ));
+    }
+
+    final runner = ImportRunner(
+      targets: targets,
+      tracker: this,
+      bookmarks: bookmarks ?? _bookmarks,
+      catalog: effectiveCatalog,
+      cachedMatches: Map<int, Map<String, SourceMatch?>>.from(cachedMatches),
+      pickedSources: Map<int, String>.from(pickedSources),
+    );
+    _activeBulkImport = runner;
+    _lastBulkImportSummary = null;
+    notifyListeners();
+
+    final future = runner.run(
+      onProgress: (progress) {
+        if (!_disposed) {
+          bulkImportProgress.value = progress;
+        }
+      },
+    ).then((result) {
+      _lastBulkImportSummary = result;
+      return result;
+    }).whenComplete(() {
+      _activeBulkImport = null;
+      _inFlightBulkImport = null;
+      if (!_disposed) {
+        notifyListeners();
+      }
+    });
+    _inFlightBulkImport = future;
+    return future;
+  }
+
+  /// Explicitly cancels any running background AniList bulk import.
+  void cancelBulkImport() {
+    _activeBulkImport?.cancel();
   }
 }

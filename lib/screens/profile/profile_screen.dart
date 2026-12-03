@@ -35,6 +35,7 @@ import '../../theme/koma_typography.dart';
 import '../../widgets/source_logo.dart';
 import '../../widgets/app_top_bar.dart';
 import '../../widgets/downloaded_manga_sheet.dart';
+import '../../widgets/koma_vector_logo.dart';
 import 'download_queue_screen.dart';
 import '../../widgets/shell_metrics.dart';
 import '../../services/app_version_service.dart';
@@ -216,7 +217,7 @@ String _formatBytes(int bytes) {
     final headerTitle =
         aniListAccount != null && aniListAccount.username.trim().isNotEmpty
             ? aniListAccount.username.trim()
-            : 'Koma';
+            : null;
     final headerSubtitle =
         aniListAccount != null ? 'Connected to AniList' : 'Local library';
     final aniListAvatarUrl = aniListAccount?.avatarUrl.trim() ?? '';
@@ -251,18 +252,21 @@ String _formatBytes(int bytes) {
                 child: AppTopBar(title: 'Profile'),
               ),
             const SizedBox(height: 6),
-            // Two-state identity header: Koma brand by default, AniList
-            // profile avatar & username when linked.
+            // Two-state identity header: bare Koma SVG mark (no wordmark) by
+            // default, or AniList profile avatar & username when linked.
             Center(
               child: Column(
                 children: [
                   _ProfileIdentityMark(avatarUrl: aniListAvatarUrl),
-                  const SizedBox(height: 14),
-                  Text(
-                    headerTitle,
-                    style: context.komaText.headline,
-                  ),
-                  const SizedBox(height: 3),
+                  if (headerTitle != null) ...[
+                    const SizedBox(height: 14),
+                    Text(
+                      headerTitle,
+                      style: context.komaText.headline,
+                    ),
+                    const SizedBox(height: 3),
+                  ] else
+                    const SizedBox(height: 10),
                   Text(
                     headerSubtitle,
                     style: context.komaText.meta,
@@ -594,19 +598,23 @@ class _ProfileIdentityMark extends StatelessWidget {
     final colors = context.komaColors;
     const size = 84.0;
 
-    Widget fallbackLogo() => ClipRRect(
-          borderRadius: BorderRadius.circular(22),
-          child: Image.asset(
-            'assets/logo/Koma.png',
-            width: size,
-            height: size,
-            fit: BoxFit.cover,
+    if (avatarUrl.isEmpty) {
+      return const KomaVectorLogo(
+        width: 82,
+        showWordmark: false,
+      );
+    }
+
+    Widget fallbackMark() => Container(
+          width: size,
+          height: size,
+          color: colors.surfaceHigh,
+          alignment: Alignment.center,
+          child: const KomaVectorLogo(
+            width: 48,
+            showWordmark: false,
           ),
         );
-
-    if (avatarUrl.isEmpty) {
-      return fallbackLogo();
-    }
 
     return Container(
       width: size,
@@ -624,8 +632,8 @@ class _ProfileIdentityMark extends StatelessWidget {
           width: size,
           height: size,
           fit: BoxFit.cover,
-          placeholder: (_, _) => fallbackLogo(),
-          errorWidget: (_, _, _) => fallbackLogo(),
+          placeholder: (_, _) => fallbackMark(),
+          errorWidget: (_, _, _) => fallbackMark(),
         ),
       ),
     );

@@ -33,70 +33,164 @@ int _tierRank(MatchTier tier) => switch (tier) {
       MatchTier.none => 0,
     };
 
+final RegExp _editionSuffixRe = RegExp(
+  r'\s*[\(\[](?:official|colored|colour|digital|color|webtoon|manga|manhwa|manhua|full\s*color|hq|raw|uncensored)[^\)\]]*[\)\]]',
+  caseSensitive: false,
+);
+
+String _stripEditionTags(String title) =>
+    title.replaceAll(_editionSuffixRe, ' ').replaceAll(RegExp(r'\s+'), ' ').trim();
+
+/// Builds a prioritized, deduplicated list of fallback queries for [media]
+/// when the primary search returns zero results:
+///  1. First meaningful token ([shortSearchQuery]) for strict site searches
+///  2. Distinct alternate official titles (`titleEnglish`, `titleRomaji`)
+///  3. Subtitle-stripped prefix (e.g. `"Frieren: Beyond Journey's End"` -> `"Frieren"`)
+///  4. Token-dropped shortened queries ([shortenedSearchQueries])
+///  5. Latin-script synonyms
+List<String> buildAniListFallbackQueries(
+  AniListMedia media, {
+  required String primaryQuery,
+  int maxFallbacks = 4,
+}) {
+  final ordered = <String>[];
+  final seen = <String>{primaryQuery.trim().toLowerCase()};
+
+  void addQuery(String? raw) {
+    if (raw == null) return;
+    final folded = foldTypographicPunctuation(raw).trim();
+    if (folded.isEmpty) return;
+    final key = folded.toLowerCase();
+    if (seen.add(key)) ordered.add(folded);
+  }
+
+  // 1. Short first-token fallback on primary query (proven fast & effective).
+  addQuery(shortSearchQuery(primaryQuery));
+
+  // 2. Distinct alternate official titles (English / Romaji).
+  addQuery(media.titleEnglish);
+  addQuery(media.titleRomaji);
+
+  // 3. Subtitle-stripped prefix (e.g. "Frieren: Beyond Journey's End" -> "Frieren").
+  for (final base in [
+    primaryQuery,
+    media.titleEnglish,
+    media.titleRomaji,
+  ]) {
+    final folded = foldTypographicPunctuation(base).trim();
+    final splitIdx = folded.indexOf(RegExp(r'[:\-–—]'));
+    if (splitIdx >= 3) {
+      addQuery(folded.substring(0, splitIdx).trim());
+    }
+  }
+
+  // 4. Token-dropped shortened queries on primary title.
+  for (final s in shortenedSearchQueries(primaryQuery)) {
+    addQuery(s);
+  }
+
+  // 5. Latin-script synonyms (skip pure CJK synonyms on EN/Romaji sources).
+  final latinRe = RegExp(r'[A-Za-z]{3,}');
+  for (final syn in media.synonyms) {
+    if (latinRe.hasMatch(syn)) {
+      addQuery(syn);
+    }
+  }
+
+  if (ordered.length > maxFallbacks) {
+    return ordered.sublist(0, maxFallbacks);
+  }
+  return ordered;
+}
+
 Future<SourceMatch?> matchOnSource({
   required AniListMedia media,
   required ChapterSource source,
   double fuzzyThreshold = 0.65,
+  int maxFallbacks = 4,
 }) async {
   final cluster = TitleCluster(media.searchableTitles);
   if (cluster.isEmpty) return null;
 
-  final query = foldTypographicPunctuation(
-      media.titleUserPreferred.isNotEmpty
-          ? media.titleUserPreferred
-          : media.titleEnglish.isNotEmpty
-              ? media.titleEnglish
-              : media.titleRomaji);
-  if (query.isEmpty) return null;
+  final primaryQuery = foldTypographicPunctuation(
+    media.titleUserPreferred.isNotEmpty
+        ? media.titleUserPreferred
+        : media.titleEnglish.isNotEmpty
+            ? media.titleEnglish
+            : media.titleRomaji,
+  ).trim();
+  if (primaryQuery.isEmpty) return null;
 
   List<SourceEntry> candidates;
   try {
-    candidates = await source.search(query);
+    candidates = await source.search(primaryQuery);
   } catch (_) {
     return null; // a dying source degrades to "not found"
   }
 
-  // Some site search engines reject perfectly valid full titles - external source
-  // returns zero results for "Kusunoki's Flunking Her High School Glow-Up"
-  // while finding the series via "Kusunoki" (verified live). A source can
-  // also spell the leading word differently: AniList's "Deriheru ..." misses
-  // external source's "Deliheal ...", but the title with the first token dropped
-  // ("Yondara Moto Doukyuusei ga Kita") finds it. Try the bounded fallbacks
-  // in order and stop at the first query that returns anything.
+  final initialMatch = candidates.isEmpty
+      ? null
+      : _evaluateCandidates(
+          candidates,
+          media: media,
+          cluster: cluster,
+          sourceId: source.id,
+          fuzzyThreshold: fuzzyThreshold,
+        );
+  if (initialMatch != null) return initialMatch;
+
+  // Build follow-up queries:
+  // - If primary search returned ZERO results, try full bounded fallbacks
+  //   (short token, alternate official title, subtitle prefix, shortened, synonyms).
+  // - If primary search returned unrelated results, only retry genuinely
+  //   different official titles (English <-> Romaji) so we don't spam noisy
+  //   single-token retries when a source simply doesn't carry the series.
+  final List<String> followUps;
   if (candidates.isEmpty) {
-    final shortQuery = shortSearchQuery(query);
-    final fallbacks = <String>[
-      ?shortQuery,
-      ...shortenedSearchQueries(query),
-    ];
-    final seen = <String>{query.trim().toLowerCase()};
-    for (final fallback in fallbacks) {
-      if (!seen.add(fallback.trim().toLowerCase())) continue;
-      try {
-        candidates = await source.search(fallback);
-      } catch (_) {
-        candidates = const [];
+    followUps = buildAniListFallbackQueries(
+      media,
+      primaryQuery: primaryQuery,
+      maxFallbacks: maxFallbacks,
+    );
+  } else {
+    final seen = <String>{primaryQuery.toLowerCase()};
+    followUps = <String>[];
+    for (final alt in [media.titleEnglish, media.titleRomaji]) {
+      final folded = foldTypographicPunctuation(alt).trim();
+      if (folded.isNotEmpty && seen.add(folded.toLowerCase())) {
+        followUps.add(folded);
       }
-      if (candidates.isNotEmpty) break;
     }
   }
 
-  // Fast-path: check raw search results first so exact or id-link hits skip
-  // expensive sequential details() enrichment (up to 6 x 2s on external source).
-  final initialMatch = _evaluateCandidates(
-    candidates,
-    media: media,
-    cluster: cluster,
-    sourceId: source.id,
-    fuzzyThreshold: fuzzyThreshold,
-  );
-  if (initialMatch != null &&
-      (initialMatch.tier == MatchTier.idLink ||
-          initialMatch.tier == MatchTier.exactTitle)) {
-    return initialMatch;
+  for (final fallback in followUps) {
+    List<SourceEntry> nextCandidates;
+    try {
+      nextCandidates = await source.search(fallback);
+    } catch (_) {
+      continue;
+    }
+    if (nextCandidates.isEmpty) continue;
+    final match = _evaluateCandidates(
+      nextCandidates,
+      media: media,
+      cluster: cluster,
+      sourceId: source.id,
+      fuzzyThreshold: fuzzyThreshold,
+    );
+    if (match != null) return match;
   }
 
-  return initialMatch;
+  return null;
+}
+
+TitleCluster _entryTitleCluster(SourceEntry entry) {
+  final variants = <String>[
+    entry.title,
+    _stripEditionTags(entry.title),
+    for (final alt in entry.altTitles) ...[alt, _stripEditionTags(alt)],
+  ];
+  return TitleCluster(variants);
 }
 
 SourceMatch? _evaluateCandidates(
@@ -115,7 +209,7 @@ SourceMatch? _evaluateCandidates(
       return SourceMatch(
           sourceId: sourceId, entry: entry, tier: MatchTier.idLink);
     }
-    final entryCluster = TitleCluster([entry.title, ...entry.altTitles]);
+    final entryCluster = _entryTitleCluster(entry);
     if (cluster.normalizedMatches(entryCluster)) {
       return SourceMatch(
           sourceId: sourceId, entry: entry, tier: MatchTier.exactTitle);
@@ -140,8 +234,7 @@ double _runnerUpScore(List<SourceEntry> candidates, TitleCluster cluster,
   var worstRunnerUp = 0.0;
   for (final entry in candidates) {
     if (entry == exclude) continue;
-    final score = cluster
-        .fuzzyScoreAgainst(TitleCluster([entry.title, ...entry.altTitles]));
+    final score = cluster.fuzzyScoreAgainst(_entryTitleCluster(entry));
     if (score > worstRunnerUp) worstRunnerUp = score;
   }
   return worstRunnerUp;
