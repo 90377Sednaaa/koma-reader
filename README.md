@@ -74,7 +74,7 @@ You can also check for new releases directly inside the app via **Profile → Ab
 
 - **Local Manga Reader (`LocalSource`):** Read your own `.cbz`, `.zip`, and image-folder manga offline out of the box with zero setup or account required.
 - **Koma Unfold & Reading Stats:** Yearly stories, monthly digests, milestone badges, reading streaks, and activity heatmaps computed strictly on-device.
-- **AniList-First Tracking & Metadata:** Official AniList OAuth two-way progress & score sync, canonical cover/synopsis/creator enrichment, library import, and related/recommended suggestions.
+- **AniList-First Tracking, Metadata & Library Import:** Official AniList OAuth two-way progress & score sync, canonical cover/synopsis/creator enrichment, related/recommended suggestions, and **one-tap AniList library import** — automatically matching your AniList titles against the sources you've configured and marking your previously read chapters as read.
 - **Customizable Reader:** Left-to-Right, Right-to-Left, Webtoon/Vertical strip, double-page spreads (`Off`, `Smart Pan`, `Split Halves`), auto border crop, volume-key page turning, and per-series reader overrides.
 - **100% Local-First Library:** Stored on-device in SQLite with custom drag-to-reorder categories, offline chapter downloads with storage management, automatic & manual `.tachibk` / `.json` backup and restore.
 - **Optional User-Supplied Extensions:** Compatible with standard Mihon extension repositories that you add manually, including SHA-256 package signature verification and WebView session handling.
