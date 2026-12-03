@@ -1,0 +1,169 @@
+// test/backup_codec_test.dart
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:koma/services/backup/backup_codec.dart';
+import 'package:koma/services/backup/backup_model.dart';
+
+/// Independent minimal protobuf writer used ONLY by tests so decode is
+/// verified against bytes the production encoder never produced.
+class TestWire {
+  final BytesBuilder b = BytesBuilder();
+  void varint(int v) {
+    var x = v;
+    while (x >= 0x80) {
+      b.addByte((x & 0x7f) | 0x80);
+      x >>= 7;
+    }
+    b.addByte(x);
+  }
+
+  void tag(int f, int wt) => varint((f << 3) | wt);
+  void vi(int f, int v) {
+    tag(f, 0);
+    varint(v);
+  }
+
+  void str(int f, String s) {
+    final e = utf8.encode(s);
+    tag(f, 2);
+    varint(e.length);
+    b.add(e);
+  }
+
+  void sub(int f, List<int> inner) {
+    tag(f, 2);
+    varint(inner.length);
+    b.add(inner);
+  }
+
+  List<int> take() => b.takeBytes();
+}
+
+void main() {
+  test('decodes externally-written backup bytes', () {
+    final chapter = TestWire()
+      ..str(1, '/chapters/01JC1')
+      ..str(2, 'Ch. 1111')
+      ..vi(4, 1)
+      ..vi(6, 4);
+    final tracking = TestWire()
+      ..vi(1, 2)
+      ..vi(2, 42)
+      ..str(5, 'One Piece')
+      ..vi(100, 30013);
+    // Packed repeated int64 for categories (field 17) - Mihon may pack.
+    final packedCats = TestWire()
+      ..varint(0)
+      ..varint(1);
+    final manga = TestWire()
+      ..vi(1, 2131019126180322627)
+      ..str(2, '/series/01JABC/one-piece')
+      ..str(3, 'One Piece')
+      ..str(9, 'https://source_alpha.com/covers/x')
+      ..vi(14, 2)
+      ..sub(16, chapter.take())
+      ..sub(17, packedCats.take())
+      ..sub(18, tracking.take())
+      ..vi(100, 1);
+    final history = TestWire()
+      ..str(1, '/chapters/01JC1')
+      ..vi(2, 1763736000000);
+    final mangaFull = TestWire()
+      ..b.add(manga.take())
+      ..sub(104, history.take());
+    final category = TestWire()
+      ..str(1, 'Reading')
+      ..vi(2, 0);
+    final source = TestWire()
+      ..str(1, 'Example Source')
+      ..vi(2, 2131019126180322627);
+    final wire = TestWire()
+      ..sub(1, mangaFull.take())
+      ..sub(2, category.take())
+      ..sub(101, source.take())
+      ..str(50, '{"schemaVersion":1}');
+
+    final decoded = decodeBackupBytes(wire.take());
+
+    expect(decoded.mihon.categories, ['Reading']);
+    expect(decoded.mihon.sources.single.sourceId, 2131019126180322627);
+    final m = decoded.mihon.manga.single;
+    expect(m.source, 2131019126180322627);
+    expect(m.url, '/series/01JABC/one-piece');
+    expect(m.title, 'One Piece');
+    expect(m.viewer, 2);
+    expect(m.favorite, isTrue);
+    expect(m.chapters.single.url, '/chapters/01JC1');
+    expect(m.chapters.single.read, isTrue);
+    expect(m.chapters.single.lastPageRead, 4);
+    expect(m.categories, [0, 1]);
+    expect(m.tracking.single.syncId, 2);
+    expect(m.tracking.single.mediaId, 30013);
+    expect(m.historyUrl, '/chapters/01JC1');
+    expect(m.historyLastReadMs, 1763736000000);
+    expect(decoded.komaPayloadJson, '{"schemaVersion":1}');
+  });
+
+  test('decode handles gzipped bytes and viewer_flags preference', () {
+    final chapter = TestWire()
+      ..str(1, 'uuid-1')
+      ..str(2, 'Ch. 1')
+      ..vi(4, 1);
+    final manga = TestWire()
+      ..vi(1, 2499283573021220255)
+      ..str(2, '/manga/abc-def')
+      ..str(3, 'MD Title')
+      ..sub(16, chapter.take())
+      ..vi(14, 1)
+      ..vi(103, 4);
+    final wire = TestWire()..sub(1, manga.take());
+    final decoded = decodeBackupBytes(gzip.encode(wire.take()));
+    expect(decoded.mihon.manga.single.viewer, 4);
+  });
+
+  test('encode round-trips through decode', () {
+    final backup = MihonBackup(
+      manga: [
+        MihonBackupManga(
+          source: 3170561626848540385,
+          url: '/manga/boku-no-hero',
+          title: 'Hero',
+          thumbnailUrl: 'https://source_gamma.com/covers/x',
+          dateAddedMs: 1700000000000,
+          viewer: 4,
+          chapters: [
+            MihonBackupChapter(url: 'https://source_gamma.com/manga/boku/1', name: 'Ch. 1', read: true),
+            MihonBackupChapter(url: 'https://source_gamma.com/manga/boku/2', name: 'Ch. 2', lastPageRead: 3, sourceOrder: 1),
+          ],
+          categories: const [0],
+          tracking: const [],
+          historyUrl: 'https://source_gamma.com/manga/boku/2',
+          historyLastReadMs: 1750000000000,
+        ),
+      ],
+      categories: const ['Reading'],
+      sources: [MihonBackupSource(sourceId: 3170561626848540385, name: 'SourceGamma')],
+    );
+    final plain = encodeMihonBackup(backup, komaPayloadJson: '{"schemaVersion":1}');
+    final decoded = decodeBackupBytes(gzipBackup(plain));
+
+    final m = decoded.mihon.manga.single;
+    expect(m.url, '/manga/boku-no-hero');
+    expect(m.chapters.length, 2);
+    expect(m.chapters[0].read, isTrue);
+    expect(m.chapters[1].lastPageRead, 3);
+    expect(decoded.mihon.categories, ['Reading']);
+    expect(decoded.komaPayloadJson, '{"schemaVersion":1}');
+  });
+
+  test('garbage input throws BackupFormatException', () {
+    expect(() => decodeBackupBytes([1, 2, 3, 0xff]), throwsA(isA<BackupFormatException>()));
+    expect(
+      () => decodeBackupBytes(gzip.encode([9, 9, 9])),
+      throwsA(isA<BackupFormatException>()),
+    );
+  });
+}

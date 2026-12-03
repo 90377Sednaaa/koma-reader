@@ -1,0 +1,44 @@
+# Repository Instructions (Koma Public Build)
+
+## Architecture Overview
+
+Koma is a 100% local-first Flutter + Kotlin Android manga reader (`package:koma`, Android `applicationId = app.koma.reader`) with zero cloud backend and zero bundled online content sources.
+
+- **Local Persistence (`KomaDatabase`):**
+  - `lib/services/koma_database.dart` provides a shared SQLite KV store (`koma_store_v1.db`, WAL mode) with headless `SharedPreferences` fallback for unit/widget tests.
+  - `BookmarkStore` (`lib/services/bookmark_store.dart`), `LocalProgressStore` (`lib/services/local_progress_store.dart`), `DownloadStore` (`lib/services/download_store.dart`), `LocalTrackerRepository` (`lib/tracker/tracker_repository.dart`), `ReadEventStore`, `UpdatesStore`, and `MangaMetadataService` all persist locally on-device.
+- **Sources & Extensions:**
+  - `LocalSource` (`lib/services/local_source.dart`) reads `.cbz`/`.zip` archives and image folders offline out of the box and is the default source in `CatalogProvider`.
+  - `MihonExtensionManager` (`android/app/src/main/kotlin/app/koma/reader/mihon/`) hosts user-installed Mihon extension APKs in-process with SHA-256 signing-certificate verification and WebView session handling (`eu/kanade/tachiyomi/network/`).
+  - **Hard rule:** Never bundle built-in site scrapers, site-specific headers/CDNs, or default third-party extension repository URLs. `MihonExtensionService` always starts with an empty repository list (`[]`).
+- **Tracking & Metadata:**
+  - `AniListApiClient.shared` (`lib/tracker/anilist/anilist_api.dart`) serializes GraphQL requests with adaptive `X-RateLimit-*` pacing and priority queueing.
+  - `ANILIST_CLIENT_ID` and `ANILIST_CLIENT_SECRET` are injected at build time via `--dart-define` / `--dart-define-from-file=anilist_secrets.json` (gitignored) and default to `''`.
+- **Caching & Startup:**
+  - `KomaImageCaches` (`lib/services/koma_image_caches.dart`) isolates cover, page, and download-aware image caches.
+  - `AppBootstrap` (`lib/services/app_bootstrap.dart`) warms theme, preferences, and primary source while `RootScreen` holds `SplashScreen` and transitions directly into `HomeShell` with no login wall.
+  - `HomeScreen` and `SearchScreen` show `StandaloneOnboardingCard` (leading with **Open Local Manga**, then **Add Extension Repository**) when no extensions are installed.
+
+## Design Guardrails
+
+- **No-Neon Rule:** Never add multi-colored neon icon boxes, colored translucent icon wells, or glowing colored icon borders on cards, stats, or rows. Utility icons remain monochrome (`textPrimary` / `textMuted` bare or on neutral `surfaceHigh` fills).
+- **Pill Dropdowns:** Always use `KomaGlassDropdownPill` (`lib/widgets/glass/koma_glass_dropdown_pill.dart`) instead of raw `PopupMenuButton` on pill triggers.
+- **Switches:** Rely on `AppTheme.buildTheme`'s centralized `switchTheme` (white active thumbs on `primary` tracks); avoid per-screen `activeThumbColor` overrides.
+- **Danger vs Secondary:** Use constant `AppColors.danger` (`#FF5370`) for destructive buttons, validation errors, error notices, and `18+` badges; reserve `KomaColors.secondary` for theme-secondary accents.
+
+## Verification Gates
+
+Run all three gates before committing or tagging a release:
+
+```bash
+flutter analyze
+flutter test
+cd android && gradle :app:testDebugUnitTest
+```
+
+If running `flutter test` on a machine with `HTTP_PROXY` / `HTTPS_PROXY` exported, unset proxy variables (`NO_PROXY=localhost,127.0.0.1`) so `flutter_tester` localhost WebSockets are not intercepted.
+
+## Release Rules
+
+- Always keep `version:` in `pubspec.yaml` and `_version` / `_buildNumber` in `lib/services/app_version_service.dart` strictly in sync (`profile_about_test.dart` enforces this).
+- Release builds in CI (`.github/workflows/release.yml`) pass `-PrequireReleaseSigning=true` and fail closed if signing secrets are missing.

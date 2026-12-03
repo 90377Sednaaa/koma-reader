@@ -1,0 +1,90 @@
+{
+  "data": {
+    "MediaListCollection": {
+      "lists": [
+        {
+          "name": "Reading",
+          "entries": [
+            {
+              "id": 9000001,
+              "status": "CURRENT",
+              "progress": 1155,
+              "progressVolumes": 98,
+              "score": 95,
+              "notes": "",
+              "startedAt": { "year": 2023, "month": 1, "day": 15 },
+              "completedAt": { "year": 0, "month": 0, "day": 0 },
+              "updatedAt": 1724400000,
+              "media": {
+                "id": 30013,
+                "chapters": null,
+                "volumes": 106,
+                "synonyms": ["OP"],
+                "title": {
+                  "romaji": "One Piece",
+                  "english": "One Piece",
+                  "native": "\u30ef\u30f3\u30d4\u30fc\u30b9",
+                  "userPreferred": "One Piece"
+                },
+                "coverImage": { "large": "https://img.anilist.co/cover.jpg" }
+              }
+            },
+            {
+              "id": 9000002,
+              "status": "REPEATING",
+              "progress": 42,
+              "progressVolumes": 5,
+              "score": 0,
+              "notes": "rereading before the movie",
+              "startedAt": { "year": 0, "month": 0, "day": 0 },
+              "completedAt": { "year": 0, "month": 0, "day": 0 },
+              "updatedAt": 1724300000,
+              "media": {
+                "id": 98661,
+                "chapters": null,
+                "volumes": 16,
+                "synonyms": [],
+                "title": {
+                  "romaji": "Berserk of Gluttony",
+                  "english": null,
+                  "native": "\u66b4\u98df\u306e\u30d9\u30eb\u30bb\u30eb\u30af",
+                  "userPreferred": "Berserk of Gluttony"
+                },
+                "coverImage": { "large": "https://img.anilist.co/berserk.jpg" }
+              }
+            }
+          ]
+        },
+        {
+          "name": "Planning",
+          "entries": [
+            {
+              "id": 9000003,
+              "status": "PLANNING",
+              "progress": 0,
+              "progressVolumes": 0,
+              "score": 0,
+              "notes": "",
+              "startedAt": { "year": 0, "month": 0, "day": 0 },
+              "completedAt": { "year": 0, "month": 0, "day": 0 },
+              "updatedAt": 1724200000,
+              "media": {
+                "id": 104246,
+                "chapters": 60,
+                "volumes": 9,
+                "synonyms": ["Hikikomari"],
+                "title": {
+                  "romaji": "Hikikomari Kyoukai no Mononoke-hime",
+                  "english": "Mononoke at the Hikikomori Boundary",
+                  "native": "\u3072\u304d\u3053\u3082\u308a\u5883\u754c\u306e\u3082\u306e\u306e\u3051\u59ec",
+                  "userPreferred": "Hikikomari Kyoukai no Mononoke-hime"
+                },
+                "coverImage": { "large": "https://img.anilist.co/hiki.jpg" }
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

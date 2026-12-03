@@ -1,0 +1,716 @@
+import 'dart:ui' as ui;
+
+import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/physics.dart';
+
+import '../../models/reader_scale_type.dart';
+import '../../models/reader_spread_mode.dart';
+import 'manga_page_controller.dart';
+import 'reader_border_crop.dart';
+
+typedef MangaPageLoadingBuilder = Widget Function(
+  BuildContext context,
+  ImageChunkEvent? event,
+);
+
+/// GPU-composited zoomable manga page canvas replacing `PhotoView`.
+///
+/// Renders [imageProvider] inside a full-viewport `Transform` driven by
+/// [MangaPageController.matrixNotifier], supporting:
+/// - Smooth 2-finger focal-point pinch zoom (`0.85×` rubber-band to `4.0×` max)
+/// - 1-finger pan with decelerating inertial glide while zoomed in
+/// - Mihon / Google Maps one-handed double-tap + hold + vertical drag zoom
+/// - True [ReaderScaleType] fitting (`fitScreen`, `fitWidth`, `fitHeight`,
+///   `originalSize`) with crisp `FilterQuality.medium` sampling
+class MangaPageCanvas extends StatefulWidget {
+  const MangaPageCanvas({
+    super.key,
+    required this.imageProvider,
+    required this.controller,
+    this.scaleType = ReaderScaleType.fitScreen,
+    this.backgroundColor = Colors.black,
+    this.cropBorders = false,
+    this.spreadMode = ReaderSpreadMode.smartPan,
+    this.isRtl = false,
+    this.loadingBuilder,
+    this.errorBuilder,
+    this.disableGestures = false,
+    this.onDoubleTapDragStarted,
+    this.onEdgeDragStart,
+    this.onEdgeDragUpdate,
+    this.onEdgeDragEnd,
+  });
+
+  final ImageProvider imageProvider;
+  final MangaPageController controller;
+  final ReaderScaleType scaleType;
+  final Color backgroundColor;
+  final bool cropBorders;
+  final ReaderSpreadMode spreadMode;
+  final bool isRtl;
+  final MangaPageLoadingBuilder? loadingBuilder;
+  final ImageErrorWidgetBuilder? errorBuilder;
+  final bool disableGestures;
+
+  /// Invoked when one-handed double-tap + hold-drag zoom begins, so the parent
+  /// screen can stop any running programmatic zoom animation.
+  final VoidCallback? onDoubleTapDragStarted;
+
+  /// Live 1:1 edge-pan handoff callbacks when the user drags past a pinned
+  /// left/right edge of a zoomed-in panel, letting the parent `PageView`
+  /// follow the user's finger directly just like an unzoomed swipe.
+  final VoidCallback? onEdgeDragStart;
+  final ValueChanged<double>? onEdgeDragUpdate;
+  final ValueChanged<double>? onEdgeDragEnd;
+
+  @override
+  State<MangaPageCanvas> createState() => _MangaPageCanvasState();
+}
+
+class _MangaPageCanvasState extends State<MangaPageCanvas>
+    with TickerProviderStateMixin {
+  final Map<int, Offset> _pointers = {};
+  double _pinchStartDistance = 0;
+  double _pinchStartZoom = 1.0;
+  Offset _pinchStartOffset = Offset.zero;
+
+  Offset? _lastPanPos;
+  VelocityTracker? _panVelocityTracker;
+  Duration? _panStamp;
+
+  // Mihon-style live 1:1 edge-pan handoff while zoomed in.
+  static const double _edgeDragDeadzone = 18.0;
+  double _edgeOverscrollX = 0.0;
+  bool _edgeDragActive = false;
+  double _edgeVelocityX = 0.0;
+
+  // One-handed double-tap + hold + vertical drag zoom tracking.
+  DateTime? _lastTapDownTime;
+  Offset? _lastTapDownPos;
+  DateTime? _lastQuickTapUpTime;
+  Offset? _lastQuickTapUpPos;
+  bool _doubleTapDragArmed = false;
+  bool _doubleTapDragActive = false;
+  Offset _doubleTapDragAnchor = Offset.zero;
+  double _doubleTapDragStartZoom = 1.0;
+  Offset _doubleTapDragStartOffset = Offset.zero;
+
+  AnimationController? _flingAnim;
+  AnimationController? _snapAnim;
+  Size _viewportSize = Size.zero;
+
+  ImageStream? _imageStream;
+  ImageStreamListener? _imageStreamListener;
+  Size? _resolvedImageSize;
+  BorderCropInsets _borderCrop = BorderCropInsets.zero;
+  bool _smartSpreadApplied = false;
+
+  Size? _effectiveContentSize() {
+    final raw = _resolvedImageSize;
+    if (raw == null) return null;
+    final borders = widget.cropBorders ? _borderCrop : BorderCropInsets.zero;
+    final baseRect = borders.toNormalizedRect();
+    final baseSize = Size(raw.width * baseRect.width, raw.height * baseRect.height);
+    final split = widget.spreadMode == ReaderSpreadMode.splitHalves &&
+        isDoublePageSpread(baseSize);
+    if (!split) return baseSize;
+    return Size(baseSize.width * 0.5, baseSize.height);
+  }
+
+  void _syncGeometryAndSpread() {
+    final raw = _resolvedImageSize;
+    if (raw == null) {
+      widget.controller.setSplitSpread(false);
+      widget.controller.setImageGeometry(null, widget.scaleType);
+      return;
+    }
+    final borders = widget.cropBorders ? _borderCrop : BorderCropInsets.zero;
+    final baseRect = borders.toNormalizedRect();
+    final baseSize = Size(raw.width * baseRect.width, raw.height * baseRect.height);
+    final isSpread = isDoublePageSpread(baseSize);
+    final split =
+        isSpread && widget.spreadMode == ReaderSpreadMode.splitHalves;
+    widget.controller.setSplitSpread(split);
+    widget.controller.setImageGeometry(
+      split ? Size(baseSize.width * 0.5, baseSize.height) : baseSize,
+      widget.scaleType,
+    );
+    if (isSpread &&
+        widget.spreadMode == ReaderSpreadMode.smartPan &&
+        !_smartSpreadApplied &&
+        !widget.controller.isZoomed &&
+        _viewportSize != Size.zero) {
+      _smartSpreadApplied = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || widget.controller.isZoomed) return;
+        widget.controller.applySmartSpreadPan(
+          _viewportSize,
+          isRtl: widget.isRtl,
+        );
+      });
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _resolveImageSize();
+  }
+
+  @override
+  void dispose() {
+    _detachImageStream();
+    _flingAnim?.dispose();
+    _snapAnim?.dispose();
+    super.dispose();
+  }
+
+  @override
+  void didUpdateWidget(covariant MangaPageCanvas oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.imageProvider != widget.imageProvider) {
+      _resolvedImageSize = null;
+      _borderCrop = BorderCropInsets.zero;
+      _smartSpreadApplied = false;
+      _resolveImageSize();
+    } else if (oldWidget.scaleType != widget.scaleType ||
+        oldWidget.controller != widget.controller ||
+        oldWidget.cropBorders != widget.cropBorders ||
+        oldWidget.spreadMode != widget.spreadMode ||
+        oldWidget.isRtl != widget.isRtl) {
+      if (oldWidget.spreadMode != widget.spreadMode ||
+          oldWidget.isRtl != widget.isRtl) {
+        _smartSpreadApplied = false;
+      }
+      if (widget.cropBorders && !oldWidget.cropBorders) {
+        _resolveImageSize(forceAnalyzeBorders: true);
+      } else {
+        _syncGeometryAndSpread();
+      }
+    }
+    if (oldWidget.controller != widget.controller) {
+      _flingAnim?.stop();
+      _snapAnim?.stop();
+      _pointers.clear();
+      _doubleTapDragArmed = false;
+      _doubleTapDragActive = false;
+    }
+  }
+
+  void _resolveImageSize({bool forceAnalyzeBorders = false}) {
+    final stream = widget.imageProvider.resolve(
+      createLocalImageConfiguration(context),
+    );
+    if (!forceAnalyzeBorders && stream.key == _imageStream?.key) {
+      _syncGeometryAndSpread();
+      return;
+    }
+    _detachImageStream();
+    _imageStream = stream;
+    final providerAtResolve = widget.imageProvider;
+    _imageStreamListener = ImageStreamListener(
+      (ImageInfo info, bool _) {
+        final size = Size(
+          info.image.width.toDouble(),
+          info.image.height.toDouble(),
+        );
+        _resolvedImageSize = size;
+        if (widget.cropBorders) {
+          final cached = ReaderBorderCropCache.peek(providerAtResolve);
+          if (cached != null) {
+            _borderCrop = cached;
+          } else {
+            ReaderBorderCropCache.analyze(
+              info.image,
+              cacheKey: providerAtResolve,
+            ).then((insets) {
+              if (!mounted || widget.imageProvider != providerAtResolve) {
+                return;
+              }
+              if (insets != _borderCrop) {
+                setState(() => _borderCrop = insets);
+              }
+              _syncGeometryAndSpread();
+            });
+          }
+        }
+        if (mounted) {
+          _syncGeometryAndSpread();
+        }
+      },
+      onError: (_, _) {},
+    );
+    stream.addListener(_imageStreamListener!);
+  }
+
+  void _detachImageStream() {
+    if (_imageStream != null && _imageStreamListener != null) {
+      _imageStream!.removeListener(_imageStreamListener!);
+    }
+    _imageStream = null;
+    _imageStreamListener = null;
+  }
+
+  BoxFit _boxFitFor(ReaderScaleType type) => switch (type) {
+        ReaderScaleType.fitScreen => BoxFit.contain,
+        ReaderScaleType.fitWidth => BoxFit.fitWidth,
+        ReaderScaleType.fitHeight => BoxFit.fitHeight,
+        ReaderScaleType.originalSize => BoxFit.none,
+      };
+
+  void _onPointerDown(PointerDownEvent event) {
+    if (widget.disableGestures) return;
+    _flingAnim?.stop();
+    _snapAnim?.stop();
+    _pointers[event.pointer] = event.localPosition;
+
+    if (_pointers.length == 2) {
+      _doubleTapDragArmed = false;
+      _doubleTapDragActive = false;
+      _lastPanPos = null;
+      _panVelocityTracker = null;
+      widget.controller.setPinchActive(true);
+      _startPinch();
+      return;
+    }
+
+    if (_pointers.length == 1) {
+      final now = DateTime.now();
+      final lastUpTime = _lastQuickTapUpTime;
+      final lastUpPos = _lastQuickTapUpPos;
+      if (lastUpTime != null &&
+          lastUpPos != null &&
+          now.difference(lastUpTime) <= const Duration(milliseconds: 300) &&
+          (event.localPosition - lastUpPos).distance <= 44.0) {
+        _doubleTapDragArmed = true;
+        _doubleTapDragActive = false;
+        _doubleTapDragAnchor = event.localPosition;
+        _doubleTapDragStartZoom = widget.controller.zoom;
+        _doubleTapDragStartOffset = widget.controller.offset;
+      } else {
+        _doubleTapDragArmed = false;
+        _doubleTapDragActive = false;
+      }
+      _lastTapDownTime = now;
+      _lastTapDownPos = event.localPosition;
+
+      if (widget.controller.isZoomed) {
+        _lastPanPos = event.localPosition;
+        _panVelocityTracker = VelocityTracker.withKind(event.kind)
+          ..addPosition(event.timeStamp, event.localPosition);
+        _panStamp = event.timeStamp;
+        _edgeOverscrollX = 0.0;
+        _edgeDragActive = false;
+        _edgeVelocityX = 0.0;
+      }
+    }
+  }
+
+  void _onPointerMove(PointerMoveEvent event) {
+    if (widget.disableGestures) return;
+    if (!_pointers.containsKey(event.pointer)) return;
+    _pointers[event.pointer] = event.localPosition;
+
+    if (_pointers.length >= 2) {
+      _updatePinch();
+      return;
+    }
+
+    if (_pointers.length == 1 && _doubleTapDragArmed) {
+      final dy = event.localPosition.dy - _doubleTapDragAnchor.dy;
+      final totalDist = (event.localPosition - _doubleTapDragAnchor).distance;
+      if (!_doubleTapDragActive && dy.abs() > 12.0 && dy.abs() >= totalDist * 0.5) {
+        _doubleTapDragActive = true;
+        _lastPanPos = null;
+        widget.controller.setPinchActive(true);
+        widget.onDoubleTapDragStarted?.call();
+      }
+      if (_doubleTapDragActive) {
+        // Drag down zooms in, drag up zooms out (Mihon / Google Maps convention).
+        final scaleFactor = (1.0 + dy / 200.0).clamp(0.35, 4.0);
+        final nextZoom = (_doubleTapDragStartZoom * scaleFactor).clamp(
+          MangaPageController.minRubberBandZoom,
+          MangaPageController.maxZoom,
+        );
+        final nextOffset = MangaPageController.computeFocalOffset(
+          focal: _doubleTapDragAnchor,
+          fromZoom: _doubleTapDragStartZoom,
+          fromOffset: _doubleTapDragStartOffset,
+          toZoom: nextZoom,
+          viewportSize: _viewportSize,
+          imageSize: widget.controller.imageSize,
+          scaleType: widget.scaleType,
+        );
+        widget.controller.setTransform(
+          zoom: nextZoom,
+          offset: nextOffset,
+          viewportSize: _viewportSize,
+        );
+        return;
+      }
+    }
+
+    if (_pointers.length == 1 && widget.controller.isZoomed) {
+      final prev = _lastPanPos;
+      _lastPanPos = event.localPosition;
+      if (prev == null) return;
+      final delta = event.localPosition - prev;
+
+      if (_edgeDragActive) {
+        final stamp = _panStamp;
+        if (stamp != null) {
+          final dt = (event.timeStamp - stamp).inMicroseconds / 1000000.0;
+          if (dt > 0.0005) {
+            _edgeVelocityX = _edgeVelocityX * 0.55 + (delta.dx / dt) * 0.45;
+          }
+        }
+        _panStamp = event.timeStamp;
+        widget.onEdgeDragUpdate?.call(delta.dx);
+        return;
+      }
+
+      final beforeX = widget.controller.offset.dx;
+      widget.controller.setTransform(
+        zoom: widget.controller.zoom,
+        offset: widget.controller.offset + delta,
+        viewportSize: _viewportSize,
+      );
+      final afterX = widget.controller.offset.dx;
+
+      // Once pinned at the left or right edge and dragging horizontally past
+      // a short 18px deadzone, hand off live 1:1 dragging to the PageView.
+      if (widget.onEdgeDragStart != null &&
+          delta.dx.abs() > 0.5 &&
+          delta.dx.abs() > delta.dy.abs() * 1.15 &&
+          (afterX - beforeX).abs() < delta.dx.abs() * 0.25) {
+        if (_edgeOverscrollX != 0 &&
+            _edgeOverscrollX.sign != delta.dx.sign) {
+          _edgeOverscrollX = 0.0;
+        }
+        _edgeOverscrollX += delta.dx;
+        if (_edgeOverscrollX.abs() >= _edgeDragDeadzone) {
+          _edgeDragActive = true;
+          _edgeOverscrollX = 0.0;
+          _edgeVelocityX = 0.0;
+          _panVelocityTracker = null;
+          _panStamp = event.timeStamp;
+          widget.onEdgeDragStart!.call();
+          widget.onEdgeDragUpdate?.call(delta.dx);
+          return;
+        }
+      } else if ((afterX - beforeX).abs() >= delta.dx.abs() * 0.5) {
+        _edgeOverscrollX = 0.0;
+      }
+
+      (_panVelocityTracker ??= VelocityTracker.withKind(event.kind))
+          .addPosition(event.timeStamp, event.localPosition);
+      _panStamp = event.timeStamp;
+    }
+  }
+
+  void _onPointerUp(PointerEvent event) {
+    if (widget.disableGestures) return;
+    final wasOneFinger = _pointers.length == 1;
+    _pointers.remove(event.pointer);
+    if (_pointers.length < 2) {
+      _pinchStartDistance = 0;
+    }
+
+    if (_pointers.isEmpty) {
+      final wasDoubleTapDrag = _doubleTapDragActive;
+      _doubleTapDragArmed = false;
+      _doubleTapDragActive = false;
+      widget.controller.setPinchActive(false);
+
+      // Record quick tap candidate for one-handed double-tap-and-drag.
+      if (wasOneFinger && !wasDoubleTapDrag && event is PointerUpEvent) {
+        final downTime = _lastTapDownTime;
+        final downPos = _lastTapDownPos;
+        if (downTime != null &&
+            downPos != null &&
+            DateTime.now().difference(downTime) <=
+                const Duration(milliseconds: 220) &&
+            (event.localPosition - downPos).distance <= 18.0) {
+          _lastQuickTapUpTime = DateTime.now();
+          _lastQuickTapUpPos = event.localPosition;
+        } else {
+          _lastQuickTapUpTime = null;
+          _lastQuickTapUpPos = null;
+        }
+      } else {
+        _lastQuickTapUpTime = null;
+        _lastQuickTapUpPos = null;
+      }
+
+      _lastPanPos = null;
+      _panStamp = null;
+      _edgeOverscrollX = 0.0;
+      final wasEdgeDrag = _edgeDragActive;
+      final edgeVx = _edgeVelocityX;
+      _edgeDragActive = false;
+      _edgeVelocityX = 0.0;
+      final velocity =
+          _panVelocityTracker?.getVelocity().pixelsPerSecond ?? Offset.zero;
+      _panVelocityTracker = null;
+
+      if (wasEdgeDrag) {
+        widget.onEdgeDragEnd?.call(edgeVx);
+        return;
+      }
+
+      final z = widget.controller.zoom;
+      if (z < MangaPageController.minZoom) {
+        _snapToBounds(MangaPageController.minZoom);
+      } else if (z > MangaPageController.maxZoom) {
+        _snapToBounds(MangaPageController.maxZoom);
+      } else if (!wasDoubleTapDrag &&
+          widget.controller.isZoomed &&
+          velocity.distance > 120.0) {
+        _startFling(velocity);
+      }
+    }
+  }
+
+  void _startPinch() {
+    final pts = _pointers.values.toList(growable: false);
+    if (pts.length < 2) return;
+    _pinchStartDistance = (pts[0] - pts[1]).distance;
+    _pinchStartZoom = widget.controller.zoom;
+    _pinchStartOffset = widget.controller.offset;
+  }
+
+  void _updatePinch() {
+    if (_pinchStartDistance <= 0) {
+      _startPinch();
+      return;
+    }
+    final pts = _pointers.values.toList(growable: false);
+    if (pts.length < 2) return;
+    final distance = (pts[0] - pts[1]).distance;
+    if (distance <= 0) return;
+
+    final focal = Offset(
+      (pts[0].dx + pts[1].dx) / 2,
+      (pts[0].dy + pts[1].dy) / 2,
+    );
+    final nextZoom = (_pinchStartZoom * (distance / _pinchStartDistance)).clamp(
+      MangaPageController.minRubberBandZoom,
+      MangaPageController.maxRubberBandZoom,
+    );
+    final nextOffset = MangaPageController.computeFocalOffset(
+      focal: focal,
+      fromZoom: _pinchStartZoom,
+      fromOffset: _pinchStartOffset,
+      toZoom: nextZoom,
+      viewportSize: _viewportSize,
+      imageSize: widget.controller.imageSize,
+      scaleType: widget.scaleType,
+    );
+    widget.controller.setTransform(
+      zoom: nextZoom,
+      offset: nextOffset,
+      viewportSize: _viewportSize,
+    );
+  }
+
+  /// Physics-based inertial glide when flicking across a zoomed-in panel.
+  ///
+  /// Uses [FrictionSimulation] so the glide launches at exact 1:1 release
+  /// velocity (up to 4500 px/s) and coasts smoothly with realistic deceleration
+  /// (~0.30s of velocity distance) instead of dropping speed on liftoff.
+  void _startFling(Offset velocity) {
+    _flingAnim?.dispose();
+    final rawSpeed = velocity.distance;
+    if (rawSpeed < 120.0) return;
+    final speed = rawSpeed.clamp(120.0, 4500.0);
+    final direction = velocity / rawSpeed;
+    final startOffset = widget.controller.offset;
+
+    final sim = FrictionSimulation(0.035, 0.0, speed);
+    final anim = AnimationController.unbounded(vsync: this);
+    _flingAnim = anim;
+    anim.addListener(() {
+      if (!mounted) return;
+      final prevOffset = widget.controller.offset;
+      widget.controller.setTransform(
+        zoom: widget.controller.zoom,
+        offset: startOffset + direction * anim.value,
+        viewportSize: _viewportSize,
+      );
+      if (anim.value > 1.0 && widget.controller.offset == prevOffset) {
+        anim.stop();
+      }
+    });
+    anim.animateWith(sim);
+  }
+
+  void _snapToBounds(double targetZoom) {
+    _snapAnim?.dispose();
+    final startZoom = widget.controller.zoom;
+    final startOffset = widget.controller.offset;
+    final targetOffset = targetZoom <= MangaPageController.zoomThreshold
+        ? Offset.zero
+        : MangaPageController.clampOffset(
+            startOffset,
+            targetZoom,
+            _viewportSize,
+            imageSize: widget.controller.imageSize,
+            scaleType: widget.scaleType,
+          );
+    final anim = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 200),
+    );
+    _snapAnim = anim;
+    anim.addListener(() {
+      if (!mounted) return;
+      final t = Curves.easeOutCubic.transform(anim.value);
+      widget.controller.setAnimatedTransform(
+        zoom: ui.lerpDouble(startZoom, targetZoom, t)!,
+        offset: Offset.lerp(startOffset, targetOffset, t)!,
+        viewportSize: _viewportSize,
+      );
+    });
+    anim.addStatusListener((status) {
+      if (status == AnimationStatus.completed &&
+          mounted &&
+          targetZoom <= MangaPageController.zoomThreshold) {
+        widget.controller.reset();
+      }
+    });
+    anim.forward(from: 0.0);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ColoredBox(
+      color: widget.backgroundColor,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final nextSize = constraints.biggest;
+          if (_viewportSize != Size.zero &&
+              ((nextSize.width - _viewportSize.width).abs() > 1.0 ||
+                  (nextSize.height - _viewportSize.height).abs() > 1.0)) {
+            _flingAnim?.stop();
+            _snapAnim?.stop();
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (!mounted) return;
+              widget.controller.onViewportResized(nextSize);
+            });
+          }
+          _viewportSize = nextSize;
+          if (_resolvedImageSize != null &&
+              widget.spreadMode == ReaderSpreadMode.smartPan &&
+              !_smartSpreadApplied &&
+              !widget.controller.isZoomed) {
+            _syncGeometryAndSpread();
+          }
+          final rawImage = Image(
+            image: widget.imageProvider,
+            fit: _boxFitFor(widget.scaleType),
+            alignment: Alignment.center,
+            filterQuality: FilterQuality.high,
+            gaplessPlayback: true,
+            frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
+              if (wasSynchronouslyLoaded || frame != null) {
+                return child;
+              }
+              return widget.loadingBuilder?.call(context, null) ?? child;
+            },
+            loadingBuilder: (context, child, loadingProgress) {
+              if (loadingProgress == null) return child;
+              return widget.loadingBuilder?.call(context, loadingProgress) ??
+                  child;
+            },
+            errorBuilder: widget.errorBuilder,
+          );
+
+          return Listener(
+            behavior: HitTestBehavior.opaque,
+            onPointerDown: _onPointerDown,
+            onPointerMove: _onPointerMove,
+            onPointerUp: _onPointerUp,
+            onPointerCancel: _onPointerUp,
+            child: ClipRect(
+              child: ValueListenableBuilder<Matrix4>(
+                valueListenable: widget.controller.matrixNotifier,
+                builder: (context, matrix, child) {
+                  return Transform(
+                    transform: matrix,
+                    alignment: Alignment.topLeft,
+                    child: child,
+                  );
+                },
+                child: ValueListenableBuilder<int>(
+                  valueListenable: widget.controller.spreadHalfNotifier,
+                  builder: (context, halfIndex, _) {
+                    final rawSize = _resolvedImageSize;
+                    final borders = widget.cropBorders
+                        ? _borderCrop
+                        : BorderCropInsets.zero;
+                    final isSplit = rawSize != null &&
+                        widget.spreadMode == ReaderSpreadMode.splitHalves &&
+                        isDoublePageSpread(_effectiveContentSize() != null
+                            ? Size(
+                                rawSize.width * borders.toNormalizedRect().width,
+                                rawSize.height *
+                                    borders.toNormalizedRect().height,
+                              )
+                            : rawSize);
+                    final cropRect = computeNormalizedPageCropRect(
+                      borders: borders,
+                      splitSpread: isSplit,
+                      halfIndex: halfIndex,
+                      isRtl: widget.isRtl,
+                    );
+                    final needsCrop = rawSize != null &&
+                        (cropRect.left > 0.001 ||
+                            cropRect.top > 0.001 ||
+                            cropRect.right < 0.999 ||
+                            cropRect.bottom < 0.999);
+                    if (!needsCrop) {
+                      return SizedBox.expand(child: rawImage);
+                    }
+                    final cropW = rawSize.width * cropRect.width;
+                    final cropH = rawSize.height * cropRect.height;
+                    final dx = -rawSize.width * cropRect.left;
+                    final dy = -rawSize.height * cropRect.top;
+                    return SizedBox.expand(
+                      child: FittedBox(
+                        fit: _boxFitFor(widget.scaleType),
+                        alignment: Alignment.center,
+                        clipBehavior: Clip.hardEdge,
+                        child: ClipRect(
+                          child: SizedBox(
+                            width: cropW,
+                            height: cropH,
+                            child: OverflowBox(
+                              maxWidth: rawSize.width,
+                              maxHeight: rawSize.height,
+                              minWidth: rawSize.width,
+                              minHeight: rawSize.height,
+                              alignment: Alignment.topLeft,
+                              child: Transform.translate(
+                                offset: Offset(dx, dy),
+                                child: SizedBox(
+                                  width: rawSize.width,
+                                  height: rawSize.height,
+                                  child: rawImage,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}

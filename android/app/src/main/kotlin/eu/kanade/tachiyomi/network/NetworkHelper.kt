@@ -1,0 +1,149 @@
+package eu.kanade.tachiyomi.network
+
+import android.content.Context
+import android.os.SystemClock
+import android.webkit.CookieManager
+import eu.kanade.tachiyomi.network.interceptor.ClearanceUserAgentInterceptor
+import eu.kanade.tachiyomi.network.interceptor.ClearanceUserAgents
+import eu.kanade.tachiyomi.network.interceptor.CloudflareInterceptor
+import eu.kanade.tachiyomi.network.interceptor.CloudflareSolver
+import eu.kanade.tachiyomi.network.interceptor.UncaughtExceptionInterceptor
+import eu.kanade.tachiyomi.network.interceptor.UserAgentInterceptor
+import okhttp3.Cache
+import okhttp3.Cookie
+import okhttp3.CookieJar
+import okhttp3.HttpUrl
+import okhttp3.Interceptor
+import okhttp3.OkHttpClient
+import okhttp3.Response
+import java.io.File
+import java.io.InterruptedIOException
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+
+class NetworkHelper {
+
+    /**
+     * Application context attached by the host (MihonExtensionManager init) so
+     * [client] can own a bounded disk cache without changing the parameterless
+     * [INSTANCE] singleton contract relied on by Injekt and the extensions.
+     */
+    @Volatile
+    private var appContext: Context? = null
+
+    /** Bounded OkHttp response cache; created once when [client] is first built. */
+    @Volatile
+    private var httpCache: Cache? = null
+
+    /** Must be called before the [client] is first accessed (see manager init). */
+    fun attachContext(context: Context) {
+        appContext = context.applicationContext
+        CloudflareSolver.attach(context)
+        ClearanceUserAgents.attach(context)
+    }
+
+    val cookieManager: CookieManager by lazy {
+        CookieManager.getInstance().apply {
+            setAcceptCookie(true)
+        }
+    }
+
+    val defaultUserAgent =
+        "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+
+    val client: OkHttpClient by lazy {
+        if (httpCache == null) {
+            httpCache = appContext?.let { app ->
+                try {
+                    Cache(File(app.cacheDir, "http-cache"), 32L * 1024 * 1024)
+                } catch (_: Throwable) {
+                    null
+                }
+            }
+        }
+        val builder = OkHttpClient.Builder()
+            .cookieJar(AndroidCookieJar(cookieManager))
+            .connectTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .callTimeout(60, TimeUnit.SECONDS)
+            .addInterceptor(UncaughtExceptionInterceptor())
+            .addInterceptor(UserAgentInterceptor(defaultUserAgent))
+            .addInterceptor(RateLimitInterceptor())
+            // Must run before CloudflareInterceptor: the solver reads the UA
+            // from the request it is handed, and a clearance is only valid for
+            // the UA that minted it.
+            .addInterceptor(ClearanceUserAgentInterceptor())
+            .addInterceptor(CloudflareInterceptor())
+        // GET()/POST() set a 10-minute CacheControl; without a Cache attached
+        // those directives are ignored, so no response is ever stored.
+        httpCache?.let { builder.cache(it) }
+        builder.build()
+    }
+
+    /** Evicts everything OkHttp stored through the 10-minute CacheControl. */
+    fun clearHttpCache() {
+        try {
+            httpCache?.evictAll()
+        } catch (_: Throwable) {
+            // A broken cache directory must not fail the clear-cache call.
+        }
+    }
+
+    companion object {
+        val INSTANCE: NetworkHelper by lazy { NetworkHelper() }
+    }
+}
+
+class AndroidCookieJar(private val manager: CookieManager) : CookieJar {
+    override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
+        val urlString = url.toString()
+        for (cookie in cookies) {
+            manager.setCookie(urlString, cookie.toString())
+        }
+        // No manager.flush() here: it is a blocking disk sync that used to run
+        // on every single response. Cookies are persisted by the system and via
+        // the explicit flushCookies channel method.
+    }
+
+    override fun loadForRequest(url: HttpUrl): List<Cookie> {
+        val rawCookieHeader = manager.getCookie(url.toString()) ?: return emptyList()
+        return rawCookieHeader.split(";").mapNotNull { raw ->
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) null else Cookie.parse(url, trimmed)
+        }
+    }
+}
+
+/**
+ * Conservative per-host rate limiter: enforces a minimum gap (>=150ms) between
+ * requests to the same host. The wait is computed under a short lock and the
+ * sleep runs OUTSIDE that lock, so no lock is held while a thread is blocked
+ * and callers can never deadlock. The map is capped so it stays small.
+ */
+private class RateLimitInterceptor : Interceptor {
+    private val lock = Any()
+    private val lastRequest = ConcurrentHashMap<String, Long>()
+    private val minIntervalMs = 150L
+
+    override fun intercept(chain: Interceptor.Chain): Response {
+        val host = chain.request().url.host
+        val waitMs = synchronized(lock) {
+            val now = SystemClock.elapsedRealtime()
+            val last = lastRequest[host] ?: 0L
+            val wait = (minIntervalMs - (now - last)).coerceAtLeast(0L)
+            // Reserve the next allowed slot so concurrent calls don't bunch up.
+            lastRequest[host] = now + wait
+            if (lastRequest.size > 128) lastRequest.clear()
+            wait
+        }
+        if (waitMs > 0) {
+            try {
+                Thread.sleep(waitMs)
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw InterruptedIOException("Rate-limit sleep interrupted").apply { initCause(e) }
+            }
+        }
+        return chain.proceed(chain.request())
+    }
+}

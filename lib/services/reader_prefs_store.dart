@@ -1,0 +1,292 @@
+import 'dart:convert';
+
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../models/reader_background_color.dart';
+import '../models/reader_mode.dart';
+import '../models/reader_scale_type.dart';
+import '../models/reader_spread_mode.dart';
+
+/// Device-local per-series reading-mode overrides and general reader preferences.
+///
+/// Maps bookmark keys (`md<uuid>`, `wc<seriesId>`, ... - the same identity
+/// [Bookmark.keyFor] derives) to the [ReaderMode] the user picked for that
+/// series in the reader's mode sheet. Series without an entry here fall
+/// back to the global default (SharedPreferences `reader_mode`, editable
+/// in Profile > Default reading mode).
+///
+/// Reading comfort is a per-device setting, so this store deliberately
+/// never touches Firestore or the [Bookmark] document - and it works for
+/// titles the user never saved, because the reader's key exists in
+/// entry-mode regardless of bookmark state.
+///
+/// Also manages reader customizability preferences: scale type, canvas
+/// background color, reading HUD indicators (page number, battery, clock),
+/// and navigation gesture/volume inversion.
+class ReaderPrefsStore {
+  ReaderPrefsStore({SharedPreferences? prefs}) : _prefsOverride = prefs;
+
+  /// SharedPreferences key backing the whole series modes map.
+  static const String storageKey = 'reader_series_modes';
+
+  /// SharedPreferences keys for general customizability preferences.
+  static const String keyScaleType = 'reader_scale_type';
+  static const String keyBackgroundColor = 'reader_background_color';
+  static const String keyShowPageNumber = 'reader_show_page_number';
+  static const String keyShowBattery = 'reader_show_battery';
+  static const String keyShowClock = 'reader_show_clock';
+  static const String keyInvertTaps = 'reader_invert_taps';
+  static const String keyInvertVolume = 'reader_invert_volume';
+  static const String keyCropBorders = 'reader_crop_borders';
+  static const String keySpreadMode = 'reader_spread_mode';
+  static const String keyAutoDownloadNext = 'reader_auto_download_next';
+  static const String keyAutoDownloadWifiOnly =
+      'reader_auto_download_wifi_only';
+  static const String keyPreloadNextWifiOnly =
+      'reader_preload_next_wifi_only';
+
+  final SharedPreferences? _prefsOverride;
+  SharedPreferences? _prefs;
+  bool _loaded = false;
+
+  final Map<String, ReaderMode> _modes = {};
+
+  ReaderScaleType _scaleType = ReaderScaleType.fitScreen;
+  ReaderBackgroundColor _backgroundColor = ReaderBackgroundColor.black;
+  bool _showPageNumber = true;
+  bool _showBattery = false;
+  bool _showClock = false;
+  bool _invertTaps = false;
+  bool _invertVolume = false;
+  bool _cropBorders = false;
+  ReaderSpreadMode _spreadMode = ReaderSpreadMode.smartPan;
+  bool _autoDownloadNext = false;
+  bool _autoDownloadWifiOnly = true;
+  bool _preloadNextWifiOnly = false;
+
+  Future<SharedPreferences> _ensurePrefs() async =>
+      _prefs ??= _prefsOverride ?? await SharedPreferences.getInstance();
+
+  /// Decodes persisted rows into memory. Safe to call repeatedly; writes
+  /// call it first so a stray early write cannot wipe persisted state.
+  Future<void> load() async {
+    final prefs = await _ensurePrefs();
+    _modes.clear();
+    final raw = prefs.getString(storageKey);
+    if (raw != null && raw.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map<String, dynamic>) {
+          decoded.forEach((key, value) {
+            for (final mode in ReaderMode.values) {
+              if (mode.name == value) {
+                _modes[key] = mode;
+                break;
+              }
+            }
+            // Unknown mode names (renamed/removed enum values) are dropped
+            // so a stale payload can never resolve to a broken mode.
+          });
+        }
+      } catch (_) {
+        // Corrupt payloads degrade to an empty map rather than crashing;
+        // the next write re-serializes whatever rows remain in memory.
+      }
+    }
+
+    _scaleType = readerScaleTypeFromName(prefs.getString(keyScaleType));
+    _backgroundColor =
+        readerBackgroundColorFromName(prefs.getString(keyBackgroundColor));
+    _showPageNumber = prefs.getBool(keyShowPageNumber) ?? true;
+    _showBattery = prefs.getBool(keyShowBattery) ?? false;
+    _showClock = prefs.getBool(keyShowClock) ?? false;
+    _invertTaps = prefs.getBool(keyInvertTaps) ?? false;
+    _invertVolume = prefs.getBool(keyInvertVolume) ?? false;
+    _cropBorders = prefs.getBool(keyCropBorders) ?? false;
+    _spreadMode = readerSpreadModeFromName(prefs.getString(keySpreadMode));
+    _autoDownloadNext = prefs.getBool(keyAutoDownloadNext) ?? false;
+    _autoDownloadWifiOnly = prefs.getBool(keyAutoDownloadWifiOnly) ?? true;
+    _preloadNextWifiOnly = prefs.getBool(keyPreloadNextWifiOnly) ?? false;
+
+    _loaded = true;
+  }
+
+  /// Current scale type (default [ReaderScaleType.fitScreen]).
+  ReaderScaleType get scaleType => _scaleType;
+
+  /// Current canvas background color (default [ReaderBackgroundColor.black]).
+  ReaderBackgroundColor get backgroundColor => _backgroundColor;
+
+  /// Whether page number is shown in the HUD (default true).
+  bool get showPageNumber => _showPageNumber;
+
+  /// Whether battery status is shown in the HUD (default false).
+  bool get showBattery => _showBattery;
+
+  /// Whether clock is shown in the HUD (default false).
+  bool get showClock => _showClock;
+
+  /// Whether tap navigation zones are inverted (default false).
+  bool get invertTaps => _invertTaps;
+
+  /// Whether volume key navigation direction is inverted (default false).
+  bool get invertVolume => _invertVolume;
+
+  /// Whether uniform page borders are auto-cropped in horizontal mode.
+  bool get cropBorders => _cropBorders;
+
+  /// How double-page spreads are displayed in horizontal mode.
+  ReaderSpreadMode get spreadMode => _spreadMode;
+
+  /// Whether the reader automatically downloads the next chapter in background.
+  bool get autoDownloadNext => _autoDownloadNext;
+
+  /// When [autoDownloadNext] is enabled, restrict auto-downloads to Wi-Fi/Ethernet.
+  bool get autoDownloadWifiOnly => _autoDownloadWifiOnly;
+
+  /// When true, restricts next-chapter prebuffering to Wi-Fi/Ethernet to save
+  /// mobile data.
+  bool get preloadNextWifiOnly => _preloadNextWifiOnly;
+
+  /// Updates and persists the scale type.
+  Future<void> setScaleType(ReaderScaleType type) async {
+    if (!_loaded) await load();
+    _scaleType = type;
+    final prefs = await _ensurePrefs();
+    await prefs.setString(keyScaleType, type.name);
+  }
+
+  /// Updates and persists the canvas background color.
+  Future<void> setBackgroundColor(ReaderBackgroundColor color) async {
+    if (!_loaded) await load();
+    _backgroundColor = color;
+    final prefs = await _ensurePrefs();
+    await prefs.setString(keyBackgroundColor, color.name);
+  }
+
+  /// Updates and persists the show page number toggle.
+  Future<void> setShowPageNumber(bool show) async {
+    if (!_loaded) await load();
+    _showPageNumber = show;
+    final prefs = await _ensurePrefs();
+    await prefs.setBool(keyShowPageNumber, show);
+  }
+
+  /// Updates and persists the show battery toggle.
+  Future<void> setShowBattery(bool show) async {
+    if (!_loaded) await load();
+    _showBattery = show;
+    final prefs = await _ensurePrefs();
+    await prefs.setBool(keyShowBattery, show);
+  }
+
+  /// Updates and persists the show clock toggle.
+  Future<void> setShowClock(bool show) async {
+    if (!_loaded) await load();
+    _showClock = show;
+    final prefs = await _ensurePrefs();
+    await prefs.setBool(keyShowClock, show);
+  }
+
+  /// Updates and persists the invert taps toggle.
+  Future<void> setInvertTaps(bool invert) async {
+    if (!_loaded) await load();
+    _invertTaps = invert;
+    final prefs = await _ensurePrefs();
+    await prefs.setBool(keyInvertTaps, invert);
+  }
+
+  /// Updates and persists the invert volume keys toggle.
+  Future<void> setInvertVolume(bool invert) async {
+    if (!_loaded) await load();
+    _invertVolume = invert;
+    final prefs = await _ensurePrefs();
+    await prefs.setBool(keyInvertVolume, invert);
+  }
+
+  /// Updates and persists the crop borders toggle.
+  Future<void> setCropBorders(bool crop) async {
+    if (!_loaded) await load();
+    _cropBorders = crop;
+    final prefs = await _ensurePrefs();
+    await prefs.setBool(keyCropBorders, crop);
+  }
+
+  /// Updates and persists the double-page spread handling mode.
+  Future<void> setSpreadMode(ReaderSpreadMode mode) async {
+    if (!_loaded) await load();
+    _spreadMode = mode;
+    final prefs = await _ensurePrefs();
+    await prefs.setString(keySpreadMode, mode.name);
+  }
+
+  /// Updates and persists the auto-download next chapter toggle.
+  Future<void> setAutoDownloadNext(bool enabled) async {
+    if (!_loaded) await load();
+    _autoDownloadNext = enabled;
+    final prefs = await _ensurePrefs();
+    await prefs.setBool(keyAutoDownloadNext, enabled);
+  }
+
+  /// Updates and persists the Wi-Fi-only guard for auto-downloading next chapter.
+  Future<void> setAutoDownloadWifiOnly(bool wifiOnly) async {
+    if (!_loaded) await load();
+    _autoDownloadWifiOnly = wifiOnly;
+    final prefs = await _ensurePrefs();
+    await prefs.setBool(keyAutoDownloadWifiOnly, wifiOnly);
+  }
+
+  /// Updates and persists the Wi-Fi-only guard for next-chapter prebuffering.
+  Future<void> setPreloadNextWifiOnly(bool wifiOnly) async {
+    if (!_loaded) await load();
+    _preloadNextWifiOnly = wifiOnly;
+    final prefs = await _ensurePrefs();
+    await prefs.setBool(keyPreloadNextWifiOnly, wifiOnly);
+  }
+
+  /// The stored override for [key], or null when the series follows the
+  /// global default.
+  ReaderMode? modeFor(String key) => _modes[key];
+
+  /// Whether [key] has an override (drives the sheet's reset row).
+  bool hasOverride(String key) => _modes.containsKey(key);
+
+  /// Every per-series override, keyed by bookmark key. Unmodifiable copy
+  /// for restore planners and UI summaries.
+  Map<String, ReaderMode> allOverrides() => Map.unmodifiable(_modes);
+
+  /// Stores the series' override and persists immediately.
+  Future<void> setMode(String key, ReaderMode mode) async {
+    if (!_loaded) await load();
+    _modes[key] = mode;
+    await _persist();
+  }
+
+  /// Drops the series' override and persists; no-op when absent.
+  Future<void> clear(String key) async {
+    if (!_loaded) await load();
+    if (_modes.remove(key) == null) return;
+    await _persist();
+  }
+
+  /// Drops every override (replace-mode restore) and persists.
+  Future<void> clearAll() async {
+    if (!_loaded) await load();
+    if (_modes.isEmpty) return;
+    _modes.clear();
+    await _persist();
+  }
+
+  Future<void> _persist() async {
+    final payload = {
+      for (final entry in _modes.entries) entry.key: entry.value.name,
+    };
+    try {
+      final prefs = await _ensurePrefs();
+      await prefs.setString(storageKey, jsonEncode(payload));
+    } catch (_) {
+      // Persistence is best-effort; memory keeps serving this session even
+      // when the disk write fails.
+    }
+  }
+}

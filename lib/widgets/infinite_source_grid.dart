@@ -1,0 +1,416 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:provider/provider.dart';
+
+import '../providers/catalog_provider.dart';
+import '../services/chapter_source.dart';
+import '../services/manga_preferences.dart';
+import '../services/metadata/manga_metadata_service.dart';
+import '../theme/app_theme.dart';
+import '../theme/koma_typography.dart';
+import 'skeleton.dart';
+import 'source_entry_card.dart';
+import 'stagger_in.dart';
+
+/// Paginated two-column source-entry grid with infinite scroll.
+///
+/// [loader] receives the next page number (1-based) and returns a
+/// [SourceFeedPage]. The page's [SourceFeedPage.hasMore] is the source's
+/// own continuation signal and is authoritative: the grid keeps loading
+/// pages while it is true and stops the moment it is false. An empty
+/// batch always ends the list (defensive), so a batch shrunk by
+/// preference filtering can never stop the scroll.
+class InfiniteSourceGrid extends StatefulWidget {
+  const InfiniteSourceGrid({
+    super.key,
+    required this.loader,
+    this.emptyIcon = Icons.search_off_rounded,
+    this.emptyText = 'Nothing here yet.',
+    this.emptyAction,
+  });
+
+  final Future<SourceFeedPage> Function(int page) loader;
+  final IconData emptyIcon;
+  final String emptyText;
+  final Widget? emptyAction;
+
+  @override
+  State<InfiniteSourceGrid> createState() => _InfiniteSourceGridState();
+}
+
+class _InfiniteSourceGridState extends State<InfiniteSourceGrid> {
+  final ScrollController _controller = ScrollController();
+  final List<SourceEntry> _items = [];
+  final Set<String> _seenKeys = {};
+
+  bool _initialLoading = true;
+  bool _loadingMore = false;
+  bool _hasMore = true;
+  String? _error;
+  int _nextPage = 1;
+  int _consecutiveEmptyFilteredPages = 0;
+  MangaMetadataService? _metadataService;
+  CatalogProvider? _catalog;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller.addListener(_onScroll);
+    _metadataService = MangaMetadataService.instance
+      ..addListener(_onFilterContextChanged);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _loadPage(1));
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    CatalogProvider? nextCatalog;
+    try {
+      nextCatalog = Provider.of<CatalogProvider>(context, listen: false);
+    } catch (_) {
+      nextCatalog = null;
+    }
+    if (!identical(_catalog, nextCatalog)) {
+      _catalog?.removeListener(_onFilterContextChanged);
+      _catalog = nextCatalog;
+      _catalog?.addListener(_onFilterContextChanged);
+    }
+  }
+
+  @override
+  void dispose() {
+    _metadataService?.removeListener(_onFilterContextChanged);
+    _catalog?.removeListener(_onFilterContextChanged);
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _onFilterContextChanged() {
+    if (!mounted) return;
+    final prefs = _catalog?.mangaPreferences;
+    if (prefs == null || prefs.isDefault) return;
+    final before = _items.length;
+    _items.removeWhere(
+      (entry) => !isEntryVisible(
+        entry,
+        hiddenTypes: prefs.hiddenTypes,
+        hiddenGenres: prefs.hiddenGenres,
+      ),
+    );
+    if (_items.length != before) {
+      setState(() {});
+    }
+    if (_items.length < 6 &&
+        _hasMore &&
+        !_loadingMore &&
+        !_initialLoading &&
+        _error == null) {
+      unawaited(_loadPage(_nextPage));
+    }
+  }
+
+  void _onScroll() {
+    // After a failed page, wait for the user's explicit Retry instead of
+    // silently re-firing the same request on every scroll tick.
+    if (_error != null) return;
+    if (!_hasMore || _loadingMore || _initialLoading) return;
+    if (_controller.position.extentAfter < 600) {
+      _loadPage(_nextPage);
+    }
+  }
+
+  /// Never show raw SocketException / DioException text to a reader.
+  String _friendlyError(Object error) {
+    final raw = error.toString();
+    if (raw.contains('TimeoutException')) {
+      return 'This source took too long to respond. Please retry.';
+    }
+    if (raw.contains('SocketException') || raw.contains('Connection')) {
+      return 'No connection to this source. Please retry.';
+    }
+    return 'Couldn\'t load titles right now. Please retry.';
+  }
+
+  Future<void> _loadPage(int page) async {
+    if (_loadingMore) return;
+    setState(() {
+      _loadingMore = true;
+      _error = null;
+      if (page == 1) {
+        _initialLoading = true;
+        _hasMore = true;
+        _nextPage = 1;
+        _consecutiveEmptyFilteredPages = 0;
+      }
+    });
+    var shouldTopUp = false;
+    try {
+      final result = await widget.loader(page);
+      if (!mounted) return;
+      final prefs = _catalog?.mangaPreferences;
+      final activePrefs = prefs != null && !prefs.isDefault;
+      if (activePrefs && _metadataService != null) {
+        final untagged = [
+          for (final e in result.entries)
+            if ((() {
+                  final cached = _metadataService!.getCachedForEntry(e);
+                  return cached == null ||
+                      (cached.id <= 0 && cached.format.isEmpty);
+                })() &&
+                ((prefs.hiddenTypes.isNotEmpty && inferEntryFormat(e) == null) ||
+                    (prefs.hiddenGenres.isNotEmpty && e.genres.isEmpty)))
+              e,
+        ];
+        if (untagged.isNotEmpty) {
+          unawaited(_metadataService!.prefetch(untagged));
+        }
+      }
+      setState(() {
+        var addedAny = false;
+        for (final entry in result.entries) {
+          if (activePrefs &&
+              !isEntryVisible(
+                entry,
+                hiddenTypes: prefs.hiddenTypes,
+                hiddenGenres: prefs.hiddenGenres,
+              )) {
+            continue;
+          }
+          final key = '${entry.sourceId}:${entry.key}';
+          if (_seenKeys.add(key)) {
+            _items.add(entry);
+            addedAny = true;
+          }
+        }
+        if (addedAny) {
+          _consecutiveEmptyFilteredPages = 0;
+        } else if (result.filteredAll ||
+            (activePrefs && result.entries.isNotEmpty)) {
+          _consecutiveEmptyFilteredPages++;
+        }
+        _error = result.error;
+        // Keep the failed page number so Retry re-requests the SAME page.
+        if (result.error == null) _nextPage = page + 1;
+        // The source's signal ends the list; an empty batch ends it unless
+        // preferences filtered an entire non-empty page out (capped at 5
+        // consecutive empty-filtered pages to avoid infinite loops).
+        final hitEmptyCap = _consecutiveEmptyFilteredPages >= 5;
+        _hasMore = result.error == null &&
+            result.hasMore &&
+            (result.entries.isNotEmpty || (result.filteredAll && !hitEmptyCap));
+        shouldTopUp = activePrefs &&
+            _error == null &&
+            _hasMore &&
+            _items.length < 6;
+        if (page == 1 || _initialLoading) {
+          _initialLoading = shouldTopUp && _items.isEmpty;
+        }
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = _friendlyError(e);
+        if (page == 1 || _initialLoading) {
+          _initialLoading = false;
+          _hasMore = false;
+        }
+      });
+    } finally {
+      if (mounted) setState(() => _loadingMore = false);
+    }
+    if (shouldTopUp && mounted) {
+      unawaited(_loadPage(_nextPage));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.komaColors;
+    if (_initialLoading) {
+      return GridView.builder(
+        padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
+        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+          crossAxisCount: 2,
+          mainAxisSpacing: 18,
+          crossAxisSpacing: 16,
+          childAspectRatio: 0.56,
+        ),
+        itemCount: 6,
+        itemBuilder: (_, _) => const SkeletonCover(height: double.infinity),
+      );
+    }
+
+    if (_error != null && _items.isEmpty) {
+      final bottomInset = MediaQuery.paddingOf(context).bottom + 80;
+      return Center(
+        child: Padding(
+          padding: EdgeInsets.only(bottom: bottomInset, left: 32, right: 32),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Image.asset(
+                'assets/stickers/disconnected.png',
+                width: 130,
+                height: 130,
+                fit: BoxFit.contain,
+              ),
+              const SizedBox(height: 18),
+              Text(
+                _error!,
+                textAlign: TextAlign.center,
+                style: context.komaText.bodySmall.copyWith(
+                  fontSize: KomaText.sizeBody,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+              const SizedBox(height: 18),
+              FilledButton.icon(
+                onPressed: () => _loadPage(1),
+                icon: const Icon(Icons.refresh_rounded, size: 18),
+                label: const Text('Retry'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    if (_items.isEmpty) {
+      final bottomInset = MediaQuery.paddingOf(context).bottom + 80;
+      return Center(
+        child: Padding(
+          padding: EdgeInsets.only(bottom: bottomInset, left: 32, right: 32),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 72,
+                height: 72,
+                decoration: BoxDecoration(
+                  color: context.komaColors.surface,
+                  borderRadius: BorderRadius.circular(24),
+                  border: Border.all(
+                    color: context.komaHairline(Colors.white.withValues(alpha: 0.06)),
+                  ),
+                ),
+                child: Center(
+                  child: Icon(
+                    widget.emptyIcon,
+                    size: 34,
+                    color: colors.primary.withValues(alpha: .85),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 18),
+              Text(
+                widget.emptyText,
+                textAlign: TextAlign.center,
+                style: context.komaText.bodySmall.copyWith(
+                  fontSize: KomaText.sizeBody,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+              if (widget.emptyAction != null) ...[
+                const SizedBox(height: 16),
+                widget.emptyAction!,
+              ],
+            ],
+          ),
+        ),
+      );
+    }
+
+    return LayoutBuilder(builder: (context, constraints) {
+      // A fixed 2-column grid wasted half a tablet. Phones stay at 2
+      // (unchanged browsing density); wide layouts get 4.
+      final crossAxisCount = constraints.maxWidth >= 900 ? 4 : 2;
+      return Stack(
+      children: [
+        GridView.builder(
+          controller: _controller,
+          physics: const BouncingScrollPhysics(),
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+          scrollCacheExtent: const ScrollCacheExtent.pixels(600),
+          padding: EdgeInsets.fromLTRB(20, 16, 20, _error != null ? 90 : 32),
+          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: crossAxisCount,
+            mainAxisSpacing: 20,
+            crossAxisSpacing: 16,
+            childAspectRatio: 0.56,
+          ),
+          // A failed page must NOT leave permanent shimmer tiles behind.
+          itemCount: _items.length + (_error == null && _hasMore ? 2 : 0),
+          itemBuilder: (context, i) {
+            if (i >= _items.length) {
+              return const SkeletonCover(height: double.infinity);
+            }
+            final entry = _items[i];
+            return StaggerIn(
+              index: i % 8,
+              child: SourceEntryCard(
+                entry: entry,
+                onTap: () =>
+                    Navigator.of(context).pushNamed('/detail', arguments: entry),
+              ),
+            );
+          },
+        ),
+        if (_error != null)
+          Positioned(
+            left: 16,
+            right: 16,
+            bottom: 16,
+            child: _LoadMoreError(
+              message: _error!,
+              onRetry: () => _loadPage(_nextPage),
+            ),
+          ),
+      ],
+      );
+    });
+  }
+}
+
+/// Pinned Retry affordance for a page > 1 failure. Replaces the two
+/// permanent skeleton tiles that used to masquerade as "still loading".
+class _LoadMoreError extends StatelessWidget {
+  const _LoadMoreError({required this.message, required this.onRetry});
+
+  final String message;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      elevation: 4,
+      borderRadius: BorderRadius.circular(16),
+      color: context.komaColors.surface,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+        child: Row(
+          children: [
+            const Icon(Icons.wifi_off_rounded,
+                size: 18, color: AppColors.danger),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                message,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: context.komaText.bodySmall,
+              ),
+            ),
+            TextButton(
+              onPressed: onRetry,
+              child: Text('Retry',
+                  style: context.komaText.label.copyWith(
+                      color: context.komaColors.primary)),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

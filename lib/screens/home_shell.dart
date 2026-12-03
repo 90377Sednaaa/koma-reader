@@ -1,0 +1,152 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:provider/provider.dart';
+
+import '../providers/tracker_provider.dart';
+import '../services/metadata/manga_metadata_service.dart';
+import '../theme/app_theme.dart';
+import '../theme/koma_motion.dart';
+import '../widgets/koma_motion_widgets.dart';
+import '../widgets/pill_nav_bar.dart';
+import 'library/library_screen.dart';
+import 'home/home_screen.dart';
+import 'profile/profile_screen.dart';
+import 'search/search_screen.dart';
+
+/// Main navigation shell: Home, Search and Library tabs kept alive in an
+/// [IndexedStack], with a custom animated pill navigation bar.
+class HomeShell extends StatefulWidget {
+  const HomeShell({super.key});
+
+  @override
+  State<HomeShell> createState() => _HomeShellState();
+}
+
+class _HomeShellState extends State<HomeShell> with RestorationMixin {
+  /// Survives process death / "Don't keep activities": the reader returns
+  /// to the tab they were on instead of being dumped back on Home.
+  late final RestorableInt _index = RestorableInt(0);
+  Widget? _librarySelectionBar;
+
+  /// Tabs that have been visited at least once. Unvisited tabs stay unmounted
+  /// on cold boot so Home owns Frame 0 without paying the widget/prefs cost of
+  /// Search, Library, and Profile up front; once visited, each tab stays alive.
+  final Set<int> _mountedTabs = {0};
+  final List<Widget?> _builtTabs = List<Widget?>.filled(4, null);
+  Timer? _postHomeTimer;
+
+  @override
+  String get restorationId => 'home_shell';
+
+  @override
+  void restoreState(RestorationBucket? oldBucket, bool initialRestore) {
+    registerForRestoration(_index, 'shell_tab');
+    _mountedTabs.add(_index.value);
+  }
+
+  @override
+  void dispose() {
+    _postHomeTimer?.cancel();
+    _index.dispose();
+    super.dispose();
+  }
+
+  /// Stable callbacks.
+  ///
+  /// A tear-off is a NEW object on every reference, so passing `_select`
+  /// inline would hand the tabs a different widget instance on every
+  /// build - and a changed widget instance rebuilds the tab's whole
+  /// subtree. Creating them once (here) keeps the identity stable.
+  void _handleSelectionBar(Widget? bar) {
+    setState(() => _librarySelectionBar = bar);
+  }
+
+  /// Lazily creates each tab once on first visit and reuses the exact same
+  /// widget instance thereafter so Flutter short-circuits offstage rebuilds
+  /// while preserving tab state across switches.
+  Widget _tabAt(int index) {
+    return _builtTabs[index] ??= switch (index) {
+      0 => HomeScreen(onExplore: _select),
+      1 => const SearchScreen(),
+      2 => LibraryScreen(
+          onExplore: _select,
+          onSelectionBarChanged: _handleSelectionBar,
+        ),
+      _ => const ProfileScreen(embedded: true),
+    };
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    // Stagger non-critical background warmups (metadata disk cache + AniList
+    // startup pull) by 800ms so cached Home covers and initial feed revalidation
+    // own the first second uncontested.
+    _postHomeTimer = Timer(const Duration(milliseconds: 800), () {
+      if (!mounted) return;
+      unawaited(MangaMetadataService.instance.preload());
+      context.read<TrackerProvider>().maybeSyncOnStartup();
+    });
+  }
+
+  void _select(int index) {
+    if (index == _index.value) return;
+    HapticFeedback.selectionClick();
+    setState(() {
+      _mountedTabs.add(index);
+      _index.value = index;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.komaColors;
+    return Scaffold(
+      backgroundColor: colors.background,
+      extendBody: true,
+      body: IndexedStack(
+        index: _index.value,
+        children: [
+          // An IndexedStack keeps every mounted tab ALIVE, animations included.
+          // Unvisited tabs stay as SizedBox.shrink() until first tap, and a
+          // TickerMode + RepaintBoundary per slot mutes offstage tabs and
+          // isolates each tab's GPU layer for zero-jank switches.
+          for (var i = 0; i < _builtTabs.length; i++)
+            TickerMode(
+              key: ValueKey('shell-tab-ticker-$i'),
+              enabled: i == _index.value,
+              child: RepaintBoundary(
+                child: _mountedTabs.contains(i)
+                    ? _tabAt(i)
+                    : const SizedBox.shrink(),
+              ),
+            ),
+        ],
+      ),
+      bottomNavigationBar: KomaSharedAxisSwitcher(
+        axis: KomaSharedAxisType.vertical,
+        duration: KomaDurations.medium1,
+        layoutBuilder: (currentChild, previousChildren) {
+          return Stack(
+            alignment: Alignment.bottomCenter,
+            children: <Widget>[
+              ...previousChildren,
+              ?currentChild,
+            ],
+          );
+        },
+        child: (_index.value == 2 && _librarySelectionBar != null)
+            ? KeyedSubtree(
+                key: const ValueKey('library_bottom_selection_bar'),
+                child: _librarySelectionBar!,
+              )
+            : KeyedSubtree(
+                key: const ValueKey('shell_pill_nav_bar'),
+                child: PillNavBar(index: _index.value, onSelect: _select),
+              ),
+      ),
+    );
+  }
+}

@@ -1,0 +1,494 @@
+import 'dart:convert';
+
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../models/chapter.dart';
+import '../models/unified_manga_metadata.dart';
+import 'chapter_source.dart';
+import 'koma_database.dart';
+
+/// Device-local registry of downloaded chapters, keyed by bookmark key.
+///
+/// The store is the single source of truth for what is on disk: the
+/// download service writes files under `<root>/<key>/<chapterId>/<idx>.ext`
+/// and records the chapter here only after ALL of its pages are on disk.
+/// The stored page-url list is also what lets the reader resolve a
+/// downloaded chapter with no network at all.
+///
+/// Everything lives under one SharedPreferences string key holding a
+/// JSON-encoded map (LocalProgressStore idiom); every write re-encodes the
+/// whole map - fine at personal-library scale. An in-memory url -> relative
+/// path index is rebuilt on load and on every mutation so the download-
+/// aware cache manager can resolve image urls to files synchronously.
+class DownloadStore {
+  DownloadStore({SharedPreferences? prefs, KomaDatabase? db})
+      : _prefsOverride = prefs,
+        _dbOverride = db;
+
+  /// Storage key backing the whole registry.
+  static const String storageKey = 'downloads';
+
+  /// Path segment sanitizer ensuring directory names are filesystem-safe.
+  static String sanitize(String s) =>
+      s.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
+
+  final SharedPreferences? _prefsOverride;
+  final KomaDatabase? _dbOverride;
+  SharedPreferences? _prefs;
+  bool _loaded = false;
+
+  Map<String, Map<String, dynamic>> _titles = {};
+  final Map<String, String> _urlPaths = {};
+
+  bool get _useDatabase => _dbOverride != null || _prefsOverride == null;
+  KomaDatabase get _db => _dbOverride ?? KomaDatabase.instance;
+
+  Future<SharedPreferences> _ensurePrefs() async =>
+      _prefs ??= _prefsOverride ?? await SharedPreferences.getInstance();
+
+  Future<void> _ensureLoaded() async {
+    if (_loaded) return;
+    await load();
+  }
+
+  /// Decodes persisted rows into memory. Safe to call repeatedly.
+  Future<void> load() async {
+    _titles = {};
+    _urlPaths.clear();
+    final String? raw;
+    if (_useDatabase) {
+      raw = await _db.readString(storageKey, legacyPrefs: _prefsOverride);
+    } else {
+      final prefs = await _ensurePrefs();
+      raw = prefs.getString(storageKey);
+    }
+    if (raw != null && raw.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(raw) as Map<String, dynamic>;
+        decoded.forEach((key, value) {
+          if (value is Map<String, dynamic>) _titles[key] = value;
+        });
+      } catch (_) {
+        // Corrupt payloads degrade to an empty registry rather than
+        // crashing; the next write re-serializes whatever rows exist.
+      }
+    }
+    _rebuildIndex();
+    _loaded = true;
+  }
+
+  void _rebuildIndex() {
+    _urlPaths.clear();
+    _titles.forEach((key, title) {
+      final chapters = title['chapters'];
+      if (chapters is! Map<String, dynamic>) return;
+      chapters.forEach((chapterId, raw) {
+        if (raw is! Map<String, dynamic>) return;
+        final pages = raw['pages'];
+        if (pages is! List) return;
+        for (var i = 0; i < pages.length; i++) {
+          _urlPaths['${pages[i]}'] =
+              '${sanitize(key)}/${sanitize(chapterId)}/$i${_extOf(pages[i])}';
+        }
+      });
+    });
+  }
+
+  static String _extOf(Object url) {
+    final clean = '$url'.split('?').first.split('#').first;
+    final dot = clean.lastIndexOf('.');
+    final slash = clean.lastIndexOf('/');
+    if (dot > slash && dot >= 0) {
+      final ext = clean.substring(dot + 1).toLowerCase();
+      if (ext.length <= 5 && RegExp(r'^[a-z0-9]+$').hasMatch(ext)) {
+        return '.$ext';
+      }
+    }
+    return '.jpg';
+  }
+
+  Future<void> _persist() async {
+    _rebuildIndex();
+    final encoded = jsonEncode(_titles);
+    if (_useDatabase) {
+      await _db.writeString(storageKey, encoded, fallbackPrefs: _prefsOverride);
+    } else {
+      final prefs = await _ensurePrefs();
+      await prefs.setString(storageKey, encoded);
+    }
+  }
+
+  // ------------------------------------------------------------- queries
+
+  /// Whether [chapterId] of [key] is fully downloaded.
+  bool isDownloaded(String key, String chapterId) =>
+      _titles[key]?['chapters']?[chapterId] != null;
+
+  /// The stored page-url list for a downloaded chapter, else null. This is
+  /// what the reader resolves offline instead of hitting the source.
+  List<String>? pagesFor(String key, String chapterId) {
+    final raw = _titles[key]?['chapters']?[chapterId]?['pages'];
+    if (raw is! List) return null;
+    return [for (final p in raw) '$p'];
+  }
+
+  /// The stored page GROUPS for a downloaded chapter, else null.
+  ///
+  /// A group is the list of image urls that make up ONE page. Sources that
+  /// upload a page as several stacked chunks record more
+  /// than one url per page; downloads recorded before that grouping existed
+  /// fall back to one url per page.
+  List<List<String>>? pageGroupsFor(String key, String chapterId) {
+    final chapter = _titles[key]?['chapters']?[chapterId];
+    if (chapter is! Map<String, dynamic>) return null;
+    final groups = chapter['groups'];
+    if (groups is List) {
+      final parsed = <List<String>>[];
+      for (final group in groups) {
+        if (group is List) {
+          parsed.add([for (final url in group) '$url']);
+        }
+      }
+      if (parsed.isNotEmpty) return parsed;
+    }
+    final pages = pagesFor(key, chapterId);
+    if (pages == null) return null;
+    return [for (final url in pages) [url]];
+  }
+
+  /// The local file path (relative to the downloads root) serving [url],
+  /// or null when the url is not part of any downloaded chapter.
+  String? pathForUrl(String url) => _urlPaths[url];
+
+  int chapterCount(String key) =>
+      (_titles[key]?['chapters'] as Map<String, dynamic>? ?? const {}).length;
+
+  int bytesFor(String key) {
+    final chapters = _titles[key]?['chapters'] as Map<String, dynamic>?;
+    if (chapters == null) return 0;
+    var sum = 0;
+    for (final raw in chapters.values) {
+      if (raw is Map<String, dynamic>) {
+        sum += (raw['bytes'] as num?)?.toInt() ?? 0;
+      }
+    }
+    return sum;
+  }
+
+  /// Byte size stored for a single downloaded chapter, or `0` if absent.
+  int bytesForChapter(String key, String chapterId) {
+    final chapters = _titles[key]?['chapters'] as Map<String, dynamic>?;
+    final raw = chapters?[chapterId];
+    if (raw is Map<String, dynamic>) {
+      return (raw['bytes'] as num?)?.toInt() ?? 0;
+    }
+    return 0;
+  }
+
+  /// Downloaded chapter IDs recorded under [key].
+  List<String> chapterIdsFor(String key) {
+    final chapters = _titles[key]?['chapters'] as Map<String, dynamic>?;
+    if (chapters == null || chapters.isEmpty) return const [];
+    return List<String>.unmodifiable(chapters.keys);
+  }
+
+  int get totalChapterCount {
+    var sum = 0;
+    _titles.forEach((key, _) => sum += chapterCount(key));
+    return sum;
+  }
+
+  int get totalBytes {
+    var sum = 0;
+    _titles.forEach((key, _) => sum += bytesFor(key));
+    return sum;
+  }
+
+  /// Title-level record (sourceId/title/coverUrl/chapters), or null.
+  Map<String, dynamic>? titleOf(String key) => _titles[key];
+
+  /// Unmodifiable view for UI consumers (Profile storage row).
+  Map<String, Map<String, dynamic>> get titles =>
+      Map.unmodifiable(_titles);
+
+  /// Returns reconstructed Chapters for [key] from downloaded data, oldest first.
+  List<Chapter> chaptersFor(String key) {
+    final chaptersMap = _titles[key]?['chapters'] as Map<String, dynamic>?;
+    if (chaptersMap == null || chaptersMap.isEmpty) return const [];
+    final list = <Chapter>[];
+    chaptersMap.forEach((chapterId, raw) {
+      if (raw is! Map<String, dynamic>) return;
+      final number = (raw['number'] as num?)?.toDouble() ?? 0.0;
+      final label = raw['label'] as String?;
+      final pages = raw['pages'] as List?;
+      final downloadedAt = raw['downloadedAt'] as int?;
+      list.add(Chapter(
+        id: chapterId,
+        number: number,
+        title: label,
+        pageCount: pages?.length ?? 0,
+        publishedAt: downloadedAt != null
+            ? DateTime.fromMillisecondsSinceEpoch(downloadedAt)
+            : null,
+      ));
+    });
+    list.sort((a, b) => a.number.compareTo(b.number));
+    return list;
+  }
+
+  /// Returns the full cached chapter catalog for [key] (all chapters known
+  /// when last synced online, merged with any downloaded chapters), oldest
+  /// first. Falls back to [chaptersFor] for downloads created before catalog
+  /// caching existed.
+  List<Chapter> catalogChaptersFor(String key) {
+    final downloaded = chaptersFor(key);
+    final rawCatalog = _titles[key]?['allChapters'];
+    if (rawCatalog is! List || rawCatalog.isEmpty) {
+      return downloaded;
+    }
+    final byId = <String, Chapter>{};
+    final ordered = <Chapter>[];
+    for (final raw in rawCatalog) {
+      if (raw is! Map) continue;
+      final id = raw['id'] as String? ?? '';
+      if (id.isEmpty) continue;
+      final number = (raw['number'] as num?)?.toDouble() ?? 0.0;
+      final title = raw['title'] as String?;
+      final publishedAtMs = (raw['publishedAt'] as num?)?.toInt();
+      final scanlator = raw['scanlator'] as String?;
+      final official = raw['official'] is bool ? raw['official'] as bool : null;
+      final pageCount = (raw['pageCount'] as num?)?.toInt() ?? 0;
+      final ch = Chapter(
+        id: id,
+        number: number,
+        title: title,
+        publishedAt: publishedAtMs != null
+            ? DateTime.fromMillisecondsSinceEpoch(publishedAtMs)
+            : null,
+        scanlator: scanlator,
+        official: official,
+        pageCount: pageCount,
+      );
+      byId[id] = ch;
+      ordered.add(ch);
+    }
+    for (final dl in downloaded) {
+      if (!byId.containsKey(dl.id)) {
+        ordered.add(dl);
+      }
+    }
+    return ordered;
+  }
+
+  /// Cached canonical metadata (tags, authors, synopsis, status, score, etc.)
+  /// for a downloaded title, or null when none has been cached yet.
+  UnifiedMangaMetadata? metadataFor(String key) {
+    final raw = _titles[key]?['metadata'];
+    if (raw is Map) {
+      try {
+        return UnifiedMangaMetadata.fromJson(Map<String, dynamic>.from(raw));
+      } catch (_) {}
+    }
+    final entry = sourceEntryFor(key);
+    if (entry != null &&
+        (entry.genres.isNotEmpty ||
+            entry.authors.isNotEmpty ||
+            (entry.description?.trim().isNotEmpty ?? false))) {
+      return UnifiedMangaMetadata.fromSourceEntry(entry);
+    }
+    return null;
+  }
+
+  /// Reconstructed SourceEntry for [key] from downloaded data, or null.
+  SourceEntry? sourceEntryFor(String key) {
+    final title = _titles[key];
+    if (title == null) return null;
+    final sourceId = title['sourceId'] as String? ?? '';
+    final titleName = title['title'] as String? ?? '';
+    final coverUrl = title['coverUrl'] as String? ?? '';
+    var sourceKey = title['sourceKey'] as String? ?? '';
+    if (sourceKey.isEmpty) {
+      if (key.contains(':')) {
+        sourceKey = key.substring(key.indexOf(':') + 1);
+      } else {
+        sourceKey = key;
+      }
+    }
+    final entryMeta = title['entryMeta'] is Map
+        ? Map<String, dynamic>.from(title['entryMeta'] as Map)
+        : null;
+    final metaJson = title['metadata'] is Map
+        ? Map<String, dynamic>.from(title['metadata'] as Map)
+        : null;
+    final description = (entryMeta?['description'] as String?) ??
+        (metaJson?['description'] as String?);
+    final status = (entryMeta?['status'] as String?) ??
+        (metaJson?['status'] as String?);
+    final format = (entryMeta?['format'] as String?) ??
+        (metaJson?['format'] as String?);
+    final authors = ((entryMeta?['authors'] ?? metaJson?['authors']) as List?)
+            ?.map((e) => '$e')
+            .toList() ??
+        const <String>[];
+    final genres = ((entryMeta?['genres'] ?? metaJson?['genres']) as List?)
+            ?.map((e) => '$e')
+            .toList() ??
+        const <String>[];
+
+    return SourceEntry(
+      sourceId: sourceId,
+      key: sourceKey,
+      title: titleName,
+      coverUrl: coverUrl,
+      description:
+          description != null && description.isNotEmpty ? description : null,
+      authors: authors,
+      genres: genres,
+      status: status != null && status.isNotEmpty ? status : null,
+      format: format != null && format.isNotEmpty ? format : null,
+    );
+  }
+
+  /// Finds the first downloaded title key matching [title] case-insensitively,
+  /// or null if not found.
+  String? findKeyByTitle(String title) {
+    final needle = title.trim().toLowerCase();
+    if (needle.isEmpty) return null;
+    for (final entry in _titles.entries) {
+      final t = (entry.value['title'] as String?)?.trim().toLowerCase() ?? '';
+      if (t == needle) return entry.key;
+    }
+    return null;
+  }
+
+  // ------------------------------------------------------------- mutations
+
+  /// Creates or refreshes the title-level record (keeps chapters & cached
+  /// offline metadata/catalog).
+  Future<void> recordTitle(
+    String key, {
+    required String sourceId,
+    required String title,
+    required String coverUrl,
+    String? sourceKey,
+  }) async {
+    await _ensureLoaded();
+    final existing = _titles[key];
+    _titles[key] = {
+      'sourceId': sourceId,
+      'title': title,
+      'coverUrl': coverUrl,
+      'sourceKey': sourceKey ?? existing?['sourceKey'] ?? '',
+      'chapters': existing?['chapters'] ?? <String, dynamic>{},
+      if (existing?['metadata'] != null) 'metadata': existing!['metadata'],
+      if (existing?['entryMeta'] != null) 'entryMeta': existing!['entryMeta'],
+      if (existing?['allChapters'] != null)
+        'allChapters': existing!['allChapters'],
+    };
+    await _persist();
+  }
+
+  /// Caches full manga metadata (tags, authors, synopsis, status, score) and
+  /// the full chapter catalog for an already-downloaded title so Title Details
+  /// renders completely offline.
+  Future<void> recordTitleMetadata(
+    String key, {
+    UnifiedMangaMetadata? metadata,
+    SourceEntry? entry,
+    List<Chapter>? allChapters,
+  }) async {
+    await _ensureLoaded();
+    final record = _titles[key];
+    if (record == null) return;
+    var changed = false;
+
+    if (metadata != null) {
+      record['metadata'] = metadata.toJson();
+      changed = true;
+    }
+    if (entry != null &&
+        (entry.genres.isNotEmpty ||
+            entry.authors.isNotEmpty ||
+            (entry.description?.trim().isNotEmpty ?? false) ||
+            (entry.status?.trim().isNotEmpty ?? false))) {
+      record['entryMeta'] = {
+        if (entry.description != null) 'description': entry.description,
+        if (entry.authors.isNotEmpty) 'authors': entry.authors,
+        if (entry.genres.isNotEmpty) 'genres': entry.genres,
+        if (entry.status != null) 'status': entry.status,
+        if (entry.format != null) 'format': entry.format,
+      };
+      changed = true;
+    }
+    if (allChapters != null && allChapters.isNotEmpty) {
+      record['allChapters'] = [
+        for (final ch in allChapters)
+          {
+            'id': ch.id,
+            'number': ch.number,
+            if (ch.title != null) 'title': ch.title,
+            if (ch.publishedAt != null)
+              'publishedAt': ch.publishedAt!.millisecondsSinceEpoch,
+            if (ch.scanlator != null) 'scanlator': ch.scanlator,
+            if (ch.official != null) 'official': ch.official,
+            if (ch.pageCount > 0) 'pageCount': ch.pageCount,
+          },
+      ];
+      changed = true;
+    }
+    if (changed) {
+      await _persist();
+    }
+  }
+
+  /// Marks [chapterId] fully downloaded (replaces any previous record).
+  ///
+  /// [pages] is the flat list of every image url of the chapter and
+  /// [groups] the pages they make up - a source may upload one page as
+  /// several stacked chunks, and only the grouping tells the reader which
+  /// urls belong to the same page.
+  Future<void> recordChapter(
+    String key,
+    String chapterId, {
+    required String label,
+    required double number,
+    required List<String> pages,
+    List<List<String>>? groups,
+    required int bytes,
+  }) async {
+    await _ensureLoaded();
+    final title = _titles[key];
+    if (title == null) {
+      throw StateError('recordTitle must run before recordChapter for $key');
+    }
+    (title['chapters'] as Map<String, dynamic>)[chapterId] = {
+      'label': label,
+      'number': number,
+      'pages': List<String>.from(pages),
+      if (groups != null)
+        'groups': [for (final group in groups) List<String>.from(group)],
+      'bytes': bytes,
+      'downloadedAt': DateTime.now().millisecondsSinceEpoch,
+    };
+    await _persist();
+  }
+
+  Future<void> removeChapter(String key, String chapterId) async {
+    await _ensureLoaded();
+    final chapters = _titles[key]?['chapters'] as Map<String, dynamic>?;
+    if (chapters == null || chapters.remove(chapterId) == null) return;
+    await _persist();
+  }
+
+  Future<void> removeTitle(String key) async {
+    await _ensureLoaded();
+    if (_titles.remove(key) == null) return;
+    await _persist();
+  }
+
+  Future<void> clearAll() async {
+    await _ensureLoaded();
+    _titles.clear();
+    await _persist();
+  }
+}

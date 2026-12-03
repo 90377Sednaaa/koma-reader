@@ -1,0 +1,74 @@
+/// Ascending page indices strictly after [currentIndex], capped by [count]
+/// and [length].
+///
+/// Returns an empty list when the page list is empty or the current index
+/// already sits on the final page.
+///
+/// The window is five pages wide on purpose: the page the reader swipes to
+/// next must already be decoded when the finger lifts. A narrow window
+/// starves the pipeline on sources that serve heavy pages - a external source
+/// scan is ~300 KB and ~1066x1600 (6.5 MB decoded), so the download plus
+/// decode has to start several pages ahead to stay ahead of the reader.
+List<int> forwardPrefetchIndices({
+  required int currentIndex,
+  required int length,
+  int count = 5,
+}) {
+  if (length <= 0 || count <= 0) return const [];
+  final start = (currentIndex + 1).clamp(0, length);
+  final end = (currentIndex + 1 + count).clamp(0, length);
+  if (start >= end) return const [];
+  return [for (var i = start; i < end; i++) i];
+}
+
+/// Ascending page indices strictly before [currentIndex], capped by [count]
+/// and [length].
+///
+/// The mirror of [forwardPrefetchIndices]: the reader swipes BACK when they
+/// step to the previous chapter and land on its last page, so the pages
+/// behind that landing spot are the ones that must be warm.
+List<int> backwardPrefetchIndices({
+  required int currentIndex,
+  required int length,
+  int count = 5,
+}) {
+  if (length <= 0 || count <= 0) return const [];
+  final end = currentIndex.clamp(0, length);
+  final start = (currentIndex - count).clamp(0, end);
+  if (start >= end) return const [];
+  return [for (var i = start; i < end; i++) i];
+}
+
+/// The head of [urls] that may be decoded into the image cache ahead of a
+/// chapter switch.
+///
+/// The page LIST of the next chapter is always warmed in full (it is cheap
+/// and it is what makes the switch itself instant); the decoded IMAGES are
+/// capped. Warming a whole chapter is a trap: 57 full-resolution
+/// external source pages decode to roughly 370 MB, more than the app's 350 MB
+/// image cache, so the cache evicts the pages the reader is currently on
+/// and every later page turn has to decode its image again from disk - the
+/// turn stops feeling instant exactly when it should feel fastest.
+List<String> prebufferImageHead(List<String> urls, {int maxImages = 8}) {
+  if (urls.isEmpty) return const [];
+  if (urls.length <= maxImages) return List.unmodifiable(urls);
+  return List.unmodifiable(urls.take(maxImages));
+}
+
+/// Decides whether the reader has progressed far enough into the active
+/// chapter to pre-buffer the complete next chapter.
+///
+/// Returns true when reading within the final [thresholdTail] pages (default 5)
+/// or beyond [thresholdRatio] (default 80%) of the chapter's total page count.
+bool shouldPrebufferNextChapter({
+  required int pageIndex,
+  required int totalPages,
+  int thresholdTail = 5,
+  double thresholdRatio = 0.8,
+}) {
+  if (totalPages <= 0 || pageIndex < 0) return false;
+  final tailThreshold = totalPages - thresholdTail;
+  if (pageIndex >= tailThreshold) return true;
+  if ((pageIndex / totalPages) >= thresholdRatio) return true;
+  return false;
+}

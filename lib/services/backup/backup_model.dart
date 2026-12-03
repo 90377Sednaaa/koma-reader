@@ -1,0 +1,294 @@
+// lib/services/backup/backup_model.dart
+import 'dart:convert';
+
+import '../../models/bookmark.dart';
+import '../read_event_store.dart';
+
+/// Current Koma payload schema. Bump ONLY on incompatible payload changes;
+/// the restorer imports older payloads unchanged and reports skipping for
+/// newer ones it cannot understand.
+const int kKomaBackupSchemaVersion = 1;
+
+/// One AniList mapping row: enough to re-link a restored bookmark to its
+/// tracked media without a re-match.
+class BackupTrackerMapping {
+  const BackupTrackerMapping({required this.bookmarkKey, required this.anilistMediaId});
+
+  final String bookmarkKey;
+  final int anilistMediaId;
+
+  Map<String, dynamic> toMap() => {'key': bookmarkKey, 'mediaId': anilistMediaId};
+
+  factory BackupTrackerMapping.fromMap(Map<String, dynamic> map) {
+    final mediaId = map['mediaId'];
+    return BackupTrackerMapping(
+      bookmarkKey: map['key']?.toString() ?? '',
+      anilistMediaId:
+          mediaId is num ? mediaId.toInt() : int.tryParse(mediaId?.toString() ?? '') ?? 0,
+    );
+  }
+}
+
+/// Full-fidelity Koma backup: every tier the app owns.
+class KomaBackup {
+  KomaBackup({
+    required this.schemaVersion,
+    required this.appVersion,
+    required this.createdAt,
+    this.saved = const [],
+    this.local = const [],
+    this.readerSeriesModes = const {},
+    this.defaultReaderMode = '',
+    this.readingEvents = const [],
+    this.mangaPreferencesJson = '',
+    this.updateBaselines = const {},
+    this.trackerMappings = const [],
+    this.mihonMemo = const {},
+    this.extensionRepos = const [],
+    this.mutedUpdates = const [],
+    this.libraryDisplayPrefs = const {},
+  });
+
+  final int schemaVersion;
+  final String appVersion;
+  final DateTime createdAt;
+  final List<Bookmark> saved;
+  final List<Bookmark> local;
+  final Map<String, String> readerSeriesModes;
+  final String defaultReaderMode;
+  final List<ReadEventEntry> readingEvents;
+  final String mangaPreferencesJson;
+  final Map<String, int> updateBaselines;
+  final List<BackupTrackerMapping> trackerMappings;
+
+  /// Opaque extension memo state (`MihonMemoStore`), keyed exactly like the
+  /// native host's memoCache: `<sourceId>:<kind>:<url>`. Purely additive in
+  /// the payload - the key is omitted when empty (schemaVersion stays 1) and
+  /// older payloads without it parse to an empty map.
+  final Map<String, String> mihonMemo;
+
+  /// Custom Mihon extension repository URLs (purely additive, omitted when empty).
+  final List<String> extensionRepos;
+
+  /// Bookmark keys muted from chapter update sweeps (purely additive).
+  final List<String> mutedUpdates;
+
+  /// Persisted `LibraryDisplayPrefs.toMap()` map (purely additive).
+  final Map<String, dynamic> libraryDisplayPrefs;
+}
+
+/// LocalProgressStore idiom: toMap() carries a DateTime, which jsonEncode
+/// cannot encode - always overwrite with the ISO string.
+Map<String, dynamic> bookmarkToJsonObject(Bookmark b) =>
+    {...b.toMap(), 'updatedAt': b.updatedAt.toIso8601String()};
+
+Bookmark bookmarkFromJsonObject(String key, Map<String, dynamic> map) =>
+    Bookmark.fromMap(key, map);
+
+Map<String, dynamic> _eventToJsonObject(ReadEventEntry e) =>
+    {'ts': e.timestamp.toIso8601String(), 'k': e.bookmarkKey, 'c': e.chapterId};
+
+ReadEventEntry _eventFromJsonObject(Map<String, dynamic> map) {
+  final ts = DateTime.tryParse(map['ts']?.toString() ?? '') ??
+      DateTime.fromMillisecondsSinceEpoch(0);
+  return ReadEventEntry(
+    timestamp: ts,
+    bookmarkKey: map['k']?.toString() ?? '',
+    chapterId: map['c']?.toString() ?? '',
+  );
+}
+
+List<Bookmark> _bookmarksOf(dynamic value) {
+  if (value is! List) return const [];
+  return [
+    for (final row in value)
+      if (row is Map<String, dynamic> && row['key'] is String)
+        bookmarkFromJsonObject(row['key'] as String, row),
+  ];
+}
+
+/// Corrupt-payload guard: accepts a real number or a numeric string and
+/// falls back to 0 for anything else - a hand-edited scalar never throws.
+int _intOf(dynamic value) {
+  if (value is num) return value.toInt();
+  return int.tryParse(value?.toString() ?? '') ?? 0;
+}
+
+String komaPayloadToJson(KomaBackup backup) => jsonEncode({
+      'schemaVersion': backup.schemaVersion,
+      'appVersion': backup.appVersion,
+      'createdAtMs': backup.createdAt.millisecondsSinceEpoch,
+      'saved': [for (final b in backup.saved) {...bookmarkToJsonObject(b), 'key': b.key}],
+      'local': [for (final b in backup.local) {...bookmarkToJsonObject(b), 'key': b.key}],
+      'readerModes': backup.readerSeriesModes,
+      'defaultMode': backup.defaultReaderMode,
+      'events': [for (final e in backup.readingEvents) _eventToJsonObject(e)],
+      'mangaPrefs': backup.mangaPreferencesJson,
+      'baselines': backup.updateBaselines,
+      'tracker': [for (final t in backup.trackerMappings) t.toMap()],
+      // Purely additive: keys are ABSENT when empty so older builds read an
+      // unchanged payload (no schemaVersion bump).
+      if (backup.mihonMemo.isNotEmpty) 'mihonMemo': backup.mihonMemo,
+      if (backup.extensionRepos.isNotEmpty)
+        'extensionRepos': backup.extensionRepos,
+      if (backup.mutedUpdates.isNotEmpty) 'mutedUpdates': backup.mutedUpdates,
+      if (backup.libraryDisplayPrefs.isNotEmpty)
+        'libraryDisplayPrefs': backup.libraryDisplayPrefs,
+    });
+
+KomaBackup komaPayloadFromJson(String json) {
+  Map<String, dynamic> decoded;
+  try {
+    decoded = jsonDecode(json) as Map<String, dynamic>;
+  } catch (_) {
+    throw const FormatException('koma payload is not JSON');
+  }
+  Map<String, String> modes = {};
+  final rawModes = decoded['readerModes'];
+  if (rawModes is Map) {
+    rawModes.forEach((k, v) => modes[k.toString()] = v.toString());
+  }
+  Map<String, int> baselines = {};
+  final rawBaselines = decoded['baselines'];
+  if (rawBaselines is Map) {
+    rawBaselines.forEach((k, v) {
+      final n = v is num ? v.toInt() : int.tryParse(v.toString());
+      if (n != null) baselines[k.toString()] = n;
+    });
+  }
+  // Additive tier (older payloads have no key): keep only String values so a
+  // hand-edited row degrades to a skip instead of poisoning the store.
+  Map<String, String> memo = {};
+  final rawMemo = decoded['mihonMemo'];
+  if (rawMemo is Map) {
+    rawMemo.forEach((k, v) {
+      if (v is String && v.isNotEmpty) memo[k.toString()] = v;
+    });
+  }
+  final extensionRepos = <String>[
+    if (decoded['extensionRepos'] is List)
+      for (final item in decoded['extensionRepos'] as List)
+        if (item is String && item.trim().isNotEmpty) item.trim(),
+  ];
+  final mutedUpdates = <String>[
+    if (decoded['mutedUpdates'] is List)
+      for (final item in decoded['mutedUpdates'] as List)
+        if (item is String && item.trim().isNotEmpty) item.trim(),
+  ];
+  final libraryDisplayPrefs = <String, dynamic>{};
+  final rawDisplay = decoded['libraryDisplayPrefs'];
+  if (rawDisplay is Map) {
+    rawDisplay.forEach((k, v) => libraryDisplayPrefs[k.toString()] = v);
+  }
+  return KomaBackup(
+    schemaVersion: _intOf(decoded['schemaVersion']),
+    appVersion: decoded['appVersion']?.toString() ?? '',
+    createdAt: DateTime.fromMillisecondsSinceEpoch(_intOf(decoded['createdAtMs'])),
+    saved: _bookmarksOf(decoded['saved']),
+    local: _bookmarksOf(decoded['local']),
+    readerSeriesModes: modes,
+    defaultReaderMode: decoded['defaultMode']?.toString() ?? '',
+    readingEvents: [
+      if (decoded['events'] is List)
+        for (final row in decoded['events'] as List)
+          if (row is Map<String, dynamic>) _eventFromJsonObject(row),
+    ],
+    mangaPreferencesJson: decoded['mangaPrefs']?.toString() ?? '',
+    updateBaselines: baselines,
+    trackerMappings: [
+      if (decoded['tracker'] is List)
+        for (final row in decoded['tracker'] as List)
+          if (row is Map<String, dynamic>) BackupTrackerMapping.fromMap(row),
+    ],
+    mihonMemo: memo,
+    extensionRepos: extensionRepos,
+    mutedUpdates: mutedUpdates,
+    libraryDisplayPrefs: libraryDisplayPrefs,
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Mihon-side intermediate model (the Mihon-visible subset). Plain holders;
+// mapping to/from Koma types lives in backup_builder / backup_restorer.
+// ---------------------------------------------------------------------------
+
+class MihonBackupChapter {
+  MihonBackupChapter({
+    required this.url,
+    required this.name,
+    this.read = false,
+    this.lastPageRead = 0,
+    this.sourceOrder = 0,
+  });
+
+  final String url;
+  final String name;
+  final bool read;
+  final int lastPageRead;
+  final int sourceOrder;
+}
+
+class MihonBackupTracking {
+  MihonBackupTracking({
+    required this.syncId,
+    required this.libraryId,
+    required this.mediaId,
+    this.title = '',
+  });
+
+  final int syncId;
+  final int libraryId;
+  final int mediaId;
+  final String title;
+}
+
+class MihonBackupManga {
+  MihonBackupManga({
+    required this.source,
+    required this.url,
+    this.title = '',
+    this.thumbnailUrl = '',
+    this.dateAddedMs = 0,
+    this.viewer = 0,
+    this.favorite = true,
+    this.chapters = const [],
+    this.categories = const [],
+    this.tracking = const [],
+    this.historyUrl = '',
+    this.historyLastReadMs = 0,
+  });
+
+  final int source;
+  final String url;
+  final String title;
+  final String thumbnailUrl;
+  final int dateAddedMs;
+  final int viewer;
+  final bool favorite;
+  final List<MihonBackupChapter> chapters;
+  final List<int> categories;
+  final List<MihonBackupTracking> tracking;
+  final String historyUrl;
+  final int historyLastReadMs;
+}
+
+class MihonBackupSource {
+  MihonBackupSource({required this.sourceId, required this.name});
+
+  final int sourceId;
+  final String name;
+}
+
+class MihonBackup {
+  MihonBackup({
+    this.manga = const [],
+    this.categories = const [],
+    this.sources = const [],
+    this.extensionRepos = const [],
+  });
+
+  final List<MihonBackupManga> manga;
+  final List<String> categories;
+  final List<MihonBackupSource> sources;
+  final List<String> extensionRepos;
+}

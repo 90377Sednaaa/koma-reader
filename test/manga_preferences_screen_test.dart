@@ -1,0 +1,228 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:koma/models/chapter.dart';
+import 'package:koma/providers/catalog_provider.dart';
+import 'package:koma/screens/preferences/manga_preferences_screen.dart';
+import 'package:koma/services/chapter_source.dart';
+import 'package:koma/services/manga_preferences.dart';
+import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+// Minimal CatalogProvider double: the screen only reads seenGenres and
+// calls notifyMangaPreferencesChanged. Reuse the real provider with a
+// FeedFakeSource (copied from test/catalog_filter_test.dart).
+
+/// Fake with per-feed discover payloads and a call log so "no refetch"
+/// assertions are observable. Mirrors test/catalog_home_test.dart.
+class FeedFakeSource extends ChapterSource {
+  FeedFakeSource(
+    this.id, {
+    this.trendingPages = const {},
+    this.latestPages = const {},
+  });
+
+  @override
+  final String id;
+
+  final Map<int, List<SourceEntry>> trendingPages;
+  final Map<int, List<SourceEntry>> latestPages;
+
+  /// Every discover call in order: (feed, page).
+  final List<(SourceFeed feed, int page)> discoverCalls = [];
+
+  @override
+  String get name => id;
+
+  @override
+  String get keyPrefix => id.substring(0, 2);
+
+  @override
+  Map<String, String> get imageHeaders => const {};
+
+  @override
+  List<String> get knownGenres => const [];
+
+  @override
+  Future<List<SourceEntry>> search(
+    String query, {
+    Map<String, dynamic> extraParams = const {},
+  }) async =>
+      trendingPages[1] ?? const [];
+
+  @override
+  Future<SourceFeedPage> discover({
+    int page = 1,
+    SourceFeed feed = SourceFeed.latest,
+    Map<String, dynamic> extraParams = const {},
+  }) async {
+    discoverCalls.add((feed, page));
+    final pages = feed == SourceFeed.trending ? trendingPages : latestPages;
+    final entries = pages[page] ?? const [];
+    // The fake honors the real contract: continue while the next page of
+    // this feed exists in the script - regardless of entries count.
+    return SourceFeedPage(
+      entries: entries,
+      hasMore: pages.containsKey(page + 1),
+    );
+  }
+
+  @override
+  Future<List<Chapter>> chapters(SourceEntry entry) async => const [];
+
+  @override
+  Future<List<String>> pages(Chapter chapter) async => const [];
+
+  @override
+  Future<SourceEntry> details(SourceEntry entry) async => entry;
+}
+
+void main() {
+  late MangaPreferencesStore store;
+
+  setUp(() async {
+    SharedPreferences.setMockInitialValues({});
+    store = MangaPreferencesStore();
+    await store.load();
+  });
+
+  Widget wrap(WidgetTester tester, CatalogProvider catalog) {
+    tester.view.devicePixelRatio = 1;
+    return MultiProvider(
+      providers: [
+        ChangeNotifierProvider<CatalogProvider>.value(value: catalog),
+      ],
+      child: MaterialApp(
+        home: MangaPreferencesScreen(store: store, catalog: catalog),
+      ),
+    );
+  }
+
+  testWidgets('type chips toggle hidden state in the store', (tester) async {
+    // pump with real CatalogProvider + store.
+    await tester.pumpWidget(wrap(tester, buildCatalog(store)));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Manhwa'));
+    await tester.pumpAndSettle();
+    expect(store.hiddenTypes, contains('manhwa'));
+
+    await tester.tap(find.text('Manhwa'));
+    await tester.pumpAndSettle();
+    expect(store.hiddenTypes, isNot(contains('manhwa')));
+  });
+
+  testWidgets(
+      'genre chips toggle, Show all clears hidden genres, and Reset clears everything',
+      (tester) async {
+    await tester.pumpWidget(wrap(tester, buildCatalog(store)));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Action'));
+    await tester.pumpAndSettle();
+    expect(store.hiddenGenres, contains('action'));
+    expect(find.text('1 hidden · Show all'), findsOneWidget);
+
+    await tester.tap(find.text('1 hidden · Show all'));
+    await tester.pumpAndSettle();
+    expect(store.hiddenGenres, isEmpty);
+
+    await tester.tap(find.text('Action'));
+    await tester.pumpAndSettle();
+    expect(store.hiddenGenres, contains('action'));
+
+    await tester.tap(find.text('Reset to defaults'));
+    await tester.pumpAndSettle();
+    expect(store.isDefault, isTrue);
+  });
+
+  testWidgets(
+      'omits redundant preset buttons and updates status text when hiding formats',
+      (tester) async {
+    await tester.pumpWidget(wrap(tester, buildCatalog(store)));
+    await tester.pumpAndSettle();
+
+    expect(find.text('All Formats'), findsNothing);
+    expect(find.text('Only Manga'), findsNothing);
+    expect(find.text('Showing all formats (Manga, Manhwa, Manhua)'), findsOneWidget);
+
+    await tester.tap(find.text('Manhwa'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Manhua'));
+    await tester.pumpAndSettle();
+
+    expect(store.hiddenTypes, containsAll(['manhwa', 'manhua']));
+    expect(store.hiddenTypes, isNot(contains('manga')));
+    expect(
+        find.text('Showing Manga only (Manhwa and Manhua are hidden)'),
+        findsOneWidget);
+
+    await tester.tap(find.text('Manhwa'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Manhua'));
+    await tester.pumpAndSettle();
+
+    expect(store.hiddenTypes, isEmpty);
+    expect(
+        find.text('Showing all formats (Manga, Manhwa, Manhua)'),
+        findsOneWidget);
+  });
+
+  testWidgets('chips render in compact size smaller than default 48dp pills',
+      (tester) async {
+    await tester.pumpWidget(wrap(tester, buildCatalog(store)));
+    await tester.pumpAndSettle();
+
+    final mangaSize = tester.getSize(find.ancestor(
+      of: find.text('Manga'),
+      matching: find.byType(AnimatedContainer),
+    ));
+    final actionSize = tester.getSize(find.ancestor(
+      of: find.text('Action'),
+      matching: find.byType(AnimatedContainer),
+    ));
+    expect(mangaSize.height, lessThan(40));
+    expect(actionSize.height, lessThan(40));
+  });
+
+  testWidgets('cannot disable all formats simultaneously', (tester) async {
+    await tester.pumpWidget(wrap(tester, buildCatalog(store)));
+    await tester.pumpAndSettle();
+
+    // Disable Manhwa
+    await tester.tap(find.text('Manhwa'));
+    await tester.pumpAndSettle();
+    expect(store.hiddenTypes, contains('manhwa'));
+
+    // Disable Manhua
+    await tester.tap(find.text('Manhua'));
+    await tester.pumpAndSettle();
+    expect(store.hiddenTypes, containsAll(['manhwa', 'manhua']));
+
+    // Try to disable Manga (the last remaining one)
+    await tester.tap(find.text('Manga'));
+    await tester.pumpAndSettle();
+
+    // Manga should NOT be hidden
+    expect(store.hiddenTypes, isNot(contains('manga')));
+    expect(find.text('At least one format must remain enabled'), findsOneWidget);
+  });
+}
+
+CatalogProvider buildCatalog(MangaPreferencesStore store) {
+  final entries = [
+    SourceEntry(sourceId: 'md', key: 'a', title: 'A', coverUrl: '',
+        genres: const ['Action', 'Comedy', 'Drama']),
+    SourceEntry(sourceId: 'md', key: 'b', title: 'B', coverUrl: '',
+        format: 'manhwa'),
+  ];
+  final source = FeedFakeSource('source_beta',
+      trendingPages: {1: entries}, latestPages: {1: entries});
+  final catalog = CatalogProvider(
+      chapterSources: [source], mangaPreferences: store);
+  // loadHome is async and not awaited inside a sync helper - the screen's
+  // pumpAndSettle drains it; seenGenres reads the cached raw list.
+  unawaited(catalog.loadHome());
+  return catalog;
+}

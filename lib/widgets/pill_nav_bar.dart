@@ -1,0 +1,226 @@
+import 'dart:ui';
+
+import 'package:flutter/material.dart';
+
+import '../theme/app_theme.dart';
+import '../theme/koma_motion.dart';
+import '../theme/koma_typography.dart';
+
+/// Floating pill bottom navigation bar used by the main shell.
+class PillNavBar extends StatefulWidget {
+  const PillNavBar({super.key, required this.index, required this.onSelect});
+
+  final int index;
+  final ValueChanged<int> onSelect;
+
+  static const _items = <(IconData, IconData, String)>[
+    (Icons.home_outlined, Icons.home_rounded, 'Home'),
+    (Icons.search_outlined, Icons.search_rounded, 'Search'),
+    (
+      Icons.collections_bookmark_outlined,
+      Icons.collections_bookmark_rounded,
+      'Library',
+    ),
+    (Icons.person_outline_rounded, Icons.person_rounded, 'Profile'),
+  ];
+
+  @override
+  State<PillNavBar> createState() => _PillNavBarState();
+}
+
+class _PillNavBarState extends State<PillNavBar>
+    with SingleTickerProviderStateMixin {
+  /// Destination index, animated smoothly with zero overshoot.
+  late final AnimationController _pill = AnimationController(
+    vsync: this,
+    value: widget.index.toDouble(),
+    upperBound: (PillNavBar._items.length - 1).toDouble(),
+  );
+
+  @override
+  void didUpdateWidget(PillNavBar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.index != oldWidget.index) {
+      _pill.animateTo(
+        widget.index.toDouble(),
+        duration: KomaDurations.short4,
+        curve: Curves.easeOutCubic,
+      );
+    }
+  }
+
+  @override
+  void dispose() {
+    _pill.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.komaColors;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+        child: RepaintBoundary(
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(28),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.26),
+                  blurRadius: 12,
+                  offset: const Offset(0, 5),
+                ),
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.14),
+                  blurRadius: 28,
+                  offset: const Offset(0, 10),
+                ),
+              ],
+            ),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(28),
+              child: BackdropFilter(
+                filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+                child: Container(
+                  height: 70,
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(28),
+                    gradient: LinearGradient(
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                      colors: [
+                        colors.surface.withValues(alpha: isDark ? 0.72 : 0.85),
+                        colors.surfaceHigh.withValues(alpha: isDark ? 0.72 : 0.85),
+                      ],
+                    ),
+                    border: Border.all(
+                      color: context.komaHairline(
+                        isDark
+                            ? Colors.white.withValues(alpha: 0.12)
+                            : Colors.black.withValues(alpha: 0.08),
+                      ),
+                    ),
+                  ),
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      final slot = constraints.maxWidth / PillNavBar._items.length;
+                      return Stack(
+                        children: [
+                          // Sliding active-pill that springs between
+                          // destinations and wraps the whole destination
+                          // (icon + label).
+                          AnimatedBuilder(
+                            animation: _pill,
+                            builder: (context, child) {
+                              final t = _pill.value.clamp(
+                                0.0,
+                                PillNavBar._items.length - 1.0,
+                              );
+                              return Positioned(
+                                left: slot * t + (slot - slot * 0.74) / 2,
+                                top: 8,
+                                width: slot * 0.74,
+                                height: 54,
+                                child: child!,
+                              );
+                            },
+                            child: DecoratedBox(
+                              key: const Key('pill_nav_active_pill'),
+                              decoration: BoxDecoration(
+                                borderRadius: BorderRadius.circular(18),
+                                gradient: LinearGradient(
+                                  begin: Alignment.topCenter,
+                                  end: Alignment.bottomCenter,
+                                  colors: [
+                                    colors.primary.withValues(alpha: 0.30),
+                                    colors.primary.withValues(alpha: 0.12),
+                                  ],
+                                ),
+                                border: Border.all(
+                                  color: colors.primary.withValues(alpha: 0.38),
+                                ),
+                              ),
+                            ),
+                          ),
+                          Row(
+                            children: [
+                              for (var i = 0; i < PillNavBar._items.length; i++)
+                                Expanded(
+                                  child: _NavItem(
+                                    item: PillNavBar._items[i],
+                                    selected: widget.index == i,
+                                    onTap: () => widget.onSelect(i),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ],
+                      );
+                    },
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// One destination: crisp icon cross-fade and label tint with zero bounce.
+class _NavItem extends StatelessWidget {
+  const _NavItem({
+    required this.item,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final (IconData, IconData, String) item;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final (idleIcon, activeIcon, label) = item;
+    final colors = context.komaColors;
+
+    return InkWell(
+      onTap: onTap,
+      splashColor: Colors.transparent,
+      highlightColor: Colors.transparent,
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          AnimatedSwitcher(
+            duration: KomaDurations.short3,
+            switchInCurve: Curves.easeOut,
+            switchOutCurve: Curves.easeIn,
+            child: Icon(
+              selected ? activeIcon : idleIcon,
+              key: ValueKey(selected),
+              size: 22,
+              color: selected ? colors.primary : colors.textMuted,
+            ),
+          ),
+          const SizedBox(height: 3),
+          AnimatedDefaultTextStyle(
+            duration: KomaDurations.short3,
+            // 10.5 here was the smallest text in the chrome and the only place
+            // a nav label sat below the label rung; Material's own navigation
+            // bar uses 12 too.
+            style: context.komaText.label.copyWith(
+              fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+              color: selected ? colors.primary : colors.textMuted,
+            ),
+            child: Text(label),
+          ),
+        ],
+      ),
+    );
+  }
+}

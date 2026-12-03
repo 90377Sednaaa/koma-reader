@@ -1,0 +1,387 @@
+/// Global browse-filter preferences and the pure visibility rule.
+///
+/// Device-local (SharedPreferences) like the theme and primary source:
+/// these control what THIS device shows while browsing. The library is
+/// never filtered.
+library;
+
+import 'dart:convert';
+
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../models/unified_manga_metadata.dart';
+import 'chapter_source.dart';
+import 'metadata/manga_metadata_service.dart';
+
+class MangaPreferencesStore {
+  MangaPreferencesStore({SharedPreferences? prefs}) : _prefsOverride = prefs;
+
+  static const String storageKey = 'manga_preferences';
+
+  /// Canonical match key for a genre label: lowercase, only [a-z0-9].
+  ///
+  /// Sources spell the same genre differently ('Sci-Fi' vs 'Sci Fi' vs
+  /// 'scifi'); normalizing both sides lets one hidden chip cover them
+  /// all. Applied on write, on load (migrating legacy raw payloads) and
+  /// at visibility-check time.
+  static String normalizeGenreKey(String value) =>
+      value.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), '');
+
+  final SharedPreferences? _prefsOverride;
+  SharedPreferences? _prefs;
+
+  Set<String> _hiddenTypes = {};
+  Set<String> _hiddenGenres = {};
+
+  Set<String> get hiddenTypes => Set.unmodifiable(_hiddenTypes);
+  Set<String> get hiddenGenres => Set.unmodifiable(_hiddenGenres);
+  bool get isDefault => _hiddenTypes.isEmpty && _hiddenGenres.isEmpty;
+
+  Future<SharedPreferences> _ensurePrefs() async =>
+      _prefs ??= _prefsOverride ?? await SharedPreferences.getInstance();
+
+  Future<void> load() async {
+    final prefs = await _ensurePrefs();
+    final raw = prefs.getString(storageKey);
+    if (raw == null || raw.isEmpty) return;
+    try {
+      final decoded = jsonDecode(raw) as Map<String, dynamic>;
+      _hiddenTypes = {
+        for (final v in (decoded['types'] as List?) ?? const [])
+          if (v != null) v.toString(),
+      };
+      _hiddenGenres = {
+        for (final v in (decoded['genres'] as List?) ?? const [])
+          if (v != null && v.toString().trim().isNotEmpty)
+            normalizeGenreKey(v.toString()),
+      };
+    } catch (_) {
+      // Corrupt payloads degrade to defaults; next save re-serializes.
+    }
+  }
+
+  Future<void> setTypeHidden(String format, {required bool hidden}) =>
+      _mutate(_hiddenTypes, format.toLowerCase(), hidden);
+
+  Future<void> setGenreHidden(String genre, {required bool hidden}) =>
+      _mutate(_hiddenGenres, normalizeGenreKey(genre), hidden);
+
+  Future<void> reset() async {
+    _hiddenTypes = {};
+    _hiddenGenres = {};
+    await _persist();
+  }
+
+  /// Restore path: replace the whole hidden-set state from a backup blob
+  /// ({'types': [...], 'genres': [...]}); anything unparsable is ignored.
+  Future<void> replaceFromJson(String blob) async {
+    try {
+      final decoded = jsonDecode(blob);
+      if (decoded is! Map) return;
+      final types = decoded['types'];
+      final genres = decoded['genres'];
+      final prefs = await _ensurePrefs();
+      await prefs.setString(
+        storageKey,
+        jsonEncode({
+          'types': types is List ? types : const <String>[],
+          'genres': genres is List ? genres : const <String>[],
+        }),
+      );
+      await load();
+    } catch (_) {
+      // Corrupt blobs leave current preferences untouched.
+    }
+  }
+
+  Future<void> _mutate(Set<String> set, String value, bool hidden) async {
+    if (hidden) {
+      set.add(value);
+    } else {
+      set.remove(value);
+    }
+    await _persist();
+  }
+
+  Future<void> _persist() async {
+    try {
+      final prefs = await _ensurePrefs();
+      await prefs.setString(storageKey, jsonEncode({
+        'types': _hiddenTypes.toList(),
+        'genres': _hiddenGenres.toList(),
+      }));
+    } catch (_) {
+      // Memory keeps serving this session when disk fails.
+    }
+  }
+}
+
+/// Splits one raw tag value into the individual tags it carries.
+///
+/// Extensions are inconsistent: a well-behaved one reports
+/// `['Action', 'Drama']`, another stuffs `"Action, Drama"` into a single
+/// genre string, and some use `|`, `;`, `/` or `•` as the separator. Filtering
+/// has to see the same tags either way, otherwise a hidden genre silently
+/// never matches on exactly the sources that need it most.
+List<String> splitGenreTags(String raw) {
+  var value = raw.trim();
+  if (value.isEmpty) return const [];
+  // JSON-ish payloads arrive wrapped: "[Action, Drama]" / "{Drama}".
+  while (value.isNotEmpty && '[]{}"\''.contains(value[0])) {
+    value = value.substring(1).trimLeft();
+  }
+  while (value.isNotEmpty && '[]{}"\''.contains(value[value.length - 1])) {
+    value = value.substring(0, value.length - 1).trimRight();
+  }
+  if (value.isEmpty) return const [];
+  return [
+    for (final part in value.split(RegExp(r'\s*[,;|/\u2022]\s*')))
+      if (part.trim().isNotEmpty) part.trim(),
+  ];
+}
+
+/// Lowercase word tokens of a tag: 'Webtoon (Korean)' -> [webtoon, korean].
+///
+/// Format hints are matched against these tokens instead of the whole
+/// normalized string, so decorated spellings ('Manhwa - Full Color',
+/// 'Korean Webtoon', 'Web Comic') are recognized without also matching
+/// unrelated words that merely contain the hint.
+List<String> _formatWords(String tag) => tag
+    .toLowerCase()
+    .split(RegExp(r'[^a-z0-9]+'))
+    .where((word) => word.isNotEmpty)
+    .toList();
+
+/// Whether [tag] is evidence that the title is [format].
+bool _tagImpliesFormat(String tag, String format, {bool includeGenericWeb = true}) {
+  final words = _formatWords(tag);
+  if (words.isEmpty) return false;
+
+  bool has(String word) => words.contains(word);
+  bool pair(String first, String second) {
+    for (var i = 0; i + 1 < words.length; i++) {
+      if (words[i] == first && words[i + 1] == second) return true;
+    }
+    return false;
+  }
+
+  switch (format) {
+    case 'manhwa':
+      return has('manhwa') ||
+          has('koreancomic') ||
+          pair('korean', 'comic') ||
+          has('murim') ||
+          (includeGenericWeb &&
+              (has('webtoon') ||
+                  has('webtoons') ||
+                  has('webcomic') ||
+                  has('webcomics') ||
+                  pair('web', 'comic') ||
+                  pair('long', 'strip')));
+    case 'manhua':
+      return has('manhua') ||
+          has('chinesecomic') ||
+          pair('chinese', 'comic') ||
+          has('wuxia') ||
+          has('xianxia') ||
+          has('cultivation');
+    case 'manga':
+      return has('manga') ||
+          has('japanesecomic') ||
+          pair('japanese', 'comic');
+  }
+  return false;
+}
+
+final RegExp _hangulPattern = RegExp(r'[\uAC00-\uD7AF\u1100-\u11FF\u3130-\u318F]');
+
+String? _normalizeCanonicalFormat(String? raw) {
+  if (raw == null) return null;
+  final f = raw.trim().toLowerCase();
+  if (f == 'manga' || f == 'manhwa' || f == 'manhua') return f;
+  return null;
+}
+
+/// Whether a title or alt-title carries a bracketed or delimited format marker
+/// such as '(manhwa)', '[webtoon]', or '- manhwa'. Titles without a marker are
+/// never hidden on a guess.
+bool _titleCarriesFormat(String title, List<String> formats) {
+  final lower = title.toLowerCase();
+  for (final format in formats) {
+    if (lower.contains('($format)') ||
+        lower.contains('[$format]') ||
+        lower.contains('{$format}')) {
+      return true;
+    }
+    if (RegExp(r'(?:^|\s)[-|]\s*' + RegExp.escape(format) + r'\s*$')
+        .hasMatch(lower)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/// Infers the canonical publication format (`'manga'`, `'manhwa'`, `'manhua'`),
+/// or `null` when the entry carries no reliable format evidence.
+String? inferEntryFormat(
+  SourceEntry entry, {
+  UnifiedMangaMetadata? metadata,
+}) {
+  final metaFormat = _normalizeCanonicalFormat(metadata?.format);
+  if (metaFormat != null) return metaFormat;
+
+  final directFormat = _normalizeCanonicalFormat(entry.format);
+  if (directFormat != null) return directFormat;
+
+  final tags = <String>[
+    for (final raw in entry.genres) ...splitGenreTags(raw),
+    if (metadata != null)
+      for (final raw in metadata.genres) ...splitGenreTags(raw),
+  ];
+
+  // Pass A1: explicit non-Manga origin tags win first, so multi-format lists
+  // like ['Manga', 'Manhwa'] or ['Webtoon', 'Manhua'] classify by origin.
+  for (final tag in tags) {
+    final words = _formatWords(tag);
+    if (words.contains('manhua') ||
+        words.contains('chinesecomic') ||
+        _pairIn(words, 'chinese', 'comic')) {
+      return 'manhua';
+    }
+    if (words.contains('manhwa') ||
+        words.contains('koreancomic') ||
+        _pairIn(words, 'korean', 'comic')) {
+      return 'manhwa';
+    }
+  }
+
+  // Pass A2: unambiguous thematic origin tags.
+  for (final tag in tags) {
+    if (_tagImpliesFormat(tag, 'manhua', includeGenericWeb: false)) {
+      return 'manhua';
+    }
+    if (_tagImpliesFormat(tag, 'manhwa', includeGenericWeb: false)) {
+      return 'manhwa';
+    }
+  }
+
+  // Pass B1: generic web-format tags (when no Manhua origin was claimed).
+  for (final tag in tags) {
+    if (_tagImpliesFormat(tag, 'manhwa')) {
+      return 'manhwa';
+    }
+  }
+
+  // Pass B2: explicit 'Manga' tag when no non-Manga origin/webtoon tag matched.
+  for (final tag in tags) {
+    final words = _formatWords(tag);
+    if (words.contains('manga') ||
+        words.contains('japanesecomic') ||
+        _pairIn(words, 'japanese', 'comic')) {
+      return 'manga';
+    }
+  }
+
+  // Title & alt-title explicit markers before Hangul script heuristic.
+  final titleCandidates = <String>[
+    entry.title,
+    ...entry.altTitles,
+    if (metadata != null && metadata.titleNative.isNotEmpty)
+      metadata.titleNative,
+  ];
+  for (final t in titleCandidates) {
+    if (_titleCarriesFormat(t, const ['manhua'])) return 'manhua';
+    if (_titleCarriesFormat(t, const ['manhwa', 'webtoon'])) return 'manhwa';
+    if (_titleCarriesFormat(t, const ['manga'])) return 'manga';
+  }
+  for (final t in titleCandidates) {
+    if (_hangulPattern.hasMatch(t)) return 'manhwa';
+  }
+
+  // URL / slug tokens on entry.key.
+  final keyTokens = entry.key
+      .toLowerCase()
+      .split(RegExp(r'[^a-z0-9]+'))
+      .where((w) => w.isNotEmpty)
+      .toList();
+  if (keyTokens.contains('manhua')) return 'manhua';
+  if (keyTokens.contains('manhwa') || keyTokens.contains('webtoon')) {
+    return 'manhwa';
+  }
+
+  return null;
+}
+
+bool _pairIn(List<String> words, String first, String second) {
+  for (var i = 0; i + 1 < words.length; i++) {
+    if (words[i] == first && words[i + 1] == second) return true;
+  }
+  return false;
+}
+
+bool isEntryVisible(
+  SourceEntry entry, {
+  required Set<String> hiddenTypes,
+  required Set<String> hiddenGenres,
+  UnifiedMangaMetadata? metadata,
+}) {
+  if (hiddenTypes.isEmpty && hiddenGenres.isEmpty) return true;
+
+  // 1. AniList Canonical Metadata check (0ms Frame-0 L1 memory + title cache lookup)
+  final meta = metadata ?? MangaMetadataService.instance.getCachedForEntry(entry);
+  if (meta != null && meta.format.isNotEmpty) {
+    final metaFormat = meta.format.trim().toLowerCase();
+    if (hiddenTypes.contains(metaFormat)) return false;
+  }
+
+  // 2. Direct format match from SourceEntry (case-insensitive)
+  final directFormat = entry.format?.trim().toLowerCase();
+  if (directFormat != null && hiddenTypes.contains(directFormat)) {
+    return false;
+  }
+
+  // 3. Inferred format check across tags, altTitles, Hangul script, and key slug.
+  if (hiddenTypes.isNotEmpty) {
+    final inferred = inferEntryFormat(entry, metadata: meta);
+    if (inferred != null && hiddenTypes.contains(inferred)) {
+      return false;
+    }
+    // When no explicit format property is declared, also hide if any tag implies
+    // a hidden format (keeping generic Webtoon/Long Strip safe when inferred as Manhua).
+    if (_normalizeCanonicalFormat(meta?.format) == null &&
+        _normalizeCanonicalFormat(entry.format) == null) {
+      final tags = [
+        for (final raw in entry.genres) ...splitGenreTags(raw),
+        if (meta != null)
+          for (final raw in meta.genres) ...splitGenreTags(raw),
+      ];
+      for (final format in hiddenTypes) {
+        if (format != 'manhwa' && format != 'manhua' && format != 'manga') {
+          continue;
+        }
+        final includeWeb = format == 'manhwa' && inferred != 'manhua';
+        if (tags.any((t) => _tagImpliesFormat(t, format, includeGenericWeb: includeWeb))) {
+          return false;
+        }
+      }
+    }
+  }
+
+  // 4. Hidden genres check across both SourceEntry and cached AniList genres.
+  if (hiddenGenres.isNotEmpty) {
+    final tags = [
+      for (final raw in entry.genres) ...splitGenreTags(raw),
+      if (meta != null)
+        for (final raw in meta.genres) ...splitGenreTags(raw),
+    ];
+    final normalized = hiddenGenres
+        .map(MangaPreferencesStore.normalizeGenreKey)
+        .toSet();
+    for (final genre in tags) {
+      if (normalized.contains(MangaPreferencesStore.normalizeGenreKey(genre))) {
+        return false;
+      }
+    }
+  }
+  return true;
+}

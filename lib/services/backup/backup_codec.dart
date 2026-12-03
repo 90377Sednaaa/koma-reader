@@ -1,0 +1,419 @@
+// lib/services/backup/backup_codec.dart
+//
+// Protobuf wire codec for the Mihon-compatible .tachibk backup container.
+// Encoding follows Mihon's BackupSerializer schema for the fields Koma
+// preserves; unknown/extra fields (including Mihon-only ones) are tolerated
+// on decode. The Koma-specific payload travels as a plain JSON string on
+// field 50 so Mihon simply ignores it.
+import 'dart:convert';
+import 'dart:io';
+import 'dart:isolate';
+import 'dart:typed_data';
+
+import 'backup_model.dart';
+
+class BackupFormatException implements Exception {
+  const BackupFormatException(this.message);
+  final String message;
+  @override
+  String toString() => 'BackupFormatException: $message';
+}
+
+List<int> gzipBackup(List<int> plain) => gzip.encode(plain);
+
+class _ProtoWriter {
+  final BytesBuilder _b = BytesBuilder(copy: false);
+
+  void _varint(int v) {
+    var value = v;
+    // Unsigned shift: protobuf varints encode the two's-complement 64-bit
+    // value, so a negative int must terminate as the canonical 10-byte form
+    // instead of sign-propagating forever under the arithmetic `>>`.
+    while (value < 0 || value >= 0x80) {
+      _b.addByte((value & 0x7f) | 0x80);
+      value = value >>> 7;
+    }
+    _b.addByte(value);
+  }
+
+  void _tag(int field, int wireType) => _varint((field << 3) | wireType);
+
+  void intField(int field, int value) {
+    _tag(field, 0);
+    _varint(value);
+  }
+
+  void boolField(int field, bool value) => intField(field, value ? 1 : 0);
+
+  void bytesField(int field, List<int> value) {
+    _tag(field, 2);
+    _varint(value.length);
+    _b.add(value);
+  }
+
+  void stringField(int field, String value) => bytesField(field, utf8.encode(value));
+
+  List<int> take() => _b.takeBytes();
+}
+
+class _ProtoField {
+  const _ProtoField(this.number, this.wireType, this.varint, this.bytes);
+  final int number;
+  final int wireType;
+  final int varint;
+  final List<int> bytes;
+}
+
+class _ProtoReader {
+  _ProtoReader(this.data);
+
+  final List<int> data;
+  int _i = 0;
+
+  int _readVarint() {
+    var result = 0;
+    var shift = 0;
+    while (true) {
+      if (_i >= data.length) {
+        throw const BackupFormatException('truncated varint');
+      }
+      final b = data[_i++];
+      result |= (b & 0x7f) << shift;
+      if (b < 0x80) return result;
+      shift += 7;
+      if (shift > 63) throw const BackupFormatException('varint too long');
+    }
+  }
+
+  List<_ProtoField> readAll() {
+    final out = <_ProtoField>[];
+    while (_i < data.length) {
+      final tag = _readVarint();
+      final number = tag >> 3;
+      final wireType = tag & 7;
+      if (number == 0) throw const BackupFormatException('field number 0');
+      switch (wireType) {
+        case 0:
+          out.add(_ProtoField(number, 0, _readVarint(), const []));
+        case 1:
+          final start = _i;
+          _i += 8;
+          if (_i > data.length) throw const BackupFormatException('truncated fixed64');
+          out.add(_ProtoField(number, 1, 0, data.sublist(start, _i)));
+        case 2:
+          final len = _readVarint();
+          // Overflow-safe bounds check: `_i + len` could wrap for hostile
+          // varints, and a wrapped/negative len must stay a format error
+          // (never a raw RangeError escaping to the caller).
+          if (len < 0 || len > data.length - _i) {
+            throw const BackupFormatException('truncated length-delimited field');
+          }
+          out.add(_ProtoField(number, 2, 0, data.sublist(_i, _i + len)));
+          _i += len;
+        case 5:
+          final start = _i;
+          _i += 4;
+          if (_i > data.length) throw const BackupFormatException('truncated fixed32');
+          out.add(_ProtoField(number, 5, 0, data.sublist(start, _i)));
+        default:
+          throw BackupFormatException('unsupported wire type $wireType');
+      }
+    }
+    return out;
+  }
+}
+
+int? _singleInt(List<_ProtoField> fields, int number) {
+  for (final f in fields) {
+    if (f.number == number && f.wireType == 0) return f.varint;
+  }
+  return null;
+}
+
+String? _singleString(List<_ProtoField> fields, int number) {
+  for (final f in fields) {
+    if (f.number == number && f.wireType == 2) {
+      return utf8.decode(f.bytes, allowMalformed: true);
+    }
+  }
+  return null;
+}
+
+/// Repeated int64: accepts both unpacked (tag,value per element) and packed
+/// (one length-delimited field holding the varints) encodings. Packed
+/// payloads carry NO inner tags - they are raw concatenated varints - so the
+/// packed branch reads consecutive varints until the bytes run out and never
+/// reuses [readAll].
+List<int> _intList(List<_ProtoField> fields, int number) {
+  final out = <int>[];
+  for (final f in fields) {
+    if (f.number != number) continue;
+    if (f.wireType == 0) {
+      out.add(f.varint);
+    } else if (f.wireType == 2) {
+      out.addAll(_readRawVarints(f.bytes));
+    }
+  }
+  return out;
+}
+
+List<int> _readRawVarints(List<int> bytes) {
+  final reader = _ProtoReader(bytes);
+  final out = <int>[];
+  while (reader._i < bytes.length) {
+    out.add(reader._readVarint());
+  }
+  return out;
+}
+
+List<List<int>> _messages(List<_ProtoField> fields, int number) => [
+      for (final f in fields)
+        if (f.number == number && f.wireType == 2) f.bytes,
+    ];
+
+List<int> encodeMihonBackup(MihonBackup backup, {required String komaPayloadJson}) {
+  final w = _ProtoWriter();
+  for (final m in backup.manga) {
+    w.bytesField(1, _encodeManga(m));
+  }
+  for (var i = 0; i < backup.categories.length; i++) {
+    final cw = _ProtoWriter()
+      ..stringField(1, backup.categories[i])
+      ..intField(2, i);
+    w.bytesField(2, cw.take());
+  }
+  for (final s in backup.sources) {
+    final sw = _ProtoWriter()
+      ..stringField(1, s.name)
+      ..intField(2, s.sourceId);
+    w.bytesField(101, sw.take());
+  }
+  for (final repoUrl in backup.extensionRepos) {
+    final baseUrl = _mihonRepoBaseUrl(repoUrl);
+    if (baseUrl.isEmpty) continue;
+    final rw = _ProtoWriter()
+      ..stringField(1, baseUrl)
+      ..stringField(2, _mihonRepoDisplayName(baseUrl))
+      ..stringField(4, baseUrl);
+    w.bytesField(106, rw.take());
+  }
+  w.stringField(50, komaPayloadJson);
+  return w.take();
+}
+
+String _mihonRepoBaseUrl(String url) {
+  final trimmed = url.trim();
+  if (trimmed.isEmpty) return '';
+  if (trimmed.endsWith('/index.min.json')) {
+    return trimmed.substring(0, trimmed.length - '/index.min.json'.length);
+  }
+  return trimmed.endsWith('/') ? trimmed.substring(0, trimmed.length - 1) : trimmed;
+}
+
+String _mihonRepoDisplayName(String baseUrl) {
+  final uri = Uri.tryParse(baseUrl);
+  if (uri == null || uri.host.isEmpty) return baseUrl;
+  final segs = uri.pathSegments.where((s) => s.isNotEmpty).toList();
+  return segs.isEmpty ? uri.host : '${uri.host}/${segs.first}';
+}
+
+String _komaRepoUrlFromMihonBase(String baseUrl) {
+  final trimmed = baseUrl.trim();
+  if (trimmed.isEmpty) return '';
+  if (trimmed.endsWith('.json')) return trimmed;
+  return trimmed.endsWith('/')
+      ? '${trimmed}index.min.json'
+      : '$trimmed/index.min.json';
+}
+
+List<int> _encodeManga(MihonBackupManga m) {
+  final w = _ProtoWriter()
+    ..intField(1, m.source)
+    ..stringField(2, m.url)
+    ..stringField(3, m.title)
+    ..stringField(9, m.thumbnailUrl)
+    ..intField(13, m.dateAddedMs)
+    ..intField(14, m.viewer)
+    ..boolField(100, m.favorite);
+  for (final c in m.chapters) {
+    final cw = _ProtoWriter()
+      ..stringField(1, c.url)
+      ..stringField(2, c.name)
+      ..boolField(4, c.read)
+      ..intField(6, c.lastPageRead)
+      ..intField(10, c.sourceOrder);
+    w.bytesField(16, cw.take());
+  }
+  for (final cat in m.categories) {
+    w.intField(17, cat);
+  }
+  for (final t in m.tracking) {
+    final tw = _ProtoWriter()
+      ..intField(1, t.syncId)
+      ..intField(2, t.libraryId)
+      ..stringField(5, t.title)
+      ..intField(100, t.mediaId);
+    w.bytesField(18, tw.take());
+  }
+  if (m.historyUrl.isNotEmpty) {
+    final hw = _ProtoWriter()
+      ..stringField(1, m.historyUrl)
+      ..intField(2, m.historyLastReadMs);
+    w.bytesField(104, hw.take());
+  }
+  return w.take();
+}
+
+class DecodedBackup {
+  const DecodedBackup({required this.mihon, this.komaPayloadJson});
+  final MihonBackup mihon;
+  final String? komaPayloadJson;
+}
+
+/// Offloads gzip decompression and protobuf decoding to a background isolate
+/// so large backups never hitch the UI thread.
+Future<DecodedBackup> decodeBackupBytesAsync(List<int> raw) {
+  final bytes = raw is Uint8List ? raw : Uint8List.fromList(raw);
+  return Isolate.run(() => decodeBackupBytes(bytes));
+}
+
+/// Encodes [backup] as a standalone human-readable UTF-8 JSON file.
+Uint8List encodeJsonBackupBytes(KomaBackup backup) {
+  final raw = jsonDecode(komaPayloadToJson(backup));
+  const encoder = JsonEncoder.withIndent('  ');
+  return Uint8List.fromList(utf8.encode(encoder.convert(raw)));
+}
+
+DecodedBackup decodeBackupBytes(List<int> raw) {
+  var data = raw;
+  if (data.length >= 2 && data[0] == 0x1f && data[1] == 0x8b) {
+    try {
+      data = gzip.decode(data);
+    } catch (_) {
+      throw const BackupFormatException('gzip payload is corrupt');
+    }
+  }
+  // Sniff standalone Koma JSON backups (leading `{` after optional whitespace/BOM).
+  var firstNonWs = 0;
+  if (data.length >= 3 &&
+      data[0] == 0xEF &&
+      data[1] == 0xBB &&
+      data[2] == 0xBF) {
+    firstNonWs = 3;
+  }
+  while (firstNonWs < data.length &&
+      (data[firstNonWs] == 0x20 ||
+          data[firstNonWs] == 0x09 ||
+          data[firstNonWs] == 0x0A ||
+          data[firstNonWs] == 0x0D)) {
+    firstNonWs++;
+  }
+  if (firstNonWs < data.length && data[firstNonWs] == 0x7b) {
+    try {
+      final jsonStr = utf8.decode(data.sublist(firstNonWs));
+      final parsed = jsonDecode(jsonStr);
+      if (parsed is Map<String, dynamic> &&
+          (parsed.containsKey('schemaVersion') || parsed.containsKey('saved'))) {
+        return DecodedBackup(
+          mihon: MihonBackup(manga: const [], categories: const [], sources: const []),
+          komaPayloadJson: jsonStr,
+        );
+      }
+    } catch (_) {
+      throw const BackupFormatException('JSON backup payload is corrupt');
+    }
+    throw const BackupFormatException('not a Koma JSON backup');
+  }
+  final List<_ProtoField> fields;
+  try {
+    fields = _ProtoReader(data).readAll();
+  } on BackupFormatException {
+    rethrow;
+  } catch (_) {
+    throw const BackupFormatException('not a protobuf backup');
+  }
+
+  final categories = <String>[
+    for (final bytes in _messages(fields, 2))
+      // Null-aware element: adds the name only when field 1 is present.
+      ?_singleString(_ProtoReader(bytes).readAll(), 1),
+  ];
+  final sources = <MihonBackupSource>[
+    for (final bytes in _messages(fields, 101))
+      MihonBackupSource(
+        sourceId: _singleInt(_ProtoReader(bytes).readAll(), 2) ?? 0,
+        name: _singleString(_ProtoReader(bytes).readAll(), 1) ?? '',
+      ),
+  ];
+  final manga = <MihonBackupManga>[
+    for (final bytes in _messages(fields, 1)) _decodeManga(bytes),
+  ];
+  final extensionRepos = <String>[
+    for (final bytes in _messages(fields, 106))
+      if (_singleString(_ProtoReader(bytes).readAll(), 1) case final baseUrl?)
+        if (_komaRepoUrlFromMihonBase(baseUrl) case final normalized
+            when normalized.isNotEmpty)
+          normalized,
+  ];
+  return DecodedBackup(
+    mihon: MihonBackup(
+      manga: manga,
+      categories: categories,
+      sources: sources,
+      extensionRepos: extensionRepos,
+    ),
+    komaPayloadJson: _singleString(fields, 50),
+  );
+}
+
+MihonBackupManga _decodeManga(List<int> bytes) {
+  final fields = _ProtoReader(bytes).readAll();
+  final chapters = <MihonBackupChapter>[
+    for (final cBytes in _messages(fields, 16))
+      () {
+        final cf = _ProtoReader(cBytes).readAll();
+        return MihonBackupChapter(
+          url: _singleString(cf, 1) ?? '',
+          name: _singleString(cf, 2) ?? '',
+          read: (_singleInt(cf, 4) ?? 0) != 0,
+          lastPageRead: _singleInt(cf, 6) ?? 0,
+          sourceOrder: _singleInt(cf, 10) ?? 0,
+        );
+      }(),
+  ];
+  final tracking = <MihonBackupTracking>[
+    for (final tBytes in _messages(fields, 18))
+      () {
+        final tf = _ProtoReader(tBytes).readAll();
+        return MihonBackupTracking(
+          syncId: _singleInt(tf, 1) ?? 0,
+          libraryId: _singleInt(tf, 2) ?? 0,
+          mediaId: _singleInt(tf, 100) ?? 0,
+          title: _singleString(tf, 5) ?? '',
+        );
+      }(),
+  ];
+  String historyUrl = '';
+  int historyLastReadMs = 0;
+  for (final hBytes in _messages(fields, 104)) {
+    final hf = _ProtoReader(hBytes).readAll();
+    historyUrl = _singleString(hf, 1) ?? '';
+    historyLastReadMs = _singleInt(hf, 2) ?? 0;
+  }
+  final viewerFlags = _singleInt(fields, 103);
+  final viewerRaw = _singleInt(fields, 14) ?? 0;
+  return MihonBackupManga(
+    source: _singleInt(fields, 1) ?? 0,
+    url: _singleString(fields, 2) ?? '',
+    title: _singleString(fields, 3) ?? '',
+    thumbnailUrl: _singleString(fields, 9) ?? '',
+    dateAddedMs: _singleInt(fields, 13) ?? 0,
+    viewer: (viewerFlags ?? viewerRaw) & 0x7,
+    favorite: (_singleInt(fields, 100) ?? 1) != 0,
+    chapters: chapters,
+    categories: _intList(fields, 17),
+    tracking: tracking,
+    historyUrl: historyUrl,
+    historyLastReadMs: historyLastReadMs,
+  );
+}

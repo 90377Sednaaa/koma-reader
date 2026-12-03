@@ -1,0 +1,808 @@
+import 'dart:async';
+import '../../widgets/glass/glass.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:provider/provider.dart';
+
+import '../../models/bookmark.dart';
+import '../../models/chapter.dart';
+import '../../providers/bookmark_provider.dart';
+import '../../providers/catalog_provider.dart';
+import '../../services/chapter_source.dart';
+import '../../services/mihon/mihon_source_adapter.dart';
+import '../detail/cloudflare_solve_flow.dart';
+import '../../widgets/source_logo.dart';
+import '../../services/migration_service.dart';
+import '../../theme/app_theme.dart';
+import '../../theme/koma_typography.dart';
+import '../../tracker/matching/match_engine.dart';
+import '../../widgets/cover_image.dart';
+import '../../widgets/glow_button.dart';
+import '../../widgets/koma_morphing_loader.dart';
+
+/// One item in a sequential migration queue.
+class MigrationTargetItem {
+  const MigrationTargetItem({
+    required this.originEntry,
+    this.originBookmark,
+    this.sourceChapters,
+  });
+
+  final SourceEntry originEntry;
+  final Bookmark? originBookmark;
+  final List<Chapter>? sourceChapters;
+}
+
+/// Opens the migration sheet for [originEntry] or multiple [items].
+Future<void> showMigrationSheet({
+  required BuildContext context,
+  SourceEntry? originEntry,
+  Bookmark? originBookmark,
+  List<Chapter>? sourceChapters,
+  List<MigrationTargetItem>? items,
+  void Function(Bookmark newBookmark, SourceEntry newEntry)? onMigrated,
+}) {
+  final queue = items ??
+      [
+        if (originEntry != null)
+          MigrationTargetItem(
+            originEntry: originEntry,
+            originBookmark: originBookmark,
+            sourceChapters: sourceChapters,
+          ),
+      ];
+  if (queue.isEmpty) return Future.value();
+
+  return showKomaSheetModal<void>(
+    context: context,
+    builder: (sheetContext) => MigrationSheet(
+      items: queue,
+      onMigrated: onMigrated,
+    ),
+  );
+}
+
+class MigrationSheet extends StatefulWidget {
+  MigrationSheet({
+    super.key,
+    SourceEntry? originEntry,
+    Bookmark? originBookmark,
+    List<Chapter>? sourceChapters,
+    List<MigrationTargetItem>? items,
+    this.onMigrated,
+  }) : items = items ??
+            [
+              if (originEntry != null)
+                MigrationTargetItem(
+                  originEntry: originEntry,
+                  originBookmark: originBookmark,
+                  sourceChapters: sourceChapters,
+                ),
+            ];
+
+  final List<MigrationTargetItem> items;
+  final void Function(Bookmark newBookmark, SourceEntry newEntry)? onMigrated;
+
+  SourceEntry get originEntry => items.isNotEmpty
+      ? items.first.originEntry
+      : const SourceEntry(sourceId: '', key: '', title: '', coverUrl: '');
+  Bookmark? get originBookmark =>
+      items.isNotEmpty ? items.first.originBookmark : null;
+  List<Chapter>? get sourceChapters =>
+      items.isNotEmpty ? items.first.sourceChapters : null;
+
+  @override
+  State<MigrationSheet> createState() => _MigrationSheetState();
+}
+
+class _MigrationSheetState extends State<MigrationSheet> {
+  int _currentIndex = 0;
+  ChapterSource? _selectedTarget;
+  final TextEditingController _searchController = TextEditingController();
+
+  MigrationTargetItem get _currentItem => widget.items[_currentIndex];
+  SourceEntry get _currentOriginEntry => _currentItem.originEntry;
+  Bookmark? get _currentOriginBookmark => _currentItem.originBookmark;
+  List<Chapter>? get _currentSourceChapters => _currentItem.sourceChapters;
+
+  bool _searching = false;
+  String? _searchError;
+  List<MigrationCandidate> _candidates = [];
+
+  MigrationCandidate? _selectedCandidate;
+  bool _loadingTargetChapters = false;
+  List<Chapter>? _targetChapters;
+  ChapterMigrationResult? _migrationResult;
+
+  bool _removeOriginal = true;
+  bool _committing = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.items.isNotEmpty) {
+      _searchController.text = _currentOriginEntry.title;
+    }
+  }
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  void _advanceQueue() {
+    if (_currentIndex + 1 < widget.items.length) {
+      setState(() {
+        _currentIndex++;
+        _searchController.text = _currentOriginEntry.title;
+        _candidates = [];
+        _selectedCandidate = null;
+        _targetChapters = null;
+        _migrationResult = null;
+        _searchError = null;
+        _committing = false;
+      });
+      if (_selectedTarget != null) {
+        _startSearch(_selectedTarget!);
+      }
+    } else {
+      Navigator.of(context).pop();
+    }
+  }
+
+  void _skipCurrent() {
+    unawaited(HapticFeedback.lightImpact());
+    _advanceQueue();
+  }
+
+  Future<void> _startSearch(ChapterSource target) async {
+    setState(() {
+      _selectedTarget = target;
+      _searching = true;
+      _searchError = null;
+      _candidates = [];
+      _selectedCandidate = null;
+      _targetChapters = null;
+      _migrationResult = null;
+    });
+
+    try {
+      final result = await findCandidatesWithStatus(
+        origin: _currentOriginEntry,
+        targetSource: target,
+        manualQuery: _searchController.text.trim().isNotEmpty &&
+                _searchController.text.trim().toLowerCase() !=
+                    _currentOriginEntry.title.trim().toLowerCase()
+            ? _searchController.text.trim()
+            : null,
+      );
+      if (!mounted) return;
+      setState(() {
+        _candidates = result.candidates;
+        _searchError = result.candidates.isEmpty ? result.error : null;
+        _searching = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _searchError = e.toString().replaceFirst('Exception: ', '');
+        _searching = false;
+      });
+    }
+  }
+
+  Future<void> _selectCandidate(MigrationCandidate candidate) async {
+    unawaited(HapticFeedback.selectionClick());
+    setState(() {
+      _selectedCandidate = candidate;
+      _loadingTargetChapters = true;
+    });
+
+    try {
+      final catalog = context.read<CatalogProvider>();
+      final bookmarks = context.read<BookmarkProvider>();
+      final originSource = catalog.sourceFor(_currentOriginEntry.sourceId);
+
+      // Load origin chapters if not already provided
+      List<Chapter> srcChapters = _currentSourceChapters ?? const [];
+      if (srcChapters.isEmpty && originSource != null) {
+        srcChapters = await originSource.chapters(_currentOriginEntry);
+      }
+
+      final targetSource = _selectedTarget!;
+      final tgtChapters = await targetSource.chapters(candidate.entry);
+
+      final originBookmark = _currentOriginBookmark ??
+          bookmarks.progressFor(
+            Bookmark.keyFor(
+              prefix: originSource?.keyPrefix,
+              key: _currentOriginEntry.key,
+            ),
+          ) ??
+          Bookmark(
+            key: Bookmark.keyFor(
+              prefix: originSource?.keyPrefix,
+              key: _currentOriginEntry.key,
+            ),
+            title: _currentOriginEntry.title,
+            sourceId: _currentOriginEntry.sourceId,
+            sourceKey: _currentOriginEntry.key,
+          );
+
+      final result = remapProgress(
+        sourceChapters: srcChapters,
+        targetChapters: tgtChapters,
+        originBookmark: originBookmark,
+      );
+
+      if (!mounted) return;
+      setState(() {
+        _targetChapters = tgtChapters;
+        _migrationResult = result;
+        _loadingTargetChapters = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loadingTargetChapters = false;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Failed to load candidate chapters: $e'),
+          backgroundColor: Colors.redAccent,
+        ),
+      );
+    }
+  }
+
+  Future<void> _commitMigration() async {
+    if (_selectedCandidate == null ||
+        _selectedTarget == null ||
+        _targetChapters == null ||
+        _migrationResult == null ||
+        _committing) {
+      return;
+    }
+
+    setState(() => _committing = true);
+    unawaited(HapticFeedback.mediumImpact());
+
+    try {
+      final catalog = context.read<CatalogProvider>();
+      final bookmarks = context.read<BookmarkProvider>();
+      final originSource = catalog.sourceFor(_currentOriginEntry.sourceId);
+
+      final originBookmark = _currentOriginBookmark ??
+          bookmarks.progressFor(
+            Bookmark.keyFor(
+              prefix: originSource?.keyPrefix,
+              key: _currentOriginEntry.key,
+            ),
+          ) ??
+          Bookmark(
+            key: Bookmark.keyFor(
+              prefix: originSource?.keyPrefix,
+              key: _currentOriginEntry.key,
+            ),
+            title: _currentOriginEntry.title,
+            sourceId: _currentOriginEntry.sourceId,
+            sourceKey: _currentOriginEntry.key,
+          );
+
+      final newBookmark = buildMigratedBookmark(
+        originBookmark: originBookmark,
+        targetEntry: _selectedCandidate!.entry,
+        targetSource: _selectedTarget!,
+        targetChapters: _targetChapters!,
+        chapterResult: _migrationResult!,
+      );
+
+      await bookmarks.migrateBookmark(
+        oldBookmark: originBookmark,
+        newBookmark: newBookmark,
+        removeOriginal: _removeOriginal,
+      );
+
+      if (!mounted) return;
+
+      widget.onMigrated?.call(newBookmark, _selectedCandidate!.entry);
+
+      if (_currentIndex + 1 < widget.items.length) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+                'Migrated "${_currentOriginEntry.title}" to ${_selectedTarget!.name}'),
+            backgroundColor: context.komaColors.primary,
+            duration: const Duration(seconds: 2),
+          ),
+        );
+        _advanceQueue();
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Migrated to ${_selectedTarget!.name}'),
+            backgroundColor: context.komaColors.primary,
+          ),
+        );
+        Navigator.of(context).pop();
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _committing = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Migration failed: $e'),
+          backgroundColor: Colors.redAccent,
+        ),
+      );
+    }
+  }
+
+  Widget _buildMatchBadge(MatchTier tier, double score, KomaColors colors) {
+    Color bg;
+    Color fg;
+    String label;
+
+    switch (tier) {
+      case MatchTier.idLink:
+        bg = const Color(0xFF10B981).withValues(alpha: 0.2);
+        fg = const Color(0xFF34D399);
+        label = 'ID Match';
+        break;
+      case MatchTier.exactTitle:
+        bg = const Color(0xFF10B981).withValues(alpha: 0.2);
+        fg = const Color(0xFF34D399);
+        label = 'Exact Match';
+        break;
+      case MatchTier.fuzzy:
+        bg = const Color(0xFF8B5CF6).withValues(alpha: 0.2);
+        fg = const Color(0xFFA78BFA);
+        label = 'Alt/Fuzzy Match';
+        break;
+      case MatchTier.none:
+        bg = colors.surface;
+        fg = colors.textMuted;
+        label = '${(score * 100).toInt()}% Match';
+        break;
+    }
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: Text(
+        label,
+        style: context.komaText.meta.copyWith(
+          fontWeight: FontWeight.w700,
+          color: fg,
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.komaColors;
+    final catalog = context.watch<CatalogProvider>();
+    final komaTargets = catalog.komaSources
+        .where((s) => s.id != _currentOriginEntry.sourceId)
+        .toList();
+    final extTargets = catalog.extensionSources
+        .where((s) => s.id != _currentOriginEntry.sourceId)
+        .toList();
+
+    final originSource = catalog.sourceFor(_currentOriginEntry.sourceId);
+    final originSourceName = originSource?.name ?? _currentOriginEntry.sourceId;
+
+    return KomaGlassSheet(
+      title: 'Migrate source',
+      trailingAction: widget.items.length > 1
+          ? TextButton(
+              onPressed: _skipCurrent,
+              child: const Text('Skip'),
+            )
+          : null,
+      maxHeight: MediaQuery.sizeOf(context).height * 0.90,
+      avoidKeyboard: true,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // Origin series summary strip
+            Row(
+              children: [
+                if (_currentOriginEntry.coverUrl.isNotEmpty)
+                  CoverImage(
+                    url: _currentOriginEntry.coverUrl,
+                    width: 44,
+                    height: 60,
+                    borderRadius: 8,
+                  )
+                else
+                  Container(
+                    width: 44,
+                    height: 60,
+                    decoration: BoxDecoration(
+                      color: colors.surface,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Icon(Icons.book_rounded, color: colors.textMuted),
+                  ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              'Migrate from $originSourceName',
+                              style: context.komaText.bodySmallStrong.copyWith(
+                                color: context.komaColors.primary,
+                              ),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          if (widget.items.length > 1) ...[
+                            const SizedBox(width: 8),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 6, vertical: 1),
+                              decoration: BoxDecoration(
+                                color: context.komaColors.primary
+                                    .withValues(alpha: 0.2),
+                                borderRadius: BorderRadius.circular(4),
+                              ),
+                              child: Text(
+                                '${_currentIndex + 1} of ${widget.items.length}',
+                                style: context.komaText.meta.copyWith(
+                                  fontWeight: FontWeight.w700,
+                                  color: context.komaColors.primary,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        _currentOriginEntry.title,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: context.komaText.subtitle.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+
+            // Target source chips
+            Text(
+              'Select Destination Source',
+              style: context.komaText.bodySmallStrong.copyWith(
+                fontWeight: FontWeight.w700,
+                color: colors.textMuted,
+              ),
+            ),
+            const SizedBox(height: 8),
+            if (extTargets.isEmpty)
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final target in komaTargets)
+                    KomaGlassPill(
+                      label: target.name,
+                      leading: SourceLogo(sourceId: target.id, size: 16),
+                      selected: _selectedTarget?.id == target.id,
+                      onTap: () => _startSearch(target),
+                    ),
+                ],
+              )
+            else ...[
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final target in komaTargets)
+                    KomaGlassPill(
+                      label: target.name,
+                      leading: SourceLogo(sourceId: target.id, size: 16),
+                      selected: _selectedTarget?.id == target.id,
+                      onTap: () => _startSearch(target),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Text(
+                'COMMUNITY EXTENSIONS',
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 0.6,
+                  color: colors.textMuted,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final target in extTargets)
+                    KomaGlassPill(
+                      label: target.name,
+                      leading: SourceLogo(sourceId: target.id, size: 16),
+                      selected: _selectedTarget?.id == target.id,
+                      onTap: () => _startSearch(target),
+                    ),
+                ],
+              ),
+            ],
+            const SizedBox(height: 14),
+
+            // Search Bar
+            if (_selectedTarget != null) ...[
+              TextField(
+                controller: _searchController,
+                style: TextStyle(color: colors.textPrimary, fontSize: 14),
+                decoration: InputDecoration(
+                  hintText: 'Search ${_selectedTarget!.name}...',
+                  hintStyle: TextStyle(color: colors.textMuted, fontSize: 14),
+                  prefixIcon: Icon(Icons.search_rounded, color: colors.textMuted, size: 20),
+                  suffixIcon: IconButton(
+                    icon: Icon(Icons.arrow_forward_rounded, color: colors.primary, size: 20),
+                    onPressed: () => _startSearch(_selectedTarget!),
+                  ),
+                  filled: true,
+                  fillColor: colors.surface,
+                  isDense: true,
+                  contentPadding: const EdgeInsets.symmetric(vertical: 10, horizontal: 12),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: BorderSide.none,
+                  ),
+                ),
+                onSubmitted: (_) => _startSearch(_selectedTarget!),
+              ),
+              const SizedBox(height: 10),
+            ],
+
+            // Body: Candidate List or Preview
+            Expanded(
+              child: _buildBody(colors),
+            ),
+
+            // Confirmation Bar
+            if (_selectedCandidate != null && _migrationResult != null)
+              _buildConfirmationCard(colors),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildBody(KomaColors colors) {
+    if (_selectedTarget == null) {
+      return Center(
+        child: Text(
+          'Choose a target source above to find matches.',
+          style: context.komaText.bodySmall,
+        ),
+      );
+    }
+
+    if (_searching) {
+      return Center(
+        child: KomaMorphingLoader(
+          size: 36,
+          contained: true,
+          color: colors.primary,
+        ),
+      );
+    }
+
+    if (_searchError != null) {
+      final canSolveCloudflare = _selectedTarget is MihonSourceAdapter &&
+          _searchError!.toLowerCase().contains('cloudflare');
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              'Search failed: $_searchError',
+              style: context.komaText.bodySmall,
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              alignment: WrapAlignment.center,
+              children: [
+                if (canSolveCloudflare)
+                  TextButton.icon(
+                    onPressed: () async {
+                      final target = _selectedTarget as MihonSourceAdapter;
+                      final solved =
+                          await solveCloudflareForSource(context, target);
+                      if (!mounted) return;
+                      if (solved) {
+                        await _startSearch(target);
+                      } else {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text(
+                              'The challenge is still blocking this source.',
+                            ),
+                          ),
+                        );
+                      }
+                    },
+                    icon: const Icon(Icons.shield_outlined, size: 16),
+                    label: const Text('Solve challenge'),
+                  ),
+                TextButton(
+                  onPressed: () => _startSearch(_selectedTarget!),
+                  child: const Text('Retry'),
+                ),
+              ],
+            ),
+          ],
+        ),
+      );
+    }
+
+    if (_candidates.isEmpty) {
+      return Center(
+        child: Text(
+          'No matching series found on ${_selectedTarget!.name}.\nTry adjusting the search query above.',
+          style: context.komaText.bodySmall,
+          textAlign: TextAlign.center,
+        ),
+      );
+    }
+
+    return ListView.separated(
+      itemCount: _candidates.length,
+      separatorBuilder: (_, _) => const Divider(height: 1, indent: 64),
+      itemBuilder: (context, index) {
+        final candidate = _candidates[index];
+        final isSelected = _selectedCandidate?.entry.key == candidate.entry.key;
+
+        return Material(
+          color: isSelected
+              ? colors.primary.withValues(alpha: 0.12)
+              : Colors.transparent,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+            side: isSelected
+                ? BorderSide(
+                    color: colors.primary.withValues(alpha: 0.38),
+                  )
+                : BorderSide.none,
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: ListTile(
+            contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+            leading: CoverImage(
+              url: candidate.entry.coverUrl,
+              width: 44,
+              height: 60,
+              borderRadius: 6,
+            ),
+            title: Text(
+              candidate.entry.title,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: context.komaText.bodyStrong.copyWith(
+                fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
+              ),
+            ),
+            subtitle: Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Row(
+                children: [
+                  _buildMatchBadge(candidate.tier, candidate.score, colors),
+                  if (candidate.entry.format != null) ...[
+                    const SizedBox(width: 6),
+                    Text(
+                      candidate.entry.format!.toUpperCase(),
+                      style: context.komaText.meta,
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            trailing: isSelected
+                ? (_loadingTargetChapters
+                    ? KomaMorphingLoader(
+                        size: 20,
+                        color: colors.primary,
+                      )
+                    : Icon(Icons.check_circle_rounded, color: colors.primary))
+                : null,
+            onTap: () => _selectCandidate(candidate),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildConfirmationCard(KomaColors colors) {
+    final result = _migrationResult!;
+    final lastCh = result.newLastChapter;
+
+    return Padding(
+      padding: const EdgeInsets.only(top: 10),
+      child: Material(
+        color: colors.surface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+          side: BorderSide(color: colors.primary.withValues(alpha: 0.3)),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                children: [
+                  const Icon(Icons.check_circle_outline_rounded, color: Colors.greenAccent, size: 18),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      '${result.matchedCompletedCount} of ${result.totalSourceCompletedCount} read chapters mapped',
+                      style: context.komaText.bodySmallStrong,
+                    ),
+                  ),
+                ],
+              ),
+              if (lastCh != null) ...[
+                const SizedBox(height: 4),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    'Resume point: ${lastCh.title}${result.page > 0 ? " - p.${result.page + 1}" : ""}',
+                    style: context.komaText.meta,
+                  ),
+                ),
+              ],
+              const SizedBox(height: 6),
+              SwitchListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                title: Text(
+                  'Remove original from library',
+                  style: context.komaText.bodySmall.copyWith(
+                    color: colors.textPrimary,
+                  ),
+                ),
+                value: _removeOriginal,
+                onChanged: (val) => setState(() => _removeOriginal = val),
+              ),
+              const SizedBox(height: 6),
+              SizedBox(
+                width: double.infinity,
+                child: GlowButton(
+                  onPressed: _committing ? null : _commitMigration,
+                  busy: _committing,
+                  label: 'Confirm Migration',
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

@@ -1,0 +1,250 @@
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+import 'package:koma/models/appearance_settings.dart';
+import 'package:koma/providers/theme_provider.dart';
+import 'package:koma/screens/appearance/widgets/custom_color_picker_sheet.dart';
+import 'package:koma/screens/appearance/widgets/theme_mockup_card.dart';
+import 'package:koma/screens/appearance/widgets/theme_mode_selector.dart';
+import 'package:koma/theme/app_theme.dart';
+import 'package:koma/theme/koma_typography.dart';
+import 'package:koma/widgets/app_top_bar.dart';
+import 'package:koma/widgets/glass/koma_glass_card.dart';
+import 'package:koma/widgets/glass/koma_glass_sheet.dart';
+
+/// Full Mihon-style Appearance settings screen featuring segmented theme
+/// mode controls, interactive vector phone preview mockups, AMOLED dark
+/// mode toggle, and customizable display date formatting.
+class AppearanceScreen extends StatelessWidget {
+  const AppearanceScreen({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.komaColors;
+    final theme = context.watch<ThemeProvider>();
+    final isSystemDark =
+        MediaQuery.platformBrightnessOf(context) == Brightness.dark;
+    final isDark = theme.mode == ThemeModeOption.system
+        ? isSystemDark
+        : theme.mode == ThemeModeOption.dark;
+
+    return RepaintBoundary(
+      child: Scaffold(
+        backgroundColor: colors.background,
+      body: SafeArea(
+        child: Column(
+          children: [
+            const AppTopBar(title: 'Appearance', plainBack: true),
+            Expanded(
+              child: SingleChildScrollView(
+                physics: const BouncingScrollPhysics(),
+                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    // Theme Section Header
+                    _SectionHeader(title: 'Theme', color: colors.primary),
+                    const SizedBox(height: 12),
+                    // Tri-State Mode Selector: [ System | Light | Dark ]
+                    ThemeModeSelector(
+                      selectedMode: theme.mode,
+                      onModeSelected: (mode) => theme.setMode(mode),
+                    ),
+                    const SizedBox(height: 18),
+                    // Theme Presets Carousel (including Custom accent card)
+                    SizedBox(
+                      height: 224,
+                      child: ListView.builder(
+                        scrollDirection: Axis.horizontal,
+                        physics: const BouncingScrollPhysics(),
+                        itemCount: AppThemePreset.values.length,
+                        itemBuilder: (context, index) {
+                          final preset = AppThemePreset.values[index];
+                          final isSelected = preset == theme.preset;
+                          final isCustom = preset == AppThemePreset.custom;
+                          return ThemeMockupCard(
+                            preset: preset,
+                            isSelected: isSelected,
+                            isDark: isDark,
+                            pureBlack: theme.pureBlack,
+                            primaryOverride:
+                                isCustom ? theme.customPrimary : null,
+                            showCustomizeIcon: isCustom,
+                            onTap: () {
+                              if (isCustom) {
+                                _openCustomColorPicker(context, theme);
+                              } else {
+                                theme.setPreset(preset);
+                              }
+                            },
+                          );
+                        },
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    // Custom Accent Color Picker Row
+                    KomaGlassCard(
+                      child: ListTile(
+                        key: const Key('appearance_custom_color_tile'),
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 4,
+                        ),
+                        leading: Container(
+                          width: 28,
+                          height: 28,
+                          decoration: BoxDecoration(
+                            color: theme.activePrimary,
+                            shape: BoxShape.circle,
+                            border: Border.all(
+                              color: context.komaHairline(
+                                const Color(0x33FFFFFF),
+                              ),
+                              width: 1.2,
+                            ),
+                          ),
+                        ),
+                        title: Text(
+                          'Custom accent color',
+                          style: context.komaText.bodyStrong,
+                        ),
+                        subtitle: Text(
+                          theme.preset == AppThemePreset.custom
+                              ? 'Active • ${formatHexColor(theme.customPrimary)}'
+                              : 'Pick any accent color with color picker',
+                          style: context.komaText.bodySmall,
+                        ),
+                        trailing: Icon(
+                          Icons.chevron_right_rounded,
+                          color: colors.textMuted,
+                        ),
+                        onTap: () => _openCustomColorPicker(context, theme),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    // Pure Black Dark Mode (AMOLED)
+                    KomaGlassCard(
+                      child: SwitchListTile(
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 2,
+                        ),
+                        title: Text(
+                          'Pure black dark mode',
+                          style: context.komaText.bodyStrong,
+                        ),
+                        subtitle: Text(
+                          'Use pitch black colors in dark mode (AMOLED)',
+                          style: context.komaText.bodySmall,
+                        ),
+                        value: theme.pureBlack,
+                        onChanged: (val) => theme.setPureBlack(val),
+                      ),
+                    ),
+                    const SizedBox(height: 26),
+                    // Display Section Header
+                    _SectionHeader(title: 'Display', color: colors.primary),
+                    const SizedBox(height: 12),
+                    // Date Format Picker Tile
+                    KomaGlassCard(
+                      child: ListTile(
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 4,
+                        ),
+                        title: Text(
+                          'Date format',
+                          style: context.komaText.bodyStrong,
+                        ),
+                        subtitle: Text(
+                          theme.dateFormat.label,
+                          style: context.komaText.bodySmall,
+                        ),
+                        trailing: Icon(
+                          Icons.chevron_right_rounded,
+                          color: colors.textMuted,
+                        ),
+                        onTap: () => _showDateFormatSheet(context, theme),
+                      ),
+                    ),
+                    const SizedBox(height: 24),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+  }
+
+  Future<void> _openCustomColorPicker(
+    BuildContext context,
+    ThemeProvider theme,
+  ) async {
+    final picked = await showCustomColorPickerSheet(
+      context,
+      initialColor: theme.activePrimary,
+    );
+    if (picked != null) {
+      await theme.setCustomPrimary(picked);
+    }
+  }
+
+  void _showDateFormatSheet(BuildContext context, ThemeProvider theme) {
+    final now = DateTime.now();
+
+    showKomaGlassSheet<void>(
+      context: context,
+      title: 'Date format',
+      builder: (sheetContext) => Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          for (final format in AppDateFormat.values)
+            ListTile(
+              title: Text(
+                format.label,
+                style: sheetContext.komaText.bodyStrong,
+              ),
+              subtitle: Text(
+                'Preview: ${AppDateFormatter.format(now.subtract(const Duration(hours: 3)), format, now: now)}',
+                style: sheetContext.komaText.bodySmall,
+              ),
+              trailing: theme.dateFormat == format
+                  ? Icon(Icons.check_rounded, color: theme.activePrimary)
+                  : null,
+              onTap: () async {
+                final nav = Navigator.of(sheetContext);
+                await theme.setDateFormat(format);
+                if (nav.mounted) nav.pop();
+              },
+            ),
+          const SizedBox(height: 12),
+        ],
+      ),
+    );
+  }
+}
+
+class _SectionHeader extends StatelessWidget {
+  const _SectionHeader({required this.title, required this.color});
+
+  final String title;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(left: 4, bottom: 2),
+      child: Text(
+        title,
+        style: KomaText.label.copyWith(
+          fontWeight: FontWeight.w700,
+          color: color,
+          letterSpacing: 0.3,
+        ),
+      ),
+    );
+  }
+}

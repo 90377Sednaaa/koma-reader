@@ -1,0 +1,1466 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+
+import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../crash_log_service.dart';
+import 'mihon_extension_model.dart';
+import 'mihon_memo_store.dart';
+import 'mihon_preferences.dart';
+import 'mihon_repo_client.dart';
+
+/// A typed Mihon channel failure: the native host replied an error for a
+/// source call (the source threw, or its guard window elapsed). Carries the
+/// human-readable reason so the UI's error states render it instead of a
+/// bare "no results" - a source failure must never be indistinguishable
+/// from an empty result.
+class MihonSourceCallException implements Exception {
+  const MihonSourceCallException(this.message);
+
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
+/// Outcome of merging raw `listExtensions` payloads with the persisted
+/// repository source cache.
+///
+/// Kept pure and top-level so the Android-only channel path stays testable on
+/// any host platform.
+@visibleForTesting
+class InstalledMergeResult {
+  const InstalledMergeResult(this.extensions, {required this.discoveredSources});
+
+  final List<MihonExtension> extensions;
+
+  /// True when at least one package resolved native sources, i.e. the cache
+  /// learned something worth persisting.
+  final bool discoveredSources;
+}
+
+/// Merges native extension payloads with the repo-index source cache.
+///
+/// Native sources win. When the native host could not instantiate any source
+/// (unsupported API, class-load failure) the entry is backfilled from
+/// [cache] so the extension stays selectable, and any `sourcesError` travels
+/// through untouched so the UI can explain why it is dead.
+@visibleForTesting
+InstalledMergeResult mergeInstalledExtensions(
+  List<dynamic> raw,
+  Map<String, List<MihonSourceInfo>> cache,
+) {
+  var discoveredSources = false;
+  final extensions = raw.map((item) {
+    var ext = MihonExtension.fromJson(Map<String, dynamic>.from(item as Map));
+    if (ext.sources.isEmpty) {
+      final fallbackSources = cache[ext.pkg];
+      if (fallbackSources != null && fallbackSources.isNotEmpty) {
+        ext = ext.copyWith(sources: fallbackSources);
+      }
+    } else {
+      cache[ext.pkg] = ext.sources;
+      discoveredSources = true;
+    }
+    return ext;
+  }).toList();
+
+  return InstalledMergeResult(extensions, discoveredSources: discoveredSources);
+}
+
+/// Result of one `getFilters` call against the native extension host.
+///
+/// The host serializes the whole filter tree every time, so [error] is the only
+/// reason an extension "has no filters" when it really has some.
+class MihonFilterFetch {
+  const MihonFilterFetch({this.filters = const [], this.error});
+
+  final List<MihonFilter> filters;
+  final String? error;
+
+  bool get hasError => error != null;
+}
+
+/// Outcome of reading every configured extension repository.
+///
+/// One repo failing (offline, HTTP 404, an index that is not a repository)
+/// used to abort the whole Discover load. Each repo is now read on its own:
+/// the survivors merge into [extensions] and every failure lands in [errors],
+/// so the tab can render partial results and still name what is missing.
+class MihonRepositoryFetch {
+  const MihonRepositoryFetch({
+    this.extensions = const [],
+    this.errors = const {},
+  });
+
+  final List<MihonExtension> extensions;
+
+  /// Repository URL -> short displayable reason it produced nothing.
+  final Map<String, String> errors;
+
+  bool get hasErrors => errors.isNotEmpty;
+  bool get isEmpty => extensions.isEmpty;
+}
+
+/// Service managing Mihon / Tachiyomi extension packages and bridging
+/// calls between Flutter and the Android ART native extension host.
+class MihonExtensionService extends ChangeNotifier {
+  MihonExtensionService({
+    MethodChannel? channel,
+    Dio? dio,
+    Map<String, Duration>? channelTimeouts,
+    MihonMemoStore? memoStore,
+  })  : _channel = channel ?? const MethodChannel('koma/mihon_extension'),
+        _dio = dio ??
+            Dio(
+              BaseOptions(
+                connectTimeout: const Duration(seconds: 15),
+                receiveTimeout: const Duration(seconds: 20),
+              ),
+            ),
+        _channelTimeouts = channelTimeouts ?? _defaultChannelTimeouts,
+        _memoStore = memoStore ?? MihonMemoStore() {
+    // The cold memo layer loads best-effort at construction so the proxies'
+    // store fallbacks are warm by the time a detail screen opens.
+    unawaited(_memoStore.load());
+  }
+
+  /// Dart-side backstop timeout per channel method.
+  ///
+  /// Every `invokeMethod` in this service is wrapped in `.timeout()` so a
+  /// wedged platform channel can never hang a widget forever. The durations
+  /// are the native `withTimeoutOrNull` guard in `MihonMethodChannelHandler`
+  /// PLUS a 10s margin, so the NATIVE guard normally fires first and the Dart
+  /// timeout only catches a channel that never answers at all:
+  ///
+  /// - browse (`getPopular`/`getLatest`/`search`): native 15s -> Dart 25s
+  /// - details/chapters/pages/filters/headers: native 20s -> Dart 30s
+  /// - cache/cookies: native 10s -> Dart 20s
+  /// - `listExtensions`, `installExtension` and `uninstallExtension` have NO
+  ///   native guard (verified 2026-11-07); their Dart timeout is the only one,
+  ///   so install gets a generous 60s (dex validation is slow on low-end
+  ///   phones) and the other two 20s.
+  static const Map<String, Duration> _defaultChannelTimeouts = {
+    'listExtensions': Duration(seconds: 20),
+    'installExtension': Duration(seconds: 60),
+    'uninstallExtension': Duration(seconds: 20),
+    'getPopular': Duration(seconds: 25),
+    'getLatest': Duration(seconds: 25),
+    'search': Duration(seconds: 25),
+    'getDetails': Duration(seconds: 30),
+    'getChapters': Duration(seconds: 30),
+    'getPages': Duration(seconds: 30),
+    'getFilters': Duration(seconds: 30),
+    'getImageHeaders': Duration(seconds: 30),
+    'clearCache': Duration(seconds: 20),
+    'flushCookies': Duration(seconds: 20),
+    'clearCookies': Duration(seconds: 20),
+    'getSourcePreferences': Duration(seconds: 20),
+    'setSourcePreference': Duration(seconds: 20),
+    // native solve guard 25s -> Dart 35s; cookie read is a simple jar lookup.
+    'solveCloudflare': Duration(seconds: 35),
+    'finalizeWebViewSolve': Duration(seconds: 15),
+    'getCookieHeader': Duration(seconds: 20),
+  };
+
+  /// The documented default backstop durations, for contract tests.
+  @visibleForTesting
+  static Map<String, Duration> get channelTimeouts =>
+      Map.unmodifiable(_defaultChannelTimeouts);
+
+  static MihonExtensionService instance = MihonExtensionService();
+
+  @visibleForTesting
+  static void setInstanceForTesting(MihonExtensionService testInstance) {
+    instance = testInstance;
+  }
+
+  @visibleForTesting
+  static bool debugMockAndroid = false;
+
+  final MethodChannel _channel;
+  final Dio _dio;
+
+  /// Per-instance backstop durations; tests override with short values.
+  final Map<String, Duration> _channelTimeouts;
+
+  /// Persistent cold layer for extension memo state. Records every
+  /// details/chapters memo the host serializes out and supplies the
+  /// fallback value when a proxy caller passes no explicit memo.
+  final MihonMemoStore _memoStore;
+
+  /// The store behind this service; the backup screen exports/seeds it.
+  MihonMemoStore get memoStore => _memoStore;
+
+  Duration _timeoutFor(String method) =>
+      _channelTimeouts[method] ?? const Duration(seconds: 30);
+
+  final MihonPreferences _prefs = MihonPreferences();
+  late final MihonRepoClient _repoClient = MihonRepoClient(
+    dio: _dio,
+    fallbackFailureFormatter: describeFailure,
+  );
+
+  final Map<String, List<MihonSourceInfo>> _repoSourcesByPkg = {};
+  final Map<String, String> _repoNamesByPkg = {};
+
+  /// Historical sourceId -> name mapping preserved across uninstalls so library
+  /// entries from removed extensions still display a human-readable source name.
+  final Map<String, String> _historicalSourceNames = {};
+
+  /// Repository signing fingerprints per extension package, learned from
+  /// every repository index parsed by [fetchRepository].
+  ///
+  /// This is the Dart half of the install trust chain: [installFromUrl] hands
+  /// a package's fingerprint to the native installer, which hard-blocks an
+  /// APK whose signing certificate does not match (D2). Only the WINNING
+  /// repository's fingerprint governs a package - the same precedence as the
+  /// extension merge (the first configured repository wins).
+  final Map<String, String> _signaturesByPkg = {};
+
+  /// The learned pkg -> fingerprint map; exposed for contract tests.
+  @visibleForTesting
+  Map<String, String> get signaturesByPkg => Map.unmodifiable(_signaturesByPkg);
+
+  /// Repository origin URL that installed each package (`pkg -> origin`).
+  ///
+  /// Prevents cross-repository update hijacking (Mihon v0.21.0 security model):
+  /// once an extension is installed from a repository, only updates served from
+  /// that same originating repository are offered.
+  static const String _pinnedReposPrefKey = 'mihon_pinned_repos_v1';
+  final Map<String, String> _pinnedReposByPkg = {};
+
+  /// Exposed for unit/contract tests.
+  @visibleForTesting
+  Map<String, String> get pinnedReposByPkg => Map.unmodifiable(_pinnedReposByPkg);
+
+  /// Normalizes a repo base URL or APK URL to a canonical origin+path prefix
+  /// for repo-pinning comparisons.
+  static String? normalizeRepoOrigin(String? rawUrl) {
+    if (rawUrl == null || rawUrl.trim().isEmpty) return null;
+    final uri = Uri.tryParse(rawUrl.trim());
+    if (uri == null || !uri.hasScheme || uri.host.isEmpty) return null;
+    final segments = uri.pathSegments.where((s) => s.isNotEmpty).toList();
+    // Drop trailing filename (e.g. `index.min.json` or `foo.apk`) and `/apk`.
+    if (segments.isNotEmpty && segments.last.contains('.')) {
+      segments.removeLast();
+    }
+    if (segments.isNotEmpty && segments.last.toLowerCase() == 'apk') {
+      segments.removeLast();
+    }
+    final basePath = segments.isEmpty ? '' : '/${segments.join('/')}';
+    return '${uri.scheme.toLowerCase()}://${uri.host.toLowerCase()}$basePath';
+  }
+
+  /// Returns `true` when [pkg] has no pinned repo yet (pre-existing installs)
+  /// or when [candidateApkOrRepoUrl] matches the package's pinned repository.
+  bool isUpdateAllowedFromRepo(String pkg, String? candidateApkOrRepoUrl) {
+    final pinned = _pinnedReposByPkg[pkg];
+    if (pinned == null || pinned.isEmpty) return true;
+    final candidateOrigin = normalizeRepoOrigin(candidateApkOrRepoUrl);
+    if (candidateOrigin == null) return false;
+    return candidateOrigin == pinned;
+  }
+
+  Future<void> _loadPinnedRepos() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_pinnedReposPrefKey);
+      if (raw == null || raw.isEmpty) return;
+      final decoded = jsonDecode(raw);
+      if (decoded is Map) {
+        _pinnedReposByPkg
+          ..clear()
+          ..addAll({
+            for (final e in decoded.entries)
+              if (e.key is String && e.value is String && (e.value as String).isNotEmpty)
+                e.key as String: e.value as String,
+          });
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _persistPinnedRepos() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_pinnedReposPrefKey, jsonEncode(_pinnedReposByPkg));
+    } catch (_) {}
+  }
+
+  @visibleForTesting
+  void pinRepoForTesting(String pkg, String repoUrl) {
+    final origin = normalizeRepoOrigin(repoUrl);
+    if (origin != null) {
+      _pinnedReposByPkg[pkg] = origin;
+    }
+  }
+
+  List<MihonExtension> _installed = [];
+  List<MihonExtension> get installed => List.unmodifiable(_installed);
+
+  String? _lastUninstallError;
+
+  /// Why the last [uninstall] failed, or null when it deleted the package.
+  ///
+  /// The card must stay visible after a failed deletion, so the screen has to
+  /// be able to explain the failure without guessing.
+  String? get lastUninstallError => _lastUninstallError;
+
+  String? _lastInstallError;
+
+  /// Why the last [installFromFile] or [installFromUrl] failed, or null on success.
+  String? get lastInstallError => _lastInstallError;
+
+  List<String> _repos = [];
+  List<String> get repositories => List.unmodifiable(_repos);
+
+  Set<String> _excludedFromGlobalSearch = {};
+  bool _showNsfw = false;
+  bool get showNsfw => _showNsfw;
+
+  bool _globalIncognito = false;
+  bool get globalIncognito => _globalIncognito;
+
+  Set<String> _incognitoExtensions = {};
+  Set<String> get incognitoExtensions => Set.unmodifiable(_incognitoExtensions);
+
+  Set<String> _disabledSources = {};
+  Set<String> get disabledSources => Set.unmodifiable(_disabledSources);
+
+  bool _initialized = false;
+  bool get isInitialized => _initialized;
+  Future<void>? _initFuture;
+
+  /// Loads persisted extension settings and the installed-package cache.
+  ///
+  /// SINGLE-FLIGHT & RETRYABLE: concurrent callers share the same in-flight
+  /// future, and `_initialized` is latched only on SUCCESS. A failed attempt
+  /// is logged and swallowed, clearing `_initFuture` so the next call retries.
+  Future<void> initialize() {
+    if (_initialized) return SynchronousFuture<void>(null);
+    return _initFuture ??= _doInitialize().whenComplete(() {
+      _initFuture = null;
+    });
+  }
+
+  Future<void> _doInitialize() async {
+    try {
+      final snapFuture = _prefs.load();
+      await Future.wait<void>([
+        snapFuture,
+        _memoStore.load(),
+        _loadPinnedRepos(),
+      ]);
+      final snap = await snapFuture;
+      if (snap.repos != null) {
+        _repos = snap.repos!;
+      }
+      _excludedFromGlobalSearch = snap.excludedFromGlobalSearch;
+      _showNsfw = snap.showNsfw;
+      _globalIncognito = snap.globalIncognito;
+      _incognitoExtensions = snap.incognitoExtensions;
+      _disabledSources = snap.disabledSources;
+      _repoSourcesByPkg.addAll(snap.repoSourcesByPkg);
+      for (final sources in _repoSourcesByPkg.values) {
+        _rememberSourceNames(sources);
+      }
+      _signaturesByPkg.addAll(snap.signaturesByPkg);
+      // Cold boot never renders extension icons on Home; skip Bitmap/PNG
+      // icon decoding until the Extensions screen opens.
+      await loadInstalled(includeIcons: false);
+      if (_installed.any((e) => e.sources.isEmpty)) {
+        unawaited(_backgroundBackfillFromRepo());
+      }
+      _initialized = true;
+      notifyListeners();
+    } catch (e) {
+      // No latch on failure: the next initialize() call retries.
+      debugPrint('MihonExtensionService init error: $e');
+    }
+  }
+
+  void _rememberSourceNames(Iterable<MihonSourceInfo> sources) {
+    for (final s in sources) {
+      final name = s.name.trim();
+      if (s.id.isNotEmpty && name.isNotEmpty) {
+        _historicalSourceNames[s.id] = name;
+      }
+    }
+  }
+
+  // ------------------------------------------------------------- Settings
+
+  Future<void> setGlobalIncognito(bool value) async {
+    _globalIncognito = value;
+    await _prefs.setGlobalIncognito(value);
+    notifyListeners();
+  }
+
+  Future<void> setExtensionIncognito(String pkg, bool enabled) async {
+    if (enabled) {
+      _incognitoExtensions.add(pkg);
+    } else {
+      _incognitoExtensions.remove(pkg);
+    }
+    await _prefs.setIncognitoExtensions(_incognitoExtensions);
+    notifyListeners();
+  }
+
+  bool isExtensionIncognito(String pkg) => _incognitoExtensions.contains(pkg);
+
+  bool isSourceEnabled(String sourceId) {
+    final cleanId = sourceId.startsWith('mihon_') ? sourceId.substring(6) : sourceId;
+    return !_disabledSources.contains(cleanId);
+  }
+
+  Future<void> setSourceEnabled(String sourceId, bool enabled) async {
+    final cleanId = sourceId.startsWith('mihon_') ? sourceId.substring(6) : sourceId;
+    if (enabled) {
+      _disabledSources.remove(cleanId);
+    } else {
+      _disabledSources.add(cleanId);
+    }
+    await _prefs.setDisabledSources(_disabledSources);
+    notifyListeners();
+  }
+
+  String? getPackageForSourceId(String sourceId) {
+    final cleanId = sourceId.startsWith('mihon_') ? sourceId.substring(6) : sourceId;
+    for (final ext in _installed) {
+      for (final s in ext.sources) {
+        if (s.id == cleanId) return ext.pkg;
+      }
+    }
+    return null;
+  }
+
+  /// Human-readable name of a community source id (`mihon_<id>` or the raw
+  /// numeric id).
+  ///
+  /// Bookmarks only persist the source id, so screens that group by source
+  /// would otherwise show `mihon_8123456`. Installed extensions win; the
+  /// persisted repo-by-package cache is the fallback so a source whose
+  /// extension was uninstalled still has a name. Returns null when neither
+  /// knows the id, letting callers use a generic label rather than the raw
+  /// numeric id.
+  String? sourceNameForId(String sourceId) {
+    final cleanId = sourceId.startsWith('mihon_') ? sourceId.substring(6) : sourceId;
+    if (cleanId.isEmpty) return null;
+    for (final ext in _installed) {
+      for (final s in ext.sources) {
+        if (s.id == cleanId && s.name.trim().isNotEmpty) return s.name.trim();
+      }
+    }
+    for (final sources in _repoSourcesByPkg.values) {
+      for (final s in sources) {
+        if (s.id == cleanId && s.name.trim().isNotEmpty) return s.name.trim();
+      }
+    }
+    return _historicalSourceNames[cleanId];
+  }
+
+  bool isIncognitoActive({String? pkg, String? sourceId}) {
+    if (_globalIncognito) return true;
+    if (pkg != null && _incognitoExtensions.contains(pkg)) return true;
+    if (sourceId != null) {
+      final foundPkg = getPackageForSourceId(sourceId);
+      if (foundPkg != null && _incognitoExtensions.contains(foundPkg)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  Future<void> setShowNsfw(bool value) async {
+    _showNsfw = value;
+    await _prefs.setShowNsfw(value);
+    notifyListeners();
+  }
+
+  Future<void> addRepository(String url) async {
+    final trimmed = url.trim();
+    if (trimmed.isEmpty || _repos.contains(trimmed)) return;
+    _repos.add(trimmed);
+    await _prefs.setRepositories(_repos);
+    notifyListeners();
+  }
+
+  Future<void> removeRepository(String url) async {
+    _repos.remove(url);
+    await _prefs.setRepositories(_repos);
+    notifyListeners();
+  }
+
+  bool isIncludedInGlobalSearch(String sourceId) {
+    final cleanId = sourceId.startsWith('mihon_') ? sourceId.substring(6) : sourceId;
+    return !_excludedFromGlobalSearch.contains(cleanId) &&
+        !_excludedFromGlobalSearch.contains('mihon_$cleanId');
+  }
+
+  Future<void> setIncludedInGlobalSearch(String sourceId, bool included) async {
+    final cleanId = sourceId.startsWith('mihon_') ? sourceId.substring(6) : sourceId;
+    if (included) {
+      _excludedFromGlobalSearch.remove(cleanId);
+      _excludedFromGlobalSearch.remove('mihon_$cleanId');
+    } else {
+      _excludedFromGlobalSearch.add(cleanId);
+    }
+    await _prefs.setExcludedFromGlobalSearch(_excludedFromGlobalSearch);
+    notifyListeners();
+  }
+
+  /// Whether every source of [extension] participates in All-sources search.
+  ///
+  /// Extensions do not carry a single search toggle: the persisted unit is the
+  /// source id, so the extension-level switch reads as "included" only when
+  /// none of its sources is excluded.
+  bool isExtensionIncludedInGlobalSearch(MihonExtension extension) {
+    if (extension.sources.isEmpty) return true;
+    return extension.sources.every((s) => isIncludedInGlobalSearch(s.id));
+  }
+
+  /// Includes or excludes every source of [extension] from All-sources
+  /// search. Scoped searches (a single source chip) are unaffected: this only
+  /// hides the extension's rail when the search runs across `All`.
+  Future<void> setExtensionIncludedInGlobalSearch(
+    MihonExtension extension,
+    bool included,
+  ) async {
+    for (final source in extension.sources) {
+      if (included) {
+        _excludedFromGlobalSearch.remove(source.id);
+      } else {
+        _excludedFromGlobalSearch.add(source.id);
+      }
+    }
+    await _prefs.setExcludedFromGlobalSearch(_excludedFromGlobalSearch);
+    notifyListeners();
+  }
+
+  // -------------------------------------------------- Installed Management
+
+  Future<List<MihonExtension>> loadInstalled({bool includeIcons = true}) async {
+    if (!kIsWeb && !Platform.isAndroid && !debugMockAndroid) {
+      return _installed; // Mock/noop on non-Android dev environments
+    }
+    try {
+      final result = await _channel
+          .invokeMethod<List<dynamic>>(
+            'listExtensions',
+            {'includeIcons': includeIcons},
+          )
+          .timeout(_timeoutFor('listExtensions'));
+      if (result != null) {
+        final existingIcons = includeIcons
+            ? const <String, Uint8List>{}
+            : {
+                for (final e in _installed)
+                  if (e.iconBytes != null) e.pkg: e.iconBytes!,
+              };
+        final existingRepoNames = <String, String>{
+          ..._repoNamesByPkg,
+          for (final e in _installed)
+            if (e.repoName != null && e.repoName!.trim().isNotEmpty)
+              e.pkg: e.repoName!,
+        };
+        final merged = mergeInstalledExtensions(result, _repoSourcesByPkg);
+        _installed = [
+          for (final ext in merged.extensions)
+            ext.copyWith(
+              iconBytes: ext.iconBytes ?? existingIcons[ext.pkg],
+              repoName: ext.repoName ?? existingRepoNames[ext.pkg],
+            ),
+        ];
+        for (final ext in _installed) {
+          _rememberSourceNames(ext.sources);
+        }
+        if (merged.discoveredSources) {
+          _persistSourcesCache();
+        }
+        notifyListeners();
+      }
+    } catch (e) {
+      debugPrint('Error listing installed extensions: $e');
+    }
+    return _installed;
+  }
+
+  /// Installs an APK from a local file path.
+  ///
+  /// [expectedPkg] / [expectedSignature] carry the install trust chain (D2
+  /// hard block): the native installer refuses an APK whose manifest package
+  /// differs from [expectedPkg] or whose signing certificate does not match
+  /// [expectedSignature] (the repository's fingerprint). A local file-picker
+  /// install passes NEITHER - no repository vouches for it, and the native
+  /// side treats null as "skip that check" so the local-install feature is
+  /// preserved.
+  Future<bool> installFromFile(
+    String filePath, {
+    String? expectedPkg,
+    String? expectedSignature,
+  }) async {
+    if (!kIsWeb && !Platform.isAndroid && !debugMockAndroid) return false;
+    _lastInstallError = null;
+    try {
+      final success = await _channel
+          .invokeMethod<bool>('installExtension', {
+        'path': filePath,
+        'expectedPkg': ?expectedPkg,
+        'expectedSignature': ?expectedSignature,
+      }).timeout(_timeoutFor('installExtension'));
+      if (success == true) {
+        await loadInstalled();
+        return true;
+      }
+      _lastInstallError = 'Extension host rejected the APK';
+    } catch (e) {
+      // A native refusal (signature mismatch, package mismatch, downgrade)
+      // crosses as a PlatformException whose message names the exact reason.
+      _lastInstallError = describeFailure(e);
+      debugPrint('Error installing extension from $filePath: $_lastInstallError');
+    }
+    return false;
+  }
+
+  /// Below this size a downloaded extension APK is a 404/HTML error page or an
+  /// empty stub, never a real package (real extension repo APKs are 50 KB - 2 MB).
+  /// Checked two ways: against the response's declared content length
+  /// (aborting before the rest of the body is written) and against the file
+  /// size on disk after the download.
+  static const int _minApkDownloadBytes = 10 * 1024;
+
+  /// The documented download floor, for contract tests.
+  @visibleForTesting
+  static int get minApkDownloadBytes => _minApkDownloadBytes;
+
+  static final Random _tempNameRandom = Random();
+
+  /// Unique per-call temp download target for [pkgName].
+  ///
+  /// The old fixed `temp_$pkgName.apk` collided when an "Update all" batch and
+  /// a manual install ran together: one download overwrote the other's partial
+  /// APK. A timestamp and a short random suffix make concurrent installs safe.
+  @visibleForTesting
+  static String tempApkFileName(String pkgName, {int? micros, int? random}) {
+    final stamp = micros ?? DateTime.now().microsecondsSinceEpoch;
+    final suffix =
+        (random ?? _tempNameRandom.nextInt(0x10000)).toRadixString(16).padLeft(4, '0');
+    return 'temp_${pkgName}_${stamp}_$suffix.apk';
+  }
+
+  /// Downloads an extension APK and installs it with the repository trust
+  /// chain: the package name is pinned and the repository's signing
+  /// fingerprint (when this service learned one for [pkgName]) is enforced by
+  /// the native installer. A relative [apkFilename] only downloads when an
+  /// explicit [baseUrl] is given - the old hardcoded `repo/apk/` fallback is
+  /// retired, so an entry without a usable APK url fails loudly instead of
+  /// silently 404-ing.
+  Future<bool> installFromUrl(
+    String apkFilename,
+    String pkgName, {
+    String? baseUrl,
+    void Function(double progress)? onProgress,
+  }) async {
+    if (!kIsWeb && !Platform.isAndroid && !debugMockAndroid) return false;
+    _lastInstallError = null;
+
+    final bool isAbsoluteUrl = apkFilename.startsWith('http://') ||
+        apkFilename.startsWith('https://');
+    final String downloadUrl;
+    if (isAbsoluteUrl) {
+      downloadUrl = apkFilename;
+    } else if (baseUrl != null && baseUrl.isNotEmpty) {
+      downloadUrl = baseUrl + apkFilename;
+    } else {
+      _lastInstallError = 'Extension has no downloadable APK URL';
+      debugPrint(
+        'Extension $pkgName has no downloadable APK URL (relative apk name '
+        '"$apkFilename" without an explicit base url); refusing to install',
+      );
+      return false;
+    }
+
+    File? tempFile;
+    try {
+      final tempDir = await getTemporaryDirectory();
+      tempFile = File('${tempDir.path}/${tempApkFileName(pkgName)}');
+      final cancelToken = CancelToken();
+
+      await _dio.download(
+        downloadUrl,
+        tempFile.path,
+        cancelToken: cancelToken,
+        onReceiveProgress: (received, total) {
+          // First floor layer: a declared length below the floor is an error
+          // page or an empty stub - stop before more of the body is written.
+          if (total > 0 &&
+              total < _minApkDownloadBytes &&
+              !cancelToken.isCancelled) {
+            cancelToken.cancel(
+              'APK content length $total is below the '
+              '$_minApkDownloadBytes-byte floor',
+            );
+          }
+          if (total > 0 && onProgress != null) {
+            onProgress(received / total);
+          }
+        },
+      );
+
+      // Second floor layer: a truncated or empty body must never reach the
+      // native installer even when no length was declared up front. A failed
+      // download reports exactly like a failed install: false.
+      final downloadedBytes = await tempFile.exists() ? await tempFile.length() : 0;
+      if (downloadedBytes < _minApkDownloadBytes) {
+        _lastInstallError = 'Downloaded APK was incomplete ($downloadedBytes bytes)';
+        debugPrint(
+          'Downloaded extension APK for $pkgName is only $downloadedBytes bytes '
+          '(floor $_minApkDownloadBytes); treating the download as failed',
+        );
+        return false;
+      }
+
+      final installed = await installFromFile(
+        tempFile.path,
+        expectedPkg: pkgName,
+        expectedSignature: _signaturesByPkg[pkgName],
+      );
+      if (installed) {
+        final origin = normalizeRepoOrigin(baseUrl ?? downloadUrl);
+        if (origin != null) {
+          _pinnedReposByPkg[pkgName] = origin;
+          unawaited(_persistPinnedRepos());
+        }
+      }
+      return installed;
+    } catch (e) {
+      _lastInstallError = describeFailure(e);
+      debugPrint('Error downloading extension APK: $e');
+      return false;
+    } finally {
+      // The temp APK must never outlive this call: a failed delete is logged
+      // and swallowed so it cannot mask the install result.
+      if (tempFile != null) {
+        try {
+          if (await tempFile.exists()) {
+            await tempFile.delete();
+          }
+        } catch (e) {
+          debugPrint('Could not delete temp extension APK ${tempFile.path}: $e');
+        }
+      }
+    }
+  }
+
+  /// Deletes an installed extension package.
+  ///
+  /// Local state is mutated ONLY after the native host confirms the deletion.
+  /// The previous version cleared the card first and returned `success ?? true`
+  /// on a null reply, so a failed (or unanswered) deletion still removed the
+  /// extension from the UI while its APK stayed on disk.
+  Future<bool> uninstall(String pkgName) async {
+    if (!kIsWeb && !Platform.isAndroid && !debugMockAndroid) return false;
+
+    final bool deleted;
+    try {
+      deleted = await _channel
+              .invokeMethod<bool>('uninstallExtension', {'pkg': pkgName})
+              .timeout(_timeoutFor('uninstallExtension')) ??
+          false;
+    } catch (e, stack) {
+      _lastUninstallError = 'Could not uninstall $pkgName: ${describeFailure(e)}';
+      CrashLogService.instance.recordError(
+        e,
+        stack,
+        tag: 'MihonExtensionService',
+        context: 'uninstall($pkgName)',
+      );
+      notifyListeners();
+      return false;
+    }
+
+    if (!deleted) {
+      _lastUninstallError =
+          'The extension host could not delete $pkgName. Reopen Koma and try again.';
+      notifyListeners();
+      return false;
+    }
+
+    if (_pinnedReposByPkg.remove(pkgName) != null) {
+      unawaited(_persistPinnedRepos());
+    }
+
+    _lastUninstallError = null;
+    final removedSources = _repoSourcesByPkg.remove(pkgName);
+    if (removedSources != null) {
+      _rememberSourceNames(removedSources);
+    }
+    for (final ext in _installed) {
+      if (ext.pkg == pkgName) _rememberSourceNames(ext.sources);
+    }
+    _signaturesByPkg.remove(pkgName);
+    // Drop it before the listing so the card disappears even if the follow-up
+    // listing fails; [loadInstalled] then reconciles with the host.
+    _installed.removeWhere((e) => e.pkg == pkgName);
+    await loadInstalled();
+    _installed.removeWhere((e) => e.pkg == pkgName);
+    _persistSourcesCache();
+    notifyListeners();
+    return true;
+  }
+
+  Future<void> flushCookies() async {
+    if (!kIsWeb && (Platform.isAndroid || debugMockAndroid)) {
+      try {
+        await _channel
+            .invokeMethod<bool>('flushCookies')
+            .timeout(_timeoutFor('flushCookies'));
+      } catch (e) {
+        debugPrint('Error flushing cookies: $e');
+      }
+    }
+  }
+
+  /// Clears cookies, cached Cloudflare clearances, and failure memos for [urls].
+  Future<bool> clearCookies(List<String> urls) async {
+    if (urls.isEmpty) return true;
+    if (kIsWeb || (!Platform.isAndroid && !debugMockAndroid)) return false;
+    try {
+      final ok = await _channel
+          .invokeMethod<bool>('clearCookies', {'urls': urls})
+          .timeout(_timeoutFor('clearCookies'));
+      return ok == true;
+    } catch (e) {
+      debugPrint('Error clearing cookies: $e');
+      return false;
+    }
+  }
+
+  /// Reads preference definitions for a `ConfigurableSource`.
+  Future<List<Map<String, dynamic>>> getSourcePreferences(String sourceId) async {
+    if (kIsWeb || (!Platform.isAndroid && !debugMockAndroid)) return const [];
+    try {
+      final result = await _channel
+          .invokeMethod<List<dynamic>>('getSourcePreferences', {'sourceId': sourceId})
+          .timeout(_timeoutFor('getSourcePreferences'));
+      if (result == null) return const [];
+      return result
+          .whereType<Map>()
+          .map((m) => Map<String, dynamic>.from(m))
+          .toList();
+    } catch (e) {
+      debugPrint('Error reading source preferences for $sourceId: $e');
+      return const [];
+    }
+  }
+
+  /// Updates a single preference value for a `ConfigurableSource`.
+  Future<bool> setSourcePreference(
+    String sourceId,
+    String key,
+    dynamic value,
+  ) async {
+    if (kIsWeb || (!Platform.isAndroid && !debugMockAndroid)) return false;
+    try {
+      final ok = await _channel
+          .invokeMethod<bool>('setSourcePreference', {
+        'sourceId': sourceId,
+        'key': key,
+        'value': value,
+      }).timeout(_timeoutFor('setSourcePreference'));
+      return ok == true;
+    } catch (e) {
+      debugPrint('Error saving source preference $key for $sourceId: $e');
+      return false;
+    }
+  }
+
+  /// Runs the native hidden-WebView Cloudflare verifier for [url].
+  ///
+  /// Returns the solver's own verdict (`solved` / `reason` / `interactive`)
+  /// rather than throwing: a challenge that cannot be cleared headlessly is an
+  /// expected outcome, with the visible WebView as the fallback. Non-Android
+  /// platforms report `solved: false` so callers degrade to their normal error
+  /// path.
+  ///
+  /// [sourceId] lets the native host read the extension's OWN User-Agent when
+  /// [userAgent] is omitted. A clearance is bound to the UA that minted it, so
+  /// solving with a different UA would leave the retried request challenged
+  /// again. [method] and [headers] mirror the challenged request: the solver
+  /// loads the site root for non-GET requests and forwards the safe headers.
+  Future<({bool solved, String reason, bool interactive})> solveCloudflare(
+    String url, {
+    String? userAgent,
+    String? sourceId,
+    String? method,
+    Map<String, String>? headers,
+  }) async {
+    if (kIsWeb || (!Platform.isAndroid && !debugMockAndroid)) {
+      return (
+        solved: false,
+        reason: 'Cloudflare solve requires Android',
+        interactive: false,
+      );
+    }
+    try {
+      final reply = await _channel.invokeMethod<Map<dynamic, dynamic>>(
+        'solveCloudflare',
+        {
+          'url': url,
+          'userAgent': userAgent,
+          'sourceId': ?sourceId,
+          'method': ?method,
+          if (headers != null && headers.isNotEmpty) 'headers': headers,
+        },
+      ).timeout(_timeoutFor('solveCloudflare'));
+      if (reply == null) {
+        return (solved: false, reason: 'no solver reply', interactive: false);
+      }
+      return (
+        solved: reply['solved'] == true,
+        reason: (reply['reason'] as String?) ?? 'unknown',
+        interactive: reply['interactive'] == true,
+      );
+    } catch (e) {
+      debugPrint('Cloudflare solve failed: $e');
+      return (solved: false, reason: e.toString(), interactive: false);
+    }
+  }
+
+  /// Records a clearance the user earned in the visible WebView, so later
+  /// OkHttp requests and Dart image loads replay the UA the cookie is bound to.
+  ///
+  /// [previousClearance] is the `cf_clearance` value read before the WebView
+  /// opened. When the value did not change the user merely looked at the page
+  /// and nothing is recorded. Returns true when a new clearance was found.
+  Future<bool> finalizeWebViewSolve(
+    String url, {
+    String? previousClearance,
+    String? userAgent,
+  }) async {
+    if (kIsWeb || (!Platform.isAndroid && !debugMockAndroid)) return false;
+    try {
+      final reply = await _channel.invokeMethod<Map<dynamic, dynamic>>(
+        'finalizeWebViewSolve',
+        {
+          'url': url,
+          'previousClearance': previousClearance,
+          'userAgent': userAgent,
+        },
+      ).timeout(_timeoutFor('finalizeWebViewSolve'));
+      return reply?['solved'] == true;
+    } catch (e) {
+      debugPrint('Cloudflare finalize failed: $e');
+      return false;
+    }
+  }
+
+  /// Reads the cookie header the native store holds for [url], for Dart-side
+  /// scrapers that must replay `cf_clearance` on their retried request.
+  Future<String> getCookieHeader(String url) async {
+    if (kIsWeb || (!Platform.isAndroid && !debugMockAndroid)) return '';
+    try {
+      final header = await _channel.invokeMethod<String>(
+        'getCookieHeader',
+        {'url': url},
+      ).timeout(_timeoutFor('getCookieHeader'));
+      return header ?? '';
+    } catch (e) {
+      debugPrint('Cookie header read failed: $e');
+      return '';
+    }
+  }
+
+  // ---------------------------------------------------- Repository Discovery
+
+  /// Reads every user-configured repository and merges them by package.
+  ///
+  /// Each repository is read independently and a failure is recorded in
+  /// [MihonRepositoryFetch.errors] instead of aborting the rest.
+  ///
+  /// When a package exists in more than one repository the extension repo
+  /// repository wins: it is always read first, so its metadata is the one
+  /// kept.
+  Future<MihonRepositoryFetch> fetchRepository({String? repoUrl}) =>
+      _fetchRepository(repoUrl: repoUrl);
+
+  Future<MihonRepositoryFetch> _fetchRepository({
+    String? repoUrl,
+    CancelToken? cancelToken,
+  }) async {
+    final fetched = await _repoClient.fetchAll(
+      _repos,
+      onlyRepoUrl: repoUrl,
+      cancelToken: cancelToken,
+    );
+    for (final entry in fetched.signaturesByPkg.entries) {
+      _claimRepoSignature(entry.key, entry.value);
+    }
+
+    final parsed = fetched.extensions;
+    final errors = fetched.errors;
+
+    bool hasNewSources = false;
+    for (final ext in parsed) {
+      if (ext.sources.isNotEmpty) {
+        _repoSourcesByPkg[ext.pkg] = ext.sources;
+        hasNewSources = true;
+      }
+      if (ext.repoName != null && ext.repoName!.trim().isNotEmpty) {
+        _repoNamesByPkg[ext.pkg] = ext.repoName!.trim();
+      }
+    }
+    if (hasNewSources) {
+      _persistSourcesCache();
+    }
+
+    final list = <MihonExtension>[];
+    for (final ext in parsed) {
+      final installedMatch = _installed.firstOrNullWhere((i) => i.pkg == ext.pkg);
+      final isInstalled = installedMatch != null;
+      final hasUpdate = isInstalled &&
+          (ext.versionCode > installedMatch.versionCode) &&
+          isUpdateAllowedFromRepo(ext.pkg, ext.apk);
+
+      list.add(ext.copyWith(
+        isInstalled: isInstalled,
+        hasUpdate: hasUpdate,
+        iconBytes: installedMatch?.iconBytes,
+      ));
+    }
+
+    // Annotate installed extensions if repo has a newer version available
+    // and backfill any missing sources or repository metadata
+    var installedChanged = false;
+    for (int i = 0; i < _installed.length; i++) {
+      final repoMatch = list.firstOrNullWhere((r) => r.pkg == _installed[i].pkg);
+      if (repoMatch != null) {
+        var updated = _installed[i];
+        if (repoMatch.versionCode > updated.versionCode &&
+            isUpdateAllowedFromRepo(updated.pkg, repoMatch.apk)) {
+          updated = updated.copyWith(
+            hasUpdate: true,
+            apk: repoMatch.apk,
+          );
+        }
+        if ((updated.repoName == null || updated.repoName!.trim().isEmpty) &&
+            repoMatch.repoName != null &&
+            repoMatch.repoName!.trim().isNotEmpty) {
+          updated = updated.copyWith(repoName: repoMatch.repoName);
+        }
+        if (updated.sources.isEmpty && repoMatch.sources.isNotEmpty) {
+          updated = updated.copyWith(sources: repoMatch.sources);
+        }
+        if (updated != _installed[i]) {
+          _installed[i] = updated;
+          installedChanged = true;
+        }
+      }
+    }
+    if (installedChanged) {
+      notifyListeners();
+    }
+
+    return MihonRepositoryFetch(extensions: list, errors: errors);
+  }
+
+  /// Records which repository fingerprint governs [pkg].
+  ///
+  /// Only the WINNING repository's fingerprint may vouch for a package (the
+  /// same precedence as the extension merge: the default repo is read first
+  /// and wins). A winning repo without a fingerprint clears any previous
+  /// value, so a stale fingerprint from an earlier fetch can never vouch for
+  /// a package its repo no longer signs.
+  void _claimRepoSignature(String pkg, String? fingerprint) {
+    if (fingerprint == null || fingerprint.isEmpty) {
+      _signaturesByPkg.remove(pkg);
+    } else {
+      _signaturesByPkg[pkg] = fingerprint;
+    }
+  }
+
+  /// Short, displayable reason a repository could not be read.
+  static String describeRepositoryFailure(Object error) =>
+      MihonRepoClient(
+        dio: Dio(),
+        fallbackFailureFormatter: describeFailure,
+      ).describeFailure(error);
+
+  void _persistSourcesCache() {
+    unawaited(
+      _prefs.persistInstalledCaches(
+        installedPkgs: _installed.map((e) => e.pkg).toSet(),
+        repoSourcesByPkg: _repoSourcesByPkg,
+        signaturesByPkg: _signaturesByPkg,
+      ),
+    );
+  }
+
+  Future<void> _backgroundBackfillFromRepo() async {
+    final cancelToken = CancelToken();
+    final timer = Timer(const Duration(seconds: 15), () {
+      if (!cancelToken.isCancelled) {
+        cancelToken.cancel('backfill timed out');
+      }
+    });
+    try {
+      await _fetchRepository(cancelToken: cancelToken);
+    } catch (_) {
+    } finally {
+      timer.cancel();
+    }
+  }
+
+  // ------------------------------------------------- Extension Source Proxy
+
+  Future<Map<String, dynamic>> getPopular(String sourceId, {int page = 1}) async {
+    try {
+      final result = await _channel
+          .invokeMethod<Map<dynamic, dynamic>>('getPopular', {
+        'sourceId': sourceId,
+        'page': page,
+      }).timeout(_timeoutFor('getPopular'));
+      return result != null ? Map<String, dynamic>.from(result) : {'entries': [], 'hasMore': false};
+    } catch (e, stack) {
+      CrashLogService.instance.recordError(
+        e,
+        stack,
+        tag: 'MihonExtensionService',
+        context: 'getPopular($sourceId, page: $page)',
+      );
+      rethrow;
+    }
+  }
+
+  Future<Map<String, dynamic>> getLatest(String sourceId, {int page = 1}) async {
+    try {
+      final result = await _channel
+          .invokeMethod<Map<dynamic, dynamic>>('getLatest', {
+        'sourceId': sourceId,
+        'page': page,
+      }).timeout(_timeoutFor('getLatest'));
+      return result != null ? Map<String, dynamic>.from(result) : {'entries': [], 'hasMore': false};
+    } catch (e, stack) {
+      CrashLogService.instance.recordError(
+        e,
+        stack,
+        tag: 'MihonExtensionService',
+        context: 'getLatest($sourceId, page: $page)',
+      );
+      rethrow;
+    }
+  }
+
+  Future<Map<String, dynamic>> search(
+    String sourceId,
+    String query, {
+    int page = 1,
+    List<Map<String, dynamic>> filters = const [],
+  }) async {
+    try {
+      final result = await _channel
+          .invokeMethod<Map<dynamic, dynamic>>('search', {
+        'sourceId': sourceId,
+        'query': query,
+        'page': page,
+        'filters': filters,
+      }).timeout(_timeoutFor('search'));
+      return result != null ? Map<String, dynamic>.from(result) : {'entries': [], 'hasMore': false};
+    } catch (e, stack) {
+      CrashLogService.instance.recordError(
+        e,
+        stack,
+        tag: 'MihonExtensionService',
+        context: 'search($sourceId, query: $query, page: $page)',
+      );
+      return {'entries': [], 'hasMore': false, 'error': describeFailure(e)};
+    }
+  }
+
+  /// Fetches a series' details from a native extension source.
+  ///
+  /// [memo] forwards the extension's own opaque state (the live
+  /// `SourceEntry.memo`); when the caller passes none, the persistent memo
+  /// store supplies the last recorded value for this series so a process
+  /// restart or a native LRU eviction never loses it. The response's memo
+  /// (null when the extension wrote none) is recorded back into the store.
+  Future<Map<String, dynamic>> getDetails(
+    String sourceId,
+    String url, {
+    String? title,
+    String? memo,
+  }) async {
+    try {
+      await _memoStore.load();
+      final effectiveMemo =
+          memo ?? _memoFallback(kind: 'manga', sourceId: sourceId, url: url);
+      final result = await _channel
+          .invokeMethod<Map<dynamic, dynamic>>('getDetails', {
+        'sourceId': sourceId,
+        'url': url,
+        'title': ?title,
+        'memo': effectiveMemo,
+      }).timeout(_timeoutFor('getDetails'));
+      final Map<String, dynamic> payload =
+          result != null ? Map<String, dynamic>.from(result) : <String, dynamic>{};
+      _recordRowMemo(payload, kind: 'manga', sourceId: sourceId);
+      return payload;
+    } catch (e, stack) {
+      CrashLogService.instance.recordError(
+        e,
+        stack,
+        tag: 'MihonExtensionService',
+        context: 'getDetails($sourceId, url: $url)',
+      );
+      return {};
+    }
+  }
+
+  /// Fetches a series' chapter list from a native extension source.
+  ///
+  /// The pre-call fallback memo is the SERIES memo (kind `manga`) because
+  /// the native host seeds `SManga.memo` for the combined details/chapters
+  /// update; each chapter row's own memo (kind `chapter`, row url) is
+  /// recorded from the response.
+  Future<List<Map<String, dynamic>>> getChapters(
+    String sourceId,
+    String url, {
+    String? title,
+    String? memo,
+  }) async {
+    try {
+      await _memoStore.load();
+      final effectiveMemo =
+          memo ?? _memoFallback(kind: 'manga', sourceId: sourceId, url: url);
+      final result = await _channel
+          .invokeMethod<List<dynamic>>('getChapters', {
+        'sourceId': sourceId,
+        'url': url,
+        'title': ?title,
+        'memo': effectiveMemo,
+      }).timeout(_timeoutFor('getChapters'));
+      final rows = result != null
+          ? result.map((c) => Map<String, dynamic>.from(c as Map)).toList()
+          : <Map<String, dynamic>>[];
+      for (final row in rows) {
+        _recordRowMemo(row, kind: 'chapter', sourceId: sourceId);
+      }
+      return rows;
+    } on PlatformException catch (e) {
+      // The native host's typed failure (source threw, guard window
+      // elapsed) is a normal source failure, not a crash: forward the
+      // reason to the UI instead of logging a junk crash row and
+      // swallowing it as "no chapters".
+      throw MihonSourceCallException(
+        cleanExtensionError(e.message ?? e.code) ?? 'Source request failed',
+      );
+    } catch (e, stack) {
+      CrashLogService.instance.recordError(
+        e,
+        stack,
+        tag: 'MihonExtensionService',
+        context: 'getChapters($sourceId, url: $url)',
+      );
+      return [];
+    }
+  }
+
+  /// Fetches a chapter's page list from a native extension source.
+  ///
+  /// [memo] forwards the chapter's own opaque state (`Chapter.memo`), with
+  /// the stored chapter memo as the fallback. Page rows carry no memo to
+  /// record - the memo that resolves pages was recorded when the chapter
+  /// list was fetched.
+  Future<List<Map<String, dynamic>>> getPages(
+    String sourceId,
+    String url, {
+    String? memo,
+  }) async {
+    try {
+      await _memoStore.load();
+      final effectiveMemo =
+          memo ?? _memoFallback(kind: 'chapter', sourceId: sourceId, url: url);
+      final result = await _channel
+          .invokeMethod<List<dynamic>>('getPages', {
+        'sourceId': sourceId,
+        'url': url,
+        'memo': effectiveMemo,
+      }).timeout(_timeoutFor('getPages'));
+      return result != null
+          ? result.map((p) => Map<String, dynamic>.from(p as Map)).toList()
+          : [];
+    } on PlatformException catch (e) {
+      // Typed native failure: forward the reason (see getChapters).
+      throw MihonSourceCallException(
+        cleanExtensionError(e.message ?? e.code) ?? 'Source request failed',
+      );
+    } catch (e, stack) {
+      CrashLogService.instance.recordError(
+        e,
+        stack,
+        tag: 'MihonExtensionService',
+        context: 'getPages($sourceId, url: $url)',
+      );
+      return [];
+    }
+  }
+
+  /// The persistent store's memo for [kind]/[url] - the fallback when the
+  /// caller passes no explicit memo. Never throws: a store failure must
+  /// not take the channel call down with it.
+  String? _memoFallback({
+    required String kind,
+    required String sourceId,
+    required String url,
+  }) {
+    try {
+      return _memoStore.memoFor(sourceId: sourceId, kind: kind, url: url);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Records a response row's `memo` (the native host serializes it as a
+  /// string, null when the extension wrote none) into the persistent store
+  /// under the row's own url. Best-effort; never throws.
+  void _recordRowMemo(
+    Map<String, dynamic> row, {
+    required String kind,
+    required String sourceId,
+  }) {
+    final memo = row['memo'];
+    if (memo is! String || memo.isEmpty) return;
+    final url = row['url']?.toString() ?? '';
+    if (url.isEmpty) return;
+    try {
+      _memoStore.recordMemo(
+        sourceId: sourceId,
+        kind: kind,
+        url: url,
+        memo: memo,
+      );
+    } catch (_) {}
+  }
+
+  /// Loads one extension's filter tree.
+  ///
+  /// The host always serializes the FULL list, so an empty result is never
+  /// "nothing selected" - it is either a source without filters or a failure.
+  /// [MihonFilterFetch.error] carries the native reason so the sheets can say
+  /// what actually broke instead of a generic "no filters".
+  Future<MihonFilterFetch> getFilters(String sourceId) async {
+    try {
+      final raw = await _channel
+          .invokeMethod<dynamic>('getFilters', {
+        'sourceId': sourceId,
+      }).timeout(_timeoutFor('getFilters'));
+      // The host replies `{filters, error}`; older builds replied with a bare
+      // list, and both shapes are accepted so a stale APK never breaks the UI.
+      if (raw is Map) {
+        return MihonFilterFetch(
+          filters: _parseFilterList(raw['filters']),
+          error: cleanExtensionError(raw['error']),
+        );
+      }
+      return MihonFilterFetch(filters: _parseFilterList(raw));
+    } catch (e, stack) {
+      CrashLogService.instance.recordError(
+        e,
+        stack,
+        tag: 'MihonExtensionService',
+        context: 'getFilters($sourceId)',
+      );
+      rethrow;
+    }
+  }
+
+  static List<MihonFilter> _parseFilterList(dynamic raw) {
+    if (raw is! List) return const [];
+    return raw
+        .whereType<Map>()
+        .map((f) => MihonFilter.fromJson(Map<String, dynamic>.from(f)))
+        .toList();
+  }
+
+  /// Turns a native `error` field into a displayable message (or null).
+  static String? cleanExtensionError(dynamic raw) {
+    if (raw is! String) return null;
+    final text = raw.trim();
+    return text.isEmpty ? null : text;
+  }
+
+  /// Human-readable one-liner for a failure crossing the native boundary.
+  static String describeFailure(Object error) {
+    if (error is PlatformException) {
+      final message = error.message?.trim();
+      if (message != null && message.isNotEmpty) return message;
+      return error.code;
+    }
+    if (error is TimeoutException) {
+      final seconds = error.duration?.inSeconds;
+      if (seconds != null && seconds > 0) {
+        return 'the extension did not answer within ${seconds}s';
+      }
+      final message = error.message?.trim();
+      // Future.timeout fills the message with the SDK's own boilerplate, which
+      // adds nothing the reader can act on; treat it as no message.
+      if (message != null && message.isNotEmpty && message != 'Future not completed') {
+        return message;
+      }
+      return 'the extension timed out';
+    }
+    final text = error.toString().replaceFirst('Exception: ', '').trim();
+    return text.isEmpty ? 'unknown extension error' : text;
+  }
+
+  /// [url] is optional: when supplied (a series or image URL), the native
+  /// host also folds any `cf_clearance` cookie held for that host into the
+  /// reply, together with the exact UA the solver used to mint it. Omitting
+  /// it keeps the historical "source headers only" behaviour.
+  Future<Map<String, String>> getImageHeaders(
+    String sourceId, {
+    String? url,
+  }) async {
+    try {
+      final result = await _channel
+          .invokeMethod<Map<dynamic, dynamic>>('getImageHeaders', {
+        'sourceId': sourceId,
+        'url': ?url,
+      }).timeout(_timeoutFor('getImageHeaders'));
+      return result != null
+          ? result.map((k, v) => MapEntry(k.toString(), v.toString()))
+          : {};
+    } catch (e, stack) {
+      CrashLogService.instance.recordError(
+        e,
+        stack,
+        tag: 'MihonExtensionService',
+        context: 'getImageHeaders($sourceId)',
+      );
+      return {};
+    }
+  }
+
+  Future<void> clearCache() async {
+    try {
+      await _channel
+          .invokeMethod<bool>('clearCache')
+          .timeout(_timeoutFor('clearCache'));
+    } catch (_) {}
+  }
+}
+
+extension _FirstOrNull<T> on Iterable<T> {
+  T? firstOrNullWhere(bool Function(T element) test) {
+    for (final element in this) {
+      if (test(element)) return element;
+    }
+    return null;
+  }
+}

@@ -1,0 +1,62 @@
+name: Bug Report
+description: Report a crash, UI bug, or unexpected behavior in Koma
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a bug!
+        **Important:** Koma does not bundle or support third-party content sources. Please do **not** link to, name, or request third-party extension repositories or copyrighted content — issues that do so will be closed.
+
+  - type: input
+    id: version
+    attributes:
+      label: Koma version
+      placeholder: e.g. Stable v1.0.0 (1)
+    validations:
+      required: true
+
+  - type: input
+    id: device
+    attributes:
+      label: Android version & device model
+      placeholder: e.g. Android 15, Pixel 8
+    validations:
+      required: false
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Clear steps to trigger the issue.
+      placeholder: |
+        1. Open ...
+        2. Tap ...
+        3. Observe ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs actual behavior
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Crash / diagnostic logs
+      description: Optional output from Profile > Crash & Error Logs.
+      render: text
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: policy
+    attributes:
+      label: Acknowledgements
+      options:
+        - label: This report does not link to or request third-party extension repositories or copyrighted content.
+          required: true
