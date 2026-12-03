@@ -471,21 +471,36 @@ class BookmarkProvider extends ChangeNotifier {
   /// External (tracker-driven) reading-position update. Never creates rows -
   /// it only retargets titles that already exist in either tier, so tracker
   /// pulls can never materialize phantom library entries.
+  ///
+  /// When [markCompletedChapterIds] is non-empty, those chapter IDs are
+  /// unioned into [Bookmark.completedChapterIds] without firing synthetic
+  /// reading-history events (so imported historical progress does not skew
+  /// daily stats or Unfold recaps).
   Future<void> applyTrackerPosition({
     required String key,
     required String chapterId,
     required String chapterLabel,
     required int chapterIndex,
+    Iterable<String> markCompletedChapterIds = const [],
   }) {
     return _mutateProgress(
       key,
-      (existing) => existing.copyWith(
-        lastChapterId: chapterId,
-        lastChapterLabel: chapterLabel,
-        lastChapterIndex: chapterIndex,
-        page: 0,
-        totalPages: 0,
-      ),
+      (existing) {
+        final mergedCompleted = markCompletedChapterIds.isEmpty
+            ? existing.completedChapterIds
+            : <String>{
+                ...existing.completedChapterIds,
+                ...markCompletedChapterIds,
+              }.toList(growable: false);
+        return existing.copyWith(
+          lastChapterId: chapterId,
+          lastChapterLabel: chapterLabel,
+          lastChapterIndex: chapterIndex,
+          completedChapterIds: mergedCompleted,
+          page: 0,
+          totalPages: 0,
+        );
+      },
     );
   }
 

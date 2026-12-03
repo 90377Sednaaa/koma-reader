@@ -271,7 +271,7 @@ class _ExtensionsScreenState extends State<ExtensionsScreen> with SingleTickerPr
                               controller: controller,
                               style: TextStyle(color: colors.textPrimary, fontSize: 13.5),
                               decoration: InputDecoration(
-                                hintText: 'https://.../index.min.json',
+                                hintText: 'https://.../raw/repo/index.pb',
                                 hintStyle: TextStyle(color: colors.textMuted, fontSize: 13),
                                 isDense: true,
                                 filled: true,

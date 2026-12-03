@@ -12,6 +12,7 @@ import 'package:koma/services/download_service.dart';
 import 'package:koma/services/download_store.dart';
 import 'package:koma/services/bookmark_store.dart';
 import 'package:koma/services/local_progress_store.dart';
+import 'package:koma/widgets/koma_vector_logo.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -158,11 +159,13 @@ void main() {
     expect(find.text('Downloaded manga'), findsNothing);
   });
 
-  testWidgets('ProfileScreen shows local Koma header and omits Sign out button', (tester) async {
+  testWidgets('ProfileScreen shows Koma SVG mark without wordmark and omits Sign out button', (tester) async {
     final service = await serviceWithChapters(0);
     await _pump(tester, service: service);
 
-    expect(find.text('Koma'), findsOneWidget);
+    final logo = tester.widget<KomaVectorLogo>(find.byType(KomaVectorLogo));
+    expect(logo.showWordmark, isFalse);
+    expect(find.text('Koma'), findsNothing);
     expect(find.text('Local library'), findsOneWidget);
     expect(find.text('Sign out'), findsNothing);
 

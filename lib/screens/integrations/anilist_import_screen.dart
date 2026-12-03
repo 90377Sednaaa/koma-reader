@@ -78,15 +78,49 @@ class _AniListImportScreenState extends State<AniListImportScreen> {
   final Set<int> _imported = {};
   final Set<int> _alreadyInLibrary = {};
   final Set<int> _selectedIds = {};
-  bool _bulkRunning = false;
-  ImportRunner? _activeRunner;
-  final ValueNotifier<ImportProgress?> _activeProgress = ValueNotifier(null);
   bool _isProgressModalOpen = false;
+  TrackerProvider? _attachedTracker;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final tracker = context.read<TrackerProvider>();
+      if (tracker.isBulkImportRunning) {
+        _attachToActiveImport(tracker);
+      }
+    });
+  }
+
+  void _attachToActiveImport(TrackerProvider tracker) {
+    if (_attachedTracker == tracker) return;
+    _attachedTracker?.bulkImportProgress.removeListener(_onBackgroundProgressTick);
+    _attachedTracker = tracker;
+    tracker.bulkImportProgress.addListener(_onBackgroundProgressTick);
+  }
+
+  void _onBackgroundProgressTick() {
+    if (!mounted) return;
+    final tracker = _attachedTracker;
+    if (tracker == null) return;
+    final progress = tracker.bulkImportProgress.value;
+    setState(() {});
+    if (progress != null && progress.isDone) {
+      tracker.bulkImportProgress.removeListener(_onBackgroundProgressTick);
+      _attachedTracker = null;
+      final result = tracker.lastBulkImportSummary;
+      if (result != null) {
+        _handleBulkImportFinished(result, tracker);
+      }
+    }
+  }
 
   @override
   void dispose() {
-    _activeRunner?.cancel();
-    _activeProgress.dispose();
+    _attachedTracker?.bulkImportProgress
+        .removeListener(_onBackgroundProgressTick);
+    _attachedTracker = null;
     super.dispose();
   }
 
@@ -256,7 +290,7 @@ class _AniListImportScreenState extends State<AniListImportScreen> {
   }
 
   Future<void> _openChecklistSheet() async {
-    if (_bulkRunning) {
+    if (context.read<TrackerProvider>().isBulkImportRunning) {
       _showProgressSheet();
       return;
     }
@@ -293,7 +327,7 @@ class _AniListImportScreenState extends State<AniListImportScreen> {
   }
 
   Future<void> _importSelected() async {
-    if (_bulkRunning) {
+    if (context.read<TrackerProvider>().isBulkImportRunning) {
       _showProgressSheet();
       return;
     }
@@ -313,29 +347,28 @@ class _AniListImportScreenState extends State<AniListImportScreen> {
     final bookmarks = _tryReadBookmarks();
     final catalog = context.read<CatalogProvider>();
 
-    final runner = ImportRunner(
+    final future = tracker.startBulkImport(
       targets: targets,
-      tracker: tracker,
       bookmarks: bookmarks,
       catalog: catalog,
       cachedMatches: _matches,
       pickedSources: _pickedSource,
     );
 
-    setState(() {
-      _bulkRunning = true;
-      _activeRunner = runner;
-    });
+    if (mounted) {
+      setState(() {});
+      _showProgressSheet();
+    }
 
-    _showProgressSheet();
+    final result = await future;
+    if (!mounted) return;
+    _handleBulkImportFinished(result, tracker);
+  }
 
-    final result = await runner.run(
-      onProgress: (progress) {
-        _activeProgress.value = progress;
-        if (mounted) setState(() {});
-      },
-    );
-
+  void _handleBulkImportFinished(
+    ImportSummaryResult result,
+    TrackerProvider tracker,
+  ) {
     if (!mounted) return;
 
     if (_isProgressModalOpen && Navigator.of(context).canPop()) {
@@ -343,8 +376,6 @@ class _AniListImportScreenState extends State<AniListImportScreen> {
     }
 
     setState(() {
-      _bulkRunning = false;
-      _activeRunner = null;
       for (final e in result.imported) {
         _imported.add(e.media.id);
         _selectedIds.remove(e.media.id);
@@ -354,6 +385,8 @@ class _AniListImportScreenState extends State<AniListImportScreen> {
         _selectedIds.remove(e.media.id);
       }
     });
+
+    tracker.clearLastBulkImportSummary();
 
     if (!result.isCancelled) {
       _showSummarySheet(result);
@@ -367,7 +400,8 @@ class _AniListImportScreenState extends State<AniListImportScreen> {
   }
 
   void _showProgressSheet() {
-    if (_isProgressModalOpen || _activeRunner == null) return;
+    final tracker = context.read<TrackerProvider>();
+    if (_isProgressModalOpen || !tracker.isBulkImportRunning) return;
     _isProgressModalOpen = true;
 
     showKomaGlassSheet<void>(
@@ -376,12 +410,12 @@ class _AniListImportScreenState extends State<AniListImportScreen> {
       maxHeightFactor: 0.55,
       builder: (sheetContext) {
         return _ImportProgressSheetContent(
-          progressNotifier: _activeProgress,
+          progressNotifier: tracker.bulkImportProgress,
           onBackground: () {
             Navigator.of(sheetContext).pop();
           },
           onCancel: () {
-            _activeRunner?.cancel();
+            tracker.cancelBulkImport();
             Navigator.of(sheetContext).pop();
           },
         );
@@ -491,9 +525,10 @@ class _AniListImportScreenState extends State<AniListImportScreen> {
 
   Widget? _bulkFAB() {
     final colors = context.komaColors;
-    if (_bulkRunning) {
+    final tracker = context.watch<TrackerProvider>();
+    if (tracker.isBulkImportRunning) {
       return ValueListenableBuilder<ImportProgress?>(
-        valueListenable: _activeProgress,
+        valueListenable: tracker.bulkImportProgress,
         builder: (context, progress, _) {
           final label = progress != null && progress.total > 0
               ? 'Importing (${progress.checked}/${progress.total})'
@@ -1626,6 +1661,7 @@ class _ImportProgressSheetContent extends StatelessWidget {
               Row(
                 children: [
                   Expanded(
+                    flex: 3,
                     child: OutlinedButton(
                       style: OutlinedButton.styleFrom(
                         foregroundColor: colors.textPrimary,
@@ -1639,25 +1675,43 @@ class _ImportProgressSheetContent extends StatelessWidget {
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(16),
                         ),
-                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 12,
+                        ),
                       ),
                       onPressed: onBackground,
-                      child: const Text('Run in background'),
+                      child: const FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          'Run in background',
+                          maxLines: 1,
+                          softWrap: false,
+                        ),
+                      ),
                     ),
                   ),
                   const SizedBox(width: 12),
                   Expanded(
+                    flex: 2,
                     child: FilledButton(
                       style: FilledButton.styleFrom(
-                        backgroundColor: Colors.redAccent.withValues(alpha: 0.15),
-                        foregroundColor: Colors.redAccent,
+                        backgroundColor: AppColors.danger.withValues(alpha: 0.15),
+                        foregroundColor: AppColors.danger,
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(16),
                         ),
-                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 12,
+                        ),
                       ),
                       onPressed: onCancel,
-                      child: const Text('Cancel'),
+                      child: const Text(
+                        'Cancel',
+                        maxLines: 1,
+                        softWrap: false,
+                      ),
                     ),
                   ),
                 ],

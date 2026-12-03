@@ -29,6 +29,10 @@ void main() {
       expect(local, isNotNull);
       expect(local, isA<LocalSource>());
       expect(local!.keyPrefix, 'local:');
+      expect(
+        catalog.preferenceGenres,
+        containsAll(['Action', 'Fantasy', 'Romance', 'Sci-Fi', 'Slice of Life']),
+      );
     });
 
     test('loadHome pages feeds when Manga Preferences filter results below threshold', () async {
