@@ -19,6 +19,12 @@ Koma is a 100% local-first Flutter + Kotlin Android manga reader (`package:koma`
   - `AppBootstrap` (`lib/services/app_bootstrap.dart`) warms theme, preferences, and primary source while `RootScreen` holds `SplashScreen` and transitions directly into `HomeShell` with no login wall.
   - `HomeScreen` and `SearchScreen` show `StandaloneOnboardingCard` (leading with **Open Local Manga**, then **Add Extension Repository**) when no extensions are installed.
 
+## Brand & Visual Identity
+
+- **Name & Tagline:** `Koma` — *"Your manga, your library."*
+- **Logo Asset:** `assets/logo/Koma.png` (used in `HomeScreen` header `[Koma logo] Koma`, `ProfileScreen` default local-library header, and `README.md` branding).
+- **README Screenshots:** Store showcase screenshots under top-level `screenshots/` (never inside `assets/`, so they are not bundled into the release APK). Avoid showing third-party scraper/piracy site names in public screenshots.
+
 ## Design Guardrails
 
 - **No-Neon Rule:** Never add multi-colored neon icon boxes, colored translucent icon wells, or glowing colored icon borders on cards, stats, or rows. Utility icons remain monochrome (`textPrimary` / `textMuted` bare or on neutral `surfaceHigh` fills).
