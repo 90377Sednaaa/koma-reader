@@ -1,0 +1,470 @@
+import 'dart:async';
+
+import '../../models/chapter.dart';
+import '../backup/backup_sources.dart' show mihonKeyPrefixForSourceId;
+import '../chapter_source.dart';
+import 'chapter_ordering.dart';
+import 'mihon_extension_service.dart';
+
+/// Adapts any dynamic Tachiyomi / Mihon extension source into Koma's
+/// standard [ChapterSource] interface.
+class MihonSourceAdapter extends ChapterSource {
+  MihonSourceAdapter({
+    required this.sourceId,
+    required this.sourceName,
+    required this.baseUrl,
+    this.lang = 'en',
+    MihonExtensionService? service,
+    Map<String, String>? initialHeaders,
+    this.headersRetryDelay = const Duration(seconds: 10),
+  })  : _service = service ?? MihonExtensionService.instance,
+        _keyPrefix = _generateKeyPrefix(sourceId),
+        _headers = initialHeaders ?? (baseUrl.isNotEmpty ? {'Referer': _ensureTrailingSlash(baseUrl)} : const {});
+
+  final String sourceId;
+  String sourceName;
+  String baseUrl;
+  String lang;
+  final MihonExtensionService _service;
+  MihonExtensionService get service => _service;
+  final String _keyPrefix;
+  Map<String, String> _headers;
+  bool _headersFetched = false;
+  bool _headersFetchInFlight = false;
+  Future<void>? _headersFetchFuture;
+  DateTime? _headersRetryAfter;
+  bool _supportsLatest = true;
+
+  /// Updates mutable metadata when an extension is upgraded or re-synced
+  /// without discarding cached headers or Cloudflare solve state.
+  void updateMetadata({
+    required String sourceName,
+    required String baseUrl,
+    required String lang,
+  }) {
+    this.sourceName = sourceName;
+    if (this.baseUrl != baseUrl) {
+      this.baseUrl = baseUrl;
+      _headersFetched = false;
+      _headersRetryAfter = null;
+    }
+    this.lang = lang;
+  }
+
+  /// Series/image URL whose host was challenged. Once set, header refreshes
+  /// ask the native host to include the solved `cf_clearance` cookie (and the
+  /// matching UA) so Dart-side page image loads carry it too.
+  String? _cloudflareSolveUrl;
+
+  /// How long to wait before retrying a failed or empty `getImageHeaders`
+  /// reply. The base-URL Referer already works for most CDNs, so a retry is a
+  /// background repair, not something to hammer on every page build.
+  final Duration headersRetryDelay;
+
+  @override
+  String get id => 'mihon_$sourceId';
+
+  @override
+  String get name => sourceName;
+
+  /// Process update sweeps sequentially per community extension so Cloudflare
+  /// and host firewalls do not flag burst chapter requests as DDoS traffic.
+  @override
+  int get updateConcurrency => 1;
+
+  @override
+  String get keyPrefix => _keyPrefix;
+
+  @override
+  Map<String, String> get imageHeaders {
+    _maybeFetchHeaders();
+    return _headers;
+  }
+
+  /// Fetches the source's CDN headers once, but only counts a non-empty reply
+  /// as success.
+  ///
+  /// The old code set `_headersFetched = true` before the call, so a cold
+  /// start where the native host answered before the extension was loaded
+  /// pinned the fallback Referer for the whole session and every page image
+  /// kept the wrong headers.
+  void _maybeFetchHeaders() {
+    if (_headersFetched || _headersFetchInFlight) return;
+    final retryAfter = _headersRetryAfter;
+    if (retryAfter != null && DateTime.now().isBefore(retryAfter)) return;
+    _headersFetchInFlight = true;
+    final future = _fetchHeaders();
+    _headersFetchFuture = future;
+    unawaited(future);
+  }
+
+  Future<void> _fetchHeaders() async {
+    try {
+      final h = await _service.getImageHeaders(
+        sourceId,
+        url: _cloudflareSolveUrl,
+      );
+      if (h.isEmpty) {
+        _headersRetryAfter = DateTime.now().add(headersRetryDelay);
+        return;
+      }
+      // Keep the base-URL Referer even when the host answered with only a
+      // Cookie/UA overlay, so a CDN that needs a Referer still gets one.
+      final hasCookie = h.keys.any((k) => k.toLowerCase() == 'cookie');
+      if (_cloudflareSolveUrl != null && hasCookie && baseUrl.isNotEmpty) {
+        final merged = <String, String>{
+          'Referer': _ensureTrailingSlash(baseUrl),
+          ...h,
+        };
+        _headers = merged;
+      } else {
+        _headers = h;
+      }
+      _headersFetched = true;
+      _headersRetryAfter = null;
+      return;
+    } catch (_) {
+      _headersRetryAfter = DateTime.now().add(headersRetryDelay);
+    } finally {
+      _headersFetchInFlight = false;
+      _headersFetchFuture = null;
+    }
+  }
+
+  /// Records a host whose Cloudflare challenge was just cleared and forces a
+  /// header refresh so the very next image build carries the solved cookie.
+  ///
+  /// Without this, [imageHeaders] stayed pinned to the pre-solve headers for
+  /// the whole session and a CDN that challenges its image requests kept
+  /// returning 403 even though metadata calls already worked.
+  Future<void> refreshImageHeadersAfterSolve(String url) async {
+    _cloudflareSolveUrl = url;
+    _headersFetched = false;
+    _headersRetryAfter = null;
+
+    // A fetch started before the solve is still holding the old reply; it
+    // will land with no cookie and mark itself as fetched. Wait for any
+    // in-flight fetches to drain, then force a fresh pass.
+    while (_headersFetchFuture != null) {
+      await _headersFetchFuture;
+      _headersFetched = false;
+    }
+
+    _headersFetchInFlight = true;
+    final future = _fetchHeaders();
+    _headersFetchFuture = future;
+    await future;
+  }
+
+  /// The extension's own User-Agent, once the header fetch has answered.
+  ///
+  /// Cloudflare binds `cf_clearance` to UA + IP, so the visible-WebView
+  /// fallback must browse with exactly the UA later OkHttp/image requests
+  /// send. Null means "not known yet"; callers then let the platform use its
+  /// own UA (and [refreshImageHeadersAfterSolve] records that one instead).
+  Future<String?> resolvedUserAgent() async {
+    _maybeFetchHeaders();
+    final pending = _headersFetchFuture;
+    if (pending != null) await pending;
+    final ua = _headers['User-Agent']?.trim();
+    return (ua == null || ua.isEmpty) ? null : ua;
+  }
+
+  static String _generateKeyPrefix(String sourceId) =>
+      mihonKeyPrefixForSourceId(sourceId);
+
+  static String _ensureTrailingSlash(String url) =>
+      url.endsWith('/') ? url : '$url/';
+
+  @override
+  String? seriesUrl(SourceEntry entry) {
+    final key = entry.key.trim();
+    if (key.startsWith('http://') || key.startsWith('https://')) {
+      return key;
+    }
+    if (baseUrl.isNotEmpty) {
+      final cleanBase = baseUrl.endsWith('/') ? baseUrl.substring(0, baseUrl.length - 1) : baseUrl;
+      final cleanKey = key.startsWith('/') ? key : '/$key';
+      return '$cleanBase$cleanKey';
+    }
+    return null;
+  }
+
+  @override
+  Future<SourceFeedPage> discover({
+    int page = 1,
+    SourceFeed feed = SourceFeed.latest,
+    Map<String, dynamic> extraParams = const {},
+  }) async {
+    try {
+      final Map<String, dynamic> raw;
+      switch (feed) {
+        case SourceFeed.trending:
+          raw = await _service.getPopular(sourceId, page: page);
+          break;
+        case SourceFeed.latest:
+          if (!_supportsLatest) {
+            raw = await _service.getPopular(sourceId, page: page);
+            break;
+          }
+          final Map<String, dynamic> latestRaw;
+          try {
+            latestRaw = await _service.getLatest(sourceId, page: page);
+          } catch (e) {
+            // A timeout or transport failure is NOT "this source has no latest
+            // feed". Falling back to Popular here used to replace the real
+            // failure with a shelf of unrelated titles and no error at all.
+            _lastError = _describeError(e);
+            return const SourceFeedPage.empty();
+          }
+          final latestError =
+              MihonExtensionService.cleanExtensionError(latestRaw['error']);
+          if (latestError != null) {
+            // The host answered, but the fetch failed (Cloudflare, HTTP 5xx).
+            // Keep the reason instead of silently rendering Popular.
+            _lastError = latestError;
+            return const SourceFeedPage.empty();
+          }
+          final latestEntries = latestRaw['entries'] as List? ?? const [];
+          if (latestEntries.isEmpty && page <= 1) {
+            // Only a source whose native host reports `supportsLatest == false`
+            // answers with a clean empty page; those have no Latest feed at
+            // all, so Popular (e.g. AsmHentai, AHottie) keeps the rail alive.
+            _supportsLatest = false;
+            raw = await _service.getPopular(sourceId, page: page);
+          } else {
+            raw = latestRaw;
+          }
+          break;
+        case SourceFeed.recentlyAdded:
+          _lastError = null;
+          return const SourceFeedPage.empty();
+      }
+
+      final entriesRaw = raw['entries'] as List? ?? const [];
+      final hasMore = raw['hasMore'] == true;
+      final entries = entriesRaw
+          .whereType<Map>()
+          .map((m) => _parseMangaEntry(Map<String, dynamic>.from(m)))
+          .toList();
+
+      // The native host reports a failed browse call inside the payload (it
+      // returns an empty page so the channel call itself cannot throw). Keep
+      // the reason: an empty shelf must be explainable.
+      _lastError = MihonExtensionService.cleanExtensionError(raw['error']);
+      return SourceFeedPage(entries: entries, hasMore: hasMore);
+    } catch (e) {
+      _lastError = _describeError(e);
+      return const SourceFeedPage.empty();
+    }
+  }
+
+  /// Human-readable reason the last [discover] produced nothing.
+  @override
+  String? get lastError => _lastError;
+
+  String? _lastError;
+
+  static String _describeError(Object error) =>
+      MihonExtensionService.describeFailure(error);
+
+  @override
+  Future<List<SourceEntry>> search(
+    String query, {
+    Map<String, dynamic> extraParams = const {},
+  }) async {
+    final page = await searchPage(query, extraParams: extraParams, page: 1);
+    return page.entries;
+  }
+
+  @override
+  Future<SourceFeedPage> searchPage(
+    String query, {
+    Map<String, dynamic> extraParams = const {},
+    int page = 1,
+  }) async {
+    try {
+      final filters = (extraParams['filters'] as List?)
+              ?.whereType<Map>()
+              .map((f) => Map<String, dynamic>.from(f))
+              .toList() ??
+          const [];
+
+      final raw = await _service.search(
+        sourceId,
+        query,
+        page: page,
+        filters: filters,
+      );
+
+      final entriesRaw = raw['entries'] as List? ?? const [];
+      final hasMore = raw['hasMore'] == true;
+      final entries = entriesRaw
+          .whereType<Map>()
+          .map((m) => _parseMangaEntry(Map<String, dynamic>.from(m)))
+          .toList();
+
+      _lastError = MihonExtensionService.cleanExtensionError(raw['error']);
+      return SourceFeedPage(entries: entries, hasMore: hasMore);
+    } catch (e) {
+      _lastError = _describeError(e);
+      return const SourceFeedPage.empty();
+    }
+  }
+
+  @override
+  Future<SourceEntry> details(SourceEntry entry) async {
+    try {
+      final raw = await _service.getDetails(
+        sourceId,
+        entry.key,
+        title: entry.title,
+        memo: entry.memo,
+      );
+      if (raw.isEmpty) return entry;
+
+      final enriched = _parseMangaEntry(raw);
+      return entry.copyWith(
+        title: enriched.title.isNotEmpty ? enriched.title : entry.title,
+        coverUrl: enriched.coverUrl.isNotEmpty ? enriched.coverUrl : entry.coverUrl,
+        description: enriched.description?.isNotEmpty == true
+            ? enriched.description
+            : entry.description,
+        authors: enriched.authors.isNotEmpty ? enriched.authors : entry.authors,
+        artists: enriched.artists.isNotEmpty ? enriched.artists : entry.artists,
+        genres: enriched.genres.isNotEmpty ? enriched.genres : entry.genres,
+        status: enriched.status ?? entry.status,
+        // The host's fresh memo wins; copyWith keeps the entry's own memo
+        // when the response carries none.
+        memo: enriched.memo,
+      );
+    } catch (_) {
+      return entry;
+    }
+  }
+
+  @override
+  Future<List<Chapter>> chapters(SourceEntry entry) async {
+    try {
+      final rawList = await _service.getChapters(
+        sourceId,
+        entry.key,
+        title: entry.title,
+        memo: entry.memo,
+      );
+      final rows = <MihonChapterRow>[];
+      for (final raw in rawList) {
+        final chNumRaw = raw['chapter_number'];
+        final dateRaw = raw['date_upload'];
+        final scanlatorRaw = raw['scanlator']?.toString().trim();
+        rows.add(MihonChapterRow(
+          url: raw['url']?.toString() ?? '',
+          name: raw['name']?.toString() ?? '',
+          // Extensions that never set chapter_number send the -1 sentinel;
+          // orderMihonChapters recovers the number from the name instead.
+          nativeNumber: chNumRaw is num ? chNumRaw.toDouble() : null,
+          dateUpload: dateRaw is num ? dateRaw.toInt() : 0,
+          // The group that produced this chapter - what tells two
+          // releases of the same chapter apart.
+          scanlator:
+              scanlatorRaw != null && scanlatorRaw.isNotEmpty ? scanlatorRaw : null,
+          memo: _memoOf(raw),
+        ));
+      }
+      // [ChapterSource.chapters] promises an oldest-first list. The pure
+      // helper owns number recovery and the total-order sort so every
+      // consumer (details, reader, update sweep, migration) sees one order.
+      return orderMihonChapters(rows);
+    } catch (e) {
+      // A typed channel failure carries the native reason ("chapters timed
+      // out", "blocked by Cloudflare") to the detail screen's Retry state;
+      // anything else stays a silent empty list, as before.
+      if (e is MihonSourceCallException) rethrow;
+      return const [];
+    }
+  }
+
+  @override
+  Future<List<String>> pages(Chapter chapter) async {
+    try {
+      final rawList = await _service.getPages(
+        sourceId,
+        chapter.id,
+        memo: chapter.memo,
+      );
+      final urls = <String>[];
+      for (final p in rawList) {
+        final img = p['imageUrl']?.toString() ?? p['url']?.toString();
+        if (img != null && img.isNotEmpty) {
+          urls.add(img);
+        }
+      }
+      return urls;
+    } catch (e) {
+      // A typed channel failure carries the native reason ("pages timed
+      // out", "blocked by Cloudflare") to the reader's error states;
+      // anything else stays a silent empty list, as before.
+      if (e is MihonSourceCallException) rethrow;
+      return const [];
+    }
+  }
+
+  /// The extension's opaque memo string; a blank row manufactures no memo.
+  static String? _memoOf(Map<String, dynamic> raw) {
+    final memo = raw['memo']?.toString();
+    return (memo == null || memo.isEmpty) ? null : memo;
+  }
+
+  SourceEntry _parseMangaEntry(Map<String, dynamic> raw) {
+    final url = raw['url']?.toString() ?? '';
+    final title = raw['title']?.toString() ?? '';
+    final cover = raw['thumbnail_url']?.toString() ?? '';
+    final author = raw['author']?.toString() ?? '';
+    final artist = raw['artist']?.toString() ?? '';
+    final genreStr = raw['genre']?.toString() ?? '';
+    final desc = raw['description']?.toString();
+    final statusInt = (raw['status'] as num?)?.toInt() ?? 0;
+
+    final authors = author.isNotEmpty
+        ? author.split(',').map((s) => s.trim()).where((s) => s.isNotEmpty).toList()
+        : const <String>[];
+    final artists = artist.isNotEmpty
+        ? artist.split(',').map((s) => s.trim()).where((s) => s.isNotEmpty).toList()
+        : const <String>[];
+    final genres = genreStr.isNotEmpty
+        ? genreStr.split(',').map((s) => s.trim()).where((s) => s.isNotEmpty).toList()
+        : const <String>[];
+
+    return SourceEntry(
+      sourceId: id,
+      key: url,
+      title: title,
+      coverUrl: cover,
+      description: desc?.isNotEmpty == true ? desc : null,
+      authors: authors,
+      artists: artists,
+      genres: genres,
+      status: _mapStatus(statusInt),
+      memo: _memoOf(raw),
+    );
+  }
+
+  static String? _mapStatus(int status) {
+    switch (status) {
+      case 1:
+        return 'Ongoing';
+      case 2:
+        return 'Completed';
+      case 3:
+        return 'Licensed';
+      case 4:
+        return 'Publishing finished';
+      case 5:
+        return 'Cancelled';
+      case 6:
+        return 'On Hiatus';
+      default:
+        return null;
+    }
+  }
+}

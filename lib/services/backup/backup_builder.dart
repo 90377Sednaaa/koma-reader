@@ -1,0 +1,164 @@
+// lib/services/backup/backup_builder.dart
+//
+// Pure builder: app state -> KomaBackup -> Mihon-compatible backup and
+// gzipped .tachibk bytes. No I/O; callers gather the BackupBuildInput from
+// stores/providers and hand it in.
+import 'dart:isolate';
+
+import '../../models/bookmark.dart';
+import '../read_event_store.dart';
+import 'backup_codec.dart';
+import 'backup_model.dart';
+import 'backup_sources.dart';
+
+class BackupBuildInput {
+  const BackupBuildInput({
+    required this.saved,
+    required this.local,
+    required this.readerSeriesModes,
+    required this.defaultReaderMode,
+    required this.readingEvents,
+    required this.mangaPreferencesJson,
+    required this.updateBaselines,
+    required this.trackerMappings,
+    required this.appVersion,
+    this.mihonMemo = const {},
+    this.extensionRepos = const [],
+    this.mutedUpdates = const [],
+    this.libraryDisplayPrefs = const {},
+  });
+
+  final List<Bookmark> saved;
+  final List<Bookmark> local;
+  final Map<String, String> readerSeriesModes;
+  final String defaultReaderMode;
+  final List<ReadEventEntry> readingEvents;
+  final String mangaPreferencesJson;
+  final Map<String, int> updateBaselines;
+  final List<BackupTrackerMapping> trackerMappings;
+  final String appVersion;
+
+  /// The extension memo cold layer (`MihonMemoStore.exportAll()`); empty
+  /// when the store has nothing, which leaves the payload key absent.
+  final Map<String, String> mihonMemo;
+
+  /// Custom Mihon extension repository URLs.
+  final List<String> extensionRepos;
+
+  /// Bookmark keys muted from update checks.
+  final List<String> mutedUpdates;
+
+  /// Library display preferences map (`LibraryDisplayPrefs.toMap()`).
+  final Map<String, dynamic> libraryDisplayPrefs;
+}
+
+KomaBackup buildKomaBackup(BackupBuildInput input) => KomaBackup(
+      schemaVersion: kKomaBackupSchemaVersion,
+      appVersion: input.appVersion,
+      createdAt: DateTime.now(),
+      saved: input.saved,
+      local: input.local,
+      readerSeriesModes: input.readerSeriesModes,
+      defaultReaderMode: input.defaultReaderMode,
+      readingEvents: input.readingEvents,
+      mangaPreferencesJson: input.mangaPreferencesJson,
+      updateBaselines: input.updateBaselines,
+      trackerMappings: input.trackerMappings,
+      mihonMemo: input.mihonMemo,
+      extensionRepos: input.extensionRepos,
+      mutedUpdates: input.mutedUpdates,
+      libraryDisplayPrefs: input.libraryDisplayPrefs,
+    );
+
+/// Category order = first-seen across saved. Bookmarks with an empty
+/// `sourceId` OR an empty `sourceKey` get NO Mihon entry - the Koma payload
+/// carries them, so nothing is lost.
+MihonBackup toMihonBackup(KomaBackup backup) {
+  final categoryOrder = <String>[];
+  for (final b in backup.saved) {
+    for (final c in b.categories) {
+      if (c.isNotEmpty && !categoryOrder.contains(c)) categoryOrder.add(c);
+    }
+  }
+  final mediaIdByKey = {
+    for (final t in backup.trackerMappings) t.bookmarkKey: t.anilistMediaId,
+  };
+  final manga = <MihonBackupManga>[];
+  final sourceIdByMihonId = <int, String>{};
+  for (final b in backup.saved) {
+    final mihonId = mihonIdForSource(b.sourceId);
+    if (mihonId == null || b.sourceKey.isEmpty) continue; // payload-only row
+    sourceIdByMihonId[mihonId] = b.sourceId;
+    final historyUrl = b.lastChapterId.isEmpty
+        ? ''
+        : mihonChapterUrlFor(b.sourceId, b.lastChapterId);
+    // The whole completed list is emitted (read=true); the last-read chapter
+    // carries its label and page so Mihon restores the resume point.
+    final chapters = <MihonBackupChapter>[];
+    for (final id in b.completedChapterIds) {
+      final isLastRead = id == b.lastChapterId;
+      chapters.add(MihonBackupChapter(
+        url: mihonChapterUrlFor(b.sourceId, id),
+        name: isLastRead ? b.lastChapterLabel : '',
+        read: true,
+        lastPageRead: isLastRead ? b.page : 0,
+        sourceOrder: chapters.length,
+      ));
+    }
+    if (b.lastChapterId.isNotEmpty &&
+        !b.completedChapterIds.contains(b.lastChapterId)) {
+      chapters.add(MihonBackupChapter(
+        url: historyUrl,
+        name: b.lastChapterLabel,
+        lastPageRead: b.page,
+        sourceOrder: chapters.length,
+      ));
+    }
+    final tracking = <MihonBackupTracking>[];
+    final mediaId = mediaIdByKey[b.key];
+    if (mediaId != null && mediaId > 0) {
+      tracking.add(MihonBackupTracking(
+        syncId: kAniListSyncId,
+        libraryId: mediaId,
+        mediaId: mediaId,
+        title: b.title,
+      ));
+    }
+    manga.add(MihonBackupManga(
+      source: mihonId,
+      url: mihonUrlFor(b.sourceId, b.sourceKey, b.title),
+      title: b.title,
+      thumbnailUrl: b.coverUrl,
+      dateAddedMs: b.updatedAt.millisecondsSinceEpoch,
+      viewer: viewerForReaderModeName(backup.readerSeriesModes[b.key] ?? ''),
+      chapters: chapters,
+      categories: [
+        for (final c in b.categories)
+          if (categoryOrder.contains(c)) categoryOrder.indexOf(c),
+      ],
+      tracking: tracking,
+      historyUrl: historyUrl,
+      historyLastReadMs: b.updatedAt.millisecondsSinceEpoch,
+    ));
+  }
+  return MihonBackup(
+    manga: manga,
+    categories: categoryOrder,
+    sources: [
+      for (final entry in sourceIdByMihonId.entries)
+        MihonBackupSource(
+            sourceId: entry.key,
+            name: sourceDisplayName(entry.value)),
+    ],
+    extensionRepos: backup.extensionRepos,
+  );
+}
+
+List<int> encodeBackupFile(KomaBackup backup) =>
+    gzipBackup(encodeMihonBackup(toMihonBackup(backup),
+        komaPayloadJson: komaPayloadToJson(backup)));
+
+/// Offloads protobuf encoding + gzip compression to a background isolate so
+/// large backups never hitch the UI thread.
+Future<List<int>> encodeBackupFileAsync(KomaBackup backup) =>
+    Isolate.run(() => encodeBackupFile(backup));

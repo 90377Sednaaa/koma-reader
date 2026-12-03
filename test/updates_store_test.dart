@@ -1,0 +1,93 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:koma/providers/updates_provider.dart';
+import 'package:koma/services/updates_store.dart';
+
+TitleUpdate _sampleUpdate({
+  String key = 'wc:black-clover',
+  String title = 'Black Clover',
+  int newCount = 3,
+  int latestIndex = 370,
+}) {
+  return TitleUpdate(
+    key: key,
+    title: title,
+    coverUrl: 'https://example.com/cover.jpg',
+    malId: 0,
+    sourceId: 'source_alpha',
+    sourceKey: 'black-clover',
+    newCount: newCount,
+    started: true,
+    latestLabel: 'Ch. $latestIndex',
+    latestIndex: latestIndex,
+    checkedAt: DateTime.utc(2026, 10, 18, 12, 0),
+  );
+}
+
+void main() {
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+  });
+
+  test('load on empty preferences produces empty map', () async {
+    final store = UpdatesStore();
+    await store.load();
+    expect(store.all, isEmpty);
+    expect(store.lastCheck, isNull);
+  });
+
+  test('save and load round-trip persists TitleUpdate records', () async {
+    final store = UpdatesStore();
+    final update = _sampleUpdate();
+    final now = DateTime.utc(2026, 10, 18, 12, 30);
+
+    await store.save({'wc:black-clover': update}, lastCheck: now);
+
+    final secondStore = UpdatesStore();
+    await secondStore.load();
+
+    expect(secondStore.all.length, 1);
+    final restored = secondStore.all['wc:black-clover']!;
+    expect(restored.key, 'wc:black-clover');
+    expect(restored.title, 'Black Clover');
+    expect(restored.newCount, 3);
+    expect(restored.latestLabel, 'Ch. 370');
+    expect(restored.latestIndex, 370);
+    expect(restored.started, isTrue);
+    expect(secondStore.lastCheck, now);
+  });
+
+  test('prune removes entries not in validKeys and persists', () async {
+    final store = UpdatesStore();
+    final update1 = _sampleUpdate(key: 'wc:bc', title: 'Black Clover');
+    final update2 = _sampleUpdate(key: 'wc:mha', title: 'My Hero Academia');
+
+    await store.save({
+      'wc:bc': update1,
+      'wc:mha': update2,
+    });
+
+    await store.prune({'wc:bc'});
+
+    expect(store.all.containsKey('wc:bc'), isTrue);
+    expect(store.all.containsKey('wc:mha'), isFalse);
+
+    final reloaded = UpdatesStore();
+    await reloaded.load();
+    expect(reloaded.all.containsKey('wc:bc'), isTrue);
+    expect(reloaded.all.containsKey('wc:mha'), isFalse);
+  });
+
+  test('remove deletes single entry and persists', () async {
+    final store = UpdatesStore();
+    final update = _sampleUpdate();
+    await store.save({'wc:black-clover': update});
+
+    await store.remove('wc:black-clover');
+    expect(store.all, isEmpty);
+
+    final reloaded = UpdatesStore();
+    await reloaded.load();
+    expect(reloaded.all, isEmpty);
+  });
+}

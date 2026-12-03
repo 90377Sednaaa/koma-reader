@@ -1,0 +1,378 @@
+/// Pure slot math for reader chapter transitions (Mihon-style).
+///
+/// Each edge gets ONE transition slot when a neighbor chapter exists
+/// (info "Finished Ch. N / Next: Ch. M" with next-chapter action)
+/// and ONE dead-end slot when it does not (with Back-to-Details action).
+library;
+
+enum EdgeSlotKind {
+  prevChapterPreview,
+  prevInfo,
+  page,
+  finishedInfo,
+  nextChapterPreview,
+  deadEnd,
+}
+
+class EdgeSlot {
+  const EdgeSlot(this.kind, this.neighborLabel);
+
+  final EdgeSlotKind kind;
+
+  /// Neighbor chapter label when kind is info; null otherwise.
+  final String? neighborLabel;
+}
+
+/// Info and preview slots carry [nextLabel]/[prevLabel] so widget rendering never re-derives them.
+List<EdgeSlot> forwardSlots(
+        {required bool hasNext, required String? nextLabel}) =>
+    hasNext
+        ? [EdgeSlot(EdgeSlotKind.finishedInfo, nextLabel)]
+        : const [EdgeSlot(EdgeSlotKind.deadEnd, null)];
+
+List<EdgeSlot> backwardSlots(
+        {required bool hasPrev, required String? prevLabel}) =>
+    hasPrev
+        ? [EdgeSlot(EdgeSlotKind.prevInfo, prevLabel)]
+        : const [EdgeSlot(EdgeSlotKind.deadEnd, null)];
+
+/// A chapter entry in the continuous multi-chapter reader chain.
+class ChainChapter {
+  const ChainChapter({
+    required this.chapterIndex,
+    required this.pageCount,
+  });
+
+  final int chapterIndex;
+  final int pageCount;
+}
+
+/// Resolved item from a contiguous multi-chapter reader chain.
+class ChainItem {
+  const ChainItem.page({
+    required this.chapterIndex,
+    required this.pageIndex,
+  })  : slotKind = EdgeSlotKind.page,
+        neighborLabel = null;
+
+  const ChainItem.slot({
+    required this.slotKind,
+    this.neighborLabel,
+    this.chapterIndex = -1,
+  }) : pageIndex = -1;
+
+  final EdgeSlotKind slotKind;
+  final int chapterIndex;
+  final int pageIndex;
+  final String? neighborLabel;
+
+  bool get isPage => slotKind == EdgeSlotKind.page;
+  bool get isFinishedInfo => slotKind == EdgeSlotKind.finishedInfo;
+  bool get isPrevInfo => slotKind == EdgeSlotKind.prevInfo;
+  bool get isDeadEnd => slotKind == EdgeSlotKind.deadEnd;
+}
+
+/// Continuous multi-chapter layout engine.
+///
+/// Buffers the current chapter and upcoming preloaded chapters in a single
+/// continuous sequence:
+/// [backwardSlot] -> [Ch 1 Pages] -> [Finished Ch 1] -> [Ch 2 Pages] -> [Finished Ch 2]
+///
+/// This eliminates gesture clamping and out-of-bounds controller jumps, allowing
+/// immediate swiping to next panels with 0ms delay and zero blackscreen blink.
+class ChapterChainLayout {
+  const ChapterChainLayout({
+    required this.chapters,
+    required this.hasPrev,
+    required this.prevLabel,
+    required this.hasNext,
+    required this.nextLabel,
+  });
+
+  final List<ChainChapter> chapters;
+  final bool hasPrev;
+  final String? prevLabel;
+  final bool hasNext;
+  final String? nextLabel;
+
+  int get backwardSlotCount => 1;
+
+  /// Total count of items in the chain:
+  /// 1 backward slot + sum of (pageCount + 1 transition slot) for each chapter.
+  int get itemCount {
+    if (chapters.isEmpty) return 1;
+    var count = 1;
+    for (final ch in chapters) {
+      count += ch.pageCount + 1;
+    }
+    return count;
+  }
+
+  /// Start raw index for chapter at [chapterChainIndex] in [chapters].
+  int startRawIndexFor(int chapterChainIndex) {
+    var index = 1;
+    for (var i = 0; i < chapterChainIndex && i < chapters.length; i++) {
+      index += chapters[i].pageCount + 1;
+    }
+    return index;
+  }
+
+  /// Start raw index for a chapter by its [chapterIndex].
+  int? startRawIndexForChapter(int chapterIndex) {
+    var index = 1;
+    for (final ch in chapters) {
+      if (ch.chapterIndex == chapterIndex) return index;
+      index += ch.pageCount + 1;
+    }
+    return null;
+  }
+
+  /// Resolves any [rawIndex] to its [ChainItem].
+  ChainItem resolve(int rawIndex) {
+    if (rawIndex <= 0) {
+      return hasPrev
+          ? ChainItem.slot(slotKind: EdgeSlotKind.prevInfo, neighborLabel: prevLabel)
+          : const ChainItem.slot(slotKind: EdgeSlotKind.deadEnd);
+    }
+    var cursor = 1;
+    for (var i = 0; i < chapters.length; i++) {
+      final ch = chapters[i];
+      if (rawIndex < cursor + ch.pageCount) {
+        return ChainItem.page(
+          chapterIndex: ch.chapterIndex,
+          pageIndex: rawIndex - cursor,
+        );
+      }
+      cursor += ch.pageCount;
+      if (rawIndex == cursor) {
+        final isLastInChain = i == chapters.length - 1;
+        final isLastInSeries = isLastInChain && !hasNext;
+        if (isLastInSeries) {
+          return ChainItem.slot(
+            slotKind: EdgeSlotKind.deadEnd,
+            chapterIndex: ch.chapterIndex,
+          );
+        }
+        return ChainItem.slot(
+          slotKind: EdgeSlotKind.finishedInfo,
+          neighborLabel: isLastInChain ? nextLabel : null,
+          chapterIndex: ch.chapterIndex,
+        );
+      }
+      cursor += 1;
+    }
+    return const ChainItem.slot(slotKind: EdgeSlotKind.deadEnd);
+  }
+}
+
+/// PhotoViewGallery / ListView hand out RAW item indexes in
+/// [0, itemCount) where real pages live at
+/// [backwardCount, backwardCount + pageCount). Shift a raw index into
+/// slot coordinates - pages at [0, pageCount), backward slots negative -
+/// which is the coordinate system [slotAt]/[slotKindAt] speak.
+int rawToShifted(int rawIndex, int backwardCount) =>
+    rawIndex - backwardCount;
+
+/// Resolved slot for a PhotoViewGallery/ListView display index. Display
+/// indexes below 0 walk [backward] from nearest (-1) outward, indexes >=
+/// [pageCount] walk [forward] from nearest upward; anything out of range
+/// clamps to that side's outermost slot.
+EdgeSlot slotAt({
+  required int displayIndex,
+  required int pageCount,
+  required List<EdgeSlot> backward,
+  required List<EdgeSlot> forward,
+}) {
+  if (displayIndex >= 0 && displayIndex < pageCount) {
+    return const EdgeSlot(EdgeSlotKind.page, null);
+  }
+  if (displayIndex < 0) {
+    final i = -1 - displayIndex;
+    return i < backward.length ? backward[i] : backward.last;
+  }
+  final i = displayIndex - pageCount;
+  return i < forward.length ? forward[i] : forward.last;
+}
+
+/// Kind-only view of [slotAt].
+EdgeSlotKind slotKindAt({
+  required int displayIndex,
+  required int pageCount,
+  required List<EdgeSlot> backward,
+  required List<EdgeSlot> forward,
+}) =>
+    slotAt(
+      displayIndex: displayIndex,
+      pageCount: pageCount,
+      backward: backward,
+      forward: forward,
+    ).kind;
+
+/// Scroll geometry of the VERTICAL reader list.
+///
+/// The list is not uniform: real pages are as tall as their image while
+/// edge slots fill the viewport ([slotExtent] tall). Backward slots stack
+/// above the pages, forward slots below - exactly the order
+/// ListView.builder hands out - so raw indexes here feed straight into
+/// [rawToShifted]/[slotKindAt].
+///
+/// A page tile's height is only known once the tile is laid out, so
+/// [pageExtents] carries the MEASURED heights (a zero entry means "not
+/// measured yet" and falls back to [pageExtent], the chapter's typical
+/// page height). Without the real heights the scroll-to-index mapping
+/// drifts away from the truth, and the end-of-strip trigger ends up out of
+/// reach - the reader would scroll past the last page and never reach the
+/// next-chapter tile.
+class VerticalListLayout {
+  const VerticalListLayout({
+    this.chainLayout,
+    this.backwardSlots = 1,
+    this.pageCount = 0,
+    this.forwardSlots = 1,
+    required this.pageExtent,
+    required this.slotExtent,
+    this.pageExtents,
+    this.chainPageExtent,
+  });
+
+  final ChapterChainLayout? chainLayout;
+  final int backwardSlots;
+  final int pageCount;
+  final int forwardSlots;
+
+  /// Height assumed for a page whose real height is not known yet.
+  final double pageExtent;
+  final double slotExtent;
+
+  /// Measured height of every page tile, indexed by page. A zero (or
+  /// missing) entry falls back to [pageExtent].
+  final List<double>? pageExtents;
+
+  /// Optional per-chapter measured height lookup for multi-chapter chains.
+  final double Function(int chapterIndex, int pageIndex)? chainPageExtent;
+
+  int get itemCount => chainLayout != null
+      ? chainLayout!.itemCount
+      : backwardSlots + pageCount + forwardSlots;
+
+  /// Height of page [page]: the measured one when known.
+  double extentOfPage(int page) {
+    final extents = pageExtents;
+    if (extents != null && page >= 0 && page < extents.length) {
+      final extent = extents[page];
+      if (extent > 0) return extent;
+    }
+    return pageExtent;
+  }
+
+  double _extentOfChainPage(int chapterIndex, int pageIndex) {
+    final lookup = chainPageExtent;
+    if (lookup != null) {
+      final measured = lookup(chapterIndex, pageIndex);
+      if (measured > 0) return measured;
+    }
+    if (chainLayout != null && chainLayout!.chapters.length == 1) {
+      return extentOfPage(pageIndex);
+    }
+    return pageExtent;
+  }
+
+  double get _pagesTop => backwardSlots * slotExtent;
+
+  /// Total height of the page band.
+  double get _pagesHeight {
+    var sum = 0.0;
+    for (var page = 0; page < pageCount; page++) {
+      sum += extentOfPage(page);
+    }
+    return sum;
+  }
+
+  double get _forwardTop => _pagesTop + _pagesHeight;
+
+  bool _isPage(int raw) => chainLayout != null
+      ? chainLayout!.resolve(raw).isPage
+      : raw >= backwardSlots && raw < backwardSlots + pageCount;
+
+  /// Tile height for a raw list index.
+  double tileExtent(int raw) => _isPage(raw) ? pageExtent : slotExtent;
+
+  /// Scroll offset of raw item [raw]'s top edge. Accepts `itemCount` (the
+  /// very end of the list); anything else clamps into `[0, itemCount]`.
+  double itemTop(int raw) {
+    final clamped = raw.clamp(0, itemCount);
+    final chain = chainLayout;
+    if (chain != null) {
+      if (clamped <= 0) return 0.0;
+      var y = slotExtent;
+      var cursor = 1;
+      for (final ch in chain.chapters) {
+        if (clamped <= cursor + ch.pageCount) {
+          final count = clamped - cursor;
+          for (var p = 0; p < count; p++) {
+            y += _extentOfChainPage(ch.chapterIndex, p);
+          }
+          return y;
+        }
+        for (var p = 0; p < ch.pageCount; p++) {
+          y += _extentOfChainPage(ch.chapterIndex, p);
+        }
+        cursor += ch.pageCount;
+        if (clamped == cursor) return y;
+        y += slotExtent;
+        cursor += 1;
+        if (clamped == cursor) return y;
+      }
+      return y;
+    }
+    if (clamped <= backwardSlots) return clamped * slotExtent;
+    if (clamped <= backwardSlots + pageCount) {
+      var y = _pagesTop;
+      for (var page = 0; page < clamped - backwardSlots; page++) {
+        y += extentOfPage(page);
+      }
+      return y;
+    }
+    return _forwardTop + (clamped - backwardSlots - pageCount) * slotExtent;
+  }
+
+  /// Raw item whose tile contains scroll anchor [y] - caller adds the
+  /// viewport fraction it cares about (e.g. offset + height / 2 for the
+  /// centre). Out-of-range anchors clamp to the outermost item, so
+  /// rubber-band overscroll rests on the nearest edge slot.
+  int itemAt(double y) {
+    final chain = chainLayout;
+    if (chain != null) {
+      if (y < slotExtent) return 0;
+      var offset = slotExtent;
+      var cursor = 1;
+      for (final ch in chain.chapters) {
+        for (var p = 0; p < ch.pageCount; p++) {
+          final extent = _extentOfChainPage(ch.chapterIndex, p);
+          if (y < offset + extent) return cursor + p;
+          offset += extent;
+        }
+        cursor += ch.pageCount;
+        if (y < offset + slotExtent) return cursor;
+        offset += slotExtent;
+        cursor += 1;
+      }
+      return (itemCount - 1).clamp(0, itemCount);
+    }
+    if (y < _pagesTop) {
+      return (y / slotExtent).floor().clamp(0, backwardSlots - 1);
+    }
+    if (y < _forwardTop) {
+      var offset = _pagesTop;
+      for (var page = 0; page < pageCount; page++) {
+        final extent = extentOfPage(page);
+        if (y < offset + extent) return backwardSlots + page;
+        offset += extent;
+      }
+      return backwardSlots + pageCount - 1;
+    }
+    final raw =
+        backwardSlots + pageCount + ((y - _forwardTop) / slotExtent).floor();
+    return raw.clamp(0, itemCount - 1);
+  }
+}

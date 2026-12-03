@@ -1,0 +1,158 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'package:koma/models/bookmark.dart';
+import 'package:koma/models/chapter.dart';
+import 'package:koma/providers/bookmark_provider.dart';
+import 'package:koma/screens/reader/reader_screen.dart';
+import 'package:koma/services/chapter_source.dart';
+import 'package:koma/services/bookmark_store.dart';
+import 'package:koma/services/local_progress_store.dart';
+
+class _FakeFirestore extends BookmarkStore {
+  @override
+  Stream<List<Bookmark>> streamBookmarks() =>
+      const Stream<List<Bookmark>>.empty();
+  @override
+  Future<void> upsertBookmark(Bookmark bookmark) async {}
+  @override
+  Future<void> deleteBookmark(String key) async {}
+}
+
+/// Two chapters of three pages each.
+class _PageSource extends ChapterSource {
+  @override
+  String get id => 'source_beta';
+  @override
+  String get name => id;
+  @override
+  String get keyPrefix => 'md';
+  @override
+  Map<String, String> get imageHeaders => const {};
+  @override
+  List<String> get knownGenres => const [];
+
+  @override
+  Future<List<Chapter>> chapters(SourceEntry entry) async => [
+        for (var i = 1; i <= 2; i++)
+          Chapter(
+              id: 'c$i',
+              number: i.toDouble(),
+              title: 'Chapter $i',
+              publishedAt: DateTime(2025, 2, 5 + i, 9, 30)),
+      ];
+
+  @override
+  Future<List<String>> pages(Chapter chapter) async =>
+      [for (var i = 0; i < 3; i++) 'https://example.com/p${chapter.id}-$i.jpg'];
+
+  @override
+  Future<SourceEntry> details(SourceEntry entry) async => entry;
+
+  @override
+  Future<List<SourceEntry>> search(String q,
+          {Map<String, dynamic> extraParams = const {}}) async =>
+      const [];
+
+  @override
+  Future<SourceFeedPage> discover(
+          {int page = 1,
+          SourceFeed feed = SourceFeed.latest,
+          Map<String, dynamic> extraParams = const {}}) async =>
+      const SourceFeedPage.empty();
+}
+
+const _entry =
+    SourceEntry(sourceId: 'source_beta', key: 'S1', title: 'Soloist', coverUrl: '');
+
+Future<void> _pump(WidgetTester tester, Map<String, Object> prefs) async {
+  tester.view.physicalSize = const Size(800, 1600);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+  SharedPreferences.setMockInitialValues(prefs);
+  final bookmarks = BookmarkProvider(
+      uid: 'u', store: _FakeFirestore(), localProgress: LocalProgressStore());
+  await tester.pumpWidget(MultiProvider(
+    providers: [
+      ChangeNotifierProvider<BookmarkProvider>.value(value: bookmarks),
+    ],
+    child: MaterialApp(
+      home: ReaderScreen(source: _PageSource(), entry: _entry),
+    ),
+  ));
+  for (var i = 0; i < 6; i++) {
+    await tester.pump(const Duration(milliseconds: 100));
+  }
+}
+
+double _counterOpacity(WidgetTester tester) => tester.widget<AnimatedOpacity>(
+      find.ancestor(
+        of: find.byKey(const ValueKey('reader_page_counter')),
+        matching: find.byType(AnimatedOpacity),
+      ).first,
+    ).opacity;
+
+void main() {
+  testWidgets('tap zones page forward/backward when enabled', (tester) async {
+    await _pump(tester, {'reader_tap_paging': true});
+
+    // Right third -> next page (LTR reading).
+    await tester.tapAt(const Offset(670, 800));
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(find.text('2/3'), findsOneWidget);
+
+    // Left third -> previous page.
+    await tester.tapAt(const Offset(130, 800));
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(find.text('1/3'), findsOneWidget);
+  });
+
+  testWidgets('center third toggles the chrome, position untouched',
+      (tester) async {
+    await _pump(tester, {'reader_tap_paging': true});
+
+    // Fresh reader: chrome visible, counter hidden.
+    expect(_counterOpacity(tester), 0);
+
+    await tester.tapAt(const Offset(400, 800));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('1/3'), findsOneWidget);
+    expect(_counterOpacity(tester), 1);
+
+    await tester.tapAt(const Offset(400, 800));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(_counterOpacity(tester), 0);
+  });
+
+  testWidgets('tap zones stay off by default', (tester) async {
+    await _pump(tester, {});
+
+    // Edge tap with the setting off toggles the chrome, never pages.
+    await tester.tapAt(const Offset(670, 800));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.text('1/3'), findsOneWidget);
+  });
+
+  testWidgets('RTL mirrors the zones: left third advances', (tester) async {
+    await _pump(tester, {'reader_tap_paging': true, 'reader_mode': 'rtl'});
+
+    await tester.tapAt(const Offset(130, 800));
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(find.text('2/3'), findsOneWidget);
+  });
+
+  testWidgets('vertical mode ignores tap zones entirely', (tester) async {
+    await _pump(tester,
+        {'reader_tap_paging': true, 'reader_mode': 'vertical'});
+
+    // Fresh reader: chrome visible, counter hidden.
+    expect(_counterOpacity(tester), 0);
+
+    // Edge tap behaves like any other tap: chrome toggle, no paging.
+    await tester.tapAt(const Offset(130, 800));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(_counterOpacity(tester), 1);
+  });
+}

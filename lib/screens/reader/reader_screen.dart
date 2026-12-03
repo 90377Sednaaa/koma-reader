@@ -1,0 +1,3798 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:math' as math;
+import 'dart:ui' as ui;
+
+import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/scheduler.dart';
+import 'package:flutter/services.dart';
+import 'package:gal/gal.dart';
+import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter_cache_manager/flutter_cache_manager.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
+
+import '../../models/bookmark.dart';
+import '../../models/chapter.dart';
+import '../../models/chapter_view_options.dart';
+import '../../models/manga.dart';
+import '../../models/reader_mode.dart';
+import '../../models/reader_scale_type.dart';
+import '../../models/reader_spread_mode.dart';
+import '../../models/reader_background_color.dart';
+import '../../providers/bookmark_provider.dart';
+import '../../services/chapter_prewarm_service.dart';
+import '../../services/chapter_source.dart';
+import '../../services/chapter_view_preferences.dart';
+import '../../services/connectivity_monitor.dart';
+import '../../services/download_cache_manager.dart';
+import '../../services/download_service.dart';
+import '../../services/download_store.dart';
+import '../../services/koma_image_caches.dart';
+import '../../services/local_source.dart';
+import '../../services/reader_prefetch.dart';
+import '../../services/reader_prefs_store.dart';
+import '../../services/volume_key_channel.dart';
+import '../../theme/app_theme.dart';
+import '../../theme/koma_motion.dart';
+import '../../theme/koma_typography.dart';
+import '../../widgets/koma_morphing_loader.dart';
+import '../../widgets/marquee_text.dart';
+import '../../widgets/reader_mode_icon.dart';
+import '../../services/mihon/cloudflare_clearance.dart';
+import '../../services/mihon/mihon_extension_service.dart';
+import '../../services/mihon/mihon_source_adapter.dart';
+import '../detail/series_webview_screen.dart';
+import 'edge_slots.dart';
+import 'edge_transition.dart';
+import 'manga_page_canvas.dart';
+import 'manga_page_controller.dart';
+import 'manga_paged_viewer.dart';
+import 'mihon_slider.dart';
+import 'reader_hud_pill.dart';
+import 'reader_image_decode.dart';
+import 'reader_manga_loader.dart';
+import 'reader_page_image.dart';
+import 'reader_settings_sheet.dart';
+import 'stacked_page_provider.dart';
+import '../../widgets/glass/glass.dart';
+import 'reader_page_exporter.dart';
+
+part 'reader_sheets.dart';
+part 'reader_widgets.dart';
+
+/// Fixed on-canvas tone for the reader chrome (top bar, counter, error
+/// tiles) - the reader stays a pinned-dark environment in every theme.
+const Color _readerMuted = readerMuted;
+
+/// Fullscreen page reader backed by any [ChapterSource].
+///
+/// Supports LTR / RTL / vertical-scroll modes, preloads neighbouring
+/// chapters so transitions never stall, and persists reading position
+/// through [BookmarkProvider] for every title.
+class ReaderScreen extends StatefulWidget {
+  const ReaderScreen({
+    super.key,
+    this.manga,
+    this.source,
+    this.entry,
+    this.initialChapters,
+    this.allChapters,
+    this.initialChapterIndex,
+    this.resumePage = 0,
+    this.hiddenOrigins,
+    this.downloadedOnly,
+    this.pageCacheManager,
+  }) : assert(
+          (manga != null) || (source != null && entry != null),
+          'Provide either a manga or an explicit source + entry.',
+        );
+
+  /// Pre-resolved chapters list (e.g. from Title Details).
+  final List<Chapter>? initialChapters;
+
+  /// Full unfiltered chapter list from the source, when [initialChapters] was
+  /// pre-filtered. Used so saved progress keeps the canonical source index.
+  final List<Chapter>? allChapters;
+
+  /// Optional title metadata when opened from a legacy manga reference.
+  final Manga? manga;
+
+  /// Explicit source to read from (unified-search results).
+  final ChapterSource? source;
+
+  /// The series within [source] to read.
+  final SourceEntry? entry;
+
+  /// Open directly at a specific chapter (chapters list / continue-reading).
+  /// Null means "no explicit chapter" - resolve from the saved bookmark;
+  /// any non-null value (including 0) is an explicit deep link that always
+  /// wins over resume resolution.
+  final int? initialChapterIndex;
+
+  /// Logical page inside that chapter to land on.
+  final int resumePage;
+
+  /// Active release-origin exclusions from Chapter View. When null, the reader
+  /// adopts the title's saved default from [ChapterViewPreferencesStore].
+  final Set<String>? hiddenOrigins;
+
+  /// Whether reading should restrict navigation to downloaded chapters only.
+  /// When null, adopts the title's saved default from [ChapterViewPreferencesStore].
+  final bool? downloadedOnly;
+
+  /// Download manager for chapter page images (retry + eviction ride the
+  /// same manager). Null uses the package default; tests inject a stub.
+  final BaseCacheManager? pageCacheManager;
+
+  @override
+  State<ReaderScreen> createState() => ReaderScreenState();
+}
+
+class ReaderScreenState extends State<ReaderScreen>
+    with TickerProviderStateMixin {
+  static const _modePrefKey = 'reader_mode';
+
+  late final ChapterSource _source = widget.source ?? LocalSource();
+
+  /// keepPage:false - a stale restored position must never win over our
+  /// explicit chapter-start jumps.
+  final PageController _pageController = PageController(keepPage: false);
+  final ScrollController _verticalController = ScrollController();
+
+  List<Chapter>? _chapters;
+  List<Chapter>? _allChapters;
+  Set<String> _hiddenOrigins = const <String>{};
+  bool _downloadedOnly = false;
+  String? _initialTargetChapterId;
+  String? _error;
+
+  int _chapterIndex = 0;
+  int _baseChapterIndex = 0;
+
+  /// Head image url of every logical page, in reading order.
+  ///
+  /// A page is normally one image, but some sources upload a page as
+  /// several stacked chunks. [_pageChunks] holds the full chunk list of every page; this
+  /// list holds its first (head) chunk, so the page count, the page counter
+  /// and the progress all speak in LOGICAL pages.
+  List<String> _pages = const [];
+
+  /// The image chunks of every logical page, stacked top to bottom.
+  List<List<String>> _pageChunks = const [];
+
+  /// Rendered height of every vertical page tile, indexed by page. Zero
+  /// means "not measured yet" - the layout falls back to the chapter's
+  /// typical page height until the tile has been laid out.
+  final List<double> _verticalPageHeights = [];
+
+  /// Measured heights keyed by `(chapterIndex, pageIndex)` so multi-chapter
+  /// vertical chains keep accurate geometry across chapter boundaries.
+  final Map<(int, int), double> _verticalChainHeights = {};
+
+  bool _loadingPages = false;
+  String? _pageError;
+  String? _pageErrorTitle;
+  bool _pageErrorIsOffline = false;
+
+  /// Non-null while an uncached chapter's page list is in flight. The chapter
+  /// being left stays on screen (Mihon keeps position stable) and a slim
+  /// banner names the chapter being opened, so a slow source never reads as
+  /// a frozen reader.
+  String? _loadingChapterLabel;
+  bool _chapterLoadSlow = false;
+  Timer? _chapterLoadSlowTimer;
+
+  /// Bumped on every [_openChapter] so a late response from a superseded
+  /// chapter can never replace the one the reader moved on to.
+  int _openGeneration = 0;
+
+  /// Reader-level bound on a page-list request. Sources have their own
+  /// transport timeouts (20s HTTP / 15s native), but a stalled channel would
+  /// otherwise leave the loading banner up forever with no retry affordance.
+  static const Duration _pageListTimeout = Duration(seconds: 25);
+
+  /// Logical page within [_pages] (independent of display order).
+  int _pageIndex = 0;
+  late final ValueNotifier<int> _pageNotifier = ValueNotifier<int>(_pageIndex);
+  bool _resumeAttempted = false;
+
+  /// True while a swipe-driven chapter transition is in flight.
+  bool _switchingChapter = false;
+
+  /// True while the reading mode is being switched. A rebuilt pager reports
+  /// a transient display index, and the slots must stay passive until the
+  /// switch has landed - otherwise a trigger slot would fire a chapter
+  /// switch out of nowhere.
+  bool _switchingMode = false;
+
+  /// Whole-strip zoom for the vertical reader.
+  ///
+  /// Mihon's webtoon mode zooms the STRIP, not a single panel: the whole
+  /// column of pages scales together. Zooming one tile at a time (the old
+  /// per-tile InteractiveViewer) magnified a single panel and left the rest
+  /// of the strip at 1x - which is why the pinch felt broken.
+  double _verticalZoom = 1.0;
+  Offset _verticalOffset = Offset.zero;
+  Offset _pinchStartOffset = Offset.zero;
+  Offset? _lastPanPos;
+  final ValueNotifier<Matrix4> _verticalMatrixNotifier =
+      ValueNotifier<Matrix4>(Matrix4.identity());
+  AnimationController? _verticalZoomAnim;
+
+  /// While the strip is zoomed the underlying ListView must stop scrolling:
+  /// the raw Listener does not join the gesture arena, so without this the
+  /// list AND the zoom matrix both moved on the same drag (double motion).
+  final ValueNotifier<bool> _verticalZoomActive =
+      ValueNotifier<bool>(false);
+
+  /// Smoothed one-finger pan velocity, used to glide the zoomed strip after
+  /// the finger lifts. Without it a zoomed swipe stopped dead like the
+  /// paged reader used to.
+  Offset _verticalPanVelocity = Offset.zero;
+  Duration? _verticalPanStamp;
+  AnimationController? _verticalFlingAnim;
+
+  /// The fingers of a pinch, in viewport coordinates.
+  final Map<int, Offset> _pinchPointers = {};
+  double _pinchStartDistance = 0;
+  double _pinchStartZoom = 1;
+
+  /// Position captured on `onDoubleTapDown` so `onDoubleTap` zooms into the
+  /// exact spot the user tapped.
+  Offset? _pendingDoubleTapPosition;
+
+  /// Suppresses a stale Tap #1 `onTapUp` emitted by Flutter's gesture arena
+  /// when a user transitions Tap #2 into a one-handed double-tap-and-drag zoom.
+  DateTime? _suppressCanvasTapUntil;
+
+  final Map<(int, int), MangaPageController> _pagedControllers = {};
+  final ValueNotifier<bool> _pagedZoomActive = ValueNotifier<bool>(false);
+  AnimationController? _pagedZoomAnim;
+  Drag? _zoomedEdgeDrag;
+
+  MangaPageController _pagedControllerFor(int chapterIndex, int pageIndex) {
+    return _pagedControllers.putIfAbsent((chapterIndex, pageIndex), () {
+      final ctrl = MangaPageController();
+      ctrl.isZoomedNotifier.addListener(_syncPagedZoomLock);
+      return ctrl;
+    });
+  }
+
+  /// Disposes paged controllers outside the active chapter or further than
+  /// 3 pages from [_pageIndex] so long reading sessions never grow memory
+  /// unboundedly.
+  void _evictDistantPagedControllers() {
+    final toRemove = <(int, int)>[];
+    for (final key in _pagedControllers.keys) {
+      if (key.$1 != _chapterIndex || (key.$2 - _pageIndex).abs() > 3) {
+        toRemove.add(key);
+      }
+    }
+    for (final key in toRemove) {
+      final ctrl = _pagedControllers.remove(key);
+      if (ctrl != null) {
+        ctrl.isZoomedNotifier.removeListener(_syncPagedZoomLock);
+        ctrl.dispose();
+      }
+    }
+  }
+
+  @visibleForTesting
+  int get debugPagedControllerCount => _pagedControllers.length;
+
+  /// Whether the pager is currently resting on a real manga page (rather than
+  /// a transition slot like `finishedInfo`, `prevInfo`, or `deadEnd`).
+  bool get _isDisplayedSlotPage {
+    final raw = _displayedRawIndex;
+    if (raw == null) return _pages.isNotEmpty;
+    return _chainLayout.resolve(raw).isPage;
+  }
+
+  void _syncPagedZoomLock() {
+    final locked = _isDisplayedSlotPage
+        ? (_pagedControllers[(_chapterIndex, _pageIndex)]
+                ?.isInteractionLocked ??
+            false)
+        : false;
+    if (_pagedZoomActive.value != locked) {
+      _pagedZoomActive.value = locked;
+    }
+  }
+
+  /// Snaps away any tiny residual PageView settle tail (< 18% of a page) on
+  /// pointer down so Tap #1 of an immediate double-tap on a newly entered
+  /// slide or chapter is never swallowed by `Scrollable.hold()`.
+  void _snapPagerIfSettling() {
+    if (_mode == ReaderMode.vertical || !_pageController.hasClients) return;
+    final page = _pageController.page;
+    if (page == null) return;
+    final nearest = page.round();
+    final diff = (page - nearest).abs();
+    if (diff > 0.0001 && diff < 0.18) {
+      _pageController.jumpToPage(nearest);
+    }
+  }
+
+  @visibleForTesting
+  bool isPageZoomed(int page) =>
+      _pagedControllers[(_chapterIndex, page)]?.isZoomed ?? false;
+
+  @visibleForTesting
+  double debugPagedScaleForPage(int page) =>
+      _pagedControllers[(_chapterIndex, page)]?.zoom ?? 1.0;
+
+  @visibleForTesting
+  Offset debugPagedPositionForPage(int page) =>
+      _pagedControllers[(_chapterIndex, page)]?.offset ?? Offset.zero;
+
+  static const double _maxVerticalZoom = 3.0;
+  static const double _minDoubleTapZoom = 1.25;
+  static const double _maxDoubleTapZoom = 3.0;
+  static const double _defaultDoubleTapZoom = 2.0;
+
+  /// Customizable double-tap zoom level (1.25x..3.0x), shared across paged
+  /// and vertical modes and persisted globally in SharedPreferences.
+  double _doubleTapZoomFactor = _defaultDoubleTapZoom;
+
+  /// Customizable gap (0..32px) between vertical scroll pages.
+  double _verticalPageGap = 0.0;
+
+  /// Live pan offset of the zoomed strip (test hook for glide behaviour).
+  @visibleForTesting
+  Offset get debugVerticalOffset => _verticalOffset;
+
+  /// Set when a trigger tile already fired [_switchChapter] so resting
+  /// on the outer slot cannot fire twice; re-armed when a switch starts.
+  bool _edgeFired = false;
+  double _edgeOverscroll = 0.0;
+
+  /// True while the pager is at rest (not dragging, not settling).
+  ///
+  /// Mihon's paged reader refuses to swap the pager's contents while it is
+  /// settling or dragging: "otherwise, if the viewer was settling or
+  /// dragging, there'd be a noticeable and annoying jump". The chapter
+  /// switch waits for this flag before it replaces the page list.
+  bool _pagerIdle = true;
+
+  /// Resolver for whoever is waiting for the pager to come to rest.
+  Completer<void>? _pagerIdleWaiter;
+
+  /// Work waiting for the pager to come to rest.
+  ///
+  /// Mihon does its heavy work - preloading images, writing progress -
+  /// when the pager is IDLE. Doing it while a page is still settling is
+  /// what makes the snap stutter: the image pipeline (or a Firestore write)
+  /// then competes with the page-turn animation for the frame.
+  final List<VoidCallback> _idleWork = [];
+  Timer? _idleDebounceTimer;
+  Timer? _idleFallbackTimer;
+
+  /// Enter the newly opened chapter at its LAST page (used when stepping
+  /// back from chapter N to N-1, matching manga conventions).
+  bool _enterAtEnd = false;
+
+  /// Warm cache of page-image lists fetched ahead of time. One entry per
+  /// logical page, holding that page's image chunks.
+  final Map<int, List<List<String>>> _neighborUrls = {};
+
+  /// In-flight page-list requests keyed by chapter index - joins duplicate
+  /// calls instead of re-hitting a (possibly throttled) source.
+  final Map<int, Future<List<List<String>>>> _chapterPageLoads = {};
+
+  /// Reload generations per logical page. A retry tap bumps the entry,
+  /// which changes the page image's cache identity and forces a fresh
+  /// download of just that page; cleared whenever a chapter's url list
+  /// lands (see [_applyPages]).
+  final Map<int, int> _pageRetryGen = {};
+
+  /// Logical pages currently showing the failed-image affordance. The
+  /// image error callbacks (errorBuilder / errorWidget) record here during
+  /// build - a plain, un-notified set is enough because only tap-time code
+  /// reads it (see [_onCanvasTapUp]). [_retryPage] removes the entry so a
+  /// recovered page stops claiming taps; a still-failing reload re-adds it.
+  final Set<int> _pageErrors = {};
+
+  /// GlobalKeys assigned to failed page retry view containers so taps on
+  /// them can be detected via hit-testing in [_onCanvasTapUp].
+  final Map<int, GlobalKey> _pageRetryContainerKeys = {};
+  GlobalKey _retryContainerKeyFor(int page) =>
+      _pageRetryContainerKeys.putIfAbsent(page, GlobalKey.new);
+
+  /// Where the error screen's 'Open series page' link rendered, so the tap
+  /// catcher can route taps on it (body widgets never win the arena).
+  final GlobalKey _seriesLinkKey = GlobalKey();
+  final GlobalKey _errorBackKey = GlobalKey();
+
+  /// Where the dead-end tiles' 'Back to details' pills rendered, so the
+  /// catcher can route their taps too (body buttons never win the arena).
+  final GlobalKey _backwardDeadEndKey = GlobalKey();
+  final GlobalKey _forwardDeadEndKey = GlobalKey();
+
+  /// Raw display index currently displayed in the continuous chapter chain.
+  int? _displayedRawIndex;
+
+  /// Every image url already handed to [precacheImage] - the set-guard that
+  /// keeps repeated scroll notifications from starting duplicate work.
+  final Set<String> _prefetchedImageUrls = {};
+  bool _nextChapterPrefetched = false;
+
+  @visibleForTesting
+  bool get nextChapterPrefetched => _nextChapterPrefetched;
+
+  @visibleForTesting
+  Set<String> get prefetchedImageUrls => Set.unmodifiable(_prefetchedImageUrls);
+
+  /// Applies a reading mode without going through the settings sheet.
+  @visibleForTesting
+  Future<void> debugApplyMode(ReaderMode mode) => _applyMode(mode);
+
+  /// The vertical strip's zoom factor.
+  @visibleForTesting
+  double get verticalZoom => _verticalZoom;
+
+  /// Jumps to a logical page (test hook).
+  @visibleForTesting
+  void debugJumpToPage(int logical) {
+    if (_pageController.hasClients) {
+      final start = _chainLayout.startRawIndexForChapter(_chapterIndex) ?? 1;
+      _pageController.jumpToPage(start + logical);
+    }
+  }
+
+  /// The pager's RAW position (slot-shifted), or null when it is not
+  /// attached. The page counter can lag behind this after a rebuild, so
+  /// this is the only honest answer to "which page is on screen".
+  @visibleForTesting
+  double? get debugPagerPage =>
+      _pageController.hasClients ? _pageController.page : null;
+
+  /// The chapter currently open (test hook).
+  @visibleForTesting
+  int get debugChapterIndex => _chapterIndex;
+
+  /// Active filtered chapters currently navigable in the reader (test hook).
+  @visibleForTesting
+  List<Chapter>? get debugChapters => _chapters;
+
+  @visibleForTesting
+  int get debugPageIndex => _pageIndex;
+
+  @visibleForTesting
+  ValueNotifier<int> get debugPageNotifier => _pageNotifier;
+
+  @visibleForTesting
+  bool get debugSwitchingMode => _switchingMode;
+
+  /// Label of the chapter whose page list is currently being fetched, or
+  /// null when no chapter load is in flight.
+  @visibleForTesting
+  String? get debugLoadingChapterLabel => _loadingChapterLabel;
+
+  @visibleForTesting
+  bool get debugChapterLoadSlow => _chapterLoadSlow;
+
+  /// Opens a chapter directly (test hook for chapter-switch timing).
+  @visibleForTesting
+  Future<void> debugOpenChapter(int index) => _openChapter(index);
+
+  /// The vertical strip's raw item at the top of the viewport (test hook).
+  @visibleForTesting
+  int get debugVerticalItem {
+    if (!_verticalController.hasClients) return -1;
+    return _verticalLayout.itemAt(_verticalController.offset);
+  }
+
+  /// The measured height of every vertical page tile (test hook).
+  @visibleForTesting
+  List<double> get debugVerticalPageHeights =>
+      List.unmodifiable(_verticalPageHeights);
+
+  @visibleForTesting
+  bool get debugOverlayVisible => _overlayVisible;
+
+  bool _overlayVisible = true;
+  Timer? _overlayTimer;
+  DateTime _lastSave = DateTime.now();
+
+  /// True when [_chapters] came from the offline [DownloadStore] fallback
+  /// rather than a live online fetch. Used on reconnect to refresh the full
+  /// chapter list and preload newly reachable neighbors.
+  bool _loadedOffline = false;
+  StreamSubscription<bool>? _connectivitySub;
+  bool _connectivityBound = false;
+
+  /// Chrome reveal/hide motion: smooth 220ms glide/fade composited via
+  /// RepaintBoundary so the blurred top and bottom bars never look abrupt.
+  static const Duration _chromeDuration = Duration(milliseconds: 220);
+
+  /// Guards the exit path so a double back gesture cannot pop twice while
+  /// the forced progress write is still awaiting.
+  bool _leaving = false;
+
+  ReaderMode _mode = ReaderMode.ltr;
+
+  /// Device-local per-series mode overrides (this series' pick wins over
+  /// the global default). Drives the sheet's reset row.
+  final ReaderPrefsStore _readerPrefs = ReaderPrefsStore();
+  bool _hasModeOverride = false;
+
+  // ------------------------------------------------------------- display
+  // Ambient-light comfort prefs: global (like the theme), not per-series.
+
+  static const _dimPrefKey = 'reader_dim'; // int 0..100
+  static const _warmthPrefKey = 'reader_warmth'; // int 0..100
+  static const _volumePagingPrefKey = 'reader_volume_paging'; // bool
+  static const _tapPagingPrefKey = 'reader_tap_paging'; // bool
+  static const _doubleTapZoomPrefKey = 'reader_double_tap_zoom'; // double 1.25..3.0
+  static const _verticalPageGapPrefKey = 'reader_vertical_page_gap'; // double 0..32
+
+  /// Translucent black overlay strength over the pages (0..1).
+  double _dim = 0;
+
+  /// Warm night-filter strength over the pages (0..1, scaled down to a
+  /// subtle tint at paint time).
+  double _warmth = 0;
+
+  /// Volume-key paging: OFF by default (music-volume surprise factor);
+  /// opt-in from the reader's Display tab.
+  bool _volumePaging = false;
+
+  /// Tap-edge page turning: OFF by default; opt-in from the Display tab.
+  /// Paged modes only - the center third still toggles the chrome.
+  bool _tapPaging = false;
+
+  ReaderScaleType _scaleType = ReaderScaleType.fitScreen;
+  ReaderBackgroundColor _backgroundColor = ReaderBackgroundColor.black;
+  bool _showPageNumber = true;
+  bool _showBattery = false;
+  bool _showClock = false;
+  bool _invertTaps = false;
+  bool _invertVolume = false;
+  bool _cropBorders = false;
+  ReaderSpreadMode _spreadMode = ReaderSpreadMode.smartPan;
+  bool _autoDownloadNext = false;
+  bool _autoDownloadWifiOnly = true;
+  bool _preloadNextWifiOnly = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _hiddenOrigins = widget.hiddenOrigins ?? const <String>{};
+    _downloadedOnly = widget.downloadedOnly ?? false;
+    if (widget.allChapters != null && widget.allChapters!.isNotEmpty) {
+      _allChapters = widget.allChapters;
+    }
+    if (widget.initialChapters != null && widget.initialChapters!.isNotEmpty) {
+      _allChapters ??= widget.initialChapters;
+      final explicit = widget.initialChapterIndex;
+      if (explicit != null &&
+          explicit >= 0 &&
+          explicit < widget.initialChapters!.length) {
+        _initialTargetChapterId = widget.initialChapters![explicit].id;
+      }
+      final filtered = _filterReadingChapters(widget.initialChapters!);
+      if (filtered.isNotEmpty) {
+        _chapters = filtered;
+      }
+    }
+    SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+    if (widget.entry?.format == 'manhwa') {
+      _mode = ReaderMode.vertical;
+    }
+    // Keep the screen awake while reading - no setting, this is what
+    // every reader does. Plugin calls are async-failure-proofed so
+    // widget tests (no platform channels) never see an uncaught error.
+    _setWakelock(true);
+    _volumeKeySub =
+        VolumeKeyChannel.instance.events.listen(_handleVolumeDirection);
+    _loadSavedMode();
+    _loadDisplayPrefs();
+    _loadChapters();
+    _showOverlay();
+  }
+
+  StreamSubscription<VolumeKeyDirection>? _volumeKeySub;
+  bool _mascotsPrecached = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!_mascotsPrecached) {
+      _mascotsPrecached = true;
+      final dpr = MediaQuery.devicePixelRatioOf(context);
+      final cachePx = (160 * dpr).round().clamp(160, 640);
+      for (final asset in const [
+        'assets/reader/ending_page_1.png',
+        'assets/reader/starting_page.png',
+        'assets/reader/ending_page_2.png',
+      ]) {
+        unawaited(
+          precacheImage(
+            ResizeImage(AssetImage(asset), width: cachePx, height: cachePx),
+            context,
+          ).catchError((_) {}),
+        );
+      }
+    }
+    if (!_connectivityBound) {
+      _connectivityBound = true;
+      try {
+        final monitor = context.read<ConnectivityMonitor?>();
+        _connectivitySub = monitor?.onOnline.listen((_) {
+          if (mounted) unawaited(_onConnectivityRestored());
+        });
+      } catch (_) {}
+    }
+  }
+
+  @override
+  void dispose() {
+    unawaited(_volumeKeySub?.cancel());
+    unawaited(VolumeKeyChannel.instance.setInterceptEnabled(false));
+    unawaited(_connectivitySub?.cancel());
+    _overlayTimer?.cancel();
+    _chapterLoadSlowTimer?.cancel();
+    _idleDebounceTimer?.cancel();
+    _idleFallbackTimer?.cancel();
+    _pageController.dispose();
+    _verticalController.dispose();
+    _verticalZoomAnim?.dispose();
+    _verticalFlingAnim?.dispose();
+    _pagedZoomAnim?.dispose();
+    _zoomedEdgeDrag?.cancel();
+    _zoomedEdgeDrag = null;
+    _verticalZoomActive.dispose();
+    _verticalMatrixNotifier.dispose();
+    _pagedZoomActive.dispose();
+    _pageNotifier.dispose();
+    for (final c in _pagedControllers.values) {
+      c.isZoomedNotifier.removeListener(_syncPagedZoomLock);
+      c.dispose();
+    }
+    _pagedControllers.clear();
+    _setWakelock(false);
+    unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
+    super.dispose();
+  }
+
+  void _setWakelock(bool on) {
+    () async {
+      try {
+        if (on) {
+          await WakelockPlus.enable();
+        } else {
+          await WakelockPlus.disable();
+        }
+      } catch (_) {
+        // Best-effort: a failing wakelock must never break the reader.
+      }
+    }();
+  }
+
+  // ------------------------------------------------------------------- modes
+
+  Future<void> _loadSavedMode() async {
+    try {
+      await _readerPrefs.load();
+      ReaderMode? resolved = _readerPrefs.modeFor(_bookmarkKey);
+      _hasModeOverride = resolved != null;
+      resolved ??= await _loadGlobalDefaultMode();
+      if (resolved == null && widget.entry?.format == 'manhwa') {
+        resolved = ReaderMode.vertical;
+      }
+      if (!mounted || resolved == null) return;
+      setState(() => _mode = resolved!);
+    } catch (_) {}
+  }
+
+  /// The stored global default (Profile > Default reading mode), or null
+  /// when unset - the reader then keeps its [ReaderMode.ltr] fallback.
+  Future<ReaderMode?> _loadGlobalDefaultMode() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final stored = prefs.getString(_modePrefKey);
+      if (stored == null) return null;
+      for (final mode in ReaderMode.values) {
+        if (mode.name == stored) return mode;
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  Future<void> _setMode(ReaderMode mode) async {
+    if (mode == _mode) return;
+    await _applyMode(mode);
+    // Remember for THIS series only - the global default is never touched
+    // from the reader (Profile owns it).
+    try {
+      await _readerPrefs.setMode(_bookmarkKey, mode);
+      if (mounted) _hasModeOverride = true;
+    } catch (_) {}
+  }
+
+  /// Clears this series' override; the reader falls back to the global
+  /// default (or LTR when none is stored).
+  Future<void> _resetModeToDefault() async {
+    try {
+      await _readerPrefs.clear(_bookmarkKey);
+      if (mounted) _hasModeOverride = false;
+    } catch (_) {}
+    final fallback = await _loadGlobalDefaultMode() ?? ReaderMode.ltr;
+    if (fallback != _mode) {
+      await _applyMode(fallback);
+    }
+  }
+
+  /// Applies [mode] to the live reader, anchoring on the current page so
+  /// a mode switch never loses the position.
+  Future<void> _applyMode(ReaderMode mode) async {
+    final logicalBefore =
+        _mode == ReaderMode.vertical ? _estimateVerticalPage() : _pageIndex;
+    // A mode switch rebuilds the pager, and a rebuilt pager reports a
+    // transient display index. If that index happens to be a chapter
+    // TRIGGER slot, the reader would switch chapters out from under the
+    // reader. The guard keeps the slots passive until the switch lands.
+    _switchingMode = true;
+    _edgeFired = false;
+    // The strip zoom belongs to the vertical reader; the paged modes have
+    // their own (PhotoView's) zoom.
+    if (mode != ReaderMode.vertical) {
+      _verticalFlingAnim?.stop();
+      _verticalZoom = 1.0;
+      _verticalOffset = Offset.zero;
+      _verticalZoomActive.value = false;
+      _verticalMatrixNotifier.value = Matrix4.identity();
+    }
+    setState(() => _mode = mode);
+
+    if (_pages.isEmpty) {
+      _switchingMode = false;
+      return;
+    }
+    if (mode == ReaderMode.vertical) {
+      // Landing in the list must rest on the current page's slot: raw
+      // offset 0 sits inside the prevTrigger band whenever a previous
+      // chapter exists, so an unanchored entry would fire a backward
+      // switch on the very first scroll.
+      _jumpVerticalTo(logicalBefore);
+    } else {
+      // The paged gallery may not be mounted yet (it was not the mode we
+      // came from), so the anchor jump has to retry until the pager has
+      // clients - otherwise the new pager rests on page one.
+      _jumpPagedTo(logicalBefore);
+    }
+  }
+
+  /// Jumps the paged gallery to logical page [target] once it is mounted.
+  void _jumpPagedTo(int target, {int attempt = 0}) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (_pageController.hasClients) {
+        final start = _chainLayout.startRawIndexForChapter(_chapterIndex) ?? 1;
+        final targetRaw = start + target;
+        _pageController.jumpToPage(targetRaw);
+        _displayedRawIndex = targetRaw;
+        // The slots are passive again once the switch has landed.
+        _switchingMode = false;
+        _syncPagedZoomLock();
+      } else if (attempt < 5) {
+        _jumpPagedTo(target, attempt: attempt + 1);
+      } else {
+        _switchingMode = false;
+      }
+    });
+  }
+
+  // -------------------------------------------------------------- display
+
+  Future<void> _loadDisplayPrefs() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await _readerPrefs.load();
+      final scaleType = _readerPrefs.scaleType;
+      final backgroundColor = _readerPrefs.backgroundColor;
+      final showPageNumber = _readerPrefs.showPageNumber;
+      final showBattery = _readerPrefs.showBattery;
+      final showClock = _readerPrefs.showClock;
+      final invertTaps = _readerPrefs.invertTaps;
+      final invertVolume = _readerPrefs.invertVolume;
+      final cropBorders = _readerPrefs.cropBorders;
+      final spreadMode = _readerPrefs.spreadMode;
+      final autoDownloadNext = _readerPrefs.autoDownloadNext;
+      final autoDownloadWifiOnly = _readerPrefs.autoDownloadWifiOnly;
+      final preloadNextWifiOnly = _readerPrefs.preloadNextWifiOnly;
+      if (!mounted) return;
+      setState(() {
+        _dim = ((prefs.getInt(_dimPrefKey) ?? 0).clamp(0, 100)) / 100;
+        _warmth = ((prefs.getInt(_warmthPrefKey) ?? 0).clamp(0, 100)) / 100;
+        _volumePaging = prefs.getBool(_volumePagingPrefKey) ?? false;
+        _tapPaging = prefs.getBool(_tapPagingPrefKey) ?? false;
+        _doubleTapZoomFactor =
+            (prefs.getDouble(_doubleTapZoomPrefKey) ?? _defaultDoubleTapZoom)
+                .clamp(_minDoubleTapZoom, _maxDoubleTapZoom);
+        _verticalPageGap =
+            (prefs.getDouble(_verticalPageGapPrefKey) ?? 0.0).clamp(0.0, 32.0);
+        _scaleType = scaleType;
+        _backgroundColor = backgroundColor;
+        _showPageNumber = showPageNumber;
+        _showBattery = showBattery;
+        _showClock = showClock;
+        _invertTaps = invertTaps;
+        _invertVolume = invertVolume;
+        _cropBorders = cropBorders;
+        _spreadMode = spreadMode;
+        _autoDownloadNext = autoDownloadNext;
+        _autoDownloadWifiOnly = autoDownloadWifiOnly;
+        _preloadNextWifiOnly = preloadNextWifiOnly;
+      });
+      unawaited(VolumeKeyChannel.instance.setInterceptEnabled(_volumePaging));
+      if (_autoDownloadNext && _chapters != null) {
+        unawaited(_maybeAutoDownloadNextChapter(_chapterIndex));
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _persistDisplayPrefs() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setInt(_dimPrefKey, (_dim * 100).round());
+      await prefs.setInt(_warmthPrefKey, (_warmth * 100).round());
+      await prefs.setBool(_volumePagingPrefKey, _volumePaging);
+      await prefs.setBool(_tapPagingPrefKey, _tapPaging);
+      await prefs.setDouble(_doubleTapZoomPrefKey, _doubleTapZoomFactor);
+      await prefs.setDouble(_verticalPageGapPrefKey, _verticalPageGap);
+    } catch (_) {}
+  }
+
+  /// Steps one slot forward (`+1`) or backward (`-1`) in paged modes, crossing
+  /// from `finishedInfo`/`prevInfo` into the adjacent chapter when at the chain
+  /// boundary.
+  void _stepPagedSlot(int delta) {
+    if (!_pageController.hasClients) return;
+    final currentRaw = _displayedRawIndex ??
+        _pageController.page?.round() ??
+        ((_chainLayout.startRawIndexForChapter(_chapterIndex) ?? 1) +
+            _pageIndex);
+    final nextRaw = currentRaw + delta;
+    if (nextRaw >= 0 && nextRaw < _chainLayout.itemCount) {
+      _pageController.jumpToPage(nextRaw);
+      _displayedRawIndex = nextRaw;
+      _syncPagedZoomLock();
+      return;
+    }
+    if (delta > 0 && _hasNextChapter) {
+      unawaited(_switchChapter(1));
+    } else if (delta < 0 && _hasPrevChapter) {
+      unawaited(_switchChapter(-1));
+    }
+  }
+
+  void _handleVolumeDirection(VolumeKeyDirection dir) {
+    if (!mounted || !_volumePaging || _pages.isEmpty) return;
+    final isNext =
+        _invertVolume ? dir == VolumeKeyDirection.up : dir == VolumeKeyDirection.down;
+    if (_mode == ReaderMode.vertical) {
+      if (!_verticalController.hasClients) return;
+      final viewport = MediaQuery.sizeOf(context).height;
+      final step = (viewport * 0.75).clamp(240.0, 1400.0);
+      final pos = _verticalController.position;
+      final target = (pos.pixels + (isNext ? step : -step))
+          .clamp(pos.minScrollExtent, pos.maxScrollExtent);
+      unawaited(_verticalController.animateTo(
+        target,
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOutCubic,
+      ));
+      return;
+    }
+    if (!_pageController.hasClients) return;
+    if (_isDisplayedSlotPage &&
+        (_pagedControllers[(_chapterIndex, _pageIndex)]
+                ?.stepSpreadHalf(isNext ? 1 : -1) ??
+            false)) {
+      return;
+    }
+    _stepPagedSlot(isNext ? 1 : -1);
+  }
+
+  /// Hardware volume keys turn pages in paged and vertical modes when opted in.
+  /// Native Android interception (`MainActivity.dispatchKeyEvent`) delivers
+  /// events through [VolumeKeyChannel] without changing system volume; this
+  /// Flutter [Focus.onKeyEvent] handler remains as a fallback for desktop/tests.
+  KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
+    if (!_volumePaging || _pages.isEmpty) return KeyEventResult.ignored;
+    if (event is KeyDownEvent || event is KeyRepeatEvent) {
+      final isDown = event.logicalKey == LogicalKeyboardKey.audioVolumeDown;
+      final isUp = event.logicalKey == LogicalKeyboardKey.audioVolumeUp;
+      if (isDown || isUp) {
+        _handleVolumeDirection(
+          isUp ? VolumeKeyDirection.up : VolumeKeyDirection.down,
+        );
+        return KeyEventResult.handled;
+      }
+    }
+    return KeyEventResult.ignored;
+  }
+
+  /// The single reader settings sheet: Mode, Display, and Navigation tabs.
+  /// Opened from the bottom dock's settings button; picks apply live
+  /// and the sheet stays open.
+  void _showReaderSheet() {
+    showReaderSettingsSheet(
+      context: context,
+      currentMode: _mode,
+      scaleType: _scaleType,
+      hasModeOverride: _hasModeOverride,
+      onModeSelected: (mode) => _setMode(mode),
+      onResetMode: () => _resetModeToDefault(),
+      onScaleSelected: (scale) async {
+        _pagedZoomAnim?.stop();
+        _pagedControllers[(_chapterIndex, _pageIndex)]?.reset();
+        _syncPagedZoomLock();
+        setState(() => _scaleType = scale);
+        await _readerPrefs.setScaleType(scale);
+      },
+      backgroundColor: _backgroundColor,
+      onBackgroundColorChanged: (bg) async {
+        setState(() => _backgroundColor = bg);
+        await _readerPrefs.setBackgroundColor(bg);
+      },
+      dim: _dim,
+      onDimChanged: (v) {
+        setState(() => _dim = v);
+        _persistDisplayPrefs();
+      },
+      warmth: _warmth,
+      onWarmthChanged: (v) {
+        setState(() => _warmth = v);
+        _persistDisplayPrefs();
+      },
+      showPageNumber: _showPageNumber,
+      onShowPageNumberChanged: (v) async {
+        setState(() => _showPageNumber = v);
+        await _readerPrefs.setShowPageNumber(v);
+      },
+      showBattery: _showBattery,
+      onShowBatteryChanged: (v) async {
+        setState(() => _showBattery = v);
+        await _readerPrefs.setShowBattery(v);
+      },
+      showClock: _showClock,
+      onShowClockChanged: (v) async {
+        setState(() => _showClock = v);
+        await _readerPrefs.setShowClock(v);
+      },
+      tapPaging: _tapPaging,
+      onTapPagingChanged: (v) {
+        setState(() => _tapPaging = v);
+        _persistDisplayPrefs();
+      },
+      invertTaps: _invertTaps,
+      onInvertTapsChanged: (v) async {
+        setState(() => _invertTaps = v);
+        await _readerPrefs.setInvertTaps(v);
+      },
+      volumePaging: _volumePaging,
+      onVolumePagingChanged: (v) {
+        setState(() => _volumePaging = v);
+        _persistDisplayPrefs();
+        unawaited(VolumeKeyChannel.instance.setInterceptEnabled(v));
+      },
+      invertVolume: _invertVolume,
+      onInvertVolumeChanged: (v) async {
+        setState(() => _invertVolume = v);
+        await _readerPrefs.setInvertVolume(v);
+      },
+      doubleTapZoom: _doubleTapZoomFactor,
+      onDoubleTapZoomChanged: (v) {
+        setState(() => _doubleTapZoomFactor =
+            v.clamp(_minDoubleTapZoom, _maxDoubleTapZoom));
+        _persistDisplayPrefs();
+      },
+      verticalPageGap: _verticalPageGap,
+      onVerticalPageGapChanged: (v) {
+        setState(() {
+          _verticalPageGap = v.clamp(0.0, 32.0);
+          _verticalPageHeights.clear();
+        });
+        _persistDisplayPrefs();
+      },
+      cropBorders: _cropBorders,
+      onCropBordersChanged: (v) async {
+        setState(() => _cropBorders = v);
+        await _readerPrefs.setCropBorders(v);
+      },
+      spreadMode: _spreadMode,
+      onSpreadModeChanged: (v) async {
+        setState(() => _spreadMode = v);
+        await _readerPrefs.setSpreadMode(v);
+      },
+      autoDownloadNext: _autoDownloadNext,
+      autoDownloadWifiOnly: _autoDownloadWifiOnly,
+      onAutoDownloadNextChanged: (v) async {
+        setState(() => _autoDownloadNext = v);
+        await _readerPrefs.setAutoDownloadNext(v);
+        if (v) unawaited(_maybeAutoDownloadNextChapter(_chapterIndex));
+      },
+      onAutoDownloadWifiOnlyChanged: (v) async {
+        setState(() => _autoDownloadWifiOnly = v);
+        await _readerPrefs.setAutoDownloadWifiOnly(v);
+      },
+    );
+  }
+
+  /// Lands the vertical list on logical page [logical]'s real-page slot,
+  /// retrying briefly while the list attaches. Anchoring inside the first
+  /// page band is what keeps cold starts and mode switches away from the
+  /// raw band-0 transition tiles.
+  void _jumpVerticalTo(int logical, {int attempt = 0}) {
+    final int target = logical.clamp(0, _currentPageCount - 1);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (_verticalController.hasClients) {
+        final layout = _verticalLayout;
+        final start = _chainLayout.startRawIndexForChapter(_chapterIndex) ?? layout.backwardSlots;
+        final targetRaw = start + target;
+        _verticalController
+            .jumpTo(layout.itemTop(targetRaw));
+        _displayedRawIndex = targetRaw;
+        _switchingMode = false;
+      } else if (attempt < 3) {
+        _jumpVerticalTo(target, attempt: attempt + 1);
+      } else {
+        _switchingMode = false;
+      }
+    });
+  }
+
+  // ------------------------------------------------------------ index mapping
+
+  /// Vertical-list tile extents: real pages keep the height of their
+  /// image, transition slots fill the viewport so one can rest on a
+  /// slot exactly like resting on a paged-mode slot page.
+  ///
+  /// The page height is only known once the tile is laid out, so the
+  /// measured heights are collected in [_verticalPageHeights] and fed to
+  /// the layout. Without them the scroll-to-index mapping drifts away
+  /// from the real geometry and the end-of-strip trigger falls out of
+  /// reach.
+  ///
+  /// Strip zoom is applied via a 2D matrix transformation viewport on the
+  /// entire list, preserving smooth scrolling and continuous page alignment.
+  double get _verticalPageExtent {
+    final typical = _verticalTypicalExtent;
+    if (typical > 0) return typical;
+    final width = MediaQuery.sizeOf(context).width;
+    return width * 1.42;
+  }
+
+  /// The chapter's typical page height: the median of the measured tiles
+  /// (a chapter's pages share one scan size), or 0 while nothing has been
+  /// measured yet.
+  double get _verticalTypicalExtent {
+    final measured = <double>[
+      for (final height in _verticalPageHeights)
+        if (height > 0) height,
+    ];
+    if (measured.isEmpty) return 0;
+    measured.sort();
+    return measured[measured.length ~/ 2];
+  }
+
+  double get _verticalSlotExtent => MediaQuery.sizeOf(context).height;
+
+  /// Slot/page layout of the current chapter in vertical mode.
+  VerticalListLayout get _verticalLayout => VerticalListLayout(
+        chainLayout: _chainLayout,
+        backwardSlots: _backwardSlotCount,
+        pageCount: _currentPageCount,
+        forwardSlots: _forwardSlotCount,
+        pageExtent: _verticalPageExtent,
+        slotExtent: _verticalSlotExtent,
+        pageExtents: _verticalPageHeights,
+        chainPageExtent: (chIndex, pIndex) =>
+            _verticalChainHeights[(chIndex, pIndex)] ?? _verticalPageExtent,
+      );
+
+  /// Records the rendered height of a vertical page tile.
+  ///
+  /// The value only feeds the scroll geometry, so it is stored without a
+  /// rebuild: the layout is recomputed on every access.
+  void _onVerticalTileHeight(int chapterIndex, int pageIndex, double height) {
+    if (height <= 0 || pageIndex < 0) return;
+    _verticalChainHeights[(chapterIndex, pageIndex)] = height;
+    if (chapterIndex != _chapterIndex) return;
+    while (_verticalPageHeights.length <= pageIndex) {
+      _verticalPageHeights.add(0);
+    }
+    if (_verticalPageHeights[pageIndex] == height) return;
+    _verticalPageHeights[pageIndex] = height;
+  }
+
+  /// Approximate logical page for scroll mode: whatever tile starts at the
+  /// top of the viewport, mapped out of slot coordinates and clamped onto
+  /// the real pages (used when leaving vertical mode so the paged gallery
+  /// can re-land on the same spot).
+  int _estimateVerticalPage() {
+    if (!_verticalController.hasClients || _pages.isEmpty) return 0;
+    final layout = _verticalLayout;
+    final raw = layout.itemAt(_verticalController.offset);
+    final item = _chainLayout.resolve(raw);
+    return item.isPage ? item.pageIndex : 0;
+  }
+
+  bool _isChapterDownloaded(Chapter chapter) {
+    final store = _resolveDownloadStore();
+    if (store == null) return false;
+    return store.isDownloaded(_bookmarkKey, chapter.id);
+  }
+
+  DownloadStore? _resolveDownloadStore() {
+    if (mounted) {
+      try {
+        final service = context.read<DownloadService?>();
+        if (service != null) return service.store;
+      } catch (_) {}
+    }
+    return DownloadAwareCacheManager.instance?.store;
+  }
+
+  List<Chapter> _filterReadingChapters(List<Chapter> raw) {
+    return filterChaptersForReading(
+      raw,
+      hiddenOrigins: _hiddenOrigins,
+      downloadedOnly: _downloadedOnly,
+      isDownloaded: _isChapterDownloaded,
+    );
+  }
+
+  String _emptyFilterMessage() {
+    if (_downloadedOnly && _hiddenOrigins.isNotEmpty) {
+      return 'No downloaded chapters match your active Chapter view filters.';
+    }
+    if (_downloadedOnly) {
+      return 'No downloaded chapters match your Chapter view filter.';
+    }
+    return 'No chapters match your active Chapter view filters.';
+  }
+
+  // ---------------------------------------------------------------- loading
+
+  Future<void> _loadChapters() async {
+    if (widget.hiddenOrigins == null || widget.downloadedOnly == null) {
+      final prefs = ChapterViewPreferencesStore();
+      await prefs.load();
+      if (!mounted) return;
+      final saved = prefs.get(_bookmarkKey);
+      _hiddenOrigins = widget.hiddenOrigins ?? saved.hiddenOrigins;
+      _downloadedOnly = widget.downloadedOnly ?? saved.downloadedOnly;
+      if (_chapters != null && _chapters!.isNotEmpty) {
+        final refiltered = _filterReadingChapters(_chapters!);
+        _chapters = refiltered.isNotEmpty ? refiltered : null;
+      }
+    }
+
+    if (_chapters == null) {
+      setState(() {
+        _error = null;
+        _pages = const [];
+        _pageError = null;
+        _pageErrorTitle = null;
+        _pageErrorIsOffline = false;
+        _resumeAttempted = false;
+      });
+    }
+
+    // Detail already holds this source's chapter list, so open the resume
+    // chapter before the list round-trip. The refresh below still runs; it
+    // only remaps the index, so a chapter published since Detail loaded
+    // cannot slide the reader onto a different chapter mid-read.
+    Future<void>? earlyOpen;
+    if (_chapters != null && _chapters!.isNotEmpty) {
+      earlyOpen = _openChapter(_resolveStartIndex(_chapters!));
+    }
+
+    var sourceReturnedChapters = false;
+    try {
+      final List<Chapter> chapters;
+      if (widget.entry != null) {
+        chapters = await _source.chapters(widget.entry!);
+      } else {
+        throw Exception('No readable source entry provided for this title.');
+      }
+      if (!mounted) return;
+      if (chapters.isNotEmpty) {
+        sourceReturnedChapters = true;
+        _allChapters = chapters;
+        final filtered = _filterReadingChapters(chapters);
+        if (filtered.isEmpty) {
+          setState(() {
+            _chapters = const [];
+            _loadedOffline = false;
+            _error = _emptyFilterMessage();
+          });
+          return;
+        }
+        setState(() {
+          final openId = _chapters != null && _chapterIndex < _chapters!.length
+              ? _chapters![_chapterIndex].id
+              : null;
+          final previousIndex = _chapterIndex;
+          final listChanged = _chapters == null ||
+              _chapters!.length != filtered.length ||
+              (openId != null &&
+                  filtered.indexWhere((c) => c.id == openId) != previousIndex);
+          _chapters = filtered;
+          _loadedOffline = false;
+          _error = null;
+          if (openId != null) {
+            final remapped = filtered.indexWhere((c) => c.id == openId);
+            if (remapped >= 0) {
+              _chapterIndex = remapped;
+              if (_baseChapterIndex == previousIndex) {
+                _baseChapterIndex = remapped;
+              }
+            }
+          }
+          // Index-keyed caches must be invalidated whenever chapter indices
+          // shift (e.g. offline-only list expanding to the full online list),
+          // otherwise preloaded pages at index `i` would serve the wrong
+          // chapter.
+          if (listChanged) {
+            _neighborUrls.clear();
+            _chapterPageLoads.clear();
+            if (_pageChunks.isNotEmpty &&
+                _chapterIndex >= 0 &&
+                _chapterIndex < filtered.length) {
+              _neighborUrls[_chapterIndex] = _pageChunks;
+            }
+          }
+        });
+      }
+    } catch (e) {
+      // Offline fallback: when online source fails or throws, check if
+      // chapters are downloaded in DownloadStore.
+      final downloadStore = _resolveDownloadStore();
+      final offlineRaw =
+          downloadStore?.chaptersFor(_bookmarkKey) ?? const <Chapter>[];
+      final offlineChapters = _filterReadingChapters(offlineRaw);
+      if (offlineChapters.isNotEmpty) {
+        if (!mounted) return;
+        setState(() {
+          _allChapters ??= offlineRaw;
+          _chapters = offlineChapters;
+          _loadedOffline = true;
+          _error = null;
+        });
+      } else if (offlineRaw.isNotEmpty) {
+        if (!mounted) return;
+        setState(() {
+          _chapters = const [];
+          _loadedOffline = true;
+          _error = _emptyFilterMessage();
+        });
+        return;
+      } else if (_chapters == null || _chapters!.isEmpty) {
+        if (!mounted) return;
+        setState(() => _error = e.toString().replaceFirst('Exception: ', ''));
+        return;
+      }
+    }
+
+    if (!mounted) return;
+    if (_chapters == null || _chapters!.isEmpty) {
+      if (sourceReturnedChapters) {
+        setState(() => _error = _emptyFilterMessage());
+        return;
+      }
+      final downloadStore = _resolveDownloadStore();
+      final offlineRaw =
+          downloadStore?.chaptersFor(_bookmarkKey) ?? const <Chapter>[];
+      final offlineChapters = _filterReadingChapters(offlineRaw);
+      if (offlineChapters.isNotEmpty) {
+        setState(() {
+          _allChapters ??= offlineRaw;
+          _chapters = offlineChapters;
+          _loadedOffline = true;
+        });
+      } else {
+        setState(() => _error = offlineRaw.isNotEmpty
+            ? _emptyFilterMessage()
+            : 'No English chapters available for this title.');
+        return;
+      }
+    }
+
+    // The early open already painted the chapter (or is still fetching it).
+    if (earlyOpen != null) {
+      if (_pages.isEmpty && _pageError == null) await earlyOpen;
+      if (!mounted || _pages.isNotEmpty || _pageError != null) return;
+    }
+
+    final start = _resolveStartIndex(_chapters!);
+    await _openChapter(start);
+  }
+
+  /// Automatically recovers when the device transitions from offline -> online
+  /// while the reader is open: refreshes an offline-only chapter list without
+  /// disrupting the active page, clears stale index-keyed caches, preloads
+  /// newly reachable neighbors, and retries any failed chapter or page loads.
+  Future<void> _onConnectivityRestored() async {
+    if (!mounted) return;
+    if (_loadedOffline || _error != null) {
+      try {
+        final List<Chapter> fresh;
+        if (widget.entry != null) {
+          fresh = await _source.chapters(widget.entry!);
+        } else {
+          return;
+        }
+        if (!mounted || fresh.isEmpty) return;
+        _allChapters = fresh;
+        final filtered = _filterReadingChapters(fresh);
+        if (filtered.isEmpty) {
+          setState(() {
+            _chapters = const [];
+            _loadedOffline = false;
+            _error = _emptyFilterMessage();
+          });
+          return;
+        }
+        setState(() {
+          final openId = _chapters != null &&
+                  _chapterIndex >= 0 &&
+                  _chapterIndex < _chapters!.length
+              ? _chapters![_chapterIndex].id
+              : null;
+          final previousIndex = _chapterIndex;
+          _chapters = filtered;
+          _loadedOffline = false;
+          _error = null;
+          if (openId != null) {
+            final remapped = filtered.indexWhere((c) => c.id == openId);
+            if (remapped >= 0) {
+              _chapterIndex = remapped;
+              if (_baseChapterIndex == previousIndex) {
+                _baseChapterIndex = remapped;
+              }
+            }
+          }
+          _neighborUrls.clear();
+          _chapterPageLoads.clear();
+          if (_pageChunks.isNotEmpty &&
+              _chapterIndex >= 0 &&
+              _chapterIndex < filtered.length) {
+            _neighborUrls[_chapterIndex] = _pageChunks;
+          }
+        });
+        if (_pages.isEmpty) {
+          await _openChapter(_chapterIndex);
+        } else {
+          unawaited(_preloadNeighbors(_chapterIndex));
+        }
+      } catch (_) {
+        // Still unreachable; keep current offline state intact.
+      }
+    }
+    if (!mounted) return;
+    if (_pageError != null) {
+      await _openChapter(_chapterIndex);
+    } else if (_pageErrors.isNotEmpty) {
+      for (final p in _pageErrors.toList()) {
+        unawaited(_retryPage(p));
+      }
+    }
+  }
+
+  /// Stable bookmark identity for this reading session.
+  String get _bookmarkKey {
+    final entry = widget.entry;
+    if (entry != null) {
+      return Bookmark.keyFor(prefix: _source.keyPrefix, key: entry.key);
+    }
+    return Bookmark.keyFor(malId: widget.manga!.id);
+  }
+
+  String get _title =>
+      widget.entry?.title ?? widget.manga?.displayTitle ?? '';
+
+  /// Where to start reading: an explicit deep link wins (including index 0,
+  /// e.g. tapping the newest chapter), otherwise resume from the saved
+  /// bookmark so reopening a title lands on the latest read. A pinned
+  /// chapter outranks the last-read one (see [resolveResumeIndex]).
+  int _resolveStartIndex(List<Chapter> chapters) {
+    final targetId = _initialTargetChapterId;
+    if (targetId != null) {
+      final matched = chapters.indexWhere((c) => c.id == targetId);
+      if (matched >= 0) return matched;
+    }
+    final explicit = widget.initialChapterIndex;
+    if (explicit != null) {
+      return explicit.clamp(0, chapters.length - 1);
+    }
+    final bookmark =
+        context.read<BookmarkProvider>().progressFor(_bookmarkKey);
+    if (bookmark == null) return 0;
+    return resolveFilteredResumeIndex(
+      filteredChapters: chapters,
+      allChapters: _allChapters ?? chapters,
+      pinnedChapterId: bookmark.pinnedChapterId,
+      pinnedChapterIndex: bookmark.pinnedChapterIndex,
+      lastChapterId: bookmark.lastChapterId,
+      lastChapterIndex: bookmark.lastChapterIndex,
+    );
+  }
+
+  /// Triggers a lightweight rebuild when a neighbouring chapter is added to
+  /// [_neighborUrls] so `PageView` / `ListView` `itemCount` never lags behind
+  /// [_chainLayout].
+  void _notifyChapterChainUpdated() {
+    if (!mounted) return;
+    if (SchedulerBinding.instance.schedulerPhase != SchedulerPhase.idle) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) setState(() {});
+      });
+    } else {
+      setState(() {});
+    }
+  }
+
+  /// Single-flight page-list loader keyed by chapter index.
+  ///
+  /// Returns a cached page list, joins an already-running request, or
+  /// starts exactly one [ChapterSource.pageImages] call per chapter. Failed
+  /// requests and empty results drop their future entry so a later Retry
+  /// can start fresh -- HTML sources return '' on network failure, which
+  /// parses to [] and would otherwise memoize forever; successful non-empty
+  /// results land in [_neighborUrls] as warm cache.
+  ///
+  /// The result is one entry per LOGICAL page, each holding the image
+  /// chunks that make it up.
+  Future<List<List<String>>> _chapterPageList(int index) {
+    final cached = _neighborUrls[index];
+    if (cached != null) {
+      return Future<List<List<String>>>.value(cached);
+    }
+    // Downloaded chapters resolve entirely on-device: the registry stores
+    // the download-time page list, so opening them works with no network.
+    final downloadStore = DownloadAwareCacheManager.instance?.store;
+    if (downloadStore != null && _chapters != null) {
+      final stored = downloadStore.pageGroupsFor(
+          _bookmarkKey, _chapters![index].id);
+      if (stored != null) {
+        _neighborUrls[index] = stored;
+        if (index != _chapterIndex) {
+          _notifyChapterChainUpdated();
+        }
+        return Future<List<List<String>>>.value(stored);
+      }
+    }
+    // Detail warms the chapter the Continue button points at. Using that here
+    // is what lets page 1 paint without a host round trip.
+    if (_chapters != null) {
+      final warmed = ChapterPrewarmService.instance
+          .getCachedPages(_source.id, _chapters![index].id);
+      if (warmed != null && warmed.isNotEmpty) {
+        _neighborUrls[index] = warmed;
+        if (index != _chapterIndex) {
+          _notifyChapterChainUpdated();
+        }
+        return Future<List<List<String>>>.value(warmed);
+      }
+    }
+    return _chapterPageLoads.putIfAbsent(index, () async {
+      try {
+        final chapter = _chapters![index];
+        final pages = await _source.pageImages(chapter);
+        // Session-local only: the shared prewarm cache is written by Detail,
+        // never by the reader. A reader writing back would leak a page list
+        // into every later reader session (and every later test) for the same
+        // chapter id, which is how one file's `.jpg` pages ended up serving
+        // another file's `.webp` save.
+        if (pages.isNotEmpty) {
+          _neighborUrls[index] = pages;
+          if (index != _chapterIndex) {
+            _notifyChapterChainUpdated();
+          }
+        }
+        if (pages.isEmpty) unawaited(_chapterPageLoads.remove(index));
+        return pages;
+      } catch (e) {
+        unawaited(_chapterPageLoads.remove(index));
+        rethrow;
+      }
+    });
+  }
+
+  /// The manager every page image request goes through: an explicitly
+  /// injected one wins (tests), otherwise the app-wide download-aware
+  /// manager serves downloaded chapters offline.
+  BaseCacheManager? get _pageManager =>
+      widget.pageCacheManager ?? DownloadAwareCacheManager.instance;
+
+  /// File-cache identity of page [page]'s image: the plain url until it
+  /// has been retried, then a generation-suffixed key. cached_network_image
+  /// compares providers by `cacheKey ?? url`, so the suffix is what makes
+  /// photo_view / OctoImage re-resolve the image after a retry.
+  String? _pageCacheKey(int page) {
+    final gen = _pageRetryGen[page] ?? 0;
+    return gen == 0 ? null : '${_pages[page]}#retry$gen';
+  }
+
+  /// The image chunks of logical page [page], top to bottom.
+  List<String> _chunksOf(int page) {
+    if (page < 0 || page >= _pageChunks.length) return const [];
+    return _pageChunks[page];
+  }
+
+  /// Reloads ONE page: drop its cached copy, then bump the page's reload
+  /// generation so its image re-resolves (and rotate CDN mirrors via
+  /// [_source.fallbackPageUrl] if supported). Position, zoom and the other
+  /// pages are untouched. The fresh `#retry$gen` key never reads the old
+  /// disk entry, so even a corrupt cached file cannot serve the reloaded
+  /// page; the eviction itself is best-effort (the new key alone already
+  /// forces a re-download).
+  Future<void> _retryPage(int page) async {
+    final currentUrl = _pages[page];
+    if (currentUrl.isEmpty) return;
+    final nextGen = (_pageRetryGen[page] ?? 0) + 1;
+    final nextUrl = _source.fallbackPageUrl(currentUrl, nextGen);
+    try {
+      // Every chunk of the page has to go: a stacked page is only whole
+      // when all of its chunks are.
+      for (final chunk in _chunksOf(page)) {
+        await CachedNetworkImage.evictFromCache(chunk,
+            cacheManager: _pageManager);
+      }
+      if (nextUrl != currentUrl) {
+        await CachedNetworkImage.evictFromCache(nextUrl,
+            cacheManager: _pageManager);
+      }
+    } catch (_) {}
+    if (!mounted) return;
+    setState(() {
+      _pageRetryGen[page] = nextGen;
+      if (nextUrl != currentUrl) {
+        final updatedPages = List<String>.from(_pages);
+        updatedPages[page] = nextUrl;
+        _pages = updatedPages;
+        // The mirror rotation replaces the page's HEAD chunk; the rest of
+        // the page (its stacked chunks) stays as it was.
+        final updatedChunks = List<List<String>>.from(_pageChunks);
+        if (page < updatedChunks.length && updatedChunks[page].isNotEmpty) {
+          updatedChunks[page] = [nextUrl, ...updatedChunks[page].skip(1)];
+        }
+        _pageChunks = updatedChunks;
+      }
+    });
+  }
+
+  /// Index of [id] in the CURRENT chapter list, or [fallback] when it is gone.
+  ///
+  /// Used where an `await` separates "which chapter did I open" from "which
+  /// index does the list put it at".
+  int _indexOfChapterId(String id, int fallback) {
+    final chapters = _chapters;
+    if (chapters == null) return fallback;
+    final index = chapters.indexWhere((chapter) => chapter.id == id);
+    return index >= 0 ? index : fallback;
+  }
+
+  /// Starts the slim "Loading Chapter N" feedback. A slow source switches
+  /// the copy to "Still loading…" after three seconds so the reader can tell
+  /// a genuinely stuck request from a briefly slow one.
+  void _beginChapterLoad(String label) {
+    _chapterLoadSlowTimer?.cancel();
+    _chapterLoadSlow = false;
+    _loadingChapterLabel = label;
+    _chapterLoadSlowTimer = Timer(const Duration(seconds: 3), () {
+      if (!mounted || _loadingChapterLabel == null) return;
+      setState(() => _chapterLoadSlow = true);
+    });
+  }
+
+  void _endChapterLoad() {
+    _chapterLoadSlowTimer?.cancel();
+    _chapterLoadSlowTimer = null;
+    _chapterLoadSlow = false;
+    _loadingChapterLabel = null;
+  }
+
+  Future<void> _openChapter(int index, {bool enterAtEnd = false}) async {
+    final chapters = _chapters;
+    if (chapters == null || chapters.isEmpty) return;
+    final safeIndex = index.clamp(0, chapters.length - 1);
+    // The chapter list can be replaced while the page list is in flight (the
+    // reader refreshes it after opening from Detail's cached list). Resolve
+    // by id before applying, or a chapter published in the meantime shifts
+    // the reader onto a different chapter than the pages it fetched.
+    final openedId = chapters[safeIndex].id;
+    final generation = ++_openGeneration;
+    final isChapterSwitch = _pages.isNotEmpty && safeIndex != _chapterIndex;
+
+    // Flush the chapter we are leaving. This is started -- not awaited --
+    // before the page-list request: Firestore (and its 1.5s bound) used to
+    // sit IN FRONT of the fetch, so a chapter switch spent up to 1.5s doing
+    // nothing on screen. _saveProgress reads its chapter/page state
+    // synchronously before its first await, so it still captures the chapter
+    // we are leaving even though _chapterIndex changes below.
+    Future<void>? exitSave;
+    if (isChapterSwitch) {
+      final movingForward = safeIndex > _chapterIndex;
+      exitSave = _saveProgress(
+        force: true,
+        markCompleted: movingForward ? true : null,
+      ).timeout(const Duration(milliseconds: 1500)).catchError((Object _) {});
+    }
+
+    _enterAtEnd = enterAtEnd;
+    final cached = _neighborUrls[safeIndex];
+
+    _baseChapterIndex = safeIndex;
+    _chapterIndex = safeIndex;
+
+    if (isChapterSwitch && cached != null && cached.isNotEmpty) {
+      // Warm data is instant, but the leaving chapter's write must still
+      // land before _applyPages writes the new one or a slow response could
+      // put the old chapter back on the server.
+      await exitSave;
+      if (!mounted || generation != _openGeneration) return;
+      _chapterIndex = _indexOfChapterId(openedId, safeIndex);
+      _applyPages(cached, enterAtEnd: enterAtEnd);
+      return;
+    }
+
+    if (!isChapterSwitch) {
+      setState(() {
+        _chapterIndex = safeIndex;
+        _pages = const [];
+        _pageChunks = const [];
+        _verticalPageHeights.clear();
+        _pageError = null;
+        _pageErrorTitle = null;
+        _pageErrorIsOffline = false;
+        _loadingPages = true;
+        _pageIndex = 0;
+        _pageNotifier.value = 0;
+        _endChapterLoad();
+      });
+    } else {
+      // A chapter switch keeps the current page on screen. It must NOT blank
+      // it with a full-screen loader, but it must say that something is
+      // happening -- otherwise a cold chapter looks like a frozen reader.
+      setState(() {
+        _pageError = null;
+        _pageErrorTitle = null;
+        _pageErrorIsOffline = false;
+        _beginChapterLoad(chapters[safeIndex].label);
+      });
+    }
+
+    // Warm data beats the network and duplicate taps share one request:
+    // everything funnels through the in-flight map. Kicking the fetch off
+    // before waiting for the pager is deliberate -- only APPLYING the pages
+    // has to wait for a settled pager (Mihon's rule against mid-settle jumps).
+    try {
+      final Future<List<List<String>>> pending = _chapterPageList(safeIndex);
+      final pages = await pending.timeout(
+        _pageListTimeout,
+        onTimeout: () => throw TimeoutException('page list timed out'),
+      );
+      if (!mounted || generation != _openGeneration) return;
+      if (pages.isEmpty) {
+        final downloadStore = _resolveDownloadStore();
+        final isDownloaded =
+            downloadStore?.isDownloaded(_bookmarkKey, openedId) ?? false;
+        final knownOffline = isDownloaded ? false : _knownOfflineSync();
+        final offline = knownOffline == true;
+        final copy = offline ? _offlineChapterCopy(chapters[safeIndex]) : null;
+        setState(() {
+          _loadingPages = false;
+          _endChapterLoad();
+          _pageErrorIsOffline = offline;
+          _pageErrorTitle = copy?.title ?? 'Chapter unavailable';
+          _pageError =
+              copy?.message ?? 'No pages are available for this chapter yet.';
+        });
+        if (!isDownloaded && knownOffline == null) {
+          unawaited(_refineOfflineErrorIfNeeded(generation, chapters[safeIndex]));
+        }
+        return;
+      }
+      // The fetch and the leaving chapter's write ran concurrently. Await
+      // the write here (usually already done) so progress cannot be clobbered.
+      await exitSave;
+      if (!mounted || generation != _openGeneration) return;
+      await _waitForPagerIdle();
+      if (!mounted || generation != _openGeneration) return;
+      _chapterIndex = _indexOfChapterId(openedId, safeIndex);
+      _applyPages(pages, enterAtEnd: enterAtEnd);
+    } catch (e) {
+      if (!mounted || generation != _openGeneration) return;
+      if (e is TimeoutException) unawaited(_chapterPageLoads.remove(safeIndex));
+      final downloadStore = _resolveDownloadStore();
+      final isDownloaded =
+          downloadStore?.isDownloaded(_bookmarkKey, openedId) ?? false;
+      final knownOffline = isDownloaded ? false : _knownOfflineSync();
+      final offline = knownOffline == true;
+      final copy = offline ? _offlineChapterCopy(chapters[safeIndex]) : null;
+      setState(() {
+        _loadingPages = false;
+        _endChapterLoad();
+        _pageErrorIsOffline = offline;
+        _pageErrorTitle = copy?.title;
+        _pageError = copy?.message ??
+            (e is TimeoutException
+                ? 'This chapter is taking too long to load. Tap to retry.'
+                : e.toString().replaceFirst('Exception: ', ''));
+      });
+      if (!isDownloaded && knownOffline == null && e is! TimeoutException) {
+        unawaited(_refineOfflineErrorIfNeeded(generation, chapters[safeIndex]));
+      }
+    }
+  }
+
+  bool? _knownOfflineSync() {
+    try {
+      final monitor = context.read<ConnectivityMonitor?>();
+      if (monitor?.isOnline == false) return true;
+      if (monitor?.isOnline == true) return false;
+    } catch (_) {}
+    if (_loadedOffline) return true;
+    return null;
+  }
+
+  Future<void> _refineOfflineErrorIfNeeded(
+    int generation,
+    Chapter chapter,
+  ) async {
+    final online = await isOnlineNow();
+    if (online || !mounted || generation != _openGeneration) return;
+    final copy = _offlineChapterCopy(chapter);
+    setState(() {
+      _pageErrorIsOffline = true;
+      _pageErrorTitle = copy.title;
+      _pageError = copy.message;
+    });
+  }
+
+  ({String title, String message}) _offlineChapterCopy(Chapter chapter) {
+    final downloadStore = _resolveDownloadStore();
+    final hasOtherDownloads =
+        (downloadStore?.chapterCount(_bookmarkKey) ?? 0) > 0;
+    if (hasOtherDownloads) {
+      return (
+        title: 'End of downloaded chapters',
+        message:
+            "${chapter.label} isn't downloaded yet. Go back online to keep reading or download more chapters.",
+      );
+    }
+    return (
+      title: "You're offline",
+      message: 'Reconnect to the internet to load ${chapter.label}.',
+    );
+  }
+
+  void _applyPages(List<List<String>> pages, {bool enterAtEnd = false}) {
+    _enterAtEnd = enterAtEnd;
+    setState(() {
+      _baseChapterIndex = _chapterIndex;
+      _pageChunks = pages;
+      _pages = [for (final page in pages) page.isEmpty ? '' : page.first];
+      _loadingPages = false;
+      _pageError = null;
+      _pageErrorTitle = null;
+      _pageErrorIsOffline = false;
+      _pageIndex = enterAtEnd ? _pages.length - 1 : 0;
+      _pageNotifier.value = _pageIndex;
+      _pageRetryGen.clear();
+      _pageErrors.clear();
+      // A new chapter is a new strip: heights measured from the previous
+      // chapter's tiles would otherwise be reused for its pages, and the
+      // scroll-to-page mapping would drift from the real geometry.
+      _verticalPageHeights.clear();
+      _verticalChainHeights.clear();
+      _nextChapterPrefetched = false;
+      _edgeFired = false;
+      _endChapterLoad();
+      // A new chapter is a new strip - the zoom does not carry over.
+      _pagedZoomAnim?.stop();
+      _pagedZoomActive.value = false;
+      _verticalZoom = 1.0;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _evictDistantPagedControllers();
+    });
+
+    if (!_resumeAttempted) {
+      // First open of this session - honour the saved position.
+      _maybeResumePosition();
+    } else {
+      // Chapter switch via swipe/sheet - land on the first page (or the
+      // last one when stepping backwards).
+      _scheduleStartJump();
+    }
+    // Record the new chapter position immediately.
+    unawaited(_saveProgress(force: true));
+    _prefetchAheadImages();
+    _checkSmartNextChapterBuffering();
+    unawaited(_preloadNeighbors(_chapterIndex));
+  }
+
+  /// Precaches [urls] through one shared provider shape so visible images,
+  /// prefetches and neighbour warm-ups all send identical CDN headers.
+  /// The set-guard runs BEFORE any await so repeated notifications cannot
+  /// start duplicate work.
+  Future<void> _precacheWithHeaders(List<String> urls) async {
+    if (!mounted || urls.isEmpty) return;
+    final decodeWidth = readerDecodeWidth(context, scaleType: _scaleType);
+    final pending = <Future<void>>[];
+    for (final url in urls) {
+      if (!_prefetchedImageUrls.add(url)) continue;
+      pending.add(precacheImage(
+        wrapReaderImageProvider(
+          CachedNetworkImageProvider(
+            url,
+            headers: _source.imageHeaders,
+            // Same manager and bounded decode width the gallery & vertical
+            // strip read through, so warmed pages hit the exact ImageCache key.
+            cacheManager: _pageManager,
+          ),
+          maxWidth: decodeWidth,
+        ),
+        context,
+        onError: (_, _) {},
+      ));
+    }
+    if (pending.isEmpty) return;
+    await Future.wait(pending.map((f) => f.catchError((Object _) {})));
+  }
+
+  /// Warms the pages BEYOND the one the pager is already loading.
+  ///
+  /// The pager itself keeps the adjacent page alive (Mihon's
+  /// offscreenPageLimit = 1) and that page's own image widget requests it,
+  /// so prefetching the same url here would download the page TWICE - once
+  /// by the pager, once by the prefetch - and the duplicate steals
+  /// bandwidth from the page the reader is looking at.
+  ///
+  /// [anchor] overrides the position the window is built around. It matters
+  /// right after a jump: the reader lands on a page the live [_pageIndex]
+  /// has not caught up with yet, and warming the window around the OLD
+  /// index warms the wrong pages.
+  void _prefetchAheadImages({int? anchor}) {
+    if (!mounted || _pages.isEmpty) return;
+    final targets = forwardPrefetchIndices(
+      currentIndex: (anchor ?? _pageIndex) + 1,
+      length: _pages.length,
+    );
+    unawaited(_precacheWithHeaders([
+      for (final i in targets) ..._chunksOf(i),
+    ]));
+  }
+
+  /// Warms the pages BEHIND [anchor] - the window a reader swipes into when
+  /// they step back to the previous chapter and land on its last page.
+  ///
+  /// Like [_prefetchAheadImages], the page the pager itself holds is left
+  /// out: it is already being fetched.
+  void _prefetchBehindImages({int? anchor}) {
+    if (!mounted || _pages.isEmpty) return;
+    final targets = backwardPrefetchIndices(
+      currentIndex: (anchor ?? _pageIndex) - 1,
+      length: _pages.length,
+    );
+    unawaited(_precacheWithHeaders([
+      for (final i in targets) ..._chunksOf(i),
+    ]));
+  }
+
+  /// Pre-buffers the complete next chapter into image cache when reading
+  /// reaches the final pages or passes 80% depth of the active chapter.
+  void _checkSmartNextChapterBuffering() {
+    if (_nextChapterPrefetched || !mounted || _pages.isEmpty) return;
+    final chapters = _chapters;
+    if (chapters == null || _chapterIndex + 1 >= chapters.length) return;
+
+    if (shouldPrebufferNextChapter(
+      pageIndex: _pageIndex,
+      totalPages: _pages.length,
+    )) {
+      _nextChapterPrefetched = true;
+      unawaited(_prebufferEntireNextChapter(_chapterIndex + 1));
+    }
+  }
+
+  Future<void> _prebufferEntireNextChapter(int nextIndex) async {
+    try {
+      if (_preloadNextWifiOnly) {
+        final unmetered = await isOnUnmeteredNetworkNow();
+        if (!unmetered || !mounted) return;
+      }
+      final pages = await _chapterPageList(nextIndex);
+      if (!mounted || pages.isEmpty) return;
+      // Only the head of the next chapter is DECODED into the image cache.
+      // The url list itself is already warm (that is what makes the switch
+      // instant); decoding a whole chapter of full-resolution pages would
+      // overrun the image cache and evict the pages being read right now.
+      await _precacheWithHeaders(prebufferImageHead([
+        for (final page in pages) ...page,
+      ]));
+    } catch (_) {
+      // Best-effort pre-buffering.
+    }
+  }
+
+  void _scheduleStartJump({int attempt = 0}) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final start = _chainLayout.startRawIndexForChapter(_chapterIndex) ?? 1;
+      final targetPage = _enterAtEnd ? _currentPageCount - 1 : 0;
+      final targetRaw = start + targetPage;
+
+      if (_mode == ReaderMode.vertical) {
+        if (_verticalController.hasClients) {
+          final layout = _verticalLayout;
+          _verticalController.jumpTo(layout.itemTop(targetRaw));
+          _displayedRawIndex = targetRaw;
+        } else if (attempt < 3) {
+          _scheduleStartJump(attempt: attempt + 1);
+        }
+        return;
+      }
+      if (_pageController.hasClients && _pages.isNotEmpty) {
+        // Raw display index = start of chapter + logical page.
+        _pageController.jumpToPage(targetRaw);
+        _displayedRawIndex = targetRaw;
+        _syncPagedZoomLock();
+        // Landing at the end of a chapter (stepping back) means the reader
+        // turns to the PREVIOUS pages - warm the window that matches where
+        // the reader actually is.
+        if (_enterAtEnd) {
+          _prefetchBehindImages(anchor: _currentPageCount - 1);
+        } else {
+          _prefetchAheadImages(anchor: 0);
+        }
+      } else if (attempt < 3) {
+        // The gallery may not have attached yet on this frame.
+        _scheduleStartJump(attempt: attempt + 1);
+      }
+    });
+  }
+
+  void _maybeResumePosition() {
+    if (_resumeAttempted) return;
+    _resumeAttempted = true;
+
+    var target = 0;
+    final chapters = _chapters ?? const <Chapter>[];
+    final currentId =
+        chapters.isNotEmpty ? chapters[_chapterIndex].id : '';
+
+    if (widget.initialChapterIndex == _chapterIndex && widget.resumePage > 0) {
+      // Explicit deep link (continue reading / chapter list).
+      target = widget.resumePage;
+    } else {
+      final bookmark =
+          context.read<BookmarkProvider>().progressFor(_bookmarkKey);
+      if (bookmark != null &&
+          bookmark.lastChapterId.isNotEmpty &&
+          bookmark.lastChapterId == currentId) {
+        target = bookmark.page;
+      }
+    }
+
+    if (target <= 0 || target >= _pages.length) {
+      // No saved spot (or out of range): still anchor on the start
+      // page's slot. Offset 0 rests inside the prevTrigger band whenever
+      // a previous chapter exists, and the viewport-centre probe stays
+      // there through the first screenful - so an unanchored vertical
+      // cold start would switch chapters on the first scroll.
+      _scheduleStartJump();
+      return;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final start = _chainLayout.startRawIndexForChapter(_chapterIndex) ?? 1;
+      final targetRaw = start + target;
+      if (_mode == ReaderMode.vertical) {
+        if (_verticalController.hasClients) {
+          final layout = _verticalLayout;
+          _verticalController
+              .jumpTo(layout.itemTop(targetRaw));
+          _displayedRawIndex = targetRaw;
+          _pageNotifier.value = target;
+          setState(() => _pageIndex = target);
+          // The window that was warmed while _pageIndex still pointed at
+          // page 0 is the WRONG one after a resume - warm the pages the
+          // reader actually turns to next, or the first swipe of the
+          // session lands on an undecoded image.
+          _prefetchAheadImages();
+          _checkSmartNextChapterBuffering();
+        }
+      } else if (_pageController.hasClients) {
+        _pageController.jumpToPage(targetRaw);
+        _displayedRawIndex = targetRaw;
+        _syncPagedZoomLock();
+        _pageNotifier.value = target;
+        setState(() => _pageIndex = target);
+        _prefetchAheadImages();
+        _checkSmartNextChapterBuffering();
+      }
+    });
+  }
+
+  /// Fetch adjacent chapter url lists early and decode the next couple of
+  /// images so flipping ahead is instant.
+  Future<void> _preloadNeighbors(int index) async {
+    final chapters = _chapters;
+    if (chapters == null) return;
+    // Sequential on purpose: many sources throttle page-list requests, so
+    // never issue two at once against the same source.
+    for (final j in [index + 1, index - 1]) {
+      if (j < 0 || j >= chapters.length) continue;
+      if (_neighborUrls.containsKey(j)) continue;
+      try {
+        final pages = await _chapterPageList(j);
+        if (!mounted || pages.isEmpty) continue;
+        if (j == index + 1) {
+          await _precacheWithHeaders([
+            for (final page in pages.take(2)) ...page,
+          ]);
+          if (mounted) setState(() {});
+        }
+      } catch (_) {
+        // Preloading is best-effort.
+      }
+    }
+    await _maybeAutoDownloadNextChapter(index);
+  }
+
+  /// Automatically enqueues the next chapter into [DownloadService] when the
+  /// user opted into "Auto-download next chapter", respecting Incognito,
+  /// offline mode, and the optional Wi-Fi-only policy.
+  Future<void> _maybeAutoDownloadNextChapter(int currentIndex) async {
+    if (!mounted || !_autoDownloadNext || _loadedOffline) return;
+    if (MihonExtensionService.instance.isIncognitoActive(sourceId: _source.id)) {
+      return;
+    }
+    final chapters = _chapters;
+    if (chapters == null || currentIndex + 1 >= chapters.length) return;
+
+    DownloadService? downloads;
+    try {
+      downloads = Provider.of<DownloadService?>(context, listen: false);
+    } catch (_) {
+      return;
+    }
+    if (downloads == null) return;
+
+    if (_autoDownloadWifiOnly) {
+      final unmetered = await isOnUnmeteredNetworkNow();
+      if (!unmetered || !mounted) return;
+    }
+
+    final nextChapter = chapters[currentIndex + 1];
+    final entry = widget.entry ??
+        SourceEntry(
+          sourceId: _source.id,
+          key: _bookmarkKey,
+          title: _title,
+          coverUrl: widget.manga?.coverUrl ?? '',
+        );
+    await downloads.enqueue(_bookmarkKey, _source, entry, [nextChapter]);
+  }
+
+  // ------------------------------------------------------------- interactions
+
+  int get _currentPageCount => _pages.isNotEmpty
+      ? _pages.length
+      : (_neighborUrls[_chapterIndex]?.length ?? 0);
+
+  List<ChainChapter> get _chainChapters {
+    final list = <ChainChapter>[];
+    if (_chapters == null || _chapters!.isEmpty) {
+      if (_pages.isNotEmpty) {
+        list.add(ChainChapter(chapterIndex: 0, pageCount: _pages.length));
+      }
+      return list;
+    }
+    final totalChapters = _chapters!.length;
+    final base = _baseChapterIndex.clamp(0, totalChapters - 1);
+
+    final baseCount = base == _chapterIndex && _pages.isNotEmpty
+        ? _pages.length
+        : (_neighborUrls[base]?.length ?? (_pages.isNotEmpty ? _pages.length : 0));
+    list.add(ChainChapter(chapterIndex: base, pageCount: baseCount));
+
+    for (var i = base + 1; i < totalChapters; i++) {
+      if (i == _chapterIndex && _pages.isNotEmpty) {
+        list.add(ChainChapter(chapterIndex: i, pageCount: _pages.length));
+      } else if (_neighborUrls.containsKey(i) && _neighborUrls[i]!.isNotEmpty) {
+        list.add(ChainChapter(chapterIndex: i, pageCount: _neighborUrls[i]!.length));
+      } else {
+        break;
+      }
+    }
+    return list;
+  }
+
+  ChapterChainLayout get _chainLayout {
+    final chapters = _chainChapters;
+    final base = chapters.isNotEmpty ? chapters.first.chapterIndex : _chapterIndex;
+    final lastIndex = chapters.isNotEmpty ? chapters.last.chapterIndex : _chapterIndex;
+    final hasPrev = _chapters != null && base > 0;
+    final prevLabel = hasPrev && _chapters != null && base - 1 >= 0 && base - 1 < _chapters!.length
+        ? _chapters![base - 1].label
+        : null;
+    final hasNext = _chapters != null && lastIndex < _chapters!.length - 1;
+    final nextLabel = hasNext && _chapters != null && lastIndex + 1 < _chapters!.length
+        ? _chapters![lastIndex + 1].label
+        : null;
+
+    return ChapterChainLayout(
+      chapters: chapters,
+      hasPrev: hasPrev,
+      prevLabel: prevLabel,
+      hasNext: hasNext,
+      nextLabel: nextLabel,
+    );
+  }
+
+  List<String> _chunksFor(int chapterIndex, int pageIndex) {
+    if (pageIndex < 0) return const [];
+    if (chapterIndex == _chapterIndex && pageIndex < _pageChunks.length) {
+      return _pageChunks[pageIndex];
+    }
+    final neighbor = _neighborUrls[chapterIndex];
+    if (neighbor != null && pageIndex < neighbor.length) {
+      return neighbor[pageIndex];
+    }
+    return const [];
+  }
+
+  ImageProvider _chainImageProvider(ChainItem item) {
+    final chunks = _chunksFor(item.chapterIndex, item.pageIndex);
+    if (chunks.isEmpty) {
+      // A page whose URLs have not arrived yet. Never hand photo_view an
+      // empty-URL provider: it fails instantly and its ImageWrapper can
+      // rebuild with a null image size.
+      return MemoryImage(kTransparentPixel);
+    }
+    final isCurrent = item.chapterIndex == _chapterIndex;
+    final gen = isCurrent ? (_pageRetryGen[item.pageIndex] ?? 0) : 0;
+    final decodeWidth = readerDecodeWidth(context, scaleType: _scaleType);
+    if (chunks.length > 1) {
+      return StackedPageImageProvider(
+        urls: chunks,
+        headers: _source.imageHeaders,
+        cacheManager: _pageManager,
+        generation: gen,
+        maxWidth: decodeWidth,
+      );
+    }
+    final cacheKey = isCurrent ? _pageCacheKey(item.pageIndex) : null;
+    return wrapReaderImageProvider(
+      CachedNetworkImageProvider(
+        chunks.first,
+        headers: _source.imageHeaders,
+        cacheKey: cacheKey,
+        cacheManager: _pageManager,
+      ),
+      maxWidth: decodeWidth,
+    );
+  }
+
+  bool get _hasPrevChapter =>
+      _chapters != null && _chapterIndex > 0;
+  bool get _hasNextChapter =>
+      _chapters != null && _chapterIndex < _chapters!.length - 1;
+
+  /// Transition slots PRECEDING the real pages in the paged list.
+  int get _backwardSlotCount => _backwardSlotsList.length;
+
+  /// Transition slots AFTER the last real page.
+  int get _forwardSlotCount => _forwardSlotsList.length;
+
+  /// Prebuilt backward slots, carrying the neighbor label for rendering.
+  List<EdgeSlot> get _backwardSlotsList =>
+      backwardSlots(hasPrev: _hasPrevChapter, prevLabel: _neighborLabel(-1));
+
+  /// Prebuilt forward slots, carrying the neighbor label for rendering.
+  List<EdgeSlot> get _forwardSlotsList =>
+      forwardSlots(hasNext: _hasNextChapter, nextLabel: _neighborLabel(1));
+
+  /// Display label of the neighbouring chapter ([direction] -1/+1), null
+  /// at either end of the book.
+  String? _neighborLabel(int direction) {
+    final chapters = _chapters;
+    if (chapters == null || chapters.isEmpty) return null;
+    final i = _chapterIndex + direction;
+    if (i < 0 || i >= chapters.length) return null;
+    return chapters[i].label;
+  }
+
+  Future<void> _switchChapter(int direction) async {
+    if (_switchingChapter || _chapters == null) return;
+    final target = _chapterIndex + direction;
+    if (target < 0 || target >= _chapters!.length) return;
+    if (direction > 0 && _pages.isNotEmpty) {
+      _pageIndex = _pages.length - 1;
+      _pageNotifier.value = _pageIndex;
+    }
+    _switchingChapter = true;
+    // Re-arm the trigger guard for the chapter being opened.
+    _edgeFired = false;
+    unawaited(HapticFeedback.mediumImpact());
+    try {
+      await _openChapter(target, enterAtEnd: direction < 0);
+    } finally {
+      _switchingChapter = false;
+    }
+  }
+
+  /// Single slot-position dispatch for BOTH reading modes: the paged
+  /// gallery hands over raw swipe indexes from [PhotoViewGallery.onPageChanged]
+  /// and the vertical list feeds in whichever tile sits under the viewport
+  /// centre (see [_onVerticalScroll]). Mihon-style two-phase rules. Info
+  /// and dead-end tiles are passive - they never touch [_pageIndex] or
+  /// progress; triggers switch once per chapter. Callers report RAW
+  /// indexes; shift into slot coordinates first.
+  void _handleDisplayIndex(int displayIndex) {
+    // Ignore edge events while a chapter transition is already in flight -
+    // the list/gallery is being rebuilt and indices are transient.
+    if (_switchingChapter) return;
+    // Same for a mode switch: the pager is being rebuilt and its transient
+    // index must not be read as a chapter trigger.
+    if (_switchingMode) return;
+
+    _displayedRawIndex = displayIndex;
+    final item = _chainLayout.resolve(displayIndex);
+
+    switch (item.slotKind) {
+      case EdgeSlotKind.page:
+        final newChapter = item.chapterIndex;
+        final newPage = item.pageIndex;
+        if (newChapter != _chapterIndex) {
+          _pagedZoomAnim?.stop();
+          final previousChapterIndex = _chapterIndex;
+          final previousPageIndex = _pageIndex;
+          final previousTotalPages = _pages.length;
+          final crossedForward = newChapter > previousChapterIndex;
+          _chapterIndex = newChapter;
+          final buffered = _neighborUrls[newChapter];
+          if (buffered != null && buffered.isNotEmpty) {
+            _pageChunks = buffered;
+            _pages = [for (final p in buffered) p.isEmpty ? '' : p.first];
+          }
+          _pageRetryGen.clear();
+          _pageErrors.clear();
+          // Chain navigation crosses into another chapter's strip, so the
+          // measured tile heights belong to the chapter being left.
+          _verticalPageHeights.clear();
+          for (var p = 0; p < _pages.length; p++) {
+            final measured = _verticalChainHeights[(newChapter, p)];
+            if (measured == null) break;
+            _verticalPageHeights.add(measured);
+          }
+          _nextChapterPrefetched = false;
+          _pageIndex = newPage;
+          _pageNotifier.value = newPage;
+          _syncPagedZoomLock();
+          // Defer heavy rebuilds, neighbor preloading, image prefetching, and
+          // progress persistence until the PageView settle animation finishes
+          // so crossing out of the Finished screen stays at 60/120 FPS.
+          _whenPagerIdle(() {
+            if (!mounted) return;
+            _evictDistantPagedControllers();
+            setState(() {});
+            _prefetchAheadImages();
+            _checkSmartNextChapterBuffering();
+            unawaited(_preloadNeighbors(_chapterIndex));
+            unawaited(() async {
+              if (crossedForward) {
+                await _saveProgress(
+                  force: true,
+                  markCompleted: true,
+                  chapterIndexOverride: previousChapterIndex,
+                  pageIndexOverride: previousPageIndex,
+                  totalPagesOverride: previousTotalPages,
+                );
+              }
+              if (mounted) {
+                await _saveProgress(force: true);
+              }
+            }());
+          });
+          return;
+        }
+
+        if (newPage == _pageIndex) return;
+        _pagedZoomAnim?.stop();
+        _pageIndex = newPage;
+        _pageNotifier.value = newPage;
+        _syncPagedZoomLock();
+        // Keep the outgoing page's zoom matrix intact within the ±3 page window
+        // so returning to a zoomed page preserves the user's zoom.
+        _whenPagerIdle(() {
+          if (!mounted) return;
+          _evictDistantPagedControllers();
+          _prefetchAheadImages();
+          _checkSmartNextChapterBuffering();
+          _saveProgress();
+        });
+        break;
+
+      case EdgeSlotKind.finishedInfo:
+        if (item.chapterIndex == _chapterIndex) {
+          if (_pages.isNotEmpty) {
+            _pageIndex = _currentPageCount - 1;
+            _pageNotifier.value = _pageIndex;
+          }
+          _checkSmartNextChapterBuffering();
+        }
+        _syncPagedZoomLock();
+        break;
+
+      case EdgeSlotKind.prevInfo:
+      case EdgeSlotKind.deadEnd:
+      case EdgeSlotKind.nextChapterPreview:
+      case EdgeSlotKind.prevChapterPreview:
+        _syncPagedZoomLock();
+        break;
+    }
+  }
+
+  /// Tracks whether the pager is at rest, and releases whoever waits for it.
+  ///
+  /// The pager reports `idle` once the drag AND the ballistic snap animation
+  /// are over - that is the only safe moment to run heavy prefetching or
+  /// replace the pager's item list (Mihon's rule: doing it mid-settle causes
+  /// stutter and visible jumps).
+  void _handleScrollNotification(ScrollNotification notification) {
+    if (notification is ScrollStartNotification) {
+      _pagerIdle = false;
+      _idleDebounceTimer?.cancel();
+    } else if (notification is ScrollEndNotification) {
+      _edgeOverscroll = 0;
+      _schedulePagerIdle();
+    } else if (notification is UserScrollNotification) {
+      if (notification.direction != ScrollDirection.idle) {
+        _pagerIdle = false;
+        _idleDebounceTimer?.cancel();
+      }
+    }
+
+    // Swiping forward/backward while at edge transition slot:
+    if (!_switchingChapter &&
+        !_switchingMode &&
+        !_edgeFired &&
+        _chapters != null) {
+      if (_mode != ReaderMode.vertical && _pageController.hasClients) {
+        final position = _pageController.position;
+        final currentRaw = _displayedRawIndex ?? _pageController.page?.round();
+        final currentItem =
+            currentRaw != null ? _chainLayout.resolve(currentRaw) : null;
+        final atForwardEdge = currentRaw != null &&
+            (currentRaw >= _chainLayout.itemCount - 1 ||
+                ((currentItem?.isFinishedInfo ?? false) &&
+                    currentItem!.chapterIndex >= _chapterIndex));
+        final atBackwardEdge = currentRaw != null &&
+            (currentRaw <= 0 || (currentItem?.isPrevInfo ?? false));
+        // At the forward transition slot (end of chain or PageView extent)
+        if (atForwardEdge &&
+            _hasNextChapter &&
+            position.pixels >= position.maxScrollExtent - 1) {
+          final isForward = (notification is OverscrollNotification &&
+                  notification.overscroll > 0) ||
+              (notification is ScrollUpdateNotification &&
+                  notification.dragDetails != null &&
+                  (notification.scrollDelta ?? 0) > 0);
+          if (isForward) {
+            final delta = notification is OverscrollNotification
+                ? notification.overscroll.abs()
+                : (notification as ScrollUpdateNotification).scrollDelta!.abs();
+            _edgeOverscroll += delta;
+            if (_edgeOverscroll > 15) {
+              _edgeFired = true;
+              _edgeOverscroll = 0;
+              unawaited(HapticFeedback.lightImpact());
+              unawaited(_switchChapter(1));
+            }
+          }
+        } else if (atBackwardEdge &&
+            _hasPrevChapter &&
+            position.pixels <= position.minScrollExtent + 1) {
+          final isBackward = (notification is OverscrollNotification &&
+                  notification.overscroll < 0) ||
+              (notification is ScrollUpdateNotification &&
+                  notification.dragDetails != null &&
+                  (notification.scrollDelta ?? 0) < 0);
+          if (isBackward) {
+            final delta = notification is OverscrollNotification
+                ? notification.overscroll.abs()
+                : (notification as ScrollUpdateNotification).scrollDelta!.abs();
+            _edgeOverscroll += delta;
+            if (_edgeOverscroll > 15) {
+              _edgeFired = true;
+              _edgeOverscroll = 0;
+              unawaited(HapticFeedback.lightImpact());
+              unawaited(_switchChapter(-1));
+            }
+          }
+        }
+      } else if (_mode == ReaderMode.vertical &&
+          _verticalController.hasClients &&
+          _hasNextChapter) {
+        final position = _verticalController.position;
+        if (position.maxScrollExtent > 0 &&
+            position.pixels >= position.maxScrollExtent - 1) {
+          final isPullUp = (notification is OverscrollNotification &&
+                  notification.overscroll > 0) ||
+              (notification is ScrollUpdateNotification &&
+                  notification.dragDetails != null &&
+                  (notification.scrollDelta ?? 0) > 0);
+          if (isPullUp) {
+            final delta = notification is OverscrollNotification
+                ? notification.overscroll
+                : (notification as ScrollUpdateNotification).scrollDelta!;
+            _edgeOverscroll += delta;
+            if (_edgeOverscroll > 20) {
+              _edgeFired = true;
+              _edgeOverscroll = 0;
+              unawaited(HapticFeedback.lightImpact());
+              unawaited(_switchChapter(1));
+            }
+          }
+        }
+      }
+    }
+  }
+
+  void _schedulePagerIdle() {
+    _idleDebounceTimer?.cancel();
+    _idleDebounceTimer = Timer(const Duration(milliseconds: 120), () {
+      if (!mounted) return;
+      _idleFallbackTimer?.cancel();
+      _pagerIdle = true;
+      _pagerIdleWaiter?.complete();
+      _pagerIdleWaiter = null;
+      final pending = List<VoidCallback>.from(_idleWork);
+      _idleWork.clear();
+      for (final action in pending) {
+        action();
+      }
+    });
+  }
+
+  /// Runs [action] once the pager has come to rest.
+  ///
+  /// [fallback] is the safety net: a pager that never reports idle (never
+  /// attached, or a gesture that ends outside the viewport) must not
+  /// strand the work.
+  void _whenPagerIdle(
+    VoidCallback action, {
+    Duration fallback = const Duration(milliseconds: 600),
+  }) {
+    if (_pagerIdle) {
+      // Debounce even when idle so that rapid consecutive page turns coalesce
+      // and do not flood image preloading or storage writes.
+      _idleDebounceTimer?.cancel();
+      _idleDebounceTimer = Timer(const Duration(milliseconds: 120), () {
+        if (!mounted) return;
+        action();
+      });
+      return;
+    }
+    // Coalesce: keep only the latest idle action during active scrolling.
+    _idleWork
+      ..clear()
+      ..add(action);
+    _idleFallbackTimer?.cancel();
+    _idleFallbackTimer = Timer(fallback, () {
+      if (!mounted) return;
+      if (_idleWork.remove(action)) action();
+    });
+  }
+
+  /// Completes when the pager comes to rest.
+  ///
+  /// The timeout is a safety net: a pager that never reports idle (never
+  /// attached, disposed mid-gesture) must not strand the reader.
+  Future<void> _waitForPagerIdle() {
+    if (_pagerIdle) return Future<void>.value();
+    final waiter = _pagerIdleWaiter ??= Completer<void>();
+    return waiter.future.timeout(
+      const Duration(milliseconds: 800),
+      onTimeout: () {},
+    );
+  }
+
+  // ------------------------------------------------------------- strip zoom
+
+  Matrix4 _buildVerticalMatrix(double zoom, Offset offset, Size size) {
+    if (zoom <= 1.01) return Matrix4.identity();
+    final clampedX = offset.dx.clamp((1.0 - zoom) * size.width, 0.0);
+    final clampedY = offset.dy.clamp((1.0 - zoom) * size.height, 0.0);
+    return Matrix4.identity()
+      ..translateByDouble(clampedX, clampedY, 0.0, 1.0)
+      ..scaleByDouble(zoom, zoom, 1.0, 1.0);
+  }
+
+  /// Keeps the stored offset inside the same range the matrix clamps to.
+  /// Letting it drift past the edge is what made a zoomed strip feel stuck:
+  /// after panning into the boundary, reversing direction first had to
+  /// unwind all the accumulated off-screen offset before anything moved.
+  Offset _clampVerticalOffset(Offset offset) {
+    if (_verticalZoom <= 1.01) return Offset.zero;
+    final size = MediaQuery.sizeOf(context);
+    return Offset(
+      offset.dx.clamp((1.0 - _verticalZoom) * size.width, 0.0),
+      offset.dy.clamp((1.0 - _verticalZoom) * size.height, 0.0),
+    );
+  }
+
+  void _applyVerticalOffset(Offset offset) {
+    final clamped = _clampVerticalOffset(offset);
+    _verticalOffset = clamped;
+    _verticalMatrixNotifier.value = _buildVerticalMatrix(
+      _verticalZoom,
+      clamped,
+      MediaQuery.sizeOf(context),
+    );
+  }
+
+  void _onStripPointerDown(PointerDownEvent event) {
+    _verticalFlingAnim?.stop();
+    _pinchPointers[event.pointer] = event.position;
+    if (_pinchPointers.length == 2) {
+      _startPinch();
+    } else if (_pinchPointers.length == 1 && _verticalZoom > 1.05) {
+      _lastPanPos = event.position;
+      _verticalPanVelocity = Offset.zero;
+      _verticalPanStamp = null;
+    }
+  }
+
+  void _onStripPointerMove(PointerMoveEvent event) {
+    if (!_pinchPointers.containsKey(event.pointer)) return;
+    _pinchPointers[event.pointer] = event.position;
+    if (_pinchPointers.length >= 2) {
+      _updatePinch();
+    } else if (_pinchPointers.length == 1 && _verticalZoom > 1.05) {
+      final delta = event.position - (_lastPanPos ?? event.position);
+      _lastPanPos = event.position;
+      _panVertical(delta);
+      final stamp = _verticalPanStamp;
+      if (stamp != null) {
+        final dt = (event.timeStamp - stamp).inMicroseconds / 1000000.0;
+        if (dt > 0.0005) {
+          // Light smoothing: raw single-frame velocity is noisy enough to
+          // send a flick sideways.
+          _verticalPanVelocity =
+              _verticalPanVelocity * 0.55 + (delta / dt) * 0.45;
+        }
+      }
+      _verticalPanStamp = event.timeStamp;
+    }
+  }
+
+  void _onStripPointerUp(PointerEvent event) {
+    _pinchPointers.remove(event.pointer);
+    if (_pinchPointers.length < 2) _pinchStartDistance = 0;
+    if (_pinchPointers.isEmpty) {
+      _lastPanPos = null;
+      _verticalPanStamp = null;
+      final velocity = _verticalPanVelocity;
+      _verticalPanVelocity = Offset.zero;
+      if (_verticalZoom > 1.05 && velocity.distance > 120.0) {
+        _startVerticalFling(velocity);
+      }
+      if (_verticalZoom < 1.0 || _verticalZoom > _maxVerticalZoom) {
+        _snapVerticalZoomBounds();
+      }
+    }
+  }
+
+  /// Coast the zoomed strip after a one-finger swipe. Travel is
+  /// proportional to the release velocity and decelerates to a stop, with
+  /// every frame clamped to the image edges.
+  void _startVerticalFling(Offset velocity) {
+    _verticalFlingAnim?.dispose();
+    final start = _verticalOffset;
+    final travel = velocity * 0.11;
+    final milliseconds =
+        (velocity.distance / 4.0).clamp(120.0, 700.0).round();
+    final anim = AnimationController(
+      vsync: this,
+      duration: Duration(milliseconds: milliseconds),
+    );
+    _verticalFlingAnim = anim;
+    anim.addListener(() {
+      if (!mounted) return;
+      final t = Curves.decelerate.transform(anim.value);
+      _applyVerticalOffset(start + travel * t);
+    });
+    anim.forward(from: 0.0);
+  }
+
+  void _startPinch() {
+    final points = _pinchPointers.values.toList();
+    if (points.length < 2) return;
+    _pinchStartDistance = (points[0] - points[1]).distance;
+    _pinchStartZoom = _verticalZoom;
+    _pinchStartOffset = _verticalOffset;
+  }
+
+  void _updatePinch() {
+    if (_pinchStartDistance <= 0) {
+      _startPinch();
+      return;
+    }
+    final points = _pinchPointers.values.toList();
+    if (points.length < 2) return;
+    final distance = (points[0] - points[1]).distance;
+    if (distance <= 0) return;
+    final currentFocal = Offset(
+      (points[0].dx + points[1].dx) / 2,
+      (points[0].dy + points[1].dy) / 2,
+    );
+    final scaleDelta = distance / _pinchStartDistance;
+    final nextZoom =
+        (_pinchStartZoom * scaleDelta).clamp(0.8, _maxVerticalZoom * 1.5);
+
+    final newOffset = Offset(
+      currentFocal.dx -
+          (currentFocal.dx - _pinchStartOffset.dx) *
+              (nextZoom / (_pinchStartZoom > 0.01 ? _pinchStartZoom : 1.0)),
+      currentFocal.dy -
+          (currentFocal.dy - _pinchStartOffset.dy) *
+              (nextZoom / (_pinchStartZoom > 0.01 ? _pinchStartZoom : 1.0)),
+    );
+    _verticalZoom = nextZoom;
+    _verticalZoomActive.value = nextZoom > 1.05;
+    _applyVerticalOffset(newOffset);
+  }
+
+  void _panVertical(Offset delta) {
+    _applyVerticalOffset(_verticalOffset + delta);
+  }
+
+  void _snapVerticalZoomBounds() {
+    if (_verticalZoom < 1.0) {
+      _animateVerticalZoom(1.0);
+    } else if (_verticalZoom > _maxVerticalZoom) {
+      _animateVerticalZoom(_maxVerticalZoom);
+    }
+  }
+
+  void _animateVerticalZoom(double targetZoom, {Offset? focal}) {
+    final startZoom = _verticalZoom;
+    final startOffset = _verticalOffset;
+    final size = MediaQuery.sizeOf(context);
+    final anchor = focal ?? Offset(size.width / 2, size.height / 2);
+
+    Offset targetOffset;
+    if (targetZoom <= 1.01) {
+      targetOffset = Offset.zero;
+    } else {
+      targetOffset = Offset(
+        anchor.dx -
+            (anchor.dx - startOffset.dx) *
+                (targetZoom / (startZoom > 0.01 ? startZoom : 1.0)),
+        anchor.dy -
+            (anchor.dy - startOffset.dy) *
+                (targetZoom / (startZoom > 0.01 ? startZoom : 1.0)),
+      );
+    }
+
+    _verticalFlingAnim?.stop();
+    _verticalZoom = targetZoom;
+    _verticalZoomActive.value = targetZoom > 1.05;
+    _verticalOffset = _clampVerticalOffset(targetOffset);
+
+    _verticalZoomAnim?.dispose();
+    final anim = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 240),
+    );
+    _verticalZoomAnim = anim;
+    anim.addListener(() {
+      final t = Curves.easeOutCubic.transform(anim.value);
+      final currentZoom = ui.lerpDouble(startZoom, targetZoom, t)!;
+      final currentOffset = Offset.lerp(startOffset, targetOffset, t)!;
+      _verticalMatrixNotifier.value =
+          _buildVerticalMatrix(currentZoom, currentOffset, size);
+    });
+    anim.forward(from: 0.0);
+  }
+
+  void _toggleVerticalZoom(Offset focal) {
+    if (_verticalZoom > 1.05) {
+      _animateVerticalZoom(1.0, focal: focal);
+    } else {
+      _animateVerticalZoom(_doubleTapZoomFactor, focal: focal);
+    }
+  }
+
+  void _onVerticalScroll() {
+    final controller = _verticalController;
+    if (!controller.hasClients || _pages.isEmpty) return;
+
+    // Item-based edges: whichever tile starts at the TOP of the viewport IS
+    // the current position, fed through the SAME dispatch the paged gallery
+    // uses. Resting on an info/dead-end tile stays passive; resting on a
+    // trigger fires the switch exactly once (the guard lives in
+    // [_handleDisplayIndex]/[_edgeFired]).
+    //
+    // The top edge is the anchor, not the centre: a page shorter than the
+    // viewport would put the centre on the NEXT page, so the reader would
+    // be told they had already moved on.
+    final layout = _verticalLayout;
+
+    // The very END of the strip is decided by the scroll position itself:
+    // the tile heights are only known once the tiles have been laid out,
+    // so the index mapping can still lag behind the real geometry and the
+    // trigger would stay out of reach. The list knows where its end is.
+    final position = controller.position;
+    if (position.maxScrollExtent > 0 &&
+        position.pixels >= position.maxScrollExtent - 1) {
+      _handleDisplayIndex((layout.itemCount - 1).clamp(0, layout.itemCount));
+      return;
+    }
+
+    _handleDisplayIndex(layout.itemAt(controller.offset));
+  }
+
+  Future<void> _saveProgress({
+    bool force = false,
+    bool? markCompleted,
+    int? chapterIndexOverride,
+    int? pageIndexOverride,
+    int? totalPagesOverride,
+  }) async {
+    final chapters = _chapters;
+    final targetChapterIndex = chapterIndexOverride ?? _chapterIndex;
+    final targetTotalPages = totalPagesOverride ?? _pages.length;
+    if (chapters == null ||
+        targetTotalPages <= 0 ||
+        targetChapterIndex < 0 ||
+        targetChapterIndex >= chapters.length) {
+      return;
+    }
+
+    // Incognito mode: Pause reading history and progress saving
+    if (MihonExtensionService.instance.isIncognitoActive(sourceId: _source.id)) {
+      return;
+    }
+
+    final now = DateTime.now();
+    if (!force && now.difference(_lastSave) < const Duration(seconds: 3)) {
+      return;
+    }
+    _lastSave = now;
+    final chapter = chapters[targetChapterIndex];
+    final targetPageIndex = pageIndexOverride ?? _pageIndex;
+    // Completion reads ONLY the logical page index vs [targetTotalPages].
+    // Transition slots never write progress (info/dead-end tiles are
+    // passive in [_handleDisplayIndex]), so slot math cannot skew this.
+    final chapterCompleted = markCompleted ??
+        (targetTotalPages > 0 && targetPageIndex >= targetTotalPages - 1);
+
+    // Map back to the unfiltered source list when available so saved
+    // chapterIndex / totalChapters remain canonical if filters change later.
+    final allChapters = _allChapters;
+    final canonicalIndex = allChapters != null
+        ? allChapters.indexWhere((c) => c.id == chapter.id)
+        : -1;
+    final saveChapterIndex =
+        canonicalIndex >= 0 ? canonicalIndex : targetChapterIndex;
+    final saveTotalChapters = allChapters != null && allChapters.isNotEmpty
+        ? allChapters.length
+        : chapters.length;
+
+    // Bookmarks track every title. Entry-mode titles have no Jikan record,
+    // so the stable source-scoped key is passed through explicitly.
+    await context.read<BookmarkProvider>().saveProgress(
+      manga: widget.manga ??
+          Manga(
+            id: 0,
+            title: _title,
+            coverUrl: widget.entry?.coverUrl ?? '',
+          ),
+      keyOverride: widget.entry != null ? _bookmarkKey : null,
+      sourceId: widget.entry != null ? _source.id : null,
+      sourceKey: widget.entry?.key,
+      chapterId: chapter.id,
+      chapterLabel: chapter.label,
+      chapterIndex: saveChapterIndex,
+      page: _mode == ReaderMode.vertical ? 0 : targetPageIndex,
+      totalPages: targetTotalPages,
+      totalChapters: saveTotalChapters,
+      chapterCompleted: chapterCompleted,
+    );
+  }
+
+  /// Forced progress write before the screen pops -- reached by both the
+  /// top-bar back button and the system back gesture through [PopScope].
+  /// Never auto-opens the next chapter.
+  Future<void> _handlePop() async {
+    if (_leaving) return;
+    _leaving = true;
+    unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
+    try {
+      await _saveProgress(force: true)
+          .timeout(const Duration(milliseconds: 400));
+    } catch (_) {
+      // Best-effort flush; never block popping on progress writes
+    } finally {
+      if (mounted && Navigator.of(context).canPop()) {
+        Navigator.of(context).pop();
+      }
+    }
+  }
+
+  @visibleForTesting
+  void handlePopForTest() => unawaited(_handlePop());
+
+  bool _isScrubbingSlider = false;
+
+  void _showOverlay() {
+    setState(() => _overlayVisible = true);
+    _overlayTimer?.cancel();
+    if (!_isScrubbingSlider) {
+      _overlayTimer = Timer(const Duration(seconds: 3), () {
+        if (mounted && !_isScrubbingSlider) setState(() => _overlayVisible = false);
+      });
+    }
+  }
+
+  void _toggleOverlay() {
+    if (_overlayVisible) {
+      _overlayTimer?.cancel();
+      setState(() => _overlayVisible = false);
+    } else {
+      _showOverlay();
+    }
+  }
+
+  bool get _canDoubleTapZoom =>
+      _error == null &&
+      _pageError == null &&
+      _pages.isNotEmpty &&
+      (_mode == ReaderMode.vertical || _isDisplayedSlotPage) &&
+      !_pageErrors.contains(_pageIndex);
+
+  void _recordPageError(int pageIndex) {
+    final added = _pageErrors.add(pageIndex);
+    if (added && pageIndex == _pageIndex) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) setState(() {});
+      });
+    }
+  }
+
+  /// Native `onDoubleTap` callback from `reader_gesture_catcher`.
+  ///
+  /// Because `PhotoView` has `disableDoubleTap: true` and `reader_gesture_catcher`
+  /// owns both `onTapUp` and `onDoubleTap` in the same Flutter gesture arena,
+  /// double-tapping NEVER races with `PhotoView` and NEVER triggers `_toggleOverlay`.
+  void _onCanvasDoubleTap() {
+    if (_error != null || _pageError != null || _pages.isEmpty) return;
+    if (_mode != ReaderMode.vertical && !_isDisplayedSlotPage) return;
+    final focal =
+        _pendingDoubleTapPosition ?? MediaQuery.sizeOf(context).center(Offset.zero);
+    _pendingDoubleTapPosition = null;
+    if (_mode == ReaderMode.vertical) {
+      _toggleVerticalZoom(focal);
+    } else {
+      _togglePagedZoom(focal);
+    }
+  }
+
+  /// Mihon-style 2-step focal-point zoom in paged modes (`1x <-> _doubleTapZoomFactor`).
+  ///
+  /// Uses the same viewport-normalized GPU `Matrix4` animation (`240ms`,
+  /// `Curves.easeOutCubic`) as the vertical reader: `zoom == 1.0` is always
+  /// fitted to screen, so double-tapping a fresh slide or chapter works on
+  /// Frame 0 with zero `scale == null` race and zero snap-to-center quirk.
+  void _togglePagedZoom(Offset global) {
+    _snapPagerIfSettling();
+    final ctrl = _pagedControllerFor(_chapterIndex, _pageIndex);
+    final size = MediaQuery.sizeOf(context);
+    final startZoom = ctrl.zoom;
+    final startOffset = ctrl.offset;
+    final targetZoom = ctrl.isZoomed ? MangaPageController.minZoom : _doubleTapZoomFactor;
+    final targetOffset = targetZoom <= MangaPageController.zoomThreshold
+        ? Offset.zero
+        : MangaPageController.computeFocalOffset(
+            focal: global,
+            fromZoom: startZoom,
+            fromOffset: startOffset,
+            toZoom: targetZoom,
+            viewportSize: size,
+            imageSize: ctrl.imageSize,
+            scaleType: _scaleType,
+          );
+
+    _pagedZoomAnim?.dispose();
+    final anim = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 240),
+    );
+    _pagedZoomAnim = anim;
+    anim.addListener(() {
+      if (!mounted) return;
+      final t = Curves.easeOutCubic.transform(anim.value);
+      ctrl.setAnimatedTransform(
+        zoom: ui.lerpDouble(startZoom, targetZoom, t)!,
+        offset: Offset.lerp(startOffset, targetOffset, t)!,
+        viewportSize: size,
+      );
+    });
+    anim.addStatusListener((status) {
+      if (status == AnimationStatus.completed &&
+          mounted &&
+          targetZoom <= MangaPageController.zoomThreshold) {
+        ctrl.reset();
+      }
+    });
+    anim.forward(from: 0.0);
+  }
+
+  /// The catcher is the only tappable layer above the page body - its
+  /// translucent behavior wins the gesture arena over anything rendered
+  /// inside the pages (a body-level button can never receive a tap), so
+  /// every canvas single-tap is routed here by position:
+  ///  - full-screen load error -> reload the chapter list / page list,
+  ///    except taps on the 'Open series page' link which open the
+  ///    in-app WebView,
+  ///  - failed page image on the visible page -> reload THAT page (chrome
+  ///    stays up so the reader keeps its bearings),
+  ///  - tap-paging edge zones (when enabled) -> step forward/back,
+  ///  - otherwise -> toggle the top/bottom chrome overlay.
+  void _onCanvasTapUp(Offset global) {
+    final suppressUntil = _suppressCanvasTapUntil;
+    if (suppressUntil != null && DateTime.now().isBefore(suppressUntil)) {
+      _suppressCanvasTapUntil = null;
+      return;
+    }
+    if (_error != null || _pageError != null) {
+      if (_keyContains(_errorBackKey, global)) {
+        _handlePop();
+        return;
+      }
+      final link = _seriesLinkKey.currentContext?.findRenderObject();
+      if (!_pageErrorIsOffline &&
+          _seriesPageOpener != null &&
+          link is RenderBox &&
+          link.hasSize &&
+          (link.localToGlobal(Offset.zero) & link.size).contains(global)) {
+        _openSeriesPage();
+        return;
+      }
+      if (_error != null) {
+        _loadChapters();
+      } else {
+        _openChapter(_chapterIndex);
+      }
+      return;
+    }
+    // Dead-end tiles: 'Back to details' pill taps pop through the catcher
+    // (a body-level button can never win the gesture arena). Checked
+    // before the page-retry branch - a dead-end tile shows no page image,
+    // so an errored neighbouring page must not steal the tap.
+    if (_keyContains(_backwardDeadEndKey, global) ||
+        _keyContains(_forwardDeadEndKey, global)) {
+      _handlePop();
+      return;
+    }
+    // Failed page retry:
+    // 1. Exact hit-test on any visible failed page's retry UI bounds
+    for (final page in _pageErrors.toList()) {
+      if (_keyContains(_pageRetryContainerKeys[page], global)) {
+        _pageErrors.remove(page);
+        _showOverlay();
+        unawaited(_retryPage(page));
+        return;
+      }
+    }
+    // 2. In vertical scroll mode, hit-test the tapped page tile
+    if (_mode == ReaderMode.vertical && _verticalController.hasClients && _pages.isNotEmpty) {
+      final layout = _verticalLayout;
+      final listY = _verticalController.offset + global.dy;
+      final tappedRaw = layout.itemAt(listY);
+      final tappedPage = tappedRaw - layout.backwardSlots;
+      if (tappedPage >= 0 && tappedPage < _pages.length && _pageErrors.remove(tappedPage)) {
+        _showOverlay();
+        unawaited(_retryPage(tappedPage));
+        return;
+      }
+    } else if (_isDisplayedSlotPage && _pageErrors.remove(_pageIndex)) {
+      // 3. Horizontal paged mode fallback
+      _showOverlay();
+      unawaited(_retryPage(_pageIndex));
+      return;
+    }
+
+    // Tap-paging edge zones:
+    if (_tapPaging && _mode != ReaderMode.vertical && _pages.isNotEmpty) {
+      final width = MediaQuery.sizeOf(context).width;
+      const edge = 0.33;
+      final zone = global.dx < width * edge
+          ? _TapZone.left
+          : global.dx > width * (1 - edge)
+              ? _TapZone.right
+              : _TapZone.center;
+      if (zone != _TapZone.center) {
+        final normalForward = _mode == ReaderMode.ltr
+            ? zone == _TapZone.right
+            : zone == _TapZone.left;
+        final forward = _invertTaps ? !normalForward : normalForward;
+        _showOverlay();
+        if (_isDisplayedSlotPage &&
+            (_pagedControllers[(_chapterIndex, _pageIndex)]
+                    ?.stepSpreadHalf(forward ? 1 : -1) ??
+                false)) {
+          return;
+        }
+        _stepPagedSlot(forward ? 1 : -1);
+        return;
+      }
+    }
+
+    _toggleOverlay();
+  }
+
+
+  /// Long-press on the canvas offers page actions (share / save / copy) -
+  /// only while a REAL page tile is displayed and the reader is healthy.
+  void _onReaderLongPress(Offset global) {
+    if (_error != null || _pageError != null) return;
+    if (_pages.isEmpty) return;
+    final raw = _displayedRawIndex;
+    if (raw == null) return;
+    final item = _chainLayout.resolve(raw);
+    if (!item.isPage) return;
+    final page = item.pageIndex.clamp(0, _currentPageCount - 1);
+    _showPageActions(page);
+  }
+
+  bool _keyContains(GlobalKey? key, Offset global) {
+    final ro = key?.currentContext?.findRenderObject();
+    return ro is RenderBox &&
+        ro.hasSize &&
+        (ro.localToGlobal(Offset.zero) & ro.size).contains(global);
+  }
+
+  void _jumpToLogical(int logical) {
+    final target = logical.clamp(0, _currentPageCount - 1);
+    final start = _chainLayout.startRawIndexForChapter(_chapterIndex) ?? 1;
+    final targetRaw = start + target;
+    if (_mode == ReaderMode.vertical) {
+      if (!_verticalController.hasClients) return;
+      final layout = _verticalLayout;
+      _verticalController.animateTo(
+        layout.itemTop(targetRaw),
+        duration: const Duration(milliseconds: 260),
+        curve: Curves.easeOutCubic,
+      );
+      _displayedRawIndex = targetRaw;
+    } else if (_pageController.hasClients) {
+      _pageController.jumpToPage(targetRaw);
+      _displayedRawIndex = targetRaw;
+      _syncPagedZoomLock();
+    }
+    _pageNotifier.value = target;
+    setState(() => _pageIndex = target);
+    _prefetchAheadImages();
+  }
+
+  // ------------------------------------------------------------------ build
+
+  @override
+  Widget build(BuildContext context) {
+    // canPop:false funnels every exit (top-bar button + system gesture)
+    // through [_handlePop], which flushes progress before popping.
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        _handlePop();
+      },
+      child: Scaffold(
+        backgroundColor: _backgroundColor.color,
+        body: Focus(
+          autofocus: true,
+          onKeyEvent: _handleKeyEvent,
+          child: Stack(
+            children: [
+              Positioned.fill(child: _buildBody()),
+              // Ambient display filter (dim + warmth): covers the pages
+              // ONLY - it sits below the tap catcher, chrome and counter
+              // pill so the UI stays readable at maximum dim.
+              if (_dim > 0 || _warmth > 0)
+                Positioned.fill(
+                  child: IgnorePointer(
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        if (_dim > 0)
+                          ColoredBox(
+                            key: const ValueKey('reader_dim_layer'),
+                            color:
+                                Colors.black.withValues(alpha: _dim),
+                          ),
+                        if (_warmth > 0)
+                          ColoredBox(
+                            key: const ValueKey('reader_warmth_layer'),
+                            color: const Color(0xFFE8912D)
+                                .withValues(alpha: _warmth * 0.30),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+            // Chapter-load feedback: the outgoing chapter stays visible and
+            // a small centred pill says which chapter is being fetched.
+            // IgnorePointer keeps every canvas tap routed to the catcher.
+            if (_loadingChapterLabel != null)
+              Positioned.fill(
+                child: IgnorePointer(
+                  child: Center(
+                    child: ReaderChapterLoadingBanner(
+                      chapterLabel: _loadingChapterLabel!,
+                      slow: _chapterLoadSlow,
+                    ),
+                  ),
+                ),
+              ),
+            // Full-screen tap catcher sits below the chrome so any tap
+            // routes through [_onCanvasTapUp] (overlay toggle, error reload,
+            // page retry) without blocking scrolls/zooms.
+            Positioned.fill(
+              child: GestureDetector(
+                key: const ValueKey('reader_gesture_catcher'),
+                behavior: HitTestBehavior.translucent,
+                onTapUp: (d) => _onCanvasTapUp(d.globalPosition),
+                onDoubleTapDown: _canDoubleTapZoom
+                    ? (d) => _pendingDoubleTapPosition = d.globalPosition
+                    : null,
+                onDoubleTap: _canDoubleTapZoom ? _onCanvasDoubleTap : null,
+                onLongPressStart: (d) =>
+                    _onReaderLongPress(d.globalPosition),
+              ),
+            ),
+            // Page counter: floats bottom-center above the page body and
+            // fades with the INVERSE of the chrome - invisible while the
+            // top/bottom bars are up (tap reveals bars), visible again
+            // once they hide. Shares the chrome duration so the two swap
+            // as one motion.
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              child: SafeArea(
+                child: Padding(
+                  padding: const EdgeInsets.only(bottom: 18),
+                  child: Center(
+                    child: AnimatedOpacity(
+                      duration: _chromeDuration,
+                      curve: Curves.easeOutCubic,
+                      opacity: _overlayVisible ? 0 : 1,
+                      child: _pageCounter(),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            IgnorePointer(
+              ignoring: !_overlayVisible,
+              child: Column(
+                children: [
+                  _topBar(),
+                  const Spacer(),
+                  _bottomBar(),
+                ],
+              ),
+            ),
+          ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildBody() {
+    if (_error != null) {
+      return _ReaderError(
+        message: _error!,
+        onOpenSeriesPage: _seriesPageOpener,
+        seriesLinkKey: _seriesLinkKey,
+        onBack: _handlePop,
+        backButtonKey: _errorBackKey,
+      );
+    }
+    if (_chapters == null || (_loadingPages && _pages.isEmpty)) {
+      // Explicit black canvas with specialized mascot loader
+      return const ReaderMangaLoader();
+    }
+    if (_loadingPages) {
+      return ColoredBox(
+        color: Colors.black,
+        child: Center(
+          child: KomaMorphingLoader(
+            size: 44,
+            contained: true,
+            color: context.komaColors.primary,
+          ),
+        ),
+      );
+    }
+    if (_pageError != null) {
+      return _ReaderError(
+        title: _pageErrorTitle,
+        message: _pageError!,
+        onOpenSeriesPage: _pageErrorIsOffline ? null : _seriesPageOpener,
+        seriesLinkKey: _seriesLinkKey,
+        onBack: _handlePop,
+        backButtonKey: _errorBackKey,
+      );
+    }
+
+    // No cross-fade here on purpose: two galleries alive at once would
+    // share one PageController and fight over its position mid-swipe.
+    return _mode == ReaderMode.vertical
+        ? _buildVerticalBody()
+        : _buildPagedBody();
+  }
+
+  /// Live 1:1 edge-pan handoff when the user drags past a pinned edge of a
+  /// zoomed-in panel: drives the PageView's native `ScrollPosition.drag` so the
+  /// incoming page follows the finger directly and settles with the exact same
+  /// `FastPageScrollPhysics` inertia as an unzoomed swipe (works identically in
+  /// both LTR and RTL).
+  void _onZoomedEdgeDragStart() {
+    if (_mode == ReaderMode.vertical || !_pageController.hasClients) return;
+    _pagedZoomAnim?.stop();
+    _zoomedEdgeDrag?.cancel();
+    // Unlock PageView physics so FastPageScrollPhysics handles the live drag
+    // and ballistic page snap identically to an unzoomed swipe.
+    _pagedZoomActive.value = false;
+    _zoomedEdgeDrag = _pageController.position.drag(
+      DragStartDetails(),
+      () {
+        _zoomedEdgeDrag = null;
+        _whenPagerIdle(() {
+          if (mounted) _syncPagedZoomLock();
+        });
+      },
+    );
+  }
+
+  void _onZoomedEdgeDragUpdate(double dx) {
+    _zoomedEdgeDrag?.update(
+      DragUpdateDetails(
+        globalPosition: Offset.zero,
+        delta: Offset(dx, 0),
+        primaryDelta: dx,
+      ),
+    );
+  }
+
+  void _onZoomedEdgeDragEnd(double vx) {
+    final drag = _zoomedEdgeDrag;
+    _zoomedEdgeDrag = null;
+    drag?.end(
+      DragEndDetails(
+        velocity: Velocity(pixelsPerSecond: Offset(vx, 0)),
+        primaryVelocity: vx,
+      ),
+    );
+  }
+
+  Widget _buildPagedLoading(BuildContext context, ImageChunkEvent? event) {
+    return ReaderPageLoading(
+      progress: event == null
+          ? null
+          : readerLoadProgress(
+              event.cumulativeBytesLoaded,
+              event.expectedTotalBytes,
+            ),
+    );
+  }
+
+  /// Custom Mihon-style GPU-composited paged viewer.
+  Widget _buildPagedBody() {
+    return NotificationListener<ScrollNotification>(
+      onNotification: (n) {
+        _handleScrollNotification(n);
+        return false;
+      },
+      child: MangaPagedViewer(
+        itemCount: _chainLayout.itemCount,
+        pageController: _pageController,
+        onPageChanged: _handleDisplayIndex,
+        reverse: _mode == ReaderMode.rtl,
+        backgroundColor: _backgroundColor.color,
+        allowImplicitScrolling: true,
+        isZoomedListenable: _pagedZoomActive,
+        loadingBuilder: _buildPagedLoading,
+        itemBuilder: (context, rawIndex) {
+          final item = _chainLayout.resolve(rawIndex);
+          if (!item.isPage) {
+            return _buildTransitionTile(item, rawIndex);
+          }
+
+          if (_chunksFor(item.chapterIndex, item.pageIndex).isEmpty) {
+            return ColoredBox(
+              color: readerPagePlaceholder,
+              child: Center(
+                child: KomaMorphingLoader(
+                  size: 28,
+                  color: context.komaColors.primary,
+                ),
+              ),
+            );
+          }
+
+          final pageController =
+              _pagedControllerFor(item.chapterIndex, item.pageIndex);
+          return MangaPageCanvas(
+            key: ValueKey('manga_page_${item.chapterIndex}_${item.pageIndex}'),
+            imageProvider: _chainImageProvider(item),
+            controller: pageController,
+            scaleType: _scaleType,
+            backgroundColor: _backgroundColor.color,
+            cropBorders: _cropBorders,
+            spreadMode: _spreadMode,
+            isRtl: _mode == ReaderMode.rtl,
+            loadingBuilder: _buildPagedLoading,
+            onEdgeDragStart: _onZoomedEdgeDragStart,
+            onEdgeDragUpdate: _onZoomedEdgeDragUpdate,
+            onEdgeDragEnd: _onZoomedEdgeDragEnd,
+            onDoubleTapDragStarted: () {
+              _pagedZoomAnim?.stop();
+              _suppressCanvasTapUntil =
+                  DateTime.now().add(const Duration(milliseconds: 500));
+            },
+            errorBuilder: (_, _, _) {
+              if (item.chapterIndex == _chapterIndex) {
+                _recordPageError(item.pageIndex);
+              }
+              return ReaderPageRetryView(
+                buttonKey: ValueKey(
+                    'reader_page_retry_${item.pageIndex}-${_pageRetryGen[item.pageIndex] ?? 0}'),
+                containerKey: item.chapterIndex == _chapterIndex
+                    ? _retryContainerKeyFor(item.pageIndex)
+                    : null,
+              );
+            },
+          );
+        },
+      ),
+    );
+  }
+
+  String? _chapterTransitionLabel(int index) {
+    final list = _chapters;
+    if (list == null || index < 0 || index >= list.length) return null;
+    return chapterRowLabel(list[index], ChapterDisplayMode.sourceTitle);
+  }
+
+  Widget _buildTransitionTile(ChainItem item, int rawIndex) {
+    var effectiveKind = item.slotKind;
+    var chapterLabel = _chapterTransitionLabel(item.chapterIndex) ??
+        _chapterTransitionLabel(_chapterIndex);
+    var neighborLabel = item.neighborLabel;
+
+    if (item.slotKind == EdgeSlotKind.finishedInfo) {
+      if (item.chapterIndex < _chapterIndex) {
+        effectiveKind = EdgeSlotKind.prevInfo;
+        neighborLabel = _chapterTransitionLabel(item.chapterIndex);
+        chapterLabel = _chapterTransitionLabel(_chapterIndex);
+      } else {
+        neighborLabel = _chapterTransitionLabel(item.chapterIndex + 1) ??
+            item.neighborLabel;
+      }
+    } else if (item.slotKind == EdgeSlotKind.prevInfo) {
+      neighborLabel =
+          _chapterTransitionLabel(item.chapterIndex - 1) ?? item.neighborLabel;
+      chapterLabel = _chapterTransitionLabel(item.chapterIndex) ??
+          _chapterTransitionLabel(_chapterIndex);
+    }
+
+    return EdgeTransition(
+      slot: EdgeSlot(effectiveKind, neighborLabel),
+      onBackToDetails: _handlePop,
+      chapterLabel: chapterLabel,
+      seriesTitle: widget.entry?.title ?? widget.manga?.displayTitle,
+      coverUrl: widget.entry?.coverUrl ?? widget.manga?.coverUrl,
+      deadEndHeading: rawIndex <= 0 ? 'START OF BOOK' : 'NO MORE CHAPTERS',
+      deadEndActionKey:
+          rawIndex <= 0 ? _backwardDeadEndKey : _forwardDeadEndKey,
+    );
+  }
+
+  Widget _buildVerticalBody() {
+    final width = MediaQuery.sizeOf(context).width;
+    // Same virtual-slot bookends as the paged gallery - info + trigger
+    // tiles (or a dead-end) at each end. Slot tiles fill the viewport so
+    // a resting reader sees exactly what a paged slot page shows; page
+    // tiles keep the fixed portrait ratio. Raw list index i maps to
+    // logical page i - _backwardSlotCount, identical to the gallery.
+    final layout = _verticalLayout;
+    return NotificationListener<ScrollNotification>(
+      key: const ValueKey('vertical'),
+      onNotification: (n) {
+        if (n is ScrollUpdateNotification) _onVerticalScroll();
+        _handleScrollNotification(n);
+        return false;
+      },
+      // The pinch and pan are watched with a raw Listener and rendered via
+      // a 2D matrix transformation viewport: smooth 120fps GPU scaling without
+      // layout thrashing or list offset fighting.
+      child: Listener(
+        onPointerDown: _onStripPointerDown,
+        onPointerMove: _onStripPointerMove,
+        onPointerUp: _onStripPointerUp,
+        onPointerCancel: _onStripPointerUp,
+        child: ClipRect(
+          child: ValueListenableBuilder<Matrix4>(
+            valueListenable: _verticalMatrixNotifier,
+            builder: (context, matrix, child) {
+              return Transform(
+                transform: matrix,
+                alignment: Alignment.topLeft,
+                child: child,
+              );
+            },
+            child: ValueListenableBuilder<bool>(
+              valueListenable: _verticalZoomActive,
+              builder: (context, zoomed, _) => ListView.builder(
+                // While zoomed the raw Listener owns the drag. Letting the
+                // list scroll at the same time moved the strip twice on one
+                // swipe, which is why a zoomed pan never felt like a glide.
+                physics: zoomed ? const NeverScrollableScrollPhysics() : null,
+                controller: _verticalController,
+                // Mihon's webtoon adapter keeps the neighbouring strips alive; the
+              // Flutter equivalent is a scroll cache extent wider than the
+              // viewport, so the next page is built (and its image requested)
+              // before the reader scrolls into it.
+              scrollCacheExtent: const ScrollCacheExtent.pixels(1500),
+              itemCount: layout.itemCount,
+              itemBuilder: (context, rawIndex) {
+                final item = _chainLayout.resolve(rawIndex);
+                if (!item.isPage) {
+                  return SizedBox(
+                    width: width,
+                    height: layout.slotExtent,
+                    child: _buildTransitionTile(item, rawIndex),
+                  );
+                }
+                return ReaderVerticalTile(
+                  onHeight: (height) => _onVerticalTileHeight(
+                      item.chapterIndex, item.pageIndex, height),
+                  child: Padding(
+                    padding: EdgeInsets.only(bottom: _verticalPageGap),
+                    child: SizedBox(
+                      width: width,
+                      child: ReaderPageImage(
+                        urls: _chunksFor(item.chapterIndex, item.pageIndex),
+                        headers: _source.imageHeaders,
+                        cacheManager: _pageManager,
+                        scaleType: _scaleType,
+                        fit: switch (_scaleType) {
+                          ReaderScaleType.fitScreen => BoxFit.contain,
+                          ReaderScaleType.fitWidth => BoxFit.fitWidth,
+                          ReaderScaleType.fitHeight => BoxFit.fitHeight,
+                          ReaderScaleType.originalSize => BoxFit.none,
+                        },
+                        generation: item.chapterIndex == _chapterIndex
+                            ? (_pageRetryGen[item.pageIndex] ?? 0)
+                            : 0,
+                        onPageError: () {
+                          if (item.chapterIndex == _chapterIndex) {
+                            _recordPageError(item.pageIndex);
+                          }
+                        },
+                        retryButtonKey: ValueKey(
+                            'reader_page_retry_${item.pageIndex}-${_pageRetryGen[item.pageIndex] ?? 0}'),
+                        retryContainerKey: item.chapterIndex == _chapterIndex
+                            ? _retryContainerKeyFor(item.pageIndex)
+                            : null,
+                      ),
+                    ),
+                  ),
+                );
+              },
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _topBar() {
+    final chapters = _chapters ?? const <Chapter>[];
+
+    return AnimatedSlide(
+      duration: _overlayVisible ? KomaDurations.medium2 : KomaDurations.short4,
+      curve: _overlayVisible
+          ? KomaSpringCurves.standardDefaultSpatial
+          : KomaEasing.emphasizedAccelerate,
+      offset: _overlayVisible ? Offset.zero : const Offset(0, -0.14),
+      child: AnimatedOpacity(
+        duration: _overlayVisible ? KomaDurations.short4 : KomaDurations.short3,
+        curve: _overlayVisible
+            ? KomaEasing.emphasizedDecelerate
+            : KomaEasing.emphasizedAccelerate,
+        opacity: _overlayVisible ? 1 : 0,
+        child: RepaintBoundary(
+          child: SafeArea(
+            bottom: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(14, 8, 14, 0),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(22),
+                child: BackdropFilter(
+                  filter: ui.ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.72),
+                      borderRadius: BorderRadius.circular(22),
+                      border: Border.all(
+                        color: Colors.white.withValues(alpha: 0.12),
+                        width: 1,
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        _RoundIconButton(
+                          icon: Icons.arrow_back_rounded,
+                          onTap: () => Navigator.of(context).maybePop(),
+                        ),
+                        const SizedBox(width: 8),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          MarqueeText(
+                            text: _title,
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w700,
+                              fontSize: 14,
+                              color: Colors.white,
+                            ),
+                          ),
+                          const SizedBox(height: 1),
+                          ValueListenableBuilder<int>(
+                            valueListenable: _pageNotifier,
+                            builder: (context, pIndex, _) {
+                              final subtitle = _mode == ReaderMode.vertical
+                                  ? '${chapters.isNotEmpty ? chapters[_chapterIndex].label : ''} • '
+                                      'Scroll • ${_pages.length} pages'
+                                  : '${_pages.isEmpty ? '' : '${pIndex + 1} / ${_pages.length}'}'
+                                      '${chapters.isNotEmpty && _pages.isNotEmpty ? ' • ' : ''}'
+                                      '${chapters.isNotEmpty ? chapters[_chapterIndex].label : ''}';
+                              return Text(
+                                subtitle,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: _readerMuted,
+                                  fontSize: 11.5,
+                                ),
+                              );
+                            },
+                          ),
+                        ],
+                      ),
+                    ),
+                    if (MihonExtensionService.instance.isIncognitoActive(sourceId: _source.id)) ...[
+                      const SizedBox(width: 8),
+                      Tooltip(
+                        message: 'Incognito mode: Reading history paused',
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: Colors.white.withValues(alpha: 0.12),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: Colors.white.withValues(alpha: 0.18)),
+                          ),
+                          child: const Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.visibility_off_rounded, size: 14, color: Colors.white70),
+                              SizedBox(width: 4),
+                              Text('Incognito', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Colors.white70)),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                    if (chapters.length > 1) ...[
+                      const SizedBox(width: 8),
+                      _RoundIconButton(
+                        key: const ValueKey('reader_chapters_btn'),
+                        icon: Icons.format_list_bulleted_rounded,
+                        onTap: _showChapterSheet,
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+        ),
+      ),
+      ),
+    );
+  }
+
+  Widget _bottomBar() {
+    final canGoPrev = _hasPrevChapter;
+    final canGoNext = _hasNextChapter;
+    final isRtl = _mode == ReaderMode.rtl;
+
+    return AnimatedSlide(
+      duration: _overlayVisible ? KomaDurations.medium2 : KomaDurations.short4,
+      curve: _overlayVisible
+          ? KomaSpringCurves.standardDefaultSpatial
+          : KomaEasing.emphasizedAccelerate,
+      offset: _overlayVisible ? Offset.zero : const Offset(0, 0.14),
+      child: AnimatedOpacity(
+        duration: _overlayVisible ? KomaDurations.short4 : KomaDurations.short3,
+        curve: _overlayVisible
+            ? KomaEasing.emphasizedDecelerate
+            : KomaEasing.emphasizedAccelerate,
+        opacity: _overlayVisible ? 1 : 0,
+        child: RepaintBoundary(
+          child: SafeArea(
+            top: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(22),
+                child: BackdropFilter(
+                  filter: ui.ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.72),
+                      borderRadius: BorderRadius.circular(22),
+                      border: Border.all(
+                        color: Colors.white.withValues(alpha: 0.12),
+                        width: 1,
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        // Left skip button: Next chapter in RTL, Previous chapter in LTR/Vertical
+                        IconButton(
+                          key: ValueKey(isRtl
+                              ? 'reader_next_chapter_btn'
+                          : 'reader_prev_chapter_btn'),
+                      icon: const Icon(Icons.skip_previous_rounded),
+                      color: (isRtl ? canGoNext : canGoPrev)
+                          ? Colors.white
+                          : Colors.white24,
+                      onPressed: (isRtl ? canGoNext : canGoPrev)
+                          ? () => unawaited(_switchChapter(isRtl ? 1 : -1))
+                          : null,
+                      tooltip: isRtl ? 'Next chapter' : 'Previous chapter',
+                    ),
+                    // Settings button (ReaderModeIcon)
+                    IconButton(
+                      key: const ValueKey('reader_settings_btn'),
+                      icon: ReaderModeIcon(
+                        mode: _mode,
+                        size: 20,
+                        color: Colors.white,
+                      ),
+                      onPressed: _showReaderSheet,
+                      tooltip: 'Reader settings',
+                    ),
+                    // Mihon-style pill slider with scrub bubble
+                    Expanded(
+                      child: _currentPageCount == 0
+                          ? const SizedBox.shrink()
+                          : ValueListenableBuilder<int>(
+                              valueListenable: _pageNotifier,
+                              builder: (context, pIndex, _) => MihonReaderSlider(
+                                pageIndex: pIndex,
+                                totalPages: _currentPageCount,
+                                isRtl: _mode == ReaderMode.rtl,
+                                onChangeStart: (_) {
+                                  _isScrubbingSlider = true;
+                                  _overlayTimer?.cancel();
+                                },
+                                onChangeEnd: (_) {
+                                  _isScrubbingSlider = false;
+                                  _showOverlay();
+                                },
+                                onPageChanged: (target) {
+                                  if (target == _pageIndex) return;
+                                  if (_mode == ReaderMode.vertical) {
+                                    _jumpVerticalTo(target);
+                                  } else {
+                                    _jumpToLogical(target);
+                                  }
+                                },
+                              ),
+                            ),
+                    ),
+                    // Page indicator (e.g. 1/32, no 'p.')
+                    if (_currentPageCount > 0)
+                      ValueListenableBuilder<int>(
+                        valueListenable: _pageNotifier,
+                        builder: (context, pIndex, _) => Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 4),
+                          child: Text(
+                            '${pIndex + 1}/$_currentPageCount',
+                            style: const TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w700,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ),
+                      ),
+                    // Right skip button: Previous chapter in RTL, Next chapter in LTR/Vertical
+                    IconButton(
+                      key: ValueKey(isRtl
+                          ? 'reader_prev_chapter_btn'
+                          : 'reader_next_chapter_btn'),
+                      icon: const Icon(Icons.skip_next_rounded),
+                      color: (isRtl ? canGoPrev : canGoNext)
+                          ? Colors.white
+                          : Colors.white24,
+                      onPressed: (isRtl ? canGoPrev : canGoNext)
+                          ? () => unawaited(_switchChapter(isRtl ? -1 : 1))
+                          : null,
+                      tooltip: isRtl ? 'Previous chapter' : 'Next chapter',
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+        ),
+      ),
+      ),
+    );
+  }
+
+  /// Bottom-center info HUD pill. Fades with the INVERSE of the chrome:
+  /// hidden while the bars are up, visible once they hide.
+  Widget _pageCounter() {
+    if (_pages.isEmpty) return const SizedBox.shrink();
+    if (!_showPageNumber && !_showBattery && !_showClock) {
+      return const SizedBox.shrink();
+    }
+    return ValueListenableBuilder<int>(
+      valueListenable: _pageNotifier,
+      builder: (context, pIndex, _) => IgnorePointer(
+        key: const ValueKey('reader_page_counter'),
+        child: ReaderHudPill(
+          currentPage: pIndex + 1,
+          totalPages: _currentPageCount,
+          showPageNumber: _showPageNumber,
+          showBattery: _showBattery,
+          showClock: _showClock,
+        ),
+      ),
+    );
+  }
+}
+

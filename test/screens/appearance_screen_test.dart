@@ -1,0 +1,104 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:koma/screens/appearance/appearance_screen.dart';
+import 'package:koma/providers/theme_provider.dart';
+import 'package:koma/models/appearance_settings.dart';
+import 'package:koma/theme/app_theme.dart';
+
+void main() {
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+  });
+
+  testWidgets('AppearanceScreen renders Theme section, mockups, Pure black switch, and Date format', (tester) async {
+    final themeProvider = ThemeProvider();
+    await themeProvider.load();
+
+    await tester.pumpWidget(
+      ChangeNotifierProvider.value(
+        value: themeProvider,
+        child: const MaterialApp(
+          home: AppearanceScreen(),
+        ),
+      ),
+    );
+
+    expect(find.text('Appearance'), findsOneWidget);
+    expect(find.text('Theme'), findsOneWidget);
+    expect(find.text('Pure black dark mode'), findsOneWidget);
+    expect(find.text('Display'), findsOneWidget);
+    expect(find.text('Date format'), findsOneWidget);
+
+    // Tapping Pure black dark mode switch toggles state
+    await tester.tap(find.text('Pure black dark mode'));
+    await tester.pumpAndSettle();
+    expect(themeProvider.pureBlack, isTrue);
+
+    // Tapping a preset in the carousel updates the preset
+    await tester.tap(find.text('Nord'));
+    await tester.pumpAndSettle();
+    expect(themeProvider.preset, AppThemePreset.nord);
+
+    // Tapping Date format opens the modal bottom sheet
+    await tester.ensureVisible(find.text('Date format'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Date format'));
+    await tester.pumpAndSettle();
+
+    // 2 widgets: 1 on screen subtitle, 1 in the sheet title
+    expect(find.text('Relative (e.g. 2 hours ago)'), findsNWidgets(2));
+    expect(find.widgetWithText(ListTile, 'Default (M/d/yy)'), findsOneWidget);
+    expect(find.widgetWithText(ListTile, 'ISO 8601 (yyyy-MM-dd)'), findsOneWidget);
+
+    // Select ISO 8601
+    await tester.tap(find.widgetWithText(ListTile, 'ISO 8601 (yyyy-MM-dd)'));
+    await tester.pumpAndSettle();
+
+    expect(themeProvider.dateFormat, AppDateFormat.iso);
+  });
+
+  testWidgets('AppearanceScreen custom color picker applies and persists custom accent',
+      (tester) async {
+    tester.view.physicalSize = const Size(800, 1600);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final themeProvider = ThemeProvider();
+    await themeProvider.load();
+
+    await tester.pumpWidget(
+      ChangeNotifierProvider.value(
+        value: themeProvider,
+        child: MaterialApp(
+          theme: AppTheme.pureDark,
+          home: const AppearanceScreen(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('appearance_custom_color_tile')));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Live accent preview'), findsOneWidget);
+    final hexField = find.byKey(const Key('custom_color_hex_field'));
+    await tester.enterText(hexField, '#10B981');
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('custom_color_apply_button')));
+    await tester.pumpAndSettle();
+
+    expect(themeProvider.preset, AppThemePreset.custom);
+    expect(themeProvider.customPrimary, const Color(0xFF10B981));
+    expect(themeProvider.activePrimary, const Color(0xFF10B981));
+    expect(find.text('Active • #10B981'), findsOneWidget);
+
+    // Reload ThemeProvider from SharedPreferences to verify persistence
+    final reloaded = ThemeProvider();
+    await reloaded.load();
+    expect(reloaded.preset, AppThemePreset.custom);
+    expect(reloaded.customPrimary, const Color(0xFF10B981));
+  });
+}

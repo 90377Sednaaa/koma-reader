@@ -1,0 +1,399 @@
+import 'package:flutter/material.dart';
+
+import 'package:koma/providers/catalog_provider.dart';
+import 'package:koma/providers/tracker_provider.dart';
+import 'package:koma/screens/integrations/integrations_screen.dart';
+import 'package:koma/tracker/anilist/anilist_models.dart';
+import 'package:koma/tracker/sync/sync_engine.dart';
+import 'package:koma/tracker/tracker_models.dart';
+import 'package:koma/tracker/tracker_repository.dart';
+import 'package:koma/tracker/tracker_settings_store.dart';
+import 'package:koma/tracker/tracker_token_store.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+/// In-memory TrackerRepository - plumbing copied from the sync-engine
+/// suites; [account] is a plain field so widget tests can stage a
+/// connection state before the first paint.
+class _MemRepo implements TrackerRepository {
+  TrackerAccount? account;
+  final mappings = <String, TrackerMangaMapping>{};
+
+  @override
+  Future<TrackerAccount?> loadAccount(String uid, String trackerId) async {
+    await Future<void>.delayed(Duration.zero);
+    return account;
+  }
+
+  @override
+  Stream<TrackerAccount?> watchAccount(String uid, String trackerId) =>
+      const Stream.empty();
+
+  @override
+  Future<void> saveAccount(String uid, TrackerAccount value) async =>
+      account = value;
+
+  @override
+  Future<void> deleteAccount(String uid, String trackerId) async =>
+      account = null;
+
+  @override
+  Stream<List<TrackerMangaMapping>> watchMappings(
+          String uid, String trackerId) =>
+      const Stream.empty();
+
+  @override
+  Future<List<TrackerMangaMapping>> fetchMappings(
+      String uid, String trackerId) async {
+    await Future<void>.delayed(Duration.zero);
+    return [
+      ...mappings.values.where((m) => m.tracker == trackerId),
+    ];
+  }
+
+  @override
+  Future<void> saveMapping(String uid, TrackerMangaMapping mapping) async =>
+      mappings[mapping.documentId] = mapping;
+
+  @override
+  Future<void> deleteMapping(
+          String uid, String trackerId, int trackerMangaId) async =>
+      mappings.remove('$trackerId:$trackerMangaId');
+}
+
+TrackerTokenStore _tokensWith(Map<String, String> backing) =>
+    TrackerTokenStore(
+      read: (k) async => backing[k],
+      write: (k, v) async =>
+          v == null ? backing.remove(k) : backing[k] = v,
+      delete: (k) async => backing.remove(k),
+    );
+
+/// Forces the "a sync cycle is running" UI state regardless of the real
+/// in-flight flag.
+class _SyncingTracker extends TrackerProvider {
+  _SyncingTracker({
+    required super.uid,
+    required super.repository,
+    required super.tokenStore,
+  }) : super(settings: (TrackerSettingsStore()..load()));
+
+  @override
+  bool get syncing => true;
+}
+
+/// Surfaces a canned [SyncReport] so the summary pills render without
+/// running a real sync cycle.
+class _ReportingTracker extends TrackerProvider {
+  _ReportingTracker({
+    required super.uid,
+    required super.repository,
+    required super.tokenStore,
+    required this.report,
+  }) : super(settings: (TrackerSettingsStore()..load()));
+
+  final SyncReport report;
+
+  @override
+  SyncReport? get lastReport => report;
+}
+
+/// Canned report with one title in every detail category.
+SyncReport _detailReport() => SyncReport(
+      syncedCount: 3,
+      updatedCount: 1,
+      unmatchedCount: 1,
+      orphanedCount: 1,
+      positionAppliedCount: 0,
+      syncedTitles: const [
+        'One Piece',
+        'Berserk of Gluttony',
+        'Hikikomari Kyoukai no Mononoke-hime',
+      ],
+      updatedTitles: const ['One Piece'],
+      orphanedTitles: const ['Vanished Title'],
+      unmatched: [
+        AniListMediaListEntry(
+          id: 42,
+          media: const AniListMedia(
+            id: 42,
+            totalChapters: null,
+            totalVolumes: null,
+            titleRomaji: 'Unmatched Romaji',
+            titleEnglish: 'Unmatched English',
+            titleNative: 'Unmatched Native',
+            titleUserPreferred: 'Unmatched Title',
+            synonyms: [],
+            coverUrl: '',
+          ),
+          statusRaw: 'CURRENT',
+          progress: 3,
+          progressVolumes: 0,
+          score100: 0,
+          notes: '',
+          startedAt: null,
+          completedAt: null,
+          // DateTime is not const-constructible.
+          remoteUpdatedAt: DateTime.fromMillisecondsSinceEpoch(0),
+        ),
+      ],
+      errors: const [],
+    );
+
+void main() {
+  late _MemRepo repo;
+
+  setUp(() async {
+    SharedPreferences.setMockInitialValues({});
+    repo = _MemRepo();
+  });
+
+  // Starts listening BEFORE pumping so _hydrate() pulls repo.account and
+  // settles before the first frame asserts against it. An optional
+  // [provider] replaces the default one (canned-report subclasses).
+  Future<TrackerProvider> pump(WidgetTester tester, [TrackerProvider? provider]) async {
+    if (provider == null) {
+      final settings = TrackerSettingsStore();
+      await settings.load();
+      provider = TrackerProvider(
+        uid: 'u',
+        repository: repo,
+        tokenStore: _tokensWith({}),
+        settings: settings,
+      );
+    }
+    provider.startListening();
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider.value(value: provider),
+          // The settings group lists source names from the catalog.
+          ChangeNotifierProvider(create: (_) => CatalogProvider()),
+        ],
+        child: const MaterialApp(home: IntegrationsScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    return provider;
+  }
+
+  testWidgets('disconnected state offers Connect', (tester) async {
+    await pump(tester);
+    expect(find.text('AniList'), findsOneWidget);
+    expect(find.text('Connect AniList'), findsOneWidget);
+  });
+
+  testWidgets('Connect fails fast with a clear notice when the build lacks '
+      'the client secret', (tester) async {
+    // In tests the dart-define is absent, exactly like a bare `flutter
+    // run`/release build: AniList's authorization-code grant cannot
+    // exchange without the secret, so the app must report it BEFORE the
+    // login webview instead of after a silent login loop.
+    await pump(tester);
+
+    await tester.tap(find.text('Connect AniList'));
+    await tester.pump();
+
+    expect(
+      find.textContaining('OAuth is not configured in this build'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('anilist_secrets.json'), findsOneWidget,
+        reason: 'the notice points at the fix (run with the dart-define)');
+  });
+
+  testWidgets('connected state shows username and actions', (tester) async {
+    repo.account = const TrackerAccount(
+        trackerId: 'anilist',
+        username: 'KomaReader',
+        trackerUserId: 845211,
+        avatarUrl: '');
+    await pump(tester);
+    expect(find.text('KomaReader'), findsOneWidget);
+    expect(find.text('Sync Now'), findsOneWidget);
+    expect(find.text('Import Manga'), findsOneWidget);
+    expect(find.text('Disconnect'), findsOneWidget);
+  });
+
+  testWidgets('reconnectNeeded shows the amber banner', (tester) async {
+    repo.account = const TrackerAccount(
+        trackerId: 'anilist',
+        username: 'KomaReader',
+        trackerUserId: 845211,
+        avatarUrl: '',
+        connectionState: TrackerConnectionState.reconnectNeeded);
+    await pump(tester);
+    expect(find.textContaining('Reconnect'), findsWidgets);
+  });
+
+  testWidgets('syncing shows the spinning sync arrow, not a progress ring',
+      (tester) async {
+    repo.account = const TrackerAccount(
+        trackerId: 'anilist',
+        username: 'KomaReader',
+        trackerUserId: 845211,
+        avatarUrl: '');
+    final provider = _SyncingTracker(
+        uid: 'u', repository: repo, tokenStore: _tokensWith({}));
+    provider.startListening();
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider<TrackerProvider>.value(value: provider),
+          // The settings group lists source names from the catalog.
+          ChangeNotifierProvider(create: (_) => CatalogProvider()),
+        ],
+        child: const MaterialApp(home: IntegrationsScreen()),
+      ),
+    );
+    // The spinner animates forever, so bounded pumps instead of
+    // pumpAndSettle (which would time out on the looping controller).
+    for (var i = 0; i < 8; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+
+    expect(find.text('Syncing...'), findsOneWidget);
+    expect(find.byIcon(Icons.sync_rounded), findsOneWidget,
+        reason: 'the sync arrow itself spins while a cycle runs');
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+  });
+
+  testWidgets('compact action buttons fit a small phone without overflow',
+      (tester) async {
+    repo.account = const TrackerAccount(
+        trackerId: 'anilist',
+        username: 'KomaReader',
+        trackerUserId: 845211,
+        avatarUrl: '');
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await pump(tester);
+
+    expect(tester.takeException(), isNull,
+        reason: 'no RenderFlex/overflow exceptions on a compact screen');
+    expect(find.text('Sync Now'), findsOneWidget);
+    expect(find.text('Import Manga'), findsOneWidget);
+    expect(find.text('Disconnect'), findsOneWidget);
+
+    // Sync Now and Import Manga share one balanced horizontal row.
+    final syncRect = tester.getRect(find.text('Sync Now'));
+    final importRect = tester.getRect(find.text('Import Manga'));
+    expect((syncRect.center.dy - importRect.center.dy).abs(), lessThan(4.0));
+  });
+
+  testWidgets('frequency selector switches with KomaSegmentedControl and updates hint',
+      (tester) async {
+    final provider = await pump(tester);
+    await tester.ensureVisible(find.byKey(const Key('sync_frequency_selector')));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Once each time the app opens'), findsOneWidget);
+
+    await tester.tap(find.text('Hourly'));
+    await tester.pumpAndSettle();
+
+    expect(provider.settings.frequency, TrackerSyncFrequency.onAppOpenHourly);
+    expect(find.text('App open, then hourly while reading'), findsOneWidget);
+
+    await tester.tap(find.text('Manual'));
+    await tester.pumpAndSettle();
+
+    expect(provider.settings.frequency, TrackerSyncFrequency.manual);
+    expect(find.text('Only when you tap Sync Now'), findsOneWidget);
+  });
+
+  testWidgets('last sync label formats hours before falling back to calendar date',
+      (tester) async {
+    repo.account = TrackerAccount(
+      trackerId: 'anilist',
+      username: 'KomaReader',
+      trackerUserId: 845211,
+      avatarUrl: '',
+      lastSyncAt: DateTime.now().subtract(const Duration(hours: 3, minutes: 5)),
+    );
+    await pump(tester);
+    expect(find.text('Last sync: 3h ago'), findsOneWidget);
+  });
+
+  group('summary pill details', () {
+    Future<void> pumpReporting(WidgetTester tester, SyncReport report) =>
+        pump(
+          tester,
+          _ReportingTracker(
+            uid: 'u',
+            repository: repo,
+            tokenStore: _tokensWith({}),
+            report: report,
+          ),
+        );
+
+    testWidgets('synced pill lists every title in the library batch',
+        (tester) async {
+      await pumpReporting(tester, _detailReport());
+
+      await tester.tap(find.text('3 synced'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Synced'), findsOneWidget);
+      expect(find.text('One Piece'), findsOneWidget);
+      expect(find.text('Berserk of Gluttony'), findsOneWidget);
+      expect(find.text('Hikikomari Kyoukai no Mononoke-hime'), findsOneWidget);
+    });
+
+    testWidgets('updated pill lists the titles whose cache changed',
+        (tester) async {
+      await pumpReporting(tester, _detailReport());
+
+      await tester.tap(find.text('1 updated'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Updated'), findsOneWidget);
+      expect(find.text('One Piece'), findsOneWidget);
+      expect(find.text('Berserk of Gluttony'), findsNothing);
+    });
+
+    testWidgets('unmatched pill lists the AniList titles with no mapping',
+        (tester) async {
+      await pumpReporting(tester, _detailReport());
+
+      await tester.tap(find.text('1 unmatched'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Unmatched'), findsOneWidget);
+      expect(find.text('Unmatched Title'), findsOneWidget);
+    });
+
+    testWidgets('orphaned pill lists the vanished mappings', (tester) async {
+      await pumpReporting(tester, _detailReport());
+
+      await tester.tap(find.text('1 orphaned'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Orphaned'), findsOneWidget);
+      expect(find.text('Vanished Title'), findsOneWidget);
+    });
+
+    testWidgets('a pill whose category carries no titles stays inert',
+        (tester) async {
+      const report = SyncReport(
+        syncedCount: 0,
+        updatedCount: 0,
+        unmatchedCount: 0,
+        orphanedCount: 1,
+        positionAppliedCount: 0,
+        orphanedTitles: [],
+        unmatched: [],
+        errors: [],
+      );
+      await pumpReporting(tester, report);
+
+      await tester.tap(find.text('1 orphaned'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Orphaned'), findsNothing,
+          reason: 'no detail data -> no empty sheet');
+    });
+  });
+}

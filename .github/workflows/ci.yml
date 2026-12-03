@@ -1,0 +1,64 @@
+name: CI
+
+# Runs the repo's standard verification gates (flutter analyze + flutter
+# test) on every push to main and every pull request. The suite is fully
+# local, needs no Android SDK and no secrets, so it runs on the cheapest Linux runner in ~2 minutes. The debug-APK build stays a local
+# gate: Gradle + the Android SDK make CI runs 5x slower for little extra
+# signal once analyze + the full test suite are green.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# A solo dev pushing rapid-fire does not need parallel runs per commit;
+# the latest push wins and the superseded run is cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  analyze-and-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+
+      # Pinned to the version developed against locally - bump it whenever
+      # `flutter --version` moves locally so CI never breaks on an
+      # unrelated upstream stable release.
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.47.0
+          cache: true
+
+      - run: flutter pub get
+      - run: flutter analyze
+      - run: flutter test
+
+  android-kotlin-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.3.1"
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.47.0
+          cache: true
+      - name: Generate Flutter local.properties for Gradle
+        run: |
+          flutter pub get
+          FLUTTER_ROOT="$(dirname "$(dirname "$(which flutter)")")"
+          echo "flutter.sdk=${FLUTTER_ROOT}" > android/local.properties
+      - name: Run pure-JVM Kotlin unit tests
+        working-directory: android
+        run: gradle :app:testDebugUnitTest

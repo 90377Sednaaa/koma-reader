@@ -1,0 +1,310 @@
+import 'dart:typed_data';
+
+import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_cache_manager/flutter_cache_manager.dart';
+
+import '../../models/reader_scale_type.dart';
+import '../../theme/app_theme.dart';
+import 'reader_image_decode.dart';
+import 'stacked_page_provider.dart';
+import '../../widgets/koma_expressive_progress.dart';
+import '../../widgets/koma_morphing_loader.dart';
+
+/// Fixed on-canvas tones shared by the reader's page renderer. The reader
+/// stays a pinned-dark environment in every theme - pages sit on a black
+/// canvas - so these keep literal colors rather than palette lookups that
+/// would go near-black-on-black in Light mode.
+const Color readerMuted = Color(0xFF9AA0A6);
+const Color readerPagePlaceholder = Color(0xFF1A1C23);
+
+/// A 1x1 transparent PNG.
+///
+/// Used as the image provider for a page whose URLs have not arrived yet.
+/// `CachedNetworkImageProvider('')` is an invalid provider that fails
+/// immediately, and photo_view's ImageWrapper can then rebuild with a null
+/// image size and throw. A real (if invisible) image never takes that path.
+final Uint8List kTransparentPixel = Uint8List.fromList(const [
+  0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D,
+  0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+  0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00,
+  0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
+  0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49,
+  0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+]);
+
+/// Byte progress as a 0..1 fraction, or null when the total size is unknown.
+///
+/// Shared by both reader modes so a 40%-downloaded page reads the same in
+/// the paged gallery and in the vertical strip. A CDN that omits
+/// Content-Length reports a null total; that is an unknown, not zero.
+double? readerLoadProgress(int loaded, int? total) {
+  if (total == null || total <= 0) return null;
+  final value = loaded / total;
+  if (!value.isFinite) return null;
+  return value.clamp(0.0, 1.0);
+}
+
+/// Morphing loading affordance for the paged reader.
+///
+/// Uses [KomaMorphingLoader] centered on the dark page placeholder.
+class ReaderPageLoading extends StatelessWidget {
+  const ReaderPageLoading({
+    super.key,
+    this.progress,
+    this.label = '',
+  });
+
+  final double? progress;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    final accent = context.komaColors.primary;
+    return ColoredBox(
+      key: const ValueKey('reader_page_loading'),
+      color: readerPagePlaceholder,
+      child: Center(
+        child: KomaMorphingLoader(
+          size: 38,
+          color: accent,
+        ),
+      ),
+    );
+  }
+}
+
+/// One chapter page image with the failure affordance built in.
+///
+/// [generation] is the page's reload count: every retry tap bumps it, which
+/// changes the provider's cache identity (`cacheKey ?? url` is what the
+/// image cache and photo_view compare) so the load is re-attempted even
+/// though the url itself is unchanged.
+class ReaderPageImage extends StatelessWidget {
+  const ReaderPageImage({
+    super.key,
+    required this.urls,
+    this.headers,
+    this.cacheManager,
+    this.generation = 0,
+    this.fit = BoxFit.contain,
+    this.scaleType = ReaderScaleType.fitScreen,
+    this.onPageError,
+    required this.retryButtonKey,
+    this.retryContainerKey,
+  });
+
+  /// The image chunks of the page, stacked top to bottom.
+  ///
+  /// A page is normally one image. Some sources upload a page as several
+  /// stacked chunks - external source's uploader splits anything taller than
+  /// 1500px - and those chunks are joined back into the original page
+  /// before they are drawn.
+  final List<String> urls;
+
+  final Map<String, String>? headers;
+  final BaseCacheManager? cacheManager;
+  final int generation;
+  final BoxFit fit;
+  final ReaderScaleType scaleType;
+
+  /// Called when the page renders its failure state. Invoked during build,
+  /// so receivers must only do un-notified bookkeeping (the reader's tap
+  /// catcher reads that state at tap time to route the retry).
+  final VoidCallback? onPageError;
+
+  final Key retryButtonKey;
+  final GlobalKey? retryContainerKey;
+
+  @override
+  Widget build(BuildContext context) {
+    final memCacheWidth = readerDecodeWidth(context, scaleType: scaleType);
+    if (urls.length > 1) {
+      return Image(
+        image: StackedPageImageProvider(
+          urls: urls,
+          headers: headers,
+          cacheManager: cacheManager,
+          generation: generation,
+          maxWidth: memCacheWidth,
+        ),
+        fit: fit,
+        filterQuality: FilterQuality.high,
+        frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
+          if (frame != null) return child;
+          return const _PagePlaceholder();
+        },
+        errorBuilder: (context, error, stack) {
+          onPageError?.call();
+          return SizedBox(
+            width: double.infinity,
+            height: 300,
+            child: ReaderPageRetryView(
+              buttonKey: retryButtonKey,
+              containerKey: retryContainerKey,
+            ),
+          );
+        },
+      );
+    }
+    final url = urls.isEmpty ? '' : urls.first;
+    return CachedNetworkImage(
+      key: ValueKey('$url#$generation'),
+      imageUrl: url,
+      cacheKey: generation == 0 ? null : '$url#retry$generation',
+      httpHeaders: headers,
+      cacheManager: cacheManager,
+      memCacheWidth: memCacheWidth,
+      fit: fit,
+      filterQuality: FilterQuality.high,
+      progressIndicatorBuilder: (_, _, progress) =>
+          _PagePlaceholder(progress: progress.progress),
+      errorWidget: (_, _, _) {
+        onPageError?.call();
+        return SizedBox(
+          width: double.infinity,
+          height: 300,
+          child: ReaderPageRetryView(
+            buttonKey: retryButtonKey,
+            containerKey: retryContainerKey,
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// The in-flight loader shown while a page image downloads.
+///
+/// A morphing shape rather than a spinning arc: the page canvas is a static,
+/// high-contrast surface, and a single morphing silhouette reads as "working"
+/// without the rotating stroke competing with the page-turn animation.
+class _PageSpinner extends StatelessWidget {
+  const _PageSpinner();
+
+  @override
+  Widget build(BuildContext context) {
+    return const KomaMorphingLoader(size: 28);
+  }
+}
+
+/// In-flight placeholder for a vertical page tile.
+///
+/// Keeps the fixed 400px slot the strip's scroll geometry expects, but once
+/// the CDN reports a content length it swaps the branded spinner for a
+/// determinate ring and a percentage so a slow page no longer looks hung.
+class _PagePlaceholder extends StatelessWidget {
+  const _PagePlaceholder({this.progress});
+
+  final double? progress;
+
+  @override
+  Widget build(BuildContext context) {
+    final value = progress?.clamp(0.0, 1.0);
+    final percent = value == null ? null : (value * 100).round();
+    return SizedBox(
+      width: double.infinity,
+      height: 400,
+      child: ColoredBox(
+        color: readerPagePlaceholder,
+        child: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              value == null
+                  ? const _PageSpinner()
+                  : KomaCircularProgressIndicator(
+                      value: value,
+                      size: 28,
+                      strokeWidth: 2.5,
+                      color: context.komaColors.primary,
+                      trackColor: Colors.white.withValues(alpha: 0.14),
+                    ),
+              if (percent != null) ...[
+                const SizedBox(height: 8),
+                Text(
+                  '$percent%',
+                  style: const TextStyle(
+                    color: readerMuted,
+                    fontSize: 11.5,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Shared failed-page body: icon, message and the Retry pill (both reader
+/// modes render this). The pill is deliberately NOT a real button - the
+/// reader's full-screen tap catcher sits above the page body and wins the
+/// gesture arena, so IT performs the retry on tap (see `_onCanvasTap` in
+/// reader_screen.dart); the pill is the visible affordance for that.
+class ReaderPageRetryView extends StatelessWidget {
+  const ReaderPageRetryView({
+    super.key,
+    required this.buttonKey,
+    this.containerKey,
+  });
+
+  final Key buttonKey;
+  final GlobalKey? containerKey;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      key: containerKey,
+      alignment: Alignment.center,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(Icons.broken_image_rounded,
+              size: 42, color: readerMuted),
+          const SizedBox(height: 10),
+          const Text(
+            'Page failed to load',
+            style: TextStyle(color: readerMuted, fontSize: 12.5),
+          ),
+          const SizedBox(height: 14),
+          ReaderRetryPill(key: buttonKey),
+        ],
+      ),
+    );
+  }
+}
+
+/// Pill-styled Retry affordance (reader's GlowButton rhythm). Tap handling
+/// lives in the reader's tap catcher, not here.
+class ReaderRetryPill extends StatelessWidget {
+  const ReaderRetryPill({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final onPrimary = Theme.of(context).colorScheme.onPrimary;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 10),
+      decoration: BoxDecoration(
+        color: context.komaColors.primary,
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.refresh_rounded, size: 17, color: onPrimary),
+          const SizedBox(width: 8),
+          Text(
+            'Retry',
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w700,
+              color: onPrimary,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

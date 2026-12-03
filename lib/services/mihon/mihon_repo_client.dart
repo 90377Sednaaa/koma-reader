@@ -1,0 +1,267 @@
+import 'dart:convert';
+import 'dart:isolate';
+import 'dart:typed_data';
+
+import 'package:dio/dio.dart';
+
+import 'mihon_extension_model.dart';
+import 'mihon_repo_parser.dart';
+
+/// Result of reading and merging one or more Mihon extension repositories.
+class MihonRepoFetchRaw {
+  const MihonRepoFetchRaw({
+    required this.extensions,
+    required this.signaturesByPkg,
+    required this.errors,
+  });
+
+  /// Merged extensions in read order (earlier repositories win duplicates).
+  final List<MihonExtension> extensions;
+
+  /// Signing fingerprint of the winning repository per package (null/absent
+  /// when the winning repository did not publish a fingerprint).
+  final Map<String, String?> signaturesByPkg;
+
+  /// Per-repository failure reasons keyed by repository URL.
+  final Map<String, String> errors;
+}
+
+/// Downloads and decodes Mihon extension repository indexes (`index.pb` /
+/// JSON fallback) off the UI isolate.
+class MihonRepoClient {
+  MihonRepoClient({
+    required this.dio,
+    required this.fallbackFailureFormatter,
+  });
+
+  final Dio dio;
+  final String Function(Object error) fallbackFailureFormatter;
+
+  /// Repository URLs in read order: every user-configured repository in the
+  /// order added.
+  List<String> repositoryOrder(List<String> configuredRepos, {String? only}) {
+    if (only != null) {
+      final trimmed = only.trim();
+      return trimmed.isEmpty ? const [] : [trimmed];
+    }
+    return <String>{
+      ...configuredRepos.map((url) => url.trim()).where((url) => url.isNotEmpty),
+    }.toList();
+  }
+
+  /// Reads every repository independently, merges surviving extensions by
+  /// package (first repository wins), and records per-repo failures instead
+  /// of aborting the whole Discover load.
+  Future<MihonRepoFetchRaw> fetchAll(
+    List<String> configuredRepos, {
+    String? onlyRepoUrl,
+    CancelToken? cancelToken,
+  }) async {
+    final byPkg = <String, MihonExtension>{};
+    final order = <String>[];
+    final signaturesByPkg = <String, String?>{};
+    final errors = <String, String>{};
+
+    for (final url in repositoryOrder(configuredRepos, only: onlyRepoUrl)) {
+      if (cancelToken?.isCancelled == true) break;
+      try {
+        final parsed = await fetchOne(url, cancelToken: cancelToken);
+        for (final ext in parsed.extensions) {
+          if (byPkg.containsKey(ext.pkg)) continue;
+          byPkg[ext.pkg] = ext;
+          order.add(ext.pkg);
+          signaturesByPkg[ext.pkg] = parsed.signingFingerprint;
+        }
+      } catch (e) {
+        errors[url] = describeFailure(e);
+      }
+    }
+
+    return MihonRepoFetchRaw(
+      extensions: [for (final pkg in order) byPkg[pkg]!],
+      signaturesByPkg: signaturesByPkg,
+      errors: errors,
+    );
+  }
+
+  /// Rewrites `github.com/<owner>/<repo>/raw/<branch>/...` to
+  /// `raw.githubusercontent.com/<owner>/<repo>/<branch>/...` so pasted GitHub
+  /// repo links resolve directly without HTML redirects.
+  static String normalizeRepoUrl(String url) {
+    final trimmed = url.trim();
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null) return trimmed;
+    final host = uri.host.toLowerCase();
+    if (host == 'github.com' || host == 'www.github.com') {
+      final seg = uri.pathSegments;
+      if (seg.length >= 4 && seg[2] == 'raw') {
+        final rawPath = [seg[0], seg[1], ...seg.sublist(3)].join('/');
+        return 'https://raw.githubusercontent.com/$rawPath';
+      }
+    }
+    return trimmed;
+  }
+
+  /// Ordered index URLs to try for [url]. When an `index.pb` URL 404s (e.g. a
+  /// JSON-only third-party repo), `index.min.json` and `index.json` are tried
+  /// next. Bare directory URLs and `repo.json` links expand across all three.
+  static List<String> candidateIndexUrls(String url) {
+    final normalized = normalizeRepoUrl(url);
+    final dir = MihonRepoParser.repoDirectoryUrl(normalized);
+    if (dir == null) return [normalized];
+    final lower = normalized.toLowerCase();
+    if (lower.endsWith('/index.pb')) {
+      return [normalized, '$dir/index.min.json', '$dir/index.json'];
+    }
+    if (lower.endsWith('/repo.json') || lower == dir.toLowerCase()) {
+      return ['$dir/index.pb', '$dir/index.min.json', '$dir/index.json'];
+    }
+    return [normalized];
+  }
+
+  /// Downloads and decodes one repository index in a background isolate.
+  Future<MihonRepoIndex> fetchOne(String url, {CancelToken? cancelToken}) async {
+    final candidates = candidateIndexUrls(url);
+    Object? lastError;
+    bool saw404 = false;
+
+    for (var i = 0; i < candidates.length; i++) {
+      final candidateUrl = candidates[i];
+      try {
+        final response = await dio.get<List<int>>(
+          candidateUrl,
+          cancelToken: cancelToken,
+          options: Options(responseType: ResponseType.bytes),
+        );
+        final data = response.data;
+        if (data == null || data.isEmpty) {
+          throw StateError('empty repository index');
+        }
+        final bytes = data is Uint8List ? data : Uint8List.fromList(data);
+        final parsed = await _parseIndexInIsolate(bytes, candidateUrl);
+        if (parsed.extensions.isEmpty) {
+          throw StateError('no extensions in the repository index');
+        }
+
+        // Best-effort sibling `repo.json` lookup when the index lacked a
+        // signing fingerprint or repository display name.
+        final enriched = await _enrichFromRepoJson(
+          parsed,
+          candidateUrl,
+          cancelToken: cancelToken,
+        );
+        return enriched;
+      } on DioException catch (e) {
+        lastError = e;
+        if (e.response?.statusCode == 404 && i < candidates.length - 1) {
+          saw404 = true;
+          continue;
+        }
+        if (saw404) {
+          throw StateError('HTTP 404 (no index.pb or index.min.json found)');
+        }
+        rethrow;
+      }
+    }
+
+    if (saw404) {
+      throw StateError('HTTP 404 (no index.pb or index.min.json found)');
+    }
+    throw lastError ?? StateError('no extensions in the repository index');
+  }
+
+  Future<MihonRepoIndex> _enrichFromRepoJson(
+    MihonRepoIndex parsed,
+    String indexUrl, {
+    CancelToken? cancelToken,
+  }) async {
+    final needsFingerprint = parsed.signingFingerprint == null ||
+        parsed.signingFingerprint!.trim().isEmpty;
+    final needsName =
+        parsed.repoName == null || parsed.repoName!.trim().isEmpty;
+    if (!needsFingerprint && !needsName) return parsed;
+
+    final dir = MihonRepoParser.repoDirectoryUrl(indexUrl);
+    if (dir == null) return parsed;
+
+    String? metaName = parsed.repoName;
+    String? metaFingerprint = parsed.signingFingerprint;
+    try {
+      final response = await dio.get<List<int>>(
+        '$dir/repo.json',
+        cancelToken: cancelToken,
+        options: Options(responseType: ResponseType.bytes),
+      );
+      final bytes = response.data;
+      if (bytes != null && bytes.isNotEmpty) {
+        final decoded = jsonDecode(utf8.decode(bytes, allowMalformed: true));
+        if (decoded is Map) {
+          final meta = decoded['meta'] is Map
+              ? Map<String, dynamic>.from(decoded['meta'] as Map)
+              : Map<String, dynamic>.from(decoded);
+          if (needsName) {
+            final name = meta['name']?.toString().trim();
+            if (name != null && name.isNotEmpty) metaName = name;
+          }
+          if (needsFingerprint) {
+            final fp = (meta['signingKeyFingerprint'] ?? meta['signingKey'])
+                ?.toString()
+                .trim();
+            if (fp != null && fp.isNotEmpty) metaFingerprint = fp;
+          }
+        }
+      }
+    } catch (_) {
+      // Optional metadata file: absence or network errors never fail the index.
+    }
+
+    if (metaName == parsed.repoName &&
+        metaFingerprint == parsed.signingFingerprint) {
+      return parsed;
+    }
+
+    final stampedExtensions = metaName != null && metaName.isNotEmpty
+        ? [
+            for (final ext in parsed.extensions)
+              (ext.repoName == null || ext.repoName!.trim().isEmpty)
+                  ? ext.copyWith(repoName: metaName)
+                  : ext,
+          ]
+        : parsed.extensions;
+
+    return MihonRepoIndex(
+      stampedExtensions,
+      signingFingerprint: metaFingerprint,
+      repoName: metaName,
+    );
+  }
+
+  /// Short, displayable reason a repository could not be read.
+  String describeFailure(Object error) {
+    if (error is DioException) {
+      final status = error.response?.statusCode;
+      if (status != null) return 'HTTP $status';
+      return switch (error.type) {
+        DioExceptionType.connectionTimeout ||
+        DioExceptionType.sendTimeout ||
+        DioExceptionType.receiveTimeout ||
+        DioExceptionType.transformTimeout =>
+          'timed out',
+        DioExceptionType.connectionError => 'network unreachable',
+        DioExceptionType.badCertificate => 'bad certificate',
+        DioExceptionType.badResponse => 'bad response',
+        DioExceptionType.cancel => 'cancelled',
+        DioExceptionType.unknown => 'network error',
+      };
+    }
+    if (error is StateError) {
+      final message = error.message.trim();
+      if (message.isNotEmpty) return message;
+    }
+    return fallbackFailureFormatter(error);
+  }
+}
+
+/// Top-level helper so `Isolate.run` never captures an instance reference.
+Future<MihonRepoIndex> _parseIndexInIsolate(Uint8List bytes, String repoUrl) =>
+    Isolate.run(() => MihonRepoParser.parseIndex(bytes, repoUrl: repoUrl));

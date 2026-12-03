@@ -1,0 +1,1215 @@
+part of '../detail_screen.dart';
+
+/// Collapsible chapter browser: newest-first pages of [chapterPageSize]
+/// rows with a compact page selector, resume/pin markers and long-press
+/// chapter actions.
+/// Asks before wiping download(s): 1 = single sheet delete, n = bulk bar.
+Future<bool> confirmDeleteDownloads(BuildContext context, int count) async {
+  final confirmed = await showKomaGlassDialog<bool>(
+    context: context,
+    title: count == 1 ? 'Delete this download?' : 'Delete $count downloads?',
+    content: Text(
+      count == 1
+          ? 'You will need to download it again to read offline.'
+          : 'They will need to be downloaded again to read offline.',
+      style: context.komaText.body.copyWith(height: 1.4),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context, false),
+        child: Text('Cancel', style: TextStyle(color: context.komaColors.textMuted)),
+      ),
+      FilledButton(
+        onPressed: () => Navigator.pop(context, true),
+        style: FilledButton.styleFrom(
+          backgroundColor: AppColors.danger,
+          foregroundColor: Colors.white,
+        ),
+        child: const Text('Delete'),
+      ),
+    ],
+  );
+  return confirmed == true;
+}
+
+class _ChaptersCard extends StatefulWidget {
+  const _ChaptersCard({
+    required this.chapters,
+    required this.loading,
+    required this.error,
+    required this.expanded,
+    required this.onRetry,
+    this.onSearchAllSources,
+    required this.currentIndex,
+    this.currentChapterId = '',
+    required this.completedChapterIds,
+    this.pinnedChapterId = '',
+    required this.onToggle,
+    required this.onOpenChapter,
+    this.onPinChapter,
+    this.onClearPin,
+    this.onToggleChapterRead,
+    this.onMarkEarlierRead,
+    this.downloadKey = '',
+    this.downloadSource,
+    this.downloadEntry,
+    this.onDownloadEnqueued,
+    this.selectedChapterIds = const {},
+    this.onToggleSelectChapter,
+    this.onRangeSelectChapter,
+    this.onClearChapterSelection,
+    this.viewOptions = const ChapterViewOptions(),
+    this.onViewOptionsChanged,
+  });
+
+  final List<Chapter>? chapters;
+  final bool loading;
+  final String? error;
+  final bool expanded;
+  final VoidCallback onRetry;
+  final VoidCallback? onSearchAllSources;
+
+  /// Ascending index of the last-read chapter; -1 when none. Read markers
+  /// come from [completedChapterIds] alone (no index heuristic).
+  final int currentIndex;
+
+  /// Canonical ID of the last-read chapter ('' when none). Preferred over
+  /// [currentIndex] so highlighting never drifts under active filters.
+  final String currentChapterId;
+
+  /// Chapters the reader finished, as recorded by the reader.
+  final List<String> completedChapterIds;
+
+  /// Chapter pinned as the resume anchor ('' when none).
+  final String pinnedChapterId;
+
+  final VoidCallback onToggle;
+  final ValueChanged<Chapter>? onOpenChapter;
+  final ValueChanged<Chapter>? onPinChapter;
+
+  /// Drops the resume anchor entirely (the unpin counterpart of
+  /// [onPinChapter]).
+  final VoidCallback? onClearPin;
+  final ValueChanged<Chapter>? onToggleChapterRead;
+  final ValueChanged<Chapter>? onMarkEarlierRead;
+
+  /// Download identity of this title: '' (or missing source/entry) hides
+  /// every download affordance. Non-empty keys route through the provided
+  /// [DownloadService] (looked up from the widget tree; absent service =
+  /// no download UI).
+  final String downloadKey;
+  final ChapterSource? downloadSource;
+  final SourceEntry? downloadEntry;
+  final VoidCallback? onDownloadEnqueued;
+
+  /// Chapter ids picked in multi-select, OWNED BY THE SCREEN so the bulk
+  /// bar can float above the page instead of scrolling with the card.
+  final Set<String> selectedChapterIds;
+  final ValueChanged<Chapter>? onToggleSelectChapter;
+  final ValueChanged<Chapter>? onRangeSelectChapter;
+
+  /// Order/filter changes end the mode (they change what is shown).
+  final VoidCallback? onClearChapterSelection;
+
+  /// The chapter list's view options (Filter / Sort / Display). Owned by
+  /// the screen so the top-bar sheet and the in-card toggles edit one
+  /// state.
+  final ChapterViewOptions viewOptions;
+
+  /// Reports a change to [viewOptions] back to the screen.
+  final ValueChanged<ChapterViewOptions>? onViewOptionsChanged;
+
+  @override
+  State<_ChaptersCard> createState() => _ChaptersCardState();
+}
+
+/// Height of one chapter row: vertical padding (12 + 12) plus the text
+/// column at an explicit 1.2 line-height (13.5 + 11.5 -> 16.2 + 13.8 = 30)
+/// and the 6px gap between the title and its date/origin line. The sum is
+/// exactly 60, so the 15-row viewport arithmetic holds. Keep the
+/// line-heights and the gap in sync or that arithmetic drifts.
+const double _chapterRowExtent = 60.0;
+
+class _ChaptersCardState extends State<_ChaptersCard> {
+  /// Displayed page, 1-based (1 = newest rows).
+  int _selectedPage = 1;
+
+  /// Oldest-first view (default keeps the newest-first display).
+  bool get _ascending => widget.viewOptions.ascending;
+
+  /// Hide chapters already recorded in [completedChapterIds].
+  bool get _unreadOnly => widget.viewOptions.unreadOnly;
+
+  /// The chapter list's scroll position. Order/filter/page changes reset
+  /// it - with a 15-row viewport a stale pixel offset lands mid-list.
+  final ScrollController _listScroll = ScrollController();
+
+  /// Row count of the filtered view, refreshed each build (the pager's
+  /// page count derives from it).
+  int _visibleCount = 0;
+
+  bool get _selecting => widget.selectedChapterIds.isNotEmpty;
+
+  /// The download service when this card can download at all (identity
+  /// present + a service provided above). Null in tests/legacy routes.
+  DownloadService? get _downloads {
+    if (widget.downloadKey.isEmpty ||
+        widget.downloadSource == null ||
+        widget.downloadEntry == null) {
+      return null;
+    }
+    return Provider.of<DownloadService?>(context, listen: false);
+  }
+
+  DownloadTaskStatus _statusOf(DownloadService downloads, Chapter chapter) =>
+      downloads.statusFor(widget.downloadKey, chapter.id);
+
+  /// Trailing-badge primary action per state: enqueue, cancel, retry;
+  /// downloaded chapters expose an anchored Delete popup menu directly on the
+  /// checkmark icon via [_deleteDownloadedChapter].
+  void _onBadgeTap(DownloadService downloads, Chapter chapter) {
+    switch (_statusOf(downloads, chapter)) {
+      case DownloadTaskStatus.none:
+      case DownloadTaskStatus.failed:
+        downloads
+            .enqueue(widget.downloadKey, widget.downloadSource!,
+                widget.downloadEntry!, [chapter])
+            .then((_) => widget.onDownloadEnqueued?.call());
+      case DownloadTaskStatus.queued:
+      case DownloadTaskStatus.active:
+        downloads.cancel(widget.downloadKey, chapter.id);
+      case DownloadTaskStatus.downloaded:
+        break;
+    }
+  }
+
+  Future<void> _deleteDownloadedChapter(
+    DownloadService downloads,
+    Chapter chapter,
+  ) async {
+    unawaited(HapticFeedback.lightImpact());
+    await downloads.deleteChapter(widget.downloadKey, chapter.id);
+    if (!mounted) return;
+    showKomaToast(
+      context,
+      message: 'Removed downloaded chapter',
+      icon: Icons.delete_outline_rounded,
+    );
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _selectedPage = _anchorPageOf(
+      chapters: widget.chapters,
+      currentIndex: widget.currentIndex,
+      pinnedChapterId: widget.pinnedChapterId,
+    );
+  }
+
+  @override
+  void didUpdateWidget(_ChaptersCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // Follow the resume anchor when a fresh chapter list lands or the
+    // pin/last-read target changes (e.g. after returning from the reader).
+    final chaptersChanged = !identical(oldWidget.chapters, widget.chapters);
+    final anchorMoved = _anchorIdOf(
+          widget.chapters,
+          widget.currentIndex,
+          widget.pinnedChapterId,
+        ) !=
+        _anchorIdOf(
+          oldWidget.chapters,
+          oldWidget.currentIndex,
+          oldWidget.pinnedChapterId,
+        );
+    if ((chaptersChanged || anchorMoved) && (widget.chapters?.isNotEmpty ?? false)) {
+      setState(() => _selectedPage = _anchorPage);
+    }
+    // A filter / sort / display change alters which rows are visible, so
+    // the pager returns to the first page of the new view.
+    if (widget.viewOptions != oldWidget.viewOptions) {
+      _selectedPage = 1;
+      _resetListScroll();
+    }
+  }
+
+  /// The id the card should open on: the pin outranks the last-read
+  /// chapter, mirroring [resolveResumeIndex].
+  static String? _anchorIdOf(
+    List<Chapter>? chapters,
+    int currentIndex,
+    String pinnedChapterId,
+  ) {
+    if (chapters == null || chapters.isEmpty) return null;
+    if (pinnedChapterId.isNotEmpty &&
+        chapters.any((c) => c.id == pinnedChapterId)) {
+      return pinnedChapterId;
+    }
+    if (currentIndex >= 0 && currentIndex < chapters.length) {
+      return chapters[currentIndex].id;
+    }
+    return null;
+  }
+
+  int _anchorPageOf({
+    required List<Chapter>? chapters,
+    required int currentIndex,
+    required String pinnedChapterId,
+  }) {
+    final anchorId = _anchorIdOf(chapters, currentIndex, pinnedChapterId);
+    if (anchorId == null || chapters == null) return 1;
+    return pageForChapterIndex(
+      chapters.indexWhere((c) => c.id == anchorId),
+      chapters.length,
+      chapterPageSize,
+    );
+  }
+
+  int get _anchorPage => _anchorPageOf(
+        chapters: widget.chapters,
+        currentIndex: widget.currentIndex,
+        pinnedChapterId: widget.pinnedChapterId,
+      );
+
+  bool _isRead(Chapter chapter) =>
+      widget.completedChapterIds.contains(chapter.id);
+
+  /// Whether [chapter] survives the active filters.
+  ///
+  /// The filters compose: an unread chapter is hidden by the unread
+  /// filter, a chapter that is not downloaded yet is hidden by the
+  /// download filter, and a chapter from a scanlation origin the reader
+  /// switched off is hidden by the origin filter.
+  bool _passesFilters(Chapter chapter) {
+    final view = widget.viewOptions;
+    if (view.unreadOnly && _isRead(chapter)) return false;
+    if (view.downloadedOnly && !_isDownloaded(chapter)) return false;
+    if (!chapterPassesOriginFilter(chapter, view.hiddenOrigins)) return false;
+    return true;
+  }
+
+  /// Whether [chapter] is already downloaded.
+  bool _isDownloaded(Chapter chapter) {
+    final downloads = _downloads;
+    if (downloads == null) return false;
+    return downloads.statusFor(widget.downloadKey, chapter.id) ==
+        DownloadTaskStatus.downloaded;
+  }
+
+  @override
+  void dispose() {
+    _listScroll.dispose();
+    super.dispose();
+  }
+
+  void _resetListScroll() {
+    if (!_listScroll.hasClients) return;
+    _listScroll.jumpTo(0);
+  }
+
+  /// Pushes a view-options change to the screen and resets the pager.
+  ///
+  /// The screen owns the options so the top-bar sheet and this row edit
+  /// the same state; the card only reacts to the new value.
+  void _setView(ChapterViewOptions options) {
+    widget.onClearChapterSelection?.call();
+    setState(() {
+      _selectedPage = 1;
+      _resetListScroll();
+    });
+    widget.onViewOptionsChanged?.call(options);
+  }
+
+  void _goToPage(int page) {
+    final count = chapterPageCount(
+      _visibleCount,
+      pageSize: chapterPageSize,
+    );
+    if (count == 0) return;
+    final clamped = page.clamp(1, count);
+    if (clamped == _selectedPage) return;
+    unawaited(HapticFeedback.selectionClick());
+    setState(() => _selectedPage = clamped);
+    _resetListScroll();
+  }
+
+  void _openPagePicker(List<Chapter>? chapters, int currentPage, int totalPages) {
+    if (chapters == null || chapters.isEmpty || totalPages <= 1) return;
+    unawaited(HapticFeedback.selectionClick());
+    showKomaSheetModal<void>(
+      context: context,
+      builder: (_) => ChapterPagePickerSheet(
+        currentPage: currentPage,
+        totalPages: totalPages,
+        chapters: chapters,
+        pageSize: chapterPageSize,
+        onPageSelected: (p) => _goToPage(p),
+      ),
+    );
+  }
+
+  /// Ascending index of [chapter] in the REAL (unfiltered, source) list.
+  /// [widget.chapters] is the source's oldest-first contract, so the
+  /// ascending index IS the list position - row-position math would drift
+  /// once the unread filter hides rows or the order toggle flips the view.
+  /// Identical results to the old position math on the unfiltered view.
+  int _ascendingIndexOf(Chapter chapter) {
+    final chapters = widget.chapters;
+    if (chapters == null || chapters.isEmpty) return 0;
+    final index =
+        chapters.indexWhere((c) => identical(c, chapter) || c.id == chapter.id);
+    return index < 0 ? 0 : index;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.komaColors;
+    final chapters = widget.chapters;
+    final dateFormat = context.select<ThemeProvider?, AppDateFormat>(
+      (t) => t?.dateFormat ?? AppDateFormat.short,
+    );
+    // Watching keeps badges live as the queue advances; null when this
+    // card cannot download (no identity / no service provided).
+    final downloads = widget.downloadKey.isEmpty ? null : context.watch<DownloadService?>();
+    // The order toggle flips the VIEW only (source rows stay untouched)
+    // and the filters run on the ordered view so both compose.
+    // Pagination slices AFTER the filter so page labels stay truthful.
+    final view = widget.viewOptions;
+    final ordered = (chapters == null || !view.ascending)
+        ? chapters
+        : chapters.reversed.toList();
+    final visible = ordered == null
+        ? null
+        : [
+            for (final c in ordered)
+              if (_passesFilters(c)) c,
+          ];
+    _visibleCount = visible?.length ?? 0;
+    final pageCount = chapterPageCount(
+      _visibleCount,
+      pageSize: chapterPageSize,
+    );
+    final safePage = _selectedPage.clamp(1, pageCount < 1 ? 1 : pageCount);
+    final rows = visible == null || visible.isEmpty
+        ? const <Chapter>[]
+        : sliceChapterPage(
+            chapters: visible,
+            page: safePage,
+            pageSize: chapterPageSize,
+          );
+    // Page label speaks the real chapter numbers of the DISPLAYED slice;
+    // the ascending view re-reverses its slice so the label helper's
+    // newest-first math stays truthful.
+    final rangeLabel = rows.isEmpty
+        ? ''
+        : _ascending
+            ? chapterRangeLabel(
+                chapters: rows.reversed.toList(), page: 1)
+            : chapterRangeLabel(chapters: visible!, page: safePage);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 0, 20, 0),
+      child: Container(
+        clipBehavior: Clip.antiAlias,
+        decoration: BoxDecoration(
+          color: colors.surface.withValues(alpha: 0.85),
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(
+            color: context.komaHairline(
+              Colors.white.withValues(alpha: 0.05),
+            ),
+          ),
+        ),
+        child: Material(
+          type: MaterialType.transparency,
+          borderRadius: BorderRadius.circular(20),
+          clipBehavior: Clip.antiAlias,
+          child: Column(
+            children: [
+              InkWell(
+                onTap: widget.onToggle,
+                borderRadius: widget.expanded
+                    ? const BorderRadius.vertical(top: Radius.circular(20))
+                    : BorderRadius.circular(20),
+                splashColor: colors.primary.withValues(alpha: 0.08),
+                highlightColor: Colors.white.withValues(alpha: 0.04),
+                child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 13, 12, 13),
+                child: Row(
+                  children: [
+                    Icon(Icons.format_list_numbered_rounded,
+                        size: 17, color: colors.primary.withValues(alpha: .9)),
+                    const SizedBox(width: 10),
+                    const Text(
+                      'Chapters',
+                      style: KomaText.subtitle,
+                    ),
+                    const Spacer(),
+                    if (chapters != null)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 9, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: colors.primary.withValues(alpha: 0.15),
+                          borderRadius: BorderRadius.circular(20),
+                        ),
+                        child: Text(
+                          visible != null && visible.length != chapters.length
+                              ? '${visible.length} of ${chapters.length}'
+                              : '${chapters.length}',
+                          style: context.komaText.meta.copyWith(
+                            fontWeight: FontWeight.w800,
+                            color: colors.primary,
+                          ),
+                        ),
+                      ),
+                    AnimatedRotation(
+                      turns: widget.expanded ? 0.5 : 0,
+                      duration: KomaDurations.medium2,
+                      curve: KomaSpringCurves.expressiveDefaultSpatial,
+                      child: Icon(Icons.keyboard_arrow_down_rounded,
+                          size: 20, color: colors.textMuted),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            AnimatedCrossFade(
+              duration: KomaDurations.medium2,
+              sizeCurve: KomaSpringCurves.standardDefaultSpatial,
+              crossFadeState: widget.expanded
+                  ? CrossFadeState.showFirst
+                  : CrossFadeState.showSecond,
+              firstChild: widget.loading
+                  ? const _ChaptersCardSkeleton()
+                  : widget.error != null && chapters == null
+                      ? SizedBox(
+                          height: 340,
+                          child: Center(
+                            child: Padding(
+                              padding: const EdgeInsets.all(16),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(Icons.cloud_off_rounded,
+                                      size: 34, color: colors.textMuted),
+                                  const SizedBox(height: 12),
+                                  Text(
+                                    widget.error!,
+                                    textAlign: TextAlign.center,
+                                    style: context.komaText.bodySmall,
+                                  ),
+                                  const SizedBox(height: 14),
+                                  Wrap(
+                                    spacing: 10,
+                                    runSpacing: 10,
+                                    alignment: WrapAlignment.center,
+                                    children: [
+                                      FilledButton.icon(
+                                        onPressed: widget.onRetry,
+                                        icon: const Icon(Icons.refresh_rounded,
+                                            size: 17),
+                                        label: const Text('Retry'),
+                                      ),
+                                      if (widget.onSearchAllSources != null)
+                                        OutlinedButton.icon(
+                                          onPressed: widget.onSearchAllSources,
+                                          icon: const Icon(Icons.search_rounded,
+                                              size: 17),
+                                          label: const Text('Search all sources'),
+                                        ),
+                                    ],
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        )
+                      : Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (chapters != null && chapters.isNotEmpty)
+                                Padding(
+                                  padding:
+                                      const EdgeInsets.fromLTRB(12, 8, 12, 4),
+                                  // Fixed-height row: the Reset button's
+                                  // appearance must never grow it and
+                                  // shift the rows below.
+                                  child: SizedBox(
+                                    height: 32,
+                                    child: Row(
+                                      children: [
+                                        _CardToggleButton(
+                                          tooltip: _ascending
+                                              ? 'Newest first'
+                                              : 'Oldest first',
+                                          icon: Icons.swap_vert_rounded,
+                                          active: _ascending,
+                                          onTap: () => _setView(
+                                            widget.viewOptions.copyWith(
+                                              ascending: !_ascending,
+                                            ),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 8),
+                                        _CardToggleButton(
+                                          tooltip: 'Show unread chapters only',
+                                          label: 'Unread',
+                                          active: _unreadOnly,
+                                          onTap: () => _setView(
+                                            widget.viewOptions.copyWith(
+                                              unreadOnly: !_unreadOnly,
+                                            ),
+                                          ),
+                                        ),
+                                        const Spacer(),
+                                        if (_ascending ||
+                                            _unreadOnly ||
+                                            widget.viewOptions.downloadedOnly ||
+                                            widget
+                                                .viewOptions
+                                                .hiddenOrigins
+                                                .isNotEmpty)
+                                          TextButton(
+                                            onPressed: () => _setView(
+                                              widget.viewOptions.copyWith(
+                                                ascending: false,
+                                                unreadOnly: false,
+                                                downloadedOnly: false,
+                                                hiddenOrigins:
+                                                    const <String>{},
+                                              ),
+                                            ),
+                                            style: TextButton.styleFrom(
+                                              visualDensity:
+                                                  VisualDensity.compact,
+                                              tapTargetSize: MaterialTapTargetSize
+                                                  .shrinkWrap,
+                                              minimumSize:
+                                                  const Size(0, 30),
+                                              padding: const EdgeInsets
+                                                  .symmetric(horizontal: 8),
+                                            ),
+                                            child: Text(
+                                              'Reset',
+                                              style: context.komaText.label
+                                                  .copyWith(
+                                                fontWeight: FontWeight.w700,
+                                                color: colors.textMuted,
+                                              ),
+                                            ),
+                                          ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              if (pageCount > 1)
+                                _PageSelector(
+                                  page: safePage,
+                                  pageCount: pageCount,
+                                  rangeLabel: rangeLabel,
+                                  onPage: _goToPage,
+                                  onOpenPicker: () => _openPagePicker(visible, safePage, pageCount),
+                                ),
+                              if (visible != null && visible.isNotEmpty)
+                                SizedBox(
+                                  // 15-row viewport (see _chapterRowExtent);
+                                  // shorter lists shrink, no dead space.
+                                  height: visible.length.clamp(1, 15) *
+                                      _chapterRowExtent,
+                                  child: ListView.builder(
+                                    controller: _listScroll,
+                                    primary: false,
+                                    physics: const ClampingScrollPhysics(),
+                                    itemExtent: _chapterRowExtent,
+                                    scrollCacheExtent:
+                                        const ScrollCacheExtent.pixels(500),
+                                    padding: EdgeInsets.zero,
+                                    itemCount: rows.length,
+                                  itemBuilder: (context, i) {
+                                    final chapter = rows[i];
+                                    final ascendingIndex =
+                                        _ascendingIndexOf(chapter);
+                                    final isCurrent =
+                                        widget.currentChapterId.isNotEmpty
+                                            ? chapter.id ==
+                                                widget.currentChapterId
+                                            : ascendingIndex ==
+                                                widget.currentIndex;
+                                    final isPinned = widget
+                                            .pinnedChapterId.isNotEmpty &&
+                                        widget.pinnedChapterId == chapter.id;
+                                    final isRead = _isRead(chapter);
+                                    final isSelected =
+                                        widget.selectedChapterIds
+                                            .contains(chapter.id);
+                                    return Material(
+                                      color: isSelected
+                                          ? colors.primary
+                                              .withValues(alpha: 0.24)
+                                          : isCurrent
+                                              ? colors.primary
+                                                  .withValues(alpha: 0.14)
+                                              : isPinned
+                                                  ? colors.primary
+                                                      .withValues(alpha: 0.06)
+                                                  : Colors.transparent,
+                                      child: InkWell(
+                                        onTap: (_selecting ||
+                                                widget.onOpenChapter != null)
+                                            ? () {
+                                                if (_selecting) {
+                                                  widget.onToggleSelectChapter
+                                                      ?.call(chapter);
+                                                  return;
+                                                }
+                                                widget.onOpenChapter!(chapter);
+                                              }
+                                            : null,
+                                        onLongPress: () {
+                                          if (_selecting) {
+                                            if (widget.onRangeSelectChapter !=
+                                                null) {
+                                              widget.onRangeSelectChapter!(
+                                                  chapter);
+                                            } else {
+                                              widget.onToggleSelectChapter
+                                                  ?.call(chapter);
+                                            }
+                                          } else {
+                                            widget.onToggleSelectChapter
+                                                ?.call(chapter);
+                                          }
+                                        },
+                                        child: Padding(
+                                          padding: const EdgeInsets.fromLTRB(
+                                              16, 12, 12, 12),
+                                          child: Row(
+                                            children: [
+                                              Expanded(
+                                                child: Builder(
+                                                  builder: (context) {
+                                                    // The Display option picks
+                                                    // between the source's own
+                                                    // title and the bare
+                                                    // chapter number.
+                                                    final displayLabel =
+                                                        chapterRowLabel(
+                                                      chapter,
+                                                      widget.viewOptions
+                                                          .displayMode,
+                                                    );
+                                                    final publishedAt =
+                                                        chapter.publishedAt;
+                                                    final subtitleText =
+                                                        publishedAt != null
+                                                            ? AppDateFormatter
+                                                                .format(
+                                                                    publishedAt,
+                                                                    dateFormat)
+                                                            : null;
+                                                    // Official / unofficial
+                                                    // release - what tells two
+                                                    // rows of the same chapter
+                                                    // apart. The key (not
+                                                    // `chapter.official`) drives
+                                                    // the badge tint: extensions
+                                                    // may spell the release type
+                                                    // in `scanlator` instead.
+                                                    final originKey =
+                                                        chapterOriginKey(
+                                                            chapter);
+                                                    final originLabel =
+                                                        chapterOriginLabel(
+                                                            chapter);
+
+                                                    return Column(
+                                                      crossAxisAlignment:
+                                                          CrossAxisAlignment
+                                                              .start,
+                                                      children: [
+                                                        Row(
+                                                          children: [
+                                                            Flexible(
+                                                              child: Text(
+                                                                displayLabel,
+                                                                maxLines: 1,
+                                                                overflow:
+                                                                    TextOverflow
+                                                                        .ellipsis,
+                                                                style:
+                                                                    KomaText
+                                                                        .bodySmallStrong
+                                                                        .copyWith(
+                                                                  height: 1.2,
+                                                                  fontWeight:
+                                                                      isCurrent
+                                                                          ? FontWeight
+                                                                              .w800
+                                                                          : FontWeight
+                                                                              .w600,
+                                                                  color: isCurrent ||
+                                                                          isPinned
+                                                                      ? colors
+                                                                          .primary
+                                                                      : isRead
+                                                                          ? colors
+                                                                              .textMuted
+                                                                              .withValues(
+                                                                                  alpha:
+                                                                                      0.72)
+                                                                          : colors
+                                                                              .textPrimary,
+                                                                ),
+                                                              ),
+                                                            ),
+                                                            if (isRead) ...[
+                                                              const SizedBox(
+                                                                  width: 5),
+                                                              Icon(
+                                                                Icons
+                                                                    .check_rounded,
+                                                                size: 13,
+                                                                color: AppColors
+                                                                    .success
+                                                                    .withValues(
+                                                                        alpha:
+                                                                            0.85),
+                                                              ),
+                                                            ],
+                                                            if (isPinned) ...[
+                                                              const SizedBox(
+                                                                  width: 5),
+                                                              Icon(
+                                                                Icons
+                                                                    .push_pin_rounded,
+                                                                size: 12,
+                                                                color: colors
+                                                                    .primary,
+                                                              ),
+                                                            ],
+                                                          ],
+                                                        ),
+                                                        // Comfortable breathing room
+                                                        // between the chapter title
+                                                        // and its date/origin line.
+                                                        const SizedBox(height: 6),
+                                                        if (subtitleText != null ||
+                                                            originLabel != null)
+                                                          Row(
+                                                            children: [
+                                                              if (subtitleText !=
+                                                                  null)
+                                                                Flexible(
+                                                                  child: Text(
+                                                                    subtitleText,
+                                                                    maxLines: 1,
+                                                                    overflow:
+                                                                        TextOverflow
+                                                                            .ellipsis,
+                                                                    style:
+                                                                        KomaText.meta
+                                                                            .copyWith(
+                                                                      height: 1.2,
+                                                                      color: colors
+                                                                          .textMuted,
+                                                                    ),
+                                                                  ),
+                                                                ),
+                                                              if (subtitleText !=
+                                                                      null &&
+                                                                  originLabel !=
+                                                                      null)
+                                                                const SizedBox(
+                                                                    width: 6),
+                                                              if (originLabel !=
+                                                                  null)
+                                                                _OriginBadge(
+                                                                  label:
+                                                                      originLabel,
+                                                                  official:
+                                                                      chapterOriginIsOfficial(
+                                                                          originKey),
+                                                                ),
+                                                            ],
+                                                          ),
+                                                      ],
+                                                    );
+                                                  },
+                                                ),
+                                              ),
+                                              // Page counts aren't known until a
+                                              // chapter is opened (external source) -
+                                              // hide the chip rather than show "0 p.".
+                                              if (chapter.pageCount > 0)
+                                                Text(
+                                                  '${chapter.pageCount} p.',
+                                                  style: KomaText.meta,
+                                                ),
+                                              // Trailing affordance: download-state
+                                              // badge (absent when the card cannot
+                                              // download). Non-interactive while
+                                              // multi-select is active so tapping
+                                              // anywhere on the row toggles selection.
+                                              if (downloads != null)
+                                                IgnorePointer(
+                                                  ignoring: _selecting,
+                                                  child: _ChapterDownloadBadge(
+                                                    status: _statusOf(
+                                                        downloads, chapter),
+                                                    progress:
+                                                        downloads.progressFor(
+                                                            widget.downloadKey,
+                                                            chapter.id),
+                                                    onTap: () => _onBadgeTap(
+                                                        downloads, chapter),
+                                                    onDelete: () =>
+                                                        _deleteDownloadedChapter(
+                                                            downloads, chapter),
+                                                  ),
+                                                ),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                    );
+                                  },
+                                ),
+                              ),
+                            ],
+                          ),
+              secondChild: const SizedBox(width: double.infinity),
+            ),
+          ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// One trailing expressive download indicator per chapter row:
+/// none = outlined circle with downward arrow, queued/active = wiggly
+/// expressive spinner morphing into a smooth determinate ring around the
+/// downward arrow, failed = error outline, downloaded = filled circle with
+/// checkmark opening an anchored Delete popup menu on tap.
+class _ChapterDownloadBadge extends StatelessWidget {
+  const _ChapterDownloadBadge({
+    required this.status,
+    required this.progress,
+    required this.onTap,
+    this.onDelete,
+  });
+
+  final DownloadTaskStatus status;
+  final DownloadProgress? progress;
+  final VoidCallback onTap;
+  final VoidCallback? onDelete;
+
+  Future<void> _showDeleteMenu(BuildContext context) async {
+    final colors = context.komaColors;
+    final button = context.findRenderObject() as RenderBox?;
+    final overlay =
+        Navigator.of(context).overlay?.context.findRenderObject() as RenderBox?;
+    if (button == null || overlay == null) return;
+    final topLeft = button.localToGlobal(Offset(0, button.size.height),
+        ancestor: overlay);
+    final bottomRight = button.localToGlobal(
+      Offset(button.size.width, button.size.height),
+      ancestor: overlay,
+    );
+    final position = RelativeRect.fromRect(
+      Rect.fromPoints(topLeft, bottomRight),
+      Offset.zero & overlay.size,
+    );
+    final selected = await showMenu<String>(
+      context: context,
+      position: position,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: BorderSide(
+          color: context.komaHairline(
+            Theme.of(context).brightness == Brightness.dark
+                ? Colors.white.withValues(alpha: 0.12)
+                : Colors.black.withValues(alpha: 0.08),
+          ),
+          width: 1,
+        ),
+      ),
+      color: colors.surfaceHigh,
+      elevation: 8,
+      shadowColor: Colors.black.withValues(alpha: 0.35),
+      items: [
+        PopupMenuItem<String>(
+          value: 'delete',
+          height: 40,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.delete_outline_rounded,
+                size: 18,
+                color: AppColors.danger,
+              ),
+              const SizedBox(width: 8),
+              Text(
+                'Delete',
+                style: TextStyle(
+                  fontSize: KomaText.sizeBodySmall,
+                  fontWeight: FontWeight.w600,
+                  color: AppColors.danger,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+    if (selected == 'delete') {
+      onDelete?.call();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final canDelete =
+        status == DownloadTaskStatus.downloaded && onDelete != null;
+    // Keep one stable widget tree across every download status so
+    // ChapterDownloadIndicator preserves its State and morphs seamlessly
+    // from wiggly spinner -> smooth ring -> filled checkmark circle.
+    return Tooltip(
+      message: canDelete ? 'Downloaded chapter options' : '',
+      child: PressableScale(
+        onTap: canDelete ? () => _showDeleteMenu(context) : onTap,
+        child: SizedBox(
+          width: 30,
+          height: 30,
+          child: Center(
+            child: ChapterDownloadIndicator(
+              status: status,
+              progress: progress,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _CardToggleButton extends StatelessWidget {
+  const _CardToggleButton({
+    this.icon,
+    this.label,
+    required this.tooltip,
+    required this.active,
+    required this.onTap,
+  })  : assert(icon != null || label != null,
+            'Provide an icon or a label.');
+
+  final IconData? icon;
+  final String? label;
+  final String tooltip;
+  final bool active;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.komaColors;
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        color: active ? colors.primary : colors.surfaceHigh,
+        borderRadius: BorderRadius.circular(999),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(999),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (icon != null)
+                  Icon(icon,
+                      size: 16,
+                      color: active ? Colors.white : colors.textMuted),
+                if (label != null)
+                  Text(
+                    label!,
+                    style: KomaText.label.copyWith(
+                      fontWeight: FontWeight.w700,
+                      color: active ? Colors.white : colors.textMuted,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Compact badge naming a chapter's scanlation origin.
+///
+/// Sits beside the publish date so two releases of the same chapter - the
+/// official one and a fan scanlation - can be told apart at a glance.
+class _OriginBadge extends StatelessWidget {
+  const _OriginBadge({required this.label, required this.official});
+
+  final String label;
+
+  /// True for an official release, false for a fan scanlation and null
+  /// when the label is a scanlation group's name.
+  final bool? official;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.komaColors;
+    final color = colors.textMuted;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          '•',
+          style: KomaText.meta.copyWith(
+            height: 1.2,
+            fontWeight: FontWeight.w400,
+            color: color,
+          ),
+        ),
+        const SizedBox(width: 4),
+        Text(
+          label,
+          // One size with the date beside it: the dot is what sets the badge
+          // apart, not a half-pixel size drop that only looked like a
+          // rendering glitch.
+          style: KomaText.meta.copyWith(height: 1.2, color: color),
+        ),
+      ],
+    );
+  }
+}
+
+@visibleForTesting
+class TitleBlockTestWidget extends StatelessWidget {
+  const TitleBlockTestWidget({
+    super.key,
+    required this.manga,
+    this.activeSourceName = '',
+  });
+
+  final Manga manga;
+  final String activeSourceName;
+
+  @override
+  Widget build(BuildContext context) {
+    return _TitleBlock(manga: manga, activeSourceName: activeSourceName);
+  }
+}
+
+@visibleForTesting
+class OriginBadgeTestWidget extends StatelessWidget {
+  const OriginBadgeTestWidget({
+    super.key,
+    required this.label,
+    required this.official,
+  });
+
+  final String label;
+  final bool? official;
+
+  @override
+  Widget build(BuildContext context) {
+    return _OriginBadge(label: label, official: official);
+  }
+}
+
+/// Compact prev/next pager with the real-number range label, shown only
+/// when the list spans more than one page.
+class _PageSelector extends StatelessWidget {
+  const _PageSelector({
+    required this.page,
+    required this.pageCount,
+    required this.rangeLabel,
+    required this.onPage,
+    this.onOpenPicker,
+  });
+
+  final int page;
+  final int pageCount;
+  final String rangeLabel;
+  final ValueChanged<int> onPage;
+  final VoidCallback? onOpenPicker;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.komaColors;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(10, 4, 10, 2),
+      child: Row(
+        children: [
+          _PagerButton(
+            icon: Icons.chevron_left_rounded,
+            enabled: page > 1,
+            onTap: () => onPage(page - 1),
+          ),
+          Expanded(
+            child: PressableScale(
+              onTap: onOpenPicker,
+              child: Container(
+                padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 12),
+                decoration: BoxDecoration(
+                  color: colors.surfaceHigh.withValues(alpha: 0.5),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Center(
+                  child: Text(
+                    rangeLabel,
+                    textAlign: TextAlign.center,
+                    style: KomaText.bodySmallStrong.copyWith(
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          _PagerButton(
+            icon: Icons.chevron_right_rounded,
+            enabled: page < pageCount,
+            onTap: () => onPage(page + 1),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PagerButton extends StatelessWidget {
+  const _PagerButton({
+    required this.icon,
+    required this.enabled,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final bool enabled;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return IconButton(
+      visualDensity: VisualDensity.compact,
+      onPressed: enabled ? onTap : null,
+      icon: Icon(
+        icon,
+        size: 22,
+        color: enabled
+            ? context.komaColors.primary
+            : context.komaColors.textMuted.withValues(alpha: 0.4),
+      ),
+    );
+  }
+}
+
+

@@ -1,0 +1,827 @@
+import 'dart:io';
+import 'dart:math';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+
+import '../models/bookmark.dart';
+import '../models/chapter.dart';
+import '../services/bookmark_source_entry.dart';
+import '../services/chapter_source.dart';
+import '../services/scraped_http_client.dart';
+import '../services/muted_updates_store.dart';
+import '../services/notification_read_store.dart';
+import '../services/update_known_store.dart';
+import '../services/update_settings_store.dart';
+import '../services/update_sweep_cursor.dart';
+import '../services/updates_store.dart';
+import '../services/metadata/manga_metadata_service.dart';
+
+/// One followed title's update status relative to its publish baseline.
+class TitleUpdate {
+  const TitleUpdate({
+    required this.key,
+    required this.title,
+    required this.coverUrl,
+    required this.malId,
+    required this.sourceId,
+    required this.sourceKey,
+    required this.newCount,
+    required this.started,
+    required this.latestLabel,
+    required this.latestIndex,
+    required this.checkedAt,
+  });
+
+  final String key;
+  final String title;
+  final String coverUrl;
+  final int malId;
+
+  /// Which built-in source owns this title and its key within it. Empty
+  /// for legacy Jikan-era bookmarks -- those still resolve via external source.
+  final String sourceId;
+  final String sourceKey;
+
+  /// Chapters published since the last-seen latest for this title.
+  /// Zero when nothing newer than the stored baseline exists - reading
+  /// position and backlog never inflate it; only fresh publications do.
+  final int newCount;
+
+  /// Whether the reader has any recorded position for this title.
+  final bool started;
+  final String latestLabel;
+  final int latestIndex;
+  final DateTime checkedAt;
+
+  Map<String, dynamic> toJson() => {
+        'key': key,
+        'title': title,
+        'coverUrl': coverUrl,
+        'malId': malId,
+        'sourceId': sourceId,
+        'sourceKey': sourceKey,
+        'newCount': newCount,
+        'started': started,
+        'latestLabel': latestLabel,
+        'latestIndex': latestIndex,
+        'checkedAt': checkedAt.toIso8601String(),
+      };
+
+  factory TitleUpdate.fromJson(Map<String, dynamic> json) => TitleUpdate(
+        key: json['key'] as String? ?? '',
+        title: json['title'] as String? ?? '',
+        coverUrl: json['coverUrl'] as String? ?? '',
+        malId: (json['malId'] as num?)?.toInt() ?? 0,
+        sourceId: json['sourceId'] as String? ?? '',
+        sourceKey: json['sourceKey'] as String? ?? '',
+        newCount: (json['newCount'] as num?)?.toInt() ?? 0,
+        started: json['started'] as bool? ?? false,
+        latestLabel: json['latestLabel'] as String? ?? '',
+        latestIndex: (json['latestIndex'] as num?)?.toInt() ?? 0,
+        checkedAt: json['checkedAt'] != null
+            ? DateTime.tryParse(json['checkedAt'] as String) ?? DateTime.now()
+            : DateTime.now(),
+      );
+}
+
+/// Checks every followed (bookmarked) title against its own stored
+/// source's chapter list and tracks how many chapters were published
+/// since the last-seen latest. Results feed the notification bell.
+class UpdatesProvider extends ChangeNotifier {
+  UpdatesProvider({
+    NotificationReadStore? readStore,
+    UpdateKnownStore? knownStore,
+    UpdateSweepCursor? sweepCursor,
+    MutedUpdatesStore? mutedStore,
+    UpdatesStore? updatesStore,
+    this.settingsStore,
+    this.requestDelayOverride,
+    this.titleTimeout = const Duration(seconds: 25),
+  })
+    : _reads = readStore ?? NotificationReadStore(),
+      _known = knownStore ?? UpdateKnownStore(),
+      _cursor = sweepCursor ?? UpdateSweepCursor(),
+      _muted = mutedStore ?? MutedUpdatesStore(),
+      _updatesStore = updatesStore ??
+          (readStore != null || knownStore != null
+              ? InMemoryUpdatesStore()
+              : UpdatesStore());
+
+  /// Upper bound on one title's chapter fetch. A source that never
+  /// answers used to hold the whole sweep open indefinitely.
+  final Duration titleTimeout;
+
+  final UpdateSettingsStore? settingsStore;
+  final Duration? requestDelayOverride;
+
+  /// Persisted updates store for surviving app restarts immediately.
+  final UpdatesStore _updatesStore;
+  bool _updatesLoaded = false;
+
+  /// Dismissed-notification keys; filters [all] and [totalNew].
+  final NotificationReadStore _reads;
+  bool _readsLoaded = false;
+
+  /// Per-title publish baseline (latest index already seen); the source
+  /// of truth for what counts as new in [refresh].
+  final UpdateKnownStore _known;
+  bool _knownLoaded = false;
+
+  /// Rotation cursor for the tail sweep; see [UpdateSweepCursor].
+  final UpdateSweepCursor _cursor;
+
+  bool _cursorLoaded = false;
+
+  /// Per-title notification mutes; muted titles skip the sweep entirely.
+  final MutedUpdatesStore _muted;
+  bool _mutedLoaded = false;
+
+  /// Single-flight guard so a startup load and a pull-to-refresh cannot
+  /// read the same stores twice in parallel.
+  Future<void>? _loading;
+
+  /// First-sight baselines collected during a sweep, flushed in one write.
+  final Map<String, int> _pendingBaselines = {};
+  final Map<String, DateTime> _pendingNextDue = {};
+  int _lastSkippedCount = 0;
+
+  /// Number of titles skipped by Smart Update / Category rules on the last sweep.
+  int get lastSkippedCount => _lastSkippedCount;
+
+  /// Titles whose last check failed. In-memory only: a stale error must
+  /// never survive a restart. The next successful sweep clears the row.
+  final Map<String, String> _errors = {};
+
+  /// Why the last check for [key] failed, or null when it succeeded.
+  /// Surfaces in the Updates list so a stale unread count is never
+  /// mistaken for a real "nothing new" result.
+  String? errorFor(String key) => _errors[key];
+
+  /// Chapter counts are index-based; every source flavor must agree on
+  /// ascending order for the math below to hold.
+  Future<List<Chapter>> _chaptersFor(
+    Bookmark bookmark,
+    List<ChapterSource> sources,
+  ) async {
+    final entry = sourceEntryFromBookmark(bookmark);
+    if (entry != null) {
+      ChapterSource? owned;
+      for (final source in sources) {
+        if (source.id == entry.sourceId) {
+          owned = source;
+          break;
+        }
+      }
+      // A stale/unknown source id cannot be queried.
+      return owned == null ? const [] : owned.chapters(entry);
+    }
+    return const [];
+  }
+
+  final Map<String, TitleUpdate> _updates = {};
+  bool _checking = false;
+  int _checkedCount = 0;
+  String? _activeRefreshScope;
+  bool _hasRunLaunchCheck = false;
+
+  /// True once this app session has already performed an automatic launch
+  /// update check (prevents `AutoUpdateInterval.onLaunch` from firing again on
+  /// every bell tap or app resume).
+  bool get hasRunLaunchCheck => _hasRunLaunchCheck;
+
+  /// Human-readable label of the active refresh scope (e.g. a category name
+  /// or `null` when checking all saved titles).
+  String? get activeRefreshScope => _activeRefreshScope;
+
+  /// Update entry for [key], or null when no update has been recorded.
+  TitleUpdate? updateFor(String key) => _updates[key];
+
+  /// Number of newly detected, unseen chapters for [key], or `0` once
+  /// cleared/visited or muted.
+  int newCountFor(String key) {
+    final update = _updates[key];
+    if (update == null || update.newCount <= 0) return 0;
+    if (isMuted(key) || isRead(update)) return 0;
+    return update.newCount;
+  }
+
+  /// Timestamp of the last recorded chapter update check for [key].
+  DateTime? lastCheckedAtFor(String key) => _updates[key]?.checkedAt;
+
+  /// Unmodifiable snapshot of recorded updates keyed by bookmark key.
+  Map<String, TitleUpdate> get updatesByKey => Map.unmodifiable(_updates);
+
+  /// Count of titles currently holding at least one unseen newly detected chapter.
+  int get totalNewTitlesCount => _updates.values
+      .where((u) => u.newCount > 0 && !isMuted(u.key) && !isRead(u))
+      .length;
+
+  /// Marks any unseen update notification for [key] as read (e.g. when the
+  /// user opens that title's detail page from Library).
+  Future<void> markReadByKey(String key) async {
+    final update = _updates[key];
+    if (update == null || isRead(update)) return;
+    await markRead(update);
+  }
+  int _totalBatchCount = 0;
+  DateTime? _lastCheck;
+
+  int _revision = 0;
+
+  @override
+  void notifyListeners() {
+    _revision++;
+    super.notifyListeners();
+  }
+
+  int _allRevision = -1;
+  List<TitleUpdate> _allCache = const [];
+
+  int _totalNewRevision = -1;
+  int _totalNewCache = 0;
+
+  /// Keeps the previous list when the new one holds the same elements, so
+  /// a progress tick does not hand the list a new identity.
+  static List<T> _stableList<T>(List<T>? previous, List<T> next) {
+    if (previous != null && previous.length == next.length) {
+      var same = true;
+      for (var i = 0; i < next.length; i++) {
+        if (!identical(previous[i], next[i])) {
+          same = false;
+          break;
+        }
+      }
+      if (same) return previous;
+    }
+    return next;
+  }
+
+  /// key -> update status
+  Map<String, TitleUpdate> get updates => Map.unmodifiable(_updates);
+
+  bool get checking => _checking;
+  int get checkedCount => _checkedCount;
+  int get totalBatchCount => _totalBatchCount;
+  DateTime? get lastCheck => _lastCheck;
+
+  /// Loads persisted notification updates, read state, baselines,
+  /// mutes, and the sweep cursor from disk. Called at app startup so
+  /// unread notifications render immediately.
+  Future<void> loadPersisted() async {
+    if (_updatesLoaded && _loading == null) return;
+    await _ensureLoaded();
+    notifyListeners();
+  }
+
+  /// Loads every persisted tier at once - the old sequential reads made a
+  /// cold start pay five disk round trips before the first notification.
+  Future<void> _ensureLoaded() =>
+      _loading ??= _loadAll().whenComplete(() => _loading = null);
+
+  Future<void> _loadAll() async {
+    final loadUpdates = !_updatesLoaded;
+    await Future.wait<void>([
+      if (!_readsLoaded) _reads.load().then((_) => _readsLoaded = true),
+      if (!_knownLoaded) _known.load().then((_) => _knownLoaded = true),
+      if (!_mutedLoaded) _muted.load().then((_) => _mutedLoaded = true),
+      if (!_cursorLoaded) _cursor.load().then((_) => _cursorLoaded = true),
+      if (settingsStore != null && !settingsStore!.loaded)
+        settingsStore!.load(),
+      if (loadUpdates) _updatesStore.load(),
+    ]);
+    if (loadUpdates) {
+      _lastCheck = _updatesStore.lastCheck;
+      _updates
+        ..clear()
+        ..addAll(_updatesStore.all);
+      _updatesLoaded = true;
+    }
+  }
+
+  /// Read-state key for [update] (`'$bookmarkKey:$latestIndex'`).
+  String readKeyOf(TitleUpdate update) =>
+      NotificationReadStore.key(update.key, update.latestIndex);
+
+  /// Whether the user swiped this update's notification away.
+  bool isRead(TitleUpdate update) => _reads.contains(readKeyOf(update));
+
+  /// Dismisses this update's notification and persists the read state
+  /// immediately; the row disappears from the list and bell badge. The
+  /// swiped wave's latest index also becomes the publish baseline, so a
+  /// re-check before anything new is published stays quiet. The listener
+  /// notification fires before the disk writes resolve so the swiped
+  /// card leaves the tree at once.
+  Future<void> markRead(TitleUpdate update) async {
+    final readKey = readKeyOf(update);
+    if (_reads.contains(readKey)) return;
+    final persisted = _reads.markRead(readKey);
+    final baselinePut = _raiseBaseline(update);
+    notifyListeners();
+    await persisted;
+    await baselinePut;
+    await _updatesStore.save(_updates, lastCheck: _lastCheck);
+  }
+
+  /// Dismisses all unread update notifications and persists read state immediately.
+  /// Also raises baselines for all dismissed rows so subsequent re-checks stay quiet.
+  Future<void> markAllRead() async {
+    final unread =
+        all.where((u) => !isMuted(u.key) && !isRead(u)).toList();
+    if (unread.isEmpty) return;
+    final keys = <String>[];
+    final baselines = <String, int>{};
+    for (final u in unread) {
+      keys.add(readKeyOf(u));
+      final current = _known.get(u.key);
+      if (current == null || current < u.latestIndex) {
+        baselines[u.key] = u.latestIndex;
+      }
+    }
+    await _reads.markAllRead(keys);
+    notifyListeners();
+    await _known.putAll(baselines);
+    await _updatesStore.save(_updates, lastCheck: _lastCheck);
+  }
+
+  /// Restores an update row previously dismissed, removing its read key and
+  /// rolling back its baseline to the chapter count prior to this update wave.
+  Future<void> unmarkRead(TitleUpdate update) async {
+    final readKey = readKeyOf(update);
+    await _reads.unmarkRead(readKey);
+    final prevBaseline = update.latestIndex - update.newCount;
+    if (prevBaseline >= 0) {
+      await _known.put(update.key, prevBaseline);
+    }
+    notifyListeners();
+    await _updatesStore.save(_updates, lastCheck: _lastCheck);
+  }
+
+  /// Raises (never lowers) [update.key]'s stored baseline to
+  /// [TitleUpdate.latestIndex].
+  Future<void> _raiseBaseline(TitleUpdate update) async {
+    final current = _known.get(update.key);
+    if (current != null && current >= update.latestIndex) return;
+    await _known.put(update.key, update.latestIndex);
+  }
+
+  /// Whether [key]'s title is muted (the sweep skips it; the list and
+  /// bell badge exclude it).
+  bool isMuted(String key) => _muted.isMuted(key);
+
+  /// Mutes or unmutes [key]'s title and refreshes the list immediately.
+  /// The stored row (if any) stays visible, muted-marked, but its count
+  /// never badges; the sweep stops re-checking the title either way.
+  void setMuted(String key, bool muted) {
+    _muted.setMuted(key, muted).then((_) {}, onError: (_) {});
+    notifyListeners();
+  }
+
+  static const Duration _progressNotifyGap = Duration(milliseconds: 200);
+  DateTime _lastProgressNotify = DateTime.fromMillisecondsSinceEpoch(0);
+
+  /// Notifies at most every [progressNotifyGap] while a sweep streams in;
+  /// the old fixed "every 5 checks" made the whole list pop in chunks.
+  void _notifyProgress({bool force = false}) {
+    final now = DateTime.now();
+    if (!force && now.difference(_lastProgressNotify) < _progressNotifyGap) {
+      return;
+    }
+    _lastProgressNotify = now;
+    notifyListeners();
+  }
+
+  /// Total newly published chapters across followed titles - the bell
+  /// badge. Read-dismissed updates and zero-delta rows do not count.
+  int get totalNew {
+    if (_totalNewRevision != _revision) {
+      _totalNewCache = _updates.values
+          .where((u) => !isMuted(u.key) && !isRead(u) && u.newCount > 0)
+          .fold(0, (sum, u) => sum + u.newCount);
+      _totalNewRevision = _revision;
+    }
+    return _totalNewCache;
+  }
+
+  List<TitleUpdate> get all {
+    if (_allRevision != _revision) {
+      // Muted rows stay listed (bell-off, never counted) so the mute can
+      // be undone from this screen; the sweep never refreshes them.
+      final list = _updates.values
+          .where((u) => !isRead(u) && (u.newCount > 0 || isMuted(u.key)))
+          .toList()
+        ..sort((a, b) {
+          final byCount = b.newCount.compareTo(a.newCount);
+          return byCount != 0 ? byCount : a.title.compareTo(b.title);
+        });
+      _allCache = _stableList(_allCache, List.unmodifiable(list));
+      _allRevision = _revision;
+    }
+    return _allCache;
+  }
+
+  static const int activeBatchSize = 12;
+  static const int tailBatchSize = 25;
+
+  /// Checks whether [bookmark] is eligible for chapter update sweeps under
+  /// active Smart Update and category exclusion rules.
+  bool isEligibleForUpdate(
+    Bookmark bookmark, {
+    bool respectCategories = true,
+    bool respectReleaseCadence = true,
+    UpdateSettingsStore? settingsOverride,
+    DateTime? now,
+  }) {
+    if (_muted.isMuted(bookmark.key)) return false;
+
+    final settings = settingsOverride ?? settingsStore;
+
+    if (respectCategories &&
+        settings != null &&
+        settings.excludedCategories.isNotEmpty &&
+        bookmark.categories.isNotEmpty &&
+        bookmark.categories.every(settings.excludedCategories.contains)) {
+      return false;
+    }
+
+    final status = bookmark.status.trim().toLowerCase();
+    final checkCompleted = settings?.skipCompletedOrDropped ?? true;
+    if (checkCompleted && (status == 'completed' || status == 'dropped')) {
+      return false;
+    }
+    if (settings != null && settings.skipOnHold && status == 'onhold') {
+      return false;
+    }
+
+    // Check canonical metadata publishing status (0ms in-memory Frame-0 peek)
+    if (checkCompleted &&
+        bookmark.sourceId.isNotEmpty &&
+        bookmark.sourceKey.isNotEmpty) {
+      final meta = MangaMetadataService.instance
+          .getCached(bookmark.sourceId, bookmark.sourceKey);
+      if (meta != null) {
+        final pubStatus = meta.status.trim().toLowerCase();
+        if (pubStatus == 'completed' ||
+            pubStatus == 'finished' ||
+            pubStatus == 'cancelled') {
+          return false;
+        }
+      }
+    }
+
+    if (settings != null) {
+      if (settings.skipNotStarted &&
+          !bookmark.hasProgress &&
+          bookmark.completedChapterIds.isEmpty) {
+        return false;
+      }
+      if (settings.skipWithUnread && bookmark.unreadCount > 0) {
+        return false;
+      }
+      if (respectReleaseCadence && settings.useReleaseCadence) {
+        final dueAt = settings.nextDueAtFor(bookmark.key);
+        if (dueAt != null && (now ?? DateTime.now()).isBefore(dueAt)) {
+          return false;
+        }
+      }
+    }
+
+    return true;
+  }
+
+  /// Re-check saved titles belonging to [category] without pruning update
+  /// entries from other categories or disturbing the global sweep cursor.
+  Future<void> refreshCategory(
+    String category,
+    List<Bookmark> allBookmarks, {
+    required List<ChapterSource> sources,
+    bool force = true,
+  }) {
+    final subset = allBookmarks
+        .where((b) => b.categories.contains(category))
+        .toList();
+    return refresh(
+      subset,
+      sources: sources,
+      force: force,
+      preserveOtherUpdates: true,
+      advanceCursor: false,
+      respectCategories: false,
+      scopeLabel: category,
+    );
+  }
+
+  /// Re-check saved titles using a bounded two-tier batch (12 active + 25 tail),
+  /// prioritizing sources with the largest entry count and throttling requests
+  /// sequentially per source.
+  Future<void> refresh(
+    List<Bookmark> bookmarks, {
+    required List<ChapterSource> sources,
+    bool force = false,
+    Duration? cooldown,
+    bool preserveOtherUpdates = false,
+    bool advanceCursor = true,
+    bool respectCategories = true,
+    String? scopeLabel,
+  }) async {
+    await _ensureLoaded();
+    if (_checking) return;
+    if (!force &&
+        cooldown != null &&
+        _lastCheck != null &&
+        DateTime.now().difference(_lastCheck!) < cooldown) {
+      return;
+    }
+    _checking = true;
+    _activeRefreshScope = scopeLabel;
+    _hasRunLaunchCheck = true;
+    notifyListeners();
+
+    var anyChecked = false;
+    try {
+      final now = DateTime.now();
+      final respectReleaseCadence = !force;
+      final eligible = bookmarks
+          .where(
+            (b) => isEligibleForUpdate(
+              b,
+              respectCategories: respectCategories,
+              respectReleaseCadence: respectReleaseCadence,
+              now: now,
+            ),
+          )
+          .toList();
+      _lastSkippedCount = max(0, bookmarks.length - eligible.length);
+      if (eligible.isEmpty) {
+        _totalBatchCount = 0;
+        _checkedCount = 0;
+        return;
+      }
+
+      final active = eligible.take(activeBatchSize).toList();
+      final tail = eligible.skip(activeBatchSize).toList();
+
+      final tailBatch = <Bookmark>[];
+      int tailStart = 0;
+      int tailCount = 0;
+      if (tail.isNotEmpty) {
+        tailStart = advanceCursor ? (_cursor.offset % tail.length) : 0;
+        tailCount = min(tailBatchSize, tail.length);
+        for (var i = 0; i < tailCount; i++) {
+          tailBatch.add(tail[(tailStart + i) % tail.length]);
+        }
+      }
+
+      final batch = [...active, ...tailBatch];
+      _totalBatchCount = batch.length;
+      _checkedCount = 0;
+
+      int newCursorOffset = _cursor.offset;
+      if (advanceCursor && tail.isNotEmpty && tailCount > 0) {
+        newCursorOffset = (tailStart + tailCount) % tail.length;
+      }
+
+      final groups = <String, List<Bookmark>>{};
+      for (final bookmark in batch) {
+        groups
+            .putIfAbsent(_groupFor(bookmark, sources), () => [])
+            .add(bookmark);
+      }
+
+      // Mihon-style Source Prioritization: largest library sources run first,
+      // drained through a bounded pool of up to 3 active source queues.
+      final orderedGroups = groups.entries.toList()
+        ..sort((a, b) => b.value.length.compareTo(a.value.length));
+      var nextGroup = 0;
+      const maxConcurrentGroups = 3;
+      Future<void> groupWorker() async {
+        while (nextGroup < orderedGroups.length) {
+          final group = orderedGroups[nextGroup++];
+          final groupChecked = await _runGroup(
+            group.value,
+            sources,
+            _concurrencyFor(group.key, sources),
+            _delayFor(group.key, sources),
+            respectCategories: respectCategories,
+            respectReleaseCadence: respectReleaseCadence,
+          );
+          if (groupChecked) anyChecked = true;
+        }
+      }
+
+      await Future.wait([
+        for (var i = 0;
+            i < maxConcurrentGroups && i < orderedGroups.length;
+            i++)
+          groupWorker(),
+      ]);
+
+      if (advanceCursor && tail.isNotEmpty && tailCount > 0) {
+        await _cursor.put(newCursorOffset);
+      }
+    } finally {
+      _checking = false;
+      _activeRefreshScope = null;
+      if (anyChecked) {
+        _lastCheck = DateTime.now();
+      }
+      if (!preserveOtherUpdates) {
+        final validKeys = bookmarks.map((b) => b.key).toSet();
+        _updates.removeWhere((key, _) => !validKeys.contains(key));
+      }
+      if (_pendingBaselines.isNotEmpty) {
+        final pending = Map<String, int>.from(_pendingBaselines);
+        _pendingBaselines.clear();
+        await _known.putAll(pending);
+      }
+      if (_pendingNextDue.isNotEmpty) {
+        final pendingDue = Map<String, DateTime>.from(_pendingNextDue);
+        _pendingNextDue.clear();
+        await settingsStore?.recordNextDueBatch(pendingDue);
+      }
+      await _updatesStore.save(_updates, lastCheck: _lastCheck);
+      notifyListeners();
+    }
+  }
+
+  /// Records freshly fetched chapters from a direct single-series pull-to-refresh,
+  /// bypassing Smart Update eligibility rules and syncing notifications/baselines.
+  Future<void> recordSeriesChaptersCheck({
+    required Bookmark bookmark,
+    required List<Chapter> chapters,
+  }) async {
+    await _ensureLoaded();
+    if (chapters.isEmpty) return;
+
+    final latestIndex = chapters.length - 1;
+    final known = _known.get(bookmark.key);
+    final newCount = known == null ? 0 : max(0, latestIndex - known);
+    final started = bookmark.lastChapterId.isNotEmpty ||
+        bookmark.lastChapterIndex > 0 ||
+        bookmark.completedChapterIds.isNotEmpty;
+
+    _errors.remove(bookmark.key);
+    _updates[bookmark.key] = TitleUpdate(
+      key: bookmark.key,
+      title: bookmark.title,
+      coverUrl: bookmark.coverUrl,
+      malId: bookmark.malId,
+      sourceId: bookmark.sourceId,
+      sourceKey: bookmark.sourceKey,
+      newCount: newCount,
+      started: started,
+      latestLabel: chapters[latestIndex].label,
+      latestIndex: latestIndex,
+      checkedAt: DateTime.now(),
+    );
+
+    if (known == null) {
+      await _known.put(bookmark.key, latestIndex);
+    }
+    final nextDue = UpdateSettingsStore.estimateNextDueAt(chapters);
+    await settingsStore?.recordNextDueBatch({bookmark.key: nextDue});
+    await _updatesStore.save(_updates, lastCheck: _lastCheck);
+    notifyListeners();
+  }
+
+  static const String _legacyGroup = '__legacy__';
+  static const String _staleGroup = '__stale__';
+
+  /// Sweep group for [bookmark]: its owning source id, or a pseudo id for
+  /// a legacy external source bookmark / a stale source id.
+  String _groupFor(Bookmark bookmark, List<ChapterSource> sources) {
+    final entry = sourceEntryFromBookmark(bookmark);
+    if (entry == null) return _legacyGroup;
+    for (final source in sources) {
+      if (source.id == entry.sourceId) return source.id;
+    }
+    return _staleGroup;
+  }
+
+  int _concurrencyFor(String groupId, List<ChapterSource> sources) {
+    if (groupId == _legacyGroup) return 2;
+    if (groupId == _staleGroup) return 1;
+    for (final source in sources) {
+      if (source.id == groupId) return max(1, source.updateConcurrency);
+    }
+    return 1;
+  }
+
+  Duration _delayFor(String groupId, List<ChapterSource> sources) {
+    if (requestDelayOverride != null) return requestDelayOverride!;
+    if (Platform.environment.containsKey('FLUTTER_TEST')) {
+      return Duration.zero;
+    }
+    if (groupId == _legacyGroup) return const Duration(milliseconds: 150);
+    if (groupId == _staleGroup) return Duration.zero;
+    for (final source in sources) {
+      if (source.id == groupId) return source.updateRequestDelay;
+    }
+    return const Duration(milliseconds: 600);
+  }
+
+  /// Drains [items] with [width] workers and a polite [delay] between
+  /// sequential requests to the same source. Returns `true` when at least one
+  /// title resolved against a live source and returned chapters.
+  Future<bool> _runGroup(
+    List<Bookmark> items,
+    List<ChapterSource> sources,
+    int width,
+    Duration delay, {
+    required bool respectCategories,
+    required bool respectReleaseCadence,
+  }) async {
+    var next = 0;
+    var anyChecked = false;
+    Future<void> worker() async {
+      while (next < items.length) {
+        final idx = next++;
+        final checked = await _checkOne(
+          items[idx],
+          sources,
+          respectCategories: respectCategories,
+          respectReleaseCadence: respectReleaseCadence,
+        );
+        if (checked) anyChecked = true;
+        _checkedCount++;
+        _notifyProgress(force: _checkedCount >= _totalBatchCount);
+        if (delay > Duration.zero && idx + 1 < items.length) {
+          await Future<void>.delayed(delay);
+        }
+      }
+    }
+
+    await Future.wait([
+      for (var i = 0; i < width && i < items.length; i++) worker(),
+    ]);
+    return anyChecked;
+  }
+
+  Future<bool> _checkOne(
+    Bookmark bookmark,
+    List<ChapterSource> sources, {
+    required bool respectCategories,
+    required bool respectReleaseCadence,
+  }) async {
+    if (!isEligibleForUpdate(
+      bookmark,
+      respectCategories: respectCategories,
+      respectReleaseCadence: respectReleaseCadence,
+    )) {
+      return false;
+    }
+    try {
+      // An update sweep is speculative: it must never sit in front of a
+      // request the reader is waiting on.
+      final chapters = await runWithScrapePriority(
+        ScrapePriority.background,
+        () => _chaptersFor(bookmark, sources),
+      ).timeout(titleTimeout);
+      if (chapters.isEmpty) return false;
+
+      final latestIndex = chapters.length - 1;
+      final known = _known.get(bookmark.key);
+      final newCount = known == null ? 0 : max(0, latestIndex - known);
+      final started = bookmark.lastChapterId.isNotEmpty ||
+          bookmark.lastChapterIndex > 0 ||
+          bookmark.completedChapterIds.isNotEmpty;
+
+      final prev = _updates[bookmark.key];
+      final recoveredFromError = _errors.remove(bookmark.key) != null;
+
+      _updates[bookmark.key] = TitleUpdate(
+        key: bookmark.key,
+        title: bookmark.title,
+        coverUrl: bookmark.coverUrl,
+        malId: bookmark.malId,
+        sourceId: bookmark.sourceId,
+        sourceKey: bookmark.sourceKey,
+        newCount: newCount,
+        started: started,
+        latestLabel: chapters[latestIndex].label,
+        latestIndex: latestIndex,
+        checkedAt: DateTime.now(),
+      );
+
+      if (known == null) {
+        _pendingBaselines[bookmark.key] = latestIndex;
+      }
+      if (settingsStore != null) {
+        _pendingNextDue[bookmark.key] =
+            UpdateSettingsStore.estimateNextDueAt(chapters);
+      }
+      if (recoveredFromError ||
+          (newCount > 0 && (prev == null || prev.newCount != newCount))) {
+        notifyListeners();
+      }
+      return true;
+    } catch (e) {
+      debugPrint('Update check failed for ${bookmark.title}: $e');
+      if (_errors[bookmark.key] == null) {
+        _errors[bookmark.key] = 'Couldn\'t check for updates';
+        notifyListeners();
+      }
+      return false;
+    }
+  }
+}

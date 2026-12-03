@@ -1,0 +1,640 @@
+import 'dart:typed_data';
+
+final RegExp _tachiyomiPrefixRe = RegExp(
+  r'^tachiyomi\s*:\s*',
+  caseSensitive: false,
+);
+
+/// Removes the legacy `"Tachiyomi: "` prefix embedded in extension APK labels
+/// and repository manifests so Koma displays clean source names.
+String stripExtensionNamePrefix(String raw) {
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty) return '';
+  final stripped = trimmed.replaceFirst(_tachiyomiPrefixRe, '').trim();
+  return stripped.isEmpty ? trimmed : stripped;
+}
+
+/// Metadata for a single manga source contained within a Mihon extension.
+class MihonSourceInfo {
+  const MihonSourceInfo({
+    required this.id,
+    required this.name,
+    this.lang = '',
+    this.baseUrl = '',
+  });
+
+  factory MihonSourceInfo.fromJson(Map<String, dynamic> json) {
+    return MihonSourceInfo(
+      id: json['id']?.toString() ?? '',
+      name: json['name']?.toString() ?? '',
+      lang: json['lang']?.toString() ?? '',
+      baseUrl: json['baseUrl']?.toString() ?? '',
+    );
+  }
+
+  final String id;
+  final String name;
+  final String lang;
+  final String baseUrl;
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'name': name,
+    'lang': lang,
+    'baseUrl': baseUrl,
+  };
+}
+
+/// Metadata describing a compiled Mihon/Tachiyomi extension package.
+class MihonExtension {
+  const MihonExtension({
+    required this.pkg,
+    required this.name,
+    required this.versionName,
+    required this.versionCode,
+    this.apk,
+    this.lang = 'en',
+    this.isNsfw = false,
+    this.nsfw = 0,
+    this.sources = const [],
+    this.apkSize,
+    this.iconBytes,
+    this.iconUrl,
+    this.companionUrl,
+    this.repoName,
+    this.isInstalled = false,
+    this.hasUpdate = false,
+    this.extensionLib = '',
+    this.sourcesError,
+  });
+
+  factory MihonExtension.fromJson(Map<String, dynamic> json) {
+    final rawSources = json['sources'];
+    final sourcesList = <MihonSourceInfo>[];
+    if (rawSources is List) {
+      for (final s in rawSources) {
+        if (s is Map) {
+          sourcesList.add(MihonSourceInfo.fromJson(Map<String, dynamic>.from(s)));
+        }
+      }
+    }
+
+    final nsfwRaw = json['nsfw'];
+    final int nsfwVal = nsfwRaw is num
+        ? nsfwRaw.toInt()
+        : (nsfwRaw == true ? 3 : 1);
+    final isNsfw = nsfwVal == 3 || nsfwRaw == true;
+
+    final rawCode = json['code'] ?? json['versionCode'];
+    final versionCode = rawCode is num
+        ? rawCode.toInt()
+        : int.tryParse(rawCode?.toString() ?? '') ?? 0;
+
+    final rawIcon = json['icon'];
+    Uint8List? iconBytes;
+    if (rawIcon is Uint8List) {
+      iconBytes = rawIcon;
+    } else if (rawIcon is List<int>) {
+      iconBytes = Uint8List.fromList(rawIcon);
+    }
+
+    return MihonExtension(
+      pkg: json['pkg']?.toString() ?? '',
+      name: stripExtensionNamePrefix(json['name']?.toString() ?? ''),
+      versionName: json['version']?.toString() ?? json['versionName']?.toString() ?? '',
+      versionCode: versionCode,
+      apk: json['apk']?.toString(),
+      lang: json['lang']?.toString() ?? 'en',
+      isNsfw: isNsfw,
+      nsfw: nsfwVal,
+      sources: sourcesList,
+      apkSize: (json['apkSize'] as num?)?.toInt(),
+      iconBytes: iconBytes,
+      iconUrl: json['iconUrl']?.toString(),
+      companionUrl: json['companionUrl']?.toString(),
+      repoName: _readError(json['repoName']),
+      isInstalled: json['isInstalled'] == true,
+      hasUpdate: json['hasUpdate'] == true,
+      extensionLib: json['extensionLib']?.toString() ?? '',
+      sourcesError: _readError(json['sourcesError']),
+    );
+  }
+
+  /// Native load failures arrive as strings; anything blank means "no error".
+  static String? _readError(Object? raw) {
+    if (raw == null) return null;
+    final text = raw.toString().trim();
+    return text.isEmpty ? null : text;
+  }
+
+  final String pkg;
+  final String name;
+  final String versionName;
+
+  /// Extension display name with any legacy `"Tachiyomi: "` prefix stripped.
+  String get displayName => stripExtensionNamePrefix(name);
+  final int versionCode;
+  final String? apk;
+  final String lang;
+  final bool isNsfw;
+  final int nsfw;
+  final List<MihonSourceInfo> sources;
+  final int? apkSize;
+  final Uint8List? iconBytes;
+  final String? iconUrl;
+
+  /// Companion `.jar` asset (extension repo asset field 501). Present on every
+  /// live extension even though this app loads the APK only; recorded so a
+  /// future bundle-only extension can be detected instead of 404-ing.
+  final String? companionUrl;
+
+  /// Human-readable repository display name (for example from `repo.json` or
+  /// a Mihon v2 JSON index), when known.
+  final String? repoName;
+
+  final bool isInstalled;
+  final bool hasUpdate;
+
+  /// `tachiyomix.extensionLib` declared by the APK manifest (`'1.6'` today).
+  /// Empty for packages that do not declare it.
+  final String extensionLib;
+
+  /// Why the native host could not instantiate any source from this package,
+  /// or `null` when loading succeeded. Drives the failure badge in the UI so a
+  /// dead extension never looks healthy.
+  final String? sourcesError;
+
+  /// True when this package declares the 1.6 suspend source-api.
+  bool get isApi16 => extensionLib.startsWith('1.6');
+
+  bool get hasLoadFailure => sourcesError != null;
+
+  bool get isMixed => nsfw == 2;
+
+  /// NSFW rating as the repository enum: 1 = safe, 2 = mixed, 3 = adult.
+  ///
+  /// [nsfw] is 0 when the value was never supplied (a package constructed in
+  /// Dart rather than parsed from an index). Serializing that as a boolean
+  /// used to collapse 2/3 to 1/0, so a persisted mixed or adult entry came
+  /// back as safe. Fall back to [isNsfw] instead of downgrading.
+  int get nsfwRating =>
+      nsfw == 1 || nsfw == 2 || nsfw == 3 ? nsfw : (isNsfw ? 3 : 1);
+
+  String get defaultIconUrl => iconUrl?.trim() ?? '';
+
+  /// Display attribution for the repository that hosts this extension.
+  String get repoLabel {
+    final named = repoName?.trim();
+    if (named != null && named.isNotEmpty) return named;
+
+    final url = apk ?? iconUrl ?? '';
+    final uri = Uri.tryParse(url);
+    final host = uri?.host ?? '';
+    if (host.isNotEmpty) {
+      if (host.contains('githubusercontent.com') && uri!.pathSegments.isNotEmpty) {
+        return uri.pathSegments.first;
+      }
+      return host;
+    }
+    return 'Community Extension';
+  }
+
+  MihonExtension copyWith({
+    String? pkg,
+    String? name,
+    String? versionName,
+    int? versionCode,
+    String? apk,
+    String? lang,
+    bool? isNsfw,
+    int? nsfw,
+    List<MihonSourceInfo>? sources,
+    int? apkSize,
+    Uint8List? iconBytes,
+    String? iconUrl,
+    String? companionUrl,
+    String? repoName,
+    bool? isInstalled,
+    bool? hasUpdate,
+    String? extensionLib,
+    String? sourcesError,
+  }) {
+    return MihonExtension(
+      pkg: pkg ?? this.pkg,
+      name: name ?? this.name,
+      versionName: versionName ?? this.versionName,
+      versionCode: versionCode ?? this.versionCode,
+      apk: apk ?? this.apk,
+      lang: lang ?? this.lang,
+      isNsfw: isNsfw ?? this.isNsfw,
+      nsfw: nsfw ?? this.nsfw,
+      sources: sources ?? this.sources,
+      apkSize: apkSize ?? this.apkSize,
+      iconBytes: iconBytes ?? this.iconBytes,
+      iconUrl: iconUrl ?? this.iconUrl,
+      companionUrl: companionUrl ?? this.companionUrl,
+      repoName: repoName ?? this.repoName,
+      isInstalled: isInstalled ?? this.isInstalled,
+      hasUpdate: hasUpdate ?? this.hasUpdate,
+      extensionLib: extensionLib ?? this.extensionLib,
+      // A successful re-load must be able to CLEAR a previous failure, so
+      // callers pass an explicit `''` to reset rather than null.
+      sourcesError: sourcesError == null
+          ? this.sourcesError
+          : _readError(sourcesError),
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+    'pkg': pkg,
+    'name': name,
+    'version': versionName,
+    'code': versionCode,
+    'apk': apk,
+    'lang': lang,
+    'nsfw': nsfwRating,
+    'sources': sources.map((s) => s.toJson()).toList(),
+    'apkSize': apkSize,
+    'iconUrl': iconUrl,
+    'companionUrl': companionUrl,
+    'repoName': repoName,
+    'isInstalled': isInstalled,
+    'hasUpdate': hasUpdate,
+    'extensionLib': extensionLib,
+    'sourcesError': sourcesError,
+  };
+}
+
+/// Dynamic filter models mapped 1-to-1 to Tachiyomi's `Filter<T>` hierarchy.
+abstract class MihonFilter {
+  const MihonFilter(this.name);
+
+  final String name;
+
+  static MihonFilter fromJson(Map<String, dynamic> json) {
+    final type = json['type']?.toString().toLowerCase() ?? '';
+    final name = json['name']?.toString() ?? '';
+
+    switch (type) {
+      case 'header':
+        return MihonFilterHeader(name);
+      case 'separator':
+        return MihonFilterSeparator(name);
+      case 'select':
+        final values = (json['values'] as List?)?.map((v) => v.toString()).toList() ?? [];
+        final state = (json['state'] as num?)?.toInt() ?? 0;
+        return MihonFilterSelect(name, values: values, state: state);
+      case 'text':
+        return MihonFilterText(name, state: json['state']?.toString() ?? '');
+      case 'checkbox':
+        return MihonFilterCheckBox(name, state: json['state'] == true);
+      case 'tristate':
+        return MihonFilterTriState(name, state: (json['state'] as num?)?.toInt() ?? 0);
+      case 'group':
+        final rawItems = json['items'] as List? ?? [];
+        final items = <MihonFilter>[];
+        for (final item in rawItems) {
+          if (item is Map) {
+            items.add(MihonFilter.fromJson(Map<String, dynamic>.from(item)));
+          }
+        }
+        return MihonFilterGroup(name, items: items);
+      case 'sort':
+        final values = (json['values'] as List?)?.map((v) => v.toString()).toList() ?? [];
+        final rawState = json['state'];
+        int selectedIndex = 0;
+        bool ascending = true;
+        if (rawState is Map) {
+          selectedIndex = (rawState['index'] as num?)?.toInt() ?? 0;
+          ascending = rawState['ascending'] != false;
+        }
+        return MihonFilterSort(
+          name,
+          values: values,
+          selectedIndex: selectedIndex,
+          ascending: ascending,
+        );
+      default:
+        return MihonFilterHeader(name);
+    }
+  }
+
+  /// Deep copy through the wire format - the idiom every editor uses so a
+  /// Source's cached `FilterList` is never mutated in place.
+  static List<MihonFilter> cloneAll(List<MihonFilter> filters) =>
+      [for (final filter in filters) MihonFilter.fromJson(filter.toJson())];
+
+  /// Builds a working copy of [defaults] with the values of [applied] layered
+  /// on top, so reopening a filter sheet shows what the reader actually set
+  /// instead of snapping back to the source's untouched defaults.
+  ///
+  /// Unknown or half-parsed [applied] entries are skipped: an older saved
+  /// payload must never crash the sheet.
+  static List<MihonFilter> withApplied({
+    required List<MihonFilter> defaults,
+    List<Map<String, dynamic>> applied = const [],
+  }) {
+    final working = cloneAll(defaults);
+    if (applied.isEmpty) return working;
+    _mergeList(working, applied);
+    return working;
+  }
+
+  static void _mergeList(List<MihonFilter> filters, List<Map<String, dynamic>> applied) {
+    for (var i = 0; i < filters.length; i++) {
+      final match = _appliedFor(filters[i], applied, i);
+      if (match != null) _mergeState(filters[i], match);
+    }
+  }
+
+  static Map<String, dynamic>? _appliedFor(
+    MihonFilter filter,
+    List<Map<String, dynamic>> applied,
+    int index,
+  ) {
+    if (index < applied.length && _mergeShapeMatches(filter, applied[index])) {
+      return applied[index];
+    }
+    for (final candidate in applied) {
+      if (_mergeShapeMatches(filter, candidate)) return candidate;
+    }
+    return null;
+  }
+
+  static bool _mergeShapeMatches(MihonFilter filter, Map<String, dynamic> raw) =>
+      raw['name']?.toString() == filter.name &&
+      (raw['type']?.toString().toLowerCase() ?? '') == _typeNameOf(filter);
+
+  static String _typeNameOf(MihonFilter filter) {
+    if (filter is MihonFilterHeader) return 'header';
+    if (filter is MihonFilterSeparator) return 'separator';
+    if (filter is MihonFilterSelect) return 'select';
+    if (filter is MihonFilterText) return 'text';
+    if (filter is MihonFilterCheckBox) return 'checkbox';
+    if (filter is MihonFilterTriState) return 'tristate';
+    if (filter is MihonFilterGroup) return 'group';
+    if (filter is MihonFilterSort) return 'sort';
+    return '';
+  }
+
+  static void _mergeState(MihonFilter filter, Map<String, dynamic> raw) {
+    final state = raw['state'];
+    if (filter is MihonFilterSelect) {
+      if (state is num && filter.values.isNotEmpty) {
+        filter.state = state.toInt().clamp(0, filter.values.length - 1);
+      }
+    } else if (filter is MihonFilterText) {
+      if (state != null) filter.state = state.toString();
+    } else if (filter is MihonFilterCheckBox) {
+      if (state is bool) filter.state = state;
+    } else if (filter is MihonFilterTriState) {
+      if (state is num) filter.state = state.toInt().clamp(0, 2);
+    } else if (filter is MihonFilterSort) {
+      if (state is Map) {
+        final index = state['index'];
+        if (index is num && filter.values.isNotEmpty) {
+          filter.selectedIndex = index.toInt().clamp(0, filter.values.length - 1);
+        }
+        final ascending = state['ascending'];
+        if (ascending is bool) filter.ascending = ascending;
+      }
+    } else if (filter is MihonFilterGroup) {
+      final items = raw['items'];
+      if (items is! List) return;
+      final maps = <Map<String, dynamic>>[
+        for (final item in items)
+          if (item is Map) Map<String, dynamic>.from(item),
+      ];
+      _mergeList(filter.items, maps);
+    }
+  }
+
+  Map<String, dynamic> toJson();
+}
+
+
+class MihonFilterHeader extends MihonFilter {
+  const MihonFilterHeader(super.name);
+
+  @override
+  Map<String, dynamic> toJson() => {'type': 'header', 'name': name};
+}
+
+class MihonFilterSeparator extends MihonFilter {
+  const MihonFilterSeparator(super.name);
+
+  @override
+  Map<String, dynamic> toJson() => {'type': 'separator', 'name': name};
+}
+
+class MihonFilterSelect extends MihonFilter {
+  MihonFilterSelect(super.name, {required this.values, this.state = 0});
+
+  final List<String> values;
+  int state;
+
+  @override
+  Map<String, dynamic> toJson() => {
+    'type': 'select',
+    'name': name,
+    'values': values,
+    'state': state,
+  };
+}
+
+class MihonFilterText extends MihonFilter {
+  MihonFilterText(super.name, {this.state = ''});
+
+  String state;
+
+  @override
+  Map<String, dynamic> toJson() => {
+    'type': 'text',
+    'name': name,
+    'state': state,
+  };
+}
+
+class MihonFilterCheckBox extends MihonFilter {
+  MihonFilterCheckBox(super.name, {this.state = false});
+
+  bool state;
+
+  @override
+  Map<String, dynamic> toJson() => {
+    'type': 'checkbox',
+    'name': name,
+    'state': state,
+  };
+}
+
+/// TriState filter: 0 = ignore, 1 = include (+), 2 = exclude (-)
+class MihonFilterTriState extends MihonFilter {
+  MihonFilterTriState(super.name, {this.state = 0});
+
+  int state;
+
+  bool get isIgnored => state == 0;
+  bool get isIncluded => state == 1;
+  bool get isExcluded => state == 2;
+
+  void cycle() {
+    state = (state + 1) % 3;
+  }
+
+  @override
+  Map<String, dynamic> toJson() => {
+    'type': 'tristate',
+    'name': name,
+    'state': state,
+  };
+}
+
+class MihonFilterGroup extends MihonFilter {
+  MihonFilterGroup(super.name, {required this.items});
+
+  final List<MihonFilter> items;
+
+  @override
+  Map<String, dynamic> toJson() => {
+    'type': 'group',
+    'name': name,
+    'items': items.map((i) => i.toJson()).toList(),
+  };
+}
+
+class MihonFilterSort extends MihonFilter {
+  MihonFilterSort(
+    super.name, {
+    required this.values,
+    this.selectedIndex = 0,
+    this.ascending = true,
+  });
+
+  final List<String> values;
+  int selectedIndex;
+  bool ascending;
+
+  @override
+  Map<String, dynamic> toJson() => {
+    'type': 'sort',
+    'name': name,
+    'values': values,
+    'state': {'index': selectedIndex, 'ascending': ascending},
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Filter activity
+//
+// The native host serializes EVERY filter of `getFilterList()`, untouched ones
+// included, so "the serialized list is non-empty" can never mean "a filter is
+// set". Activity is a per-filter comparison against the source's own pristine
+// default state, which is why [defaults] matters: a source may default its
+// Sort to descending, or pre-check a CheckBox.
+
+/// How many filters in [current] hold a value that differs from [defaults].
+///
+/// Pure and total: malformed entries are skipped instead of throwing, because
+/// a half-parsed native payload must never take the search screen down.
+int mihonActiveFilterCount(
+  List<Map<String, dynamic>> current, {
+  List<Map<String, dynamic>>? defaults,
+}) {
+  var count = 0;
+  for (var i = 0; i < current.length; i++) {
+    count += _mihonActiveStateIn(current[i], _mihonDefaultFor(current[i], defaults, i));
+  }
+  return count;
+}
+
+/// Whether any filter in [current] holds a non-default value.
+bool mihonFilterListIsActive(
+  List<Map<String, dynamic>> current, {
+  List<Map<String, dynamic>>? defaults,
+}) =>
+    mihonActiveFilterCount(current, defaults: defaults) > 0;
+
+/// The pristine counterpart of [filter], matched by slot when the serializer
+/// kept the ordering stable and by name+type when it did not.
+Map<String, dynamic>? _mihonDefaultFor(
+  Map<String, dynamic> filter,
+  List<Map<String, dynamic>>? defaults,
+  int index,
+) {
+  if (defaults == null || defaults.isEmpty) return null;
+  if (index < defaults.length && _mihonSameFilterShape(defaults[index], filter)) {
+    return defaults[index];
+  }
+  for (final candidate in defaults) {
+    if (_mihonSameFilterShape(candidate, filter)) return candidate;
+  }
+  return null;
+}
+
+bool _mihonSameFilterShape(Map<String, dynamic> a, Map<String, dynamic> b) =>
+    _mihonTypeOf(a) == _mihonTypeOf(b) && a['name']?.toString() == b['name']?.toString();
+
+String _mihonTypeOf(Map<String, dynamic> filter) =>
+    filter['type']?.toString().toLowerCase() ?? '';
+
+int _mihonIntOf(Object? value) => value is num ? value.toInt() : 0;
+
+bool _mihonBoolOf(Object? value) => value == true;
+
+String _mihonTextOf(Object? value) => value is String ? value : (value == null ? '' : value.toString());
+
+/// How many states [filter] changed relative to [base] (null means the
+/// canonical untouched state).
+int _mihonActiveStateIn(Map<String, dynamic> filter, Map<String, dynamic>? base) {
+  switch (_mihonTypeOf(filter)) {
+    case 'select':
+    case 'tristate':
+      return _mihonIntOf(filter['state']) == _mihonIntOf(base?['state']) ? 0 : 1;
+
+    case 'text':
+      return _mihonTextOf(filter['state']).trim() == _mihonTextOf(base?['state']).trim() ? 0 : 1;
+
+    case 'checkbox':
+      return _mihonBoolOf(filter['state']) == _mihonBoolOf(base?['state']) ? 0 : 1;
+
+    case 'sort':
+      final state = filter['state'];
+      if (state is! Map) return 0;
+      final index = _mihonIntOf(state['index']);
+      final ascending = state['ascending'] != false;
+      final baseState = base?['state'];
+      // Without the pristine defaults a Sort's direction is unknowable, so
+      // compare the index only: a source that defaults to descending must not
+      // look like an applied filter.
+      if (baseState is! Map) return index == 0 ? 0 : 1;
+      final baseIndex = _mihonIntOf(baseState['index']);
+      final baseAscending = baseState['ascending'] != false;
+      return index == baseIndex && ascending == baseAscending ? 0 : 1;
+
+    case 'group':
+      final items = filter['items'];
+      if (items is! List) return 0;
+      final baseItemsRaw = base?['items'];
+      final baseItemMaps = baseItemsRaw is List
+          ? [
+              for (final b in baseItemsRaw)
+                if (b is Map) Map<String, dynamic>.from(b),
+            ]
+          : null;
+      var count = 0;
+      for (var i = 0; i < items.length; i++) {
+        final item = items[i];
+        if (item is! Map) continue;
+        final itemMap = Map<String, dynamic>.from(item);
+        final baseItem = _mihonDefaultFor(itemMap, baseItemMaps, i);
+        count += _mihonActiveStateIn(itemMap, baseItem);
+      }
+      return count;
+
+    default:
+      // header / separator / unknown types never carry state.
+      return 0;
+  }
+}
+

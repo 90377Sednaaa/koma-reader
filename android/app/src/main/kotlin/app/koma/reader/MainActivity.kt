@@ -1,0 +1,145 @@
+package app.koma.reader
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.os.Build
+import android.os.Bundle
+import android.util.Log
+import android.view.KeyEvent
+import android.view.WindowManager
+import androidx.core.content.FileProvider
+import app.koma.reader.mihon.MihonExtensionManager
+import app.koma.reader.mihon.MihonMethodChannelHandler
+import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
+import java.io.File
+
+class MainActivity : FlutterActivity() {
+    private val clipboardTag = "KomaClipboard"
+    private var mihonChannel: MethodChannel? = null
+    private var mihonHandler: MihonMethodChannelHandler? = null
+    private var volumeKeyChannel: MethodChannel? = null
+    @Volatile
+    private var interceptVolumeKeys: Boolean = false
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes.layoutInDisplayCutoutMode =
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            splashScreen.setOnExitAnimationListener { splashScreenView ->
+                splashScreenView.remove()
+            }
+        }
+    }
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        // Defer MihonExtensionManager instantiation until the first channel
+        // call runs on Dispatchers.IO so Android's UI thread never blocks on
+        // OkHttp's DiskLruCache, SharedPreferences, or Injekt setup at boot.
+        val handler = MihonMethodChannelHandler(applicationContext) {
+            MihonExtensionManager.getInstance(applicationContext)
+        }
+        mihonHandler = handler
+        mihonChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "koma/mihon_extension",
+        ).apply { setMethodCallHandler(handler) }
+
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "koma/clipboard",
+        ).setMethodCallHandler { call, result ->
+            if (call.method == "copyImage") {
+                val path = call.argument<String>("path")
+                val mime = call.argument<String>("mime") ?: "image/jpeg"
+                if (path == null) {
+                    result.error("INVALID_ARGS", "path is required", null)
+                    return@setMethodCallHandler
+                }
+                try {
+                    copyImageToClipboard(path, mime)
+                    result.success(true)
+                } catch (e: Exception) {
+                    Log.w(clipboardTag, "copyImage failed", e)
+                    result.error("COPY_FAILED", e.message, null)
+                }
+            } else {
+                result.notImplemented()
+            }
+        }
+
+        volumeKeyChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "koma/volume_keys",
+        ).apply {
+            setMethodCallHandler { call, result ->
+                if (call.method == "setInterceptEnabled") {
+                    interceptVolumeKeys = call.argument<Boolean>("enabled") ?: false
+                    result.success(true)
+                } else {
+                    result.notImplemented()
+                }
+            }
+        }
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (interceptVolumeKeys) {
+            val code = event.keyCode
+            if (code == KeyEvent.KEYCODE_VOLUME_UP || code == KeyEvent.KEYCODE_VOLUME_DOWN) {
+                if (event.action == KeyEvent.ACTION_DOWN) {
+                    val direction = if (code == KeyEvent.KEYCODE_VOLUME_UP) "up" else "down"
+                    volumeKeyChannel?.invokeMethod("onVolumeKey", direction)
+                }
+                return true
+            }
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun onDestroy() {
+        // Drop the channel handler, cancel the coroutine scope and remove any
+        // pending main-handler reply callbacks before the engine goes away.
+        interceptVolumeKeys = false
+        volumeKeyChannel?.setMethodCallHandler(null)
+        volumeKeyChannel = null
+        mihonChannel?.setMethodCallHandler(null)
+        mihonHandler?.dispose()
+        mihonHandler = null
+        mihonChannel = null
+        super.onDestroy()
+    }
+
+    /// Puts an image file on the system clipboard as image content through
+    /// the app's FileProvider. `ClipData.newUri` infers the image MIME type
+    /// and grants receiving apps temporary read access. Android 13+ shows
+    /// the clip in the clipboard editor and keyboards can paste it into any
+    /// message field; older versions keep it for apps that accept image
+    /// pastes.
+    private fun copyImageToClipboard(path: String, mime: String) {
+        val file = File(path)
+        require(file.exists()) { "image file missing: $path" }
+        val uri = FileProvider.getUriForFile(
+            this,
+            "$packageName.fileprovider",
+            file,
+        )
+        // Explicit description (newUri can't force a mime) + the same
+        // grant-read intent newUri attaches, so receiving apps may read
+        // the FileProvider content.
+        val description = android.content.ClipDescription("Koma page", arrayOf(mime))
+        val grant = android.content.Intent().apply {
+            addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val item = ClipData.Item(null as CharSequence?, null as String?, grant, uri)
+        val clip = ClipData(description, item)
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(clip)
+    }
+}

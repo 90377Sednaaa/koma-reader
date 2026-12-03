@@ -1,0 +1,306 @@
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+
+import '../../providers/bookmark_provider.dart';
+import '../../services/update_settings_store.dart';
+import '../../theme/app_theme.dart';
+import '../../theme/koma_typography.dart';
+import '../../widgets/app_top_bar.dart';
+import '../../widgets/glass/glass.dart';
+
+/// Mihon-style Library & Chapter Updates settings screen: configures automatic
+/// update cadence, Smart Update skip rules, and global category exclusions.
+class UpdateSettingsScreen extends StatefulWidget {
+  const UpdateSettingsScreen({super.key, this.settingsStore});
+
+  final UpdateSettingsStore? settingsStore;
+
+  @override
+  State<UpdateSettingsScreen> createState() => _UpdateSettingsScreenState();
+}
+
+class _UpdateSettingsScreenState extends State<UpdateSettingsScreen> {
+  UpdateSettingsStore _resolveStore(BuildContext context) {
+    if (widget.settingsStore != null) return widget.settingsStore!;
+    try {
+      return context.watch<UpdateSettingsStore?>() ??
+          UpdateSettingsStore.instance;
+    } catch (_) {
+      return UpdateSettingsStore.instance;
+    }
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    final store = widget.settingsStore ?? UpdateSettingsStore.instance;
+    if (!store.loaded) {
+      store.load();
+    }
+  }
+
+  Future<void> _pickInterval(
+    BuildContext context,
+    UpdateSettingsStore store,
+  ) async {
+    final colors = context.komaColors;
+    await showKomaGlassSheet<void>(
+      context: context,
+      title: 'Automatic updates',
+      subtitle: 'Runs when launching or resuming Koma',
+      builder: (sheetCtx) => ListView(
+        shrinkWrap: true,
+        padding: const EdgeInsets.only(bottom: 16),
+        children: [
+          for (final option in AutoUpdateInterval.values)
+            ListTile(
+              contentPadding: const EdgeInsets.symmetric(horizontal: 20),
+              title: Text(
+                option.label,
+                style: context.komaText.bodyStrong.copyWith(
+                  color: store.interval == option
+                      ? colors.primary
+                      : colors.textPrimary,
+                ),
+              ),
+              trailing: store.interval == option
+                  ? Icon(Icons.check_rounded, color: colors.primary, size: 20)
+                  : null,
+              onTap: () {
+                store.setInterval(option);
+                Navigator.of(sheetCtx).pop();
+              },
+            ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.komaColors;
+    final store = _resolveStore(context);
+
+    List<String> categories = const [];
+    try {
+      categories = context.watch<BookmarkProvider?>()?.categoryNames ?? const [];
+    } catch (_) {}
+
+    return ListenableBuilder(
+      listenable: store,
+      builder: (context, _) {
+        return Scaffold(
+          backgroundColor: colors.background,
+          body: SafeArea(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const AppTopBar(
+                  title: 'Library & Chapter Updates',
+                  plainBack: true,
+                  showDownloads: false,
+                ),
+                Expanded(
+                  child: ListView(
+                    physics: const BouncingScrollPhysics(),
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
+                    children: [
+                      _SectionLabel('AUTOMATIC SCHEDULE'),
+                      const SizedBox(height: 8),
+                      KomaGlassCard(
+                        padding: EdgeInsets.zero,
+                        child: ListTile(
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 18,
+                            vertical: 4,
+                          ),
+                          leading: Icon(
+                            Icons.schedule_rounded,
+                            size: 21,
+                            color: colors.textMuted,
+                          ),
+                          title: Text(
+                            'Automatic updates',
+                            style: context.komaText.bodyStrong,
+                          ),
+                          subtitle: Text(
+                            switch (store.interval) {
+                              AutoUpdateInterval.never =>
+                                'Manual refresh only (Never)',
+                              AutoUpdateInterval.onLaunch =>
+                                'Every time you open Koma',
+                              _ => '${store.interval.label} on launch & resume',
+                            },
+                            style: context.komaText.bodySmall,
+                          ),
+                          trailing: Icon(
+                            Icons.chevron_right_rounded,
+                            color: colors.textMuted,
+                          ),
+                          onTap: () => _pickInterval(context, store),
+                        ),
+                      ),
+                      const SizedBox(height: 22),
+                      _SectionLabel('SMART UPDATE RULES'),
+                      const SizedBox(height: 8),
+                      KomaGlassCard(
+                        padding: EdgeInsets.zero,
+                        child: Column(
+                          children: [
+                            _SmartToggleRow(
+                              title: 'Skip On-Hold titles',
+                              subtitle:
+                                  'Pause update checks for manga marked On Hold',
+                              value: store.skipOnHold,
+                              onChanged: store.setSkipOnHold,
+                            ),
+                            _RowDivider(),
+                            _SmartToggleRow(
+                              title: 'Skip titles with unread chapters',
+                              subtitle:
+                                  'Skip series that still have unread chapters',
+                              value: store.skipWithUnread,
+                              onChanged: store.setSkipWithUnread,
+                            ),
+                            _RowDivider(),
+                            _SmartToggleRow(
+                              title: 'Skip not-started titles',
+                              subtitle:
+                                  'Skip saved series you have not started reading',
+                              value: store.skipNotStarted,
+                              onChanged: store.setSkipNotStarted,
+                            ),
+                            _RowDivider(),
+                            _SmartToggleRow(
+                              title: 'Skip completed or stopped titles',
+                              subtitle:
+                                  'Exclude Completed, Dropped, Finished, and Cancelled series',
+                              value: store.skipCompletedOrDropped,
+                              onChanged: store.setSkipCompletedOrDropped,
+                            ),
+                            _RowDivider(),
+                            _SmartToggleRow(
+                              title: 'Predict release schedule',
+                              subtitle:
+                                  'Space automatic checks using each series release cadence (manual refresh always checks)',
+                              value: store.useReleaseCadence,
+                              onChanged: store.setUseReleaseCadence,
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 22),
+                      _SectionLabel('CATEGORIES INCLUDED IN GLOBAL UPDATES'),
+                      const SizedBox(height: 8),
+                      KomaGlassCard(
+                        padding: const EdgeInsets.all(16),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            if (categories.isEmpty)
+                              Text(
+                                'No library categories created yet. All non-muted titles follow Smart Update rules above.',
+                                style: context.komaText.bodySmall.copyWith(
+                                  color: colors.textMuted,
+                                ),
+                              )
+                            else ...[
+                              Text(
+                                'Selected categories run during global updates. Pull down inside a specific category tab in Library to force-check it anytime.',
+                                style: context.komaText.bodySmall.copyWith(
+                                  color: colors.textMuted,
+                                ),
+                              ),
+                              const SizedBox(height: 12),
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 8,
+                                children: [
+                                  for (final cat in categories)
+                                    KomaGlassPill(
+                                      label: cat,
+                                      compact: true,
+                                      selected: !store.excludedCategories
+                                          .contains(cat),
+                                      onTap: () => store.toggleCategoryExcluded(
+                                        cat,
+                                        !store.excludedCategories.contains(cat),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _SectionLabel extends StatelessWidget {
+  const _SectionLabel(this.text);
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(left: 4),
+      child: Text(
+        text,
+        style: context.komaText.eyebrow.copyWith(
+          color: context.komaColors.textMuted,
+        ),
+      ),
+    );
+  }
+}
+
+class _SmartToggleRow extends StatelessWidget {
+  const _SmartToggleRow({
+    required this.title,
+    required this.subtitle,
+    required this.value,
+    required this.onChanged,
+  });
+
+  final String title;
+  final String subtitle;
+  final bool value;
+  final ValueChanged<bool> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return SwitchListTile.adaptive(
+      contentPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 4),
+      title: Text(title, style: context.komaText.bodyStrong),
+      subtitle: Text(
+        subtitle,
+        style: context.komaText.bodySmall.copyWith(
+          color: context.komaColors.textMuted,
+        ),
+      ),
+      value: value,
+      onChanged: onChanged,
+    );
+  }
+}
+
+class _RowDivider extends StatelessWidget {
+  @override
+  Widget build(BuildContext context) {
+    return Divider(
+      color: context.komaHairline(const Color(0x12FFFFFF)),
+      height: 1,
+      indent: 18,
+    );
+  }
+}

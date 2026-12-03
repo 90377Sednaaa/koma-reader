@@ -1,0 +1,24 @@
+Koma
+Copyright 2026 90377Sednaaa and Koma Contributors
+
+This product includes software and compatibility interfaces adapted from the
+following open-source projects:
+
+- Mihon / Tachiyomi Source API & Network Interfaces
+  Copyright (C) Mihon & Tachiyomi Contributors
+  Licensed under the Apache License, Version 2.0
+  (android/app/src/main/kotlin/eu/kanade/tachiyomi/)
+
+- OkHttp Compression & Zstd Interop Shims
+  Copyright (C) Square, Inc.
+  Licensed under the Apache License, Version 2.0
+  (android/app/src/main/kotlin/okhttp3/, android/app/src/main/kotlin/com/squareup/zstd/)
+
+- Poppins Font Family
+  Copyright 2020 The Poppins Project Authors (Indian Type Foundry)
+  Licensed under the SIL Open Font License, Version 1.1
+  (assets/fonts/)
+
+Full runtime license attributions for all Dart, Flutter, and Android
+dependencies are also accessible inside the app under
+Profile > About Koma > Open source licenses.
