@@ -95,6 +95,12 @@ class _MihonFilterListState extends State<MihonFilterList> {
     super.dispose();
   }
 
+  /// Outline for idle chips, fields and cards. The old stroke was the surface
+  /// colour at 20-35% opacity, which is the sheet colour - the controls looked
+  /// borderless. A light stroke keeps every option readable as a control.
+  Color get _idleBorder =>
+      context.komaHairline(Colors.white.withValues(alpha: 0.18));
+
   String _slotKey(int index, String name) => '$index:$name';
 
   TextEditingController _textController(String key, String initial) =>
@@ -189,7 +195,7 @@ class _MihonFilterListState extends State<MihonFilterList> {
                     decoration: BoxDecoration(
                       color: colors.surfaceHigh,
                       borderRadius: BorderRadius.circular(9),
-                      border: Border.all(color: colors.surfaceHigh.withValues(alpha: 0.3)),
+                      border: Border.all(color: _idleBorder),
                     ),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
@@ -398,7 +404,7 @@ class _MihonFilterListState extends State<MihonFilterList> {
                               color: colors.surfaceHigh,
                               borderRadius: BorderRadius.circular(10),
                               border: Border.all(
-                                color: colors.surfaceHigh.withValues(alpha: 0.3),
+                                color: _idleBorder,
                               ),
                             ),
                             child: Text(
@@ -463,7 +469,7 @@ class _MihonFilterListState extends State<MihonFilterList> {
         decoration: BoxDecoration(
           color: colors.surfaceHigh.withValues(alpha: 0.45),
           borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: colors.surfaceHigh.withValues(alpha: 0.3)),
+          border: Border.all(color: _idleBorder),
         ),
         child: TextField(
           controller: controller,
@@ -618,7 +624,7 @@ class _MihonFilterListState extends State<MihonFilterList> {
           decoration: BoxDecoration(
             color: colors.surfaceHigh,
             borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: colors.surfaceHigh.withValues(alpha: 0.35)),
+            border: Border.all(color: _idleBorder),
           ),
           child: Row(
             children: [
@@ -665,7 +671,7 @@ class _MihonFilterListState extends State<MihonFilterList> {
 
   Widget _triStateChip(KomaColors colors, MihonFilterTriState chip) {
     var background = colors.surfaceHigh.withValues(alpha: 0.5);
-    var border = colors.surfaceHigh.withValues(alpha: 0.25);
+    var border = _idleBorder;
     var textColor = colors.textPrimary;
     IconData? icon;
 
@@ -727,7 +733,7 @@ class _MihonFilterListState extends State<MihonFilterList> {
           color: selected ? colors.primary.withValues(alpha: 0.2) : colors.surfaceHigh.withValues(alpha: 0.5),
           borderRadius: BorderRadius.circular(12),
           border: Border.all(
-            color: selected ? colors.primary : colors.surfaceHigh.withValues(alpha: 0.25),
+            color: selected ? colors.primary : _idleBorder,
           ),
         ),
         child: Text(
@@ -765,7 +771,7 @@ class _MihonFilterListState extends State<MihonFilterList> {
                 border: Border.all(
                   color: isSelected(i)
                       ? colors.primary
-                      : colors.surfaceHigh.withValues(alpha: 0.25),
+                      : _idleBorder,
                 ),
               ),
               child: Text(
@@ -915,7 +921,7 @@ class _MihonFilterListState extends State<MihonFilterList> {
                   color: colors.surfaceHigh.withValues(alpha: 0.4),
                   borderRadius: BorderRadius.circular(10),
                   border: Border.all(
-                    color: colors.surfaceHigh.withValues(alpha: 0.2),
+                    color: _idleBorder,
                   ),
                 ),
                 child: Row(
@@ -979,7 +985,7 @@ class _MihonFilterListState extends State<MihonFilterList> {
   BoxDecoration _cardDecoration(KomaColors colors) => BoxDecoration(
         color: colors.surfaceHigh.withValues(alpha: 0.4),
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: colors.surfaceHigh.withValues(alpha: 0.2)),
+        border: Border.all(color: _idleBorder),
       );
 
   Widget _card(KomaColors colors, Widget child) {
