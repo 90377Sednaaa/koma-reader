@@ -103,4 +103,37 @@ void main() {
     expect(stats.chaptersRead, 0); // totals come from tiers, not events
     expect(stats.bestDayChapters, 1); // but time views count events
   });
+
+  test('recordAll writes a whole history in one pass', () async {
+    SharedPreferences.setMockInitialValues({});
+    final store = ReadEventStore();
+    await store.load();
+
+    await store.recordAll([
+      ReadEventEntry(
+          timestamp: DateTime.utc(2026, 10, 2), bookmarkKey: 'k1', chapterId: 'c2'),
+      ReadEventEntry(
+          timestamp: DateTime.utc(2026, 10, 1), bookmarkKey: 'k1', chapterId: 'c1'),
+      // Duplicate within the batch: recorded once.
+      ReadEventEntry(
+          timestamp: DateTime.utc(2026, 10, 3), bookmarkKey: 'k1', chapterId: 'c1'),
+    ]);
+
+    // Sorted oldest first, deduped.
+    expect(store.entries.map((e) => e.chapterId), ['c1', 'c2']);
+    expect(store.entries.first.timestamp, DateTime.utc(2026, 10, 1));
+
+    // And persisted once, so a fresh instance sees the same log.
+    final reloaded = ReadEventStore();
+    await reloaded.load();
+    expect(reloaded.entries.map((e) => e.chapterId), ['c1', 'c2']);
+  });
+
+  test('recordAll is a no-op for an empty batch', () async {
+    SharedPreferences.setMockInitialValues({});
+    final store = ReadEventStore();
+    await store.load();
+    await store.recordAll(const []);
+    expect(store.entries, isEmpty);
+  });
 }

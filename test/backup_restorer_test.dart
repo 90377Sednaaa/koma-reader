@@ -1,17 +1,24 @@
 // test/backup_restorer_test.dart
 import 'package:flutter_test/flutter_test.dart';
 import 'package:koma/models/bookmark.dart';
+import 'package:koma/models/chapter_record.dart';
 import 'package:koma/services/backup/backup_builder.dart';
 import 'package:koma/services/backup/backup_codec.dart';
 import 'package:koma/services/backup/backup_model.dart';
 import 'package:koma/services/backup/backup_restorer.dart';
 import 'package:koma/services/backup/backup_sources.dart';
+import 'package:koma/services/read_event_store.dart';
 
 const _kExtNumericId = 123456789012345;
 const _kExtSourceId = 'mihon_$_kExtNumericId';
 const _kExt2NumericId = 987654321098765;
 const _kExt2SourceId = 'mihon_$_kExt2NumericId';
-final _kExtKey = '${keyPrefixForSource(_kExtSourceId)}/series/01JABC/one-piece';
+/// Canonical form - exactly what the app stores for this title. The old tests
+/// asserted the raw `'$prefix$sourceKey'` string, which is the bug itself.
+final _kExtKey = Bookmark.keyFor(
+  prefix: keyPrefixForSource(_kExtSourceId),
+  key: '/series/01JABC/one-piece',
+);
 const _kInstalledSources = {_kExtSourceId, _kExt2SourceId};
 
 Bookmark _incoming() => Bookmark(
@@ -62,12 +69,13 @@ MihonBackupManga _mihonManga({
         MihonBackupChapter(url: '/chapters/01JC1', name: 'Ch. 1111', read: true),
       ],
       categories: const [0],
-      historyUrl: '/chapters/01JC1',
-      historyLastReadMs: 1763736000000,
+      history: [
+        MihonBackupHistory(url: '/chapters/01JC1', lastReadMs: 1763736000000),
+      ],
     );
 
 void main() {
-  test('Mihon-only file builds bookmarks and skips unknown sources', () {
+  test('Mihon-only file keeps titles from uninstalled sources as stubs', () {
     final plan = planRestore(RestoreInput(
       koma: null,
       mihon: MihonBackup(
@@ -86,7 +94,8 @@ void main() {
       installedSourceIds: _kInstalledSources,
     ));
 
-    expect(plan.savedWrites.length, 2);
+    // The uninstalled-source title is KEPT, not dropped.
+    expect(plan.savedWrites.length, 3);
     final ext = plan.savedWrites.firstWhere((b) => b.key == _kExtKey);
     expect(ext.sourceId, _kExtSourceId);
     expect(ext.sourceKey, '/series/01JABC/one-piece');
@@ -97,8 +106,10 @@ void main() {
     expect(ext.chapterCount, 2);
     expect(ext.categories, ['Reading']);
     expect(plan.readerSeriesModes[_kExtKey], 'rtl'); // from viewer=2
-    expect(plan.skippedCount, 1);
-    expect(plan.skippedSample.single, contains('unsupported source'));
+    expect(plan.skippedCount, 0);
+    expect(plan.unsupportedSourceManga, isEmpty);
+    expect(plan.stubSources, hasLength(1));
+    expect(plan.stubSources.single.sourceId, 999);
     expect(plan.wipeFirst, isFalse);
   });
 
@@ -322,8 +333,9 @@ void main() {
           lastPageRead: 12,
         ),
       ],
-      historyUrl: '/chapter/1',
-      historyLastReadMs: 1700000000000,
+      history: [
+        MihonBackupHistory(url: '/chapter/1', lastReadMs: 1700000000000),
+      ],
     );
 
     // Installed extension: restores directly with deterministic mihon key prefix.
@@ -342,11 +354,18 @@ void main() {
     final restored = installedPlan.savedWrites.single;
     expect(restored.sourceId, extId);
     expect(restored.sourceKey, '/manga/berserk');
-    expect(restored.key, '${keyPrefixForSource(extId)}/manga/berserk');
+    expect(
+      restored.key,
+      Bookmark.keyFor(
+        prefix: keyPrefixForSource(extId),
+        key: '/manga/berserk',
+      ),
+    );
     expect(restored.completedChapterIds, ['/chapter/1']);
     expect(restored.page, 12);
 
-    // Uninstalled extension: routes to unsupportedSourceManga.
+    // Uninstalled extension: the title is kept and the source is recorded
+    // as a stub, so the library can explain what to install.
     final missingPlan = planRestore(RestoreInput(
       koma: null,
       mihon: MihonBackup(manga: [mihonManga]),
@@ -357,8 +376,9 @@ void main() {
       appSupportsSchemaVersion: kKomaBackupSchemaVersion,
       installedSourceIds: const {'local'},
     ));
-    expect(missingPlan.addedCount, 0);
-    expect(missingPlan.unsupportedSourceManga, hasLength(1));
+    expect(missingPlan.addedCount, 1);
+    expect(missingPlan.unsupportedSourceManga, isEmpty);
+    expect(missingPlan.stubSources.single.sourceId, numericId);
 
     // Full .tachibk encode -> decode -> planRestore round-trip for a mihon_* bookmark.
     final exported = KomaBackup(
@@ -385,5 +405,620 @@ void main() {
     expect(roundTripPlan.savedWrites.single.key, restored.key);
     expect(roundTripPlan.savedWrites.single.sourceId, extId);
     expect(roundTripPlan.savedWrites.single.completedChapterIds, ['/chapter/1']);
+  });
+
+  group('canonical keys', () {
+    // The exact shape that broke: an extension URL with slashes and a percent.
+    const slashUrl = 'https://site.example/manga/one-piece?v=1%2F2';
+
+    Bookmark canonicalRow() => Bookmark(
+          key: Bookmark.keyFor(
+            prefix: keyPrefixForSource(_kExtSourceId),
+            key: slashUrl,
+          ),
+          title: 'One Piece',
+          sourceId: _kExtSourceId,
+          sourceKey: slashUrl,
+          lastChapterId: 'https://site.example/ch/1',
+          lastChapterLabel: 'Ch. 1',
+          completedChapterIds: const ['https://site.example/ch/1'],
+          updatedAt: DateTime.utc(2026, 10, 23),
+        );
+
+    test('a Koma round-trip over slash/percent urls restores zero duplicates',
+        () {
+      final row = canonicalRow();
+      final bytes = encodeBackupFile(KomaBackup(
+        schemaVersion: kKomaBackupSchemaVersion,
+        appVersion: 'koma',
+        createdAt: DateTime.utc(2026, 12, 4),
+        saved: [row],
+      ));
+      final decoded = decodeBackupBytes(bytes);
+      final payload = komaPayloadFromJson(decoded.komaPayloadJson!);
+
+      // Restore into a library that already holds this exact title.
+      final plan = planRestore(RestoreInput(
+        koma: payload,
+        mihon: decoded.mihon,
+        currentSaved: {row.key: row},
+        currentLocal: const {},
+        currentMangaPrefsAreDefault: true,
+        replace: false,
+        appSupportsSchemaVersion: kKomaBackupSchemaVersion,
+        installedSourceIds: _kInstalledSources,
+      ));
+
+      expect(plan.savedWrites, hasLength(1));
+      expect(plan.addedCount, 0);
+      expect(plan.mergedCount, 1);
+      expect(plan.addedCount + plan.mergedCount, plan.savedWrites.length);
+      expect(plan.savedWrites.single.key, row.key);
+      // A canonical key never carries a raw path separator.
+      expect(plan.savedWrites.single.key.contains('/'), isFalse);
+    });
+
+    test('the same Mihon file restored twice stays at one row per title', () {
+      final mihon = MihonBackup(
+        manga: [_mihonManga()],
+        categories: const ['Reading'],
+      );
+      RestorePlan restore(Map<String, Bookmark> current) => planRestore(
+            RestoreInput(
+              koma: null,
+              mihon: mihon,
+              currentSaved: current,
+              currentLocal: const {},
+              currentMangaPrefsAreDefault: true,
+              replace: false,
+              appSupportsSchemaVersion: kKomaBackupSchemaVersion,
+              installedSourceIds: _kInstalledSources,
+            ),
+          );
+
+      final first = restore(const {});
+      expect(first.addedCount, 1);
+      expect(first.savedWrites.single.key, _kExtKey);
+
+      final second = restore({for (final b in first.savedWrites) b.key: b});
+      expect(second.savedWrites, hasLength(1));
+      expect(second.addedCount, 0);
+      expect(second.mergedCount, 1);
+      expect(second.savedWrites.single.key, _kExtKey);
+    });
+
+    test('a pre-fix unsanitized row folds into its canonical row', () {
+      // Exactly what an earlier Koma left on disk: raw prefix + raw url.
+      final legacy = Bookmark(
+        key: '${keyPrefixForSource(_kExtSourceId)}/series/01JABC/one-piece',
+        title: 'One Piece',
+        sourceId: _kExtSourceId,
+        sourceKey: '/series/01JABC/one-piece',
+        completedChapterIds: const ['/chapters/01JC0'],
+        updatedAt: DateTime.utc(2026, 10, 20),
+      );
+      final plan = planRestore(RestoreInput(
+        koma: null,
+        mihon: MihonBackup(manga: [_mihonManga()]),
+        currentSaved: {legacy.key: legacy},
+        currentLocal: const {},
+        currentMangaPrefsAreDefault: true,
+        replace: false,
+        appSupportsSchemaVersion: kKomaBackupSchemaVersion,
+        installedSourceIds: _kInstalledSources,
+      ));
+
+      expect(plan.savedWrites, hasLength(1));
+      expect(plan.addedCount, 0);
+      expect(plan.mergedCount, 1);
+      expect(plan.savedWrites.single.key, _kExtKey);
+      // The merge kept the legacy row's progress instead of dropping it.
+      expect(
+        plan.savedWrites.single.completedChapterIds,
+        contains('/chapters/01JC0'),
+      );
+    });
+
+    test('per-key tiers follow a legacy key onto its canonical row', () {
+      final legacyKey =
+          '${keyPrefixForSource(_kExtSourceId)}/series/01JABC/one-piece';
+      final legacy = Bookmark(
+        key: legacyKey,
+        title: 'One Piece',
+        sourceId: _kExtSourceId,
+        sourceKey: '/series/01JABC/one-piece',
+        updatedAt: DateTime.utc(2026, 10, 20),
+      );
+      final plan = planRestore(RestoreInput(
+        koma: KomaBackup(
+          schemaVersion: kKomaBackupSchemaVersion,
+          appVersion: 'koma',
+          createdAt: DateTime.utc(2026, 12, 4),
+          saved: [legacy],
+          readerSeriesModes: {legacyKey: 'vertical'},
+          updateBaselines: {legacyKey: 12},
+          trackerMappings: [
+            BackupTrackerMapping(bookmarkKey: legacyKey, anilistMediaId: 30013),
+          ],
+        ),
+        mihon: MihonBackup(manga: [_mihonManga()]),
+        currentSaved: const {},
+        currentLocal: const {},
+        currentMangaPrefsAreDefault: true,
+        replace: false,
+        appSupportsSchemaVersion: kKomaBackupSchemaVersion,
+        installedSourceIds: _kInstalledSources,
+      ));
+
+      expect(plan.savedWrites.single.key, _kExtKey);
+      expect(plan.readerSeriesModes[_kExtKey], 'vertical');
+      expect(plan.updateBaselines[_kExtKey], 12);
+      expect(plan.trackerMappings.single.bookmarkKey, _kExtKey);
+      expect(plan.readerSeriesModes.containsKey(legacyKey), isFalse);
+    });
+
+    test('lastChapterIndex is the resume POSITION, not the read count', () {
+      final manga = MihonBackupManga(
+        source: _kExtNumericId,
+        url: '/series/sparse',
+        title: 'Sparse',
+        chapters: [
+          MihonBackupChapter(url: '/ch/1', name: 'Ch. 1', read: true),
+          MihonBackupChapter(url: '/ch/2', name: 'Ch. 2', read: true),
+          MihonBackupChapter(url: '/ch/3', name: 'Ch. 3'),
+          MihonBackupChapter(url: '/ch/4', name: 'Ch. 4'),
+          MihonBackupChapter(url: '/ch/5', name: 'Ch. 5', read: true),
+        ],
+        history: [
+          MihonBackupHistory(url: '/ch/5', lastReadMs: 1763736000000),
+        ],
+      );
+      final plan = planRestore(RestoreInput(
+        koma: null,
+        mihon: MihonBackup(manga: [manga]),
+        currentSaved: const {},
+        currentLocal: const {},
+        currentMangaPrefsAreDefault: true,
+        replace: false,
+        appSupportsSchemaVersion: kKomaBackupSchemaVersion,
+        installedSourceIds: _kInstalledSources,
+      ));
+      // Three chapters are read, but the resume point sits at position 4.
+      expect(plan.savedWrites.single.completedChapterIds, hasLength(3));
+      expect(plan.savedWrites.single.lastChapterIndex, 4);
+    });
+
+    test('local titles match the row already on disk', () {
+      const localKey = 'local:Berserk';
+      final localRow = Bookmark(
+        key: localKey,
+        title: 'Berserk',
+        sourceId: 'local',
+        sourceKey: 'Berserk',
+        updatedAt: DateTime.utc(2026, 10, 20),
+      );
+      final plan = planRestore(RestoreInput(
+        koma: null,
+        mihon: MihonBackup(manga: [
+          MihonBackupManga(
+            source: kLocalMihonSourceId,
+            url: 'Berserk',
+            title: 'Berserk',
+          ),
+        ]),
+        currentSaved: {localKey: localRow},
+        currentLocal: const {},
+        currentMangaPrefsAreDefault: true,
+        replace: false,
+        appSupportsSchemaVersion: kKomaBackupSchemaVersion,
+      ));
+      expect(plan.savedWrites.single.key, localKey);
+      expect(plan.addedCount, 0);
+      expect(plan.mergedCount, 1);
+    });
+  });
+
+  group('per-chapter tier', () {
+    MihonBackupManga detailed() => MihonBackupManga(
+          source: _kExtNumericId,
+          url: '/series/detailed',
+          title: 'Detailed',
+          chapters: [
+            MihonBackupChapter(
+              url: '/ch/1',
+              name: 'Ch. 1',
+              read: true,
+              lastPageRead: 12,
+              sourceOrder: 0,
+              scanlator: 'Group A',
+              chapterNumber: 1,
+            ),
+            MihonBackupChapter(
+              url: '/ch/2',
+              name: 'Ch. 2',
+              bookmark: true,
+              lastPageRead: 5,
+              sourceOrder: 1,
+              chapterNumber: 2.5,
+            ),
+          ],
+          history: [
+            MihonBackupHistory(
+              url: '/ch/1',
+              lastReadMs: 1700000000000,
+              readDurationMs: 90000,
+            ),
+            MihonBackupHistory(url: '/ch/2', lastReadMs: 1700000100000),
+          ],
+        );
+
+    test('the plan carries one row per chapter with its own page', () {
+      final plan = planRestore(RestoreInput(
+        koma: null,
+        mihon: MihonBackup(manga: [detailed()]),
+        currentSaved: const {},
+        currentLocal: const {},
+        currentMangaPrefsAreDefault: true,
+        replace: false,
+        appSupportsSchemaVersion: kKomaBackupSchemaVersion,
+        installedSourceIds: _kInstalledSources,
+      ));
+
+      final owner = plan.savedWrites.single.key;
+      expect(plan.chapters, hasLength(2));
+
+      final ch1 = plan.chapters.firstWhere((c) => c.chapterId == '/ch/1');
+      expect(ch1.bookmarkKey, owner);
+      expect(ch1.read, isTrue);
+      expect(ch1.lastPageRead, 12);
+      expect(ch1.scanlator, 'Group A');
+      expect(ch1.lastReadMs, 1700000000000);
+      expect(ch1.readDurationMs, 90000);
+
+      final ch2 = plan.chapters.firstWhere((c) => c.chapterId == '/ch/2');
+      expect(ch2.bookmarked, isTrue);
+      expect(ch2.number, closeTo(2.5, 0.0001));
+      expect(ch2.read, isFalse);
+      // Its own page, not the series-level resume page.
+      expect(ch2.lastPageRead, 5);
+      expect(ch2.lastReadMs, 1700000100000);
+    });
+
+    test('history becomes reading-log events', () {
+      final plan = planRestore(RestoreInput(
+        koma: null,
+        mihon: MihonBackup(manga: [detailed()]),
+        currentSaved: const {},
+        currentLocal: const {},
+        currentMangaPrefsAreDefault: true,
+        replace: false,
+        appSupportsSchemaVersion: kKomaBackupSchemaVersion,
+        installedSourceIds: _kInstalledSources,
+      ));
+
+      // Regression: the log used to read only the Koma payload, so a Mihon
+      // restore left Reading Stats and Unfold empty.
+      expect(plan.readingEvents, hasLength(2));
+      expect(
+        plan.readingEvents.map((e) => e.chapterId),
+        containsAll(['/ch/1', '/ch/2']),
+      );
+      final owner = plan.savedWrites.single.key;
+      expect(plan.readingEvents.every((e) => e.bookmarkKey == owner), isTrue);
+    });
+
+    test('a title whose source is missing still keeps its chapters', () {
+      final plan = planRestore(RestoreInput(
+        koma: null,
+        mihon: MihonBackup(manga: [detailed()]),
+        currentSaved: const {},
+        currentLocal: const {},
+        currentMangaPrefsAreDefault: true,
+        replace: false,
+        appSupportsSchemaVersion: kKomaBackupSchemaVersion,
+        installedSourceIds: const {'local'},
+      ));
+      // Kept, with chapter rows and reading history intact: a missing
+      // extension must not cost the user their data.
+      expect(plan.savedWrites, hasLength(1));
+      expect(plan.chapters, hasLength(2));
+      expect(plan.readingEvents, hasLength(2));
+      expect(plan.stubSources.single.sourceId, _kExtNumericId);
+    });
+
+    test('a restored title keeps its update strategy and modification time',
+        () {
+      final plan = planRestore(RestoreInput(
+        koma: null,
+        mihon: MihonBackup(manga: [
+          MihonBackupManga(
+            source: _kExtNumericId,
+            url: '/series/strategy',
+            title: 'Strategy',
+            updateStrategy: 1,
+            lastModifiedMs: 1700000000123,
+            history: [
+              // A reading timestamp that is OLDER than 106: 106 must win,
+              // because it is the row's own modification time.
+              MihonBackupHistory(url: '/ch/1', lastReadMs: 1600000000000),
+            ],
+          ),
+        ]),
+        currentSaved: const {},
+        currentLocal: const {},
+        currentMangaPrefsAreDefault: true,
+        replace: false,
+        appSupportsSchemaVersion: kKomaBackupSchemaVersion,
+        installedSourceIds: _kInstalledSources,
+      ));
+
+      final row = plan.savedWrites.single;
+      expect(row.updateStrategy, 1);
+      expect(row.updatedAt.millisecondsSinceEpoch, 1700000000123);
+    });
+
+    test('a stub carries the extension name the backup recorded', () {
+      final plan = planRestore(RestoreInput(
+        koma: null,
+        mihon: MihonBackup(
+          manga: [
+            MihonBackupManga(source: 777, url: '/series/lost', title: 'Lost'),
+          ],
+          sources: [MihonBackupSource(sourceId: 777, name: 'Example Source')],
+        ),
+        currentSaved: const {},
+        currentLocal: const {},
+        currentMangaPrefsAreDefault: true,
+        replace: false,
+        appSupportsSchemaVersion: kKomaBackupSchemaVersion,
+        installedSourceIds: const {},
+      ));
+      expect(plan.savedWrites.single.title, 'Lost');
+      expect(plan.stubSources.single.sourceId, 777);
+      expect(plan.stubSources.single.name, 'Example Source');
+    });
+
+    test('per-chapter progress round-trips through a .tachibk', () {
+      final bookmark = Bookmark(
+        key: Bookmark.keyFor(
+          prefix: keyPrefixForSource(_kExtSourceId),
+          key: '/series/round',
+        ),
+        title: 'Round Trip',
+        sourceId: _kExtSourceId,
+        sourceKey: '/series/round',
+        updatedAt: DateTime.utc(2026, 10, 23),
+      );
+      final rows = [
+        ChapterRecord(
+          bookmarkKey: bookmark.key,
+          chapterId: '/ch/1',
+          name: 'Ch. 1',
+          number: 1,
+          read: true,
+          lastPageRead: 17,
+          sourceOrder: 0,
+          lastReadMs: 1700000000000,
+        ),
+        ChapterRecord(
+          bookmarkKey: bookmark.key,
+          chapterId: '/ch/2',
+          name: 'Ch. 2',
+          number: 2,
+          lastPageRead: 4,
+          sourceOrder: 1,
+          lastReadMs: 1700000100000,
+        ),
+      ];
+
+      final bytes = encodeBackupFile(
+        KomaBackup(
+          schemaVersion: kKomaBackupSchemaVersion,
+          appVersion: 'koma',
+          createdAt: DateTime.utc(2026, 12, 4),
+          saved: [bookmark],
+        ),
+        chaptersByKey: {bookmark.key: rows},
+      );
+      final decoded = decodeBackupBytes(bytes);
+      final plan = planRestore(RestoreInput(
+        koma: komaPayloadFromJson(decoded.komaPayloadJson!),
+        mihon: decoded.mihon,
+        currentSaved: const {},
+        currentLocal: const {},
+        currentMangaPrefsAreDefault: true,
+        replace: false,
+        appSupportsSchemaVersion: kKomaBackupSchemaVersion,
+        installedSourceIds: _kInstalledSources,
+      ));
+
+      expect(plan.savedWrites.single.key, bookmark.key);
+      expect(plan.chapters, hasLength(2));
+      final ch1 = plan.chapters.firstWhere((c) => c.chapterId == '/ch/1');
+      expect(ch1.lastPageRead, 17, reason: 'page 17 of chapter 1 survives');
+      expect(ch1.read, isTrue);
+      expect(ch1.name, 'Ch. 1');
+      final ch2 = plan.chapters.firstWhere((c) => c.chapterId == '/ch/2');
+      expect(ch2.lastPageRead, 4, reason: 'a different page for a different '
+          'chapter - the whole point of the per-chapter tier');
+      expect(ch2.read, isFalse);
+    });
+  });
+
+  // ---------------------------------------------------------------------
+  // Migration from a Koma build that keyed titles to a source this build no
+  // longer runs. That build exports each title twice: once on the Mihon side
+  // under the extension id, once in the Koma payload under its own legacy key
+  // prefix. Restoring both halves used to duplicate every title (one stub
+  // extension row + one unopenable row).
+  // ---------------------------------------------------------------------
+  group('legacy pre-extension source migration', () {
+    const wcNumericId = 2131019126180322627;
+    const wcSourceId = 'mihon_2131019126180322627';
+    const wcLegacyKey = 'wc01JABC';
+    const wcSeriesKey = '/series/01JABC/one-piece';
+    final wcKey = Bookmark.keyFor(
+      prefix: keyPrefixForSource(wcSourceId),
+      key: wcSeriesKey,
+    );
+
+    Bookmark legacyWcRow() => Bookmark(
+          key: wcLegacyKey,
+          title: 'One Piece',
+          coverUrl: 'https://covers.example/op',
+          sourceId: 'archived',
+          sourceKey: '01JABC',
+          lastChapterId: '/chapters/01JC2',
+          lastChapterLabel: 'Ch. 1112',
+          page: 7,
+          totalPages: 18,
+          chapterCount: 1112,
+          completedChapterIds: const ['/chapters/01JC1', '/chapters/01JC2'],
+          status: 'reading',
+          categories: const ['Favorites'],
+          updatedAt: DateTime.utc(2026, 11, 1),
+        );
+
+    MihonBackupManga wcMihonManga() => MihonBackupManga(
+          source: wcNumericId,
+          url: wcSeriesKey,
+          title: 'One Piece',
+          thumbnailUrl: 'https://covers.example/op',
+          chapters: [
+            MihonBackupChapter(url: '/chapters/01JC1', name: 'Ch. 1111', read: true),
+            MihonBackupChapter(url: '/chapters/01JC2', name: 'Ch. 1112', read: true),
+          ],
+          history: [
+            MihonBackupHistory(url: '/chapters/01JC2', lastReadMs: 1763736000000),
+          ],
+        );
+
+    test('payload row folds into the extension row - one write, no duplicate',
+        () {
+      // A library that already went through the old broken restore also has
+      // the canonical `mhn…` payload row; all three halves must collapse.
+      final canonical = legacyWcRow()
+          .withKey(wcKey)
+          .copyWith(
+            sourceId: wcSourceId,
+            sourceKey: wcSeriesKey,
+            score100: 85,
+            updatedAt: DateTime.utc(2026, 10, 1),
+          );
+      final payload = KomaBackup(
+        schemaVersion: kKomaBackupSchemaVersion,
+        appVersion: '2.15.2',
+        createdAt: DateTime.utc(2026, 11, 2),
+        saved: [legacyWcRow(), canonical],
+        readerSeriesModes: {wcLegacyKey: 'vertical'},
+        updateBaselines: {wcLegacyKey: 7},
+        trackerMappings: [
+          BackupTrackerMapping(bookmarkKey: wcLegacyKey, anilistMediaId: 13),
+        ],
+        readingEvents: [
+          ReadEventEntry(
+            timestamp: DateTime.utc(2026, 10, 30),
+            bookmarkKey: wcLegacyKey,
+            chapterId: '/chapters/01JC1',
+          ),
+        ],
+      );
+
+      final plan = planRestore(RestoreInput(
+        koma: payload,
+        mihon: MihonBackup(manga: [wcMihonManga()]),
+        currentSaved: const {},
+        currentLocal: const {},
+        currentMangaPrefsAreDefault: true,
+        replace: false,
+        appSupportsSchemaVersion: kKomaBackupSchemaVersion,
+        // The extension that opens this title is installed here.
+        installedSourceIds: const {wcSourceId},
+      ));
+
+      expect(plan.savedWrites, hasLength(1), reason: 'no duplicate library row');
+      final row = plan.savedWrites.single;
+      expect(row.key, wcKey);
+      expect(row.sourceId, wcSourceId);
+      expect(row.sourceKey, wcSeriesKey);
+      // Payload-only data survived the identity move.
+      expect(row.page, 7);
+      expect(row.status, 'reading');
+      expect(row.score100, 85);
+      expect(row.categories, contains('Favorites'));
+      expect(row.lastChapterLabel, 'Ch. 1112');
+      // Read state from both halves is unioned.
+      expect(
+        row.completedChapterIds,
+        containsAll(const ['/chapters/01JC1', '/chapters/01JC2']),
+      );
+      // Every keyed tier follows the row.
+      expect(plan.readerSeriesModes[wcKey], 'vertical');
+      expect(plan.updateBaselines, {wcKey: 7});
+      expect(plan.trackerMappings.single.bookmarkKey, wcKey);
+      expect(plan.readingEvents.first.bookmarkKey, wcKey);
+      expect(plan.stubSources, isEmpty);
+      expect(plan.skippedCount, 0);
+    });
+
+    test('payload-only legacy row is re-homed and remembers its extension',
+        () {
+      // A Koma `.json` export has no Mihon side at all.
+      final payload = KomaBackup(
+        schemaVersion: kKomaBackupSchemaVersion,
+        appVersion: '2.15.2',
+        createdAt: DateTime.utc(2026, 11, 2),
+        saved: [legacyWcRow()],
+        local: [
+          Bookmark(
+            key: 'mkberserk',
+            title: 'Berserk',
+            sourceId: 'archived',
+            sourceKey: 'berserk',
+            lastChapterId: 'https://legacy.example/manga/berserk/c1',
+            updatedAt: DateTime.utc(2026, 11, 1),
+          ),
+        ],
+        readerSeriesModes: {wcLegacyKey: 'vertical'},
+      );
+
+      final plan = planRestore(RestoreInput(
+        koma: payload,
+        mihon: MihonBackup(manga: const []),
+        currentSaved: const {},
+        currentLocal: const {},
+        currentMangaPrefsAreDefault: true,
+        replace: false,
+        appSupportsSchemaVersion: kKomaBackupSchemaVersion,
+      ));
+
+      final row = plan.savedWrites.single;
+      expect(row.sourceId, wcSourceId);
+      expect(row.sourceKey, wcSeriesKey);
+      expect(row.key, wcKey);
+      expect(plan.readerSeriesModes[wcKey], 'vertical');
+      // The library can name the extension the title now needs - here only by
+      // its id, because a payload-only backup never recorded a display name.
+      expect(plan.stubSources, hasLength(1));
+      expect(plan.stubSources.single.sourceId, wcNumericId);
+      expect(plan.stubSources.single.name, isEmpty);
+
+      // Unsaved progress follows the same route.
+      const mkNumericId = 3170561626848540385;
+      const mkSourceId = 'mihon_3170561626848540385';
+      final local = plan.localWrites.single;
+      expect(local.sourceId, mkSourceId);
+      expect(local.sourceKey, '/manga/berserk');
+      // Unsaved chapter ids follow the row, or the reader cannot resolve them.
+      expect(local.lastChapterId, '/manga/berserk/c1');
+      expect(
+        local.key,
+        Bookmark.keyFor(
+          prefix: keyPrefixForSource(mkSourceId),
+          key: '/manga/berserk',
+        ),
+      );
+      expect(legacyIdentityForMihonId(mkNumericId)?.keyPrefix, 'mk');
+    });
   });
 }

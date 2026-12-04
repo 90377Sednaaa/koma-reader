@@ -19,6 +19,13 @@ Koma is a 100% local-first Flutter + Kotlin Android manga reader (`package:koma`
   - `AppBootstrap` (`lib/services/app_bootstrap.dart`) warms theme, preferences, and primary source while `RootScreen` holds `SplashScreen` and transitions directly into `HomeShell` with no login wall.
   - `HomeScreen` and `SearchScreen` show `StandaloneOnboardingCard` (leading with **Open Local Manga**, then **Add Extension Repository**) when no extensions are installed.
 
+## Backup & Restore
+
+- `.tachibk` (gzipped proto2, Mihon-compatible both ways) plus an additive Koma JSON payload on Backup field 50 (`schemaVersion 1`) written by `backup_builder.dart` and planned by the pure `planRestore`.
+- **A restore must never produce two rows for one title.** Bookmark keys are canonicalized before matching, and a payload row written under a pre-extension source identity (`wc…`/`md…`/`mk…`/`mkak…`) folds onto the extension id the same export recorded on the Mihon side (`kLegacySourceIdentities` in `backup_sources.dart`). Read state moves with it via `legacyReadStateForExtension`, because those chapter ids were not the ones the extension reports.
+- `LibraryKeyMigration` applies the same fold to an existing library at launch, so a library that already restored twice collapses into one row instead of staying duplicated.
+- `mergeBookmarks` keeps the existing pin/status/rating, unions completed chapters, and takes the position from the newer `updatedAt`.
+
 ## Brand & Visual Identity
 
 - **Name & Tagline:** `Koma` — *"Your manga, your library."*

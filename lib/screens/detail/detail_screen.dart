@@ -30,6 +30,10 @@ import '../../services/chapter_pages.dart';
 import '../../services/chapter_prewarm_service.dart';
 import '../../services/chapter_source.dart';
 import '../../services/chapter_view_preferences.dart';
+import '../../services/backup/backup_sources.dart'
+    show canonicalKeyForSource;
+import '../../services/source_matcher.dart';
+import '../../services/stub_source_store.dart';
 import '../../services/connectivity_monitor.dart';
 import '../../services/mihon/cloudflare_clearance.dart';
 import '../../services/mihon/mihon_extension_service.dart';
@@ -39,6 +43,8 @@ import '../../services/download_service.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/koma_typography.dart';
 import '../../theme/koma_motion.dart';
+import '../extensions/extensions_screen.dart';
+import 'widgets/match_source_sheet.dart';
 import '../../widgets/glass/glass.dart';
 import '../../tracker/tracker_status.dart';
 import '../../widgets/koma_extended_fab.dart';
@@ -625,6 +631,11 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
   /// The title whose saved defaults are currently applied.
   String _viewPreferencesKey = '';
 
+  /// Remembers the sources a restore referenced but this device cannot run,
+  /// so the missing-extension state can name the extension to install instead
+  /// of showing a raw `mihon_8123456`.
+  final StubSourceStore _stubSources = StubSourceStore();
+
   /// The chapters of the active source, kept for the view sheet's
   /// scanlator picker (it lists the origins actually present).
   List<Chapter> _currentChapters = const [];
@@ -653,6 +664,11 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
           _chapterView = _viewPreferences.get(_viewPreferencesKey);
         }
       });
+    });
+    // Names the extension in the missing-source state. `forSourceId` is
+    // synchronous, so a rebuild is all this needs once the map lands.
+    _stubSources.load().then((_) {
+      if (mounted) setState(() {});
     });
   }
 
@@ -1474,6 +1490,52 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
     ));
   }
 
+  /// Opens the extension list so the user can install the missing source.
+  ///
+  /// The extension browser has no query API, so this is the most specific
+  /// destination available - there is no way to land on one extension.
+  void _openExtensions() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(builder: (_) => const ExtensionsScreen()),
+    );
+  }
+
+  /// Re-points a title whose own source is gone at another installed source.
+  ///
+  /// On demand by design: a restore keeps the stub instead of guessing, and
+  /// only the user can say whether a search hit is the same work. Chapter ids
+  /// belong to the old source and are dropped; the reading position carries
+  /// over (see `SourceMatcher.migrateToSource`).
+  Future<void> _matchToAnotherSource(String bookmarkKey) async {
+    final bookmarks = context.read<BookmarkProvider>();
+    final bookmark = bookmarks.progressFor(bookmarkKey);
+    if (bookmark == null) return;
+
+    final matcher = SourceMatcher(
+      sources: context.read<CatalogProvider>().orderedSources,
+      existingBookmarks: bookmarks.items,
+    );
+    final match = await showKomaGlassSheet<SourceMatch>(
+      context: context,
+      title: 'Match to another source',
+      maxHeightFactor: 0.75,
+      builder: (_) => MatchSourceSheet(bookmark: bookmark, matcher: matcher),
+    );
+    if (match == null || !mounted) return;
+
+    final migrated = matcher.migrateToSource(bookmark, match);
+    await bookmarks.restoreBookmarks([migrated]);
+    // The stub has served its purpose: the library should show one entry.
+    await bookmarks.remove(bookmark.key);
+    if (!mounted) return;
+    Navigator.of(context).pushReplacement(
+      MaterialPageRoute<void>(
+        builder: (_) => const MangaDetailScreen(),
+        settings: RouteSettings(arguments: DetailArgs(entry: match.entry)),
+      ),
+    );
+  }
+
   /// The chapter ids of the active source, cached.
   @override
   Widget build(BuildContext context) {
@@ -1512,6 +1574,23 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
     } else {
       sources = orderedSources;
     }
+
+    // A title restored from a backup can point at a source this device cannot
+    // run. That is a state to explain, not an empty chapter list - and the
+    // Continue button must not pretend the title is readable.
+    final missingSourceId = entry != null &&
+            entry.sourceId.startsWith('mihon_') &&
+            !catalog.sources.any((s) => s.id == entry.sourceId)
+        ? entry.sourceId
+        : null;
+    final missingSourceLabel = missingSourceId == null
+        ? ''
+        : (_stubSources.forSourceId(missingSourceId)?.label ?? '');
+    // The stub's library key, so the match action can read its progress.
+    final missingSourceBookmarkKey = missingSourceId == null
+        ? ''
+        : canonicalKeyForSource(missingSourceId, entry?.key ?? '',
+            fallback: '');
 
     // Reading position saved by the reader for any title.
     _loadUnifiedMetadata(manga, entry, anilistId: detailArgs?.anilistId);
@@ -1786,10 +1865,10 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
           builder: (context, expanded, _) => _DetailContinueFab(
             key: const Key('detail_continue_fab'),
             expanded: expanded,
-            enabled: activeEntry != null,
+            enabled: activeEntry != null && missingSourceId == null,
             enter: _enter,
             resumeLabel: resumeLabel,
-            onPressed: activeEntry == null
+            onPressed: activeEntry == null || missingSourceId != null
                 ? null
                 : () => _openReader(
                       source: activeSource,
@@ -2324,6 +2403,15 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
                     _ChaptersCard(
                       chapters: chaptersForSource.isEmpty ? null : chaptersForSource,
                       loading: _chaptersLoading,
+                      missingSource: missingSourceId != null,
+                      missingSourceLabel: missingSourceLabel,
+                      onOpenExtensions:
+                          missingSourceId == null ? null : _openExtensions,
+                      onMatchSource: missingSourceId == null
+                          ? null
+                          : () => _matchToAnotherSource(
+                                missingSourceBookmarkKey,
+                              ),
                       error: _chaptersError ?? (activeEntry == null
                           ? 'No source carries this title yet.'
                           : null),

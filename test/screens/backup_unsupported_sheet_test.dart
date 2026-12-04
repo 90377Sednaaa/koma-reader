@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:koma/models/bookmark.dart';
 import 'package:koma/models/chapter.dart';
 import 'package:koma/providers/bookmark_provider.dart';
 import 'package:koma/providers/catalog_provider.dart';
@@ -10,6 +11,7 @@ import 'package:koma/screens/backup/backup_screen.dart';
 import 'package:koma/services/backup/backup_codec.dart';
 import 'package:koma/services/backup/backup_file_io.dart';
 import 'package:koma/services/backup/backup_model.dart';
+import 'package:koma/services/backup/backup_sources.dart';
 import 'package:koma/services/chapter_source.dart';
 import 'package:koma/services/bookmark_store.dart';
 
@@ -66,7 +68,8 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   testWidgets(
-      'Backup restore detects unsupported sources, shows unresolved card, and allows manual resolution',
+      'Backup restore keeps a title from an uninstalled source instead of '
+      'silently re-pointing it at another source',
       (tester) async {
     SharedPreferences.setMockInitialValues({});
 
@@ -81,8 +84,7 @@ void main() {
           viewer: 0,
           chapters: const [],
           categories: const [0],
-          historyUrl: '',
-          historyLastReadMs: 1690000000000,
+          history: const [],
         ),
       ],
     );
@@ -143,7 +145,15 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
 
-    // The bookmark was added to the library
-    expect(bmProvider.items.containsKey('wcmatched-wc-key'), isTrue);
+    // The title is in the library under its ORIGINAL source, as a stub.
+    final stubKey = Bookmark.keyFor(
+      prefix: keyPrefixForSource('mihon_999999999'),
+      key: '/manga/unsupported-title',
+    );
+    expect(bmProvider.items.containsKey(stubKey), isTrue);
+    expect(bmProvider.items[stubKey]!.title, 'Unsupported Title');
+    // It is NOT silently re-pointed at a different source: that would rewrite
+    // the user's title identity to make the restore look complete.
+    expect(bmProvider.items.containsKey('wcmatched-wc-key'), isFalse);
   });
 }

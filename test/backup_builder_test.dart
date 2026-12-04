@@ -181,4 +181,52 @@ void main() {
     ));
     expect(legacyPlan.mihonMemo, isEmpty);
   });
+
+  test('update strategy and modification time survive export -> restore', () {
+    final bookmark = Bookmark(
+      key: _kExtKey,
+      title: 'One Piece!',
+      sourceId: _kExtSourceId,
+      sourceKey: '/series/01JABC/one-piece',
+      updateStrategy: 1,
+      updatedAt: DateTime.utc(2026, 10, 23, 12, 0),
+    );
+    final backup = buildKomaBackup(BackupBuildInput(
+      saved: [bookmark],
+      local: const [],
+      readerSeriesModes: const {},
+      defaultReaderMode: 'ltr',
+      readingEvents: const [],
+      mangaPreferencesJson: '',
+      updateBaselines: const {},
+      trackerMappings: const [],
+      appVersion: 'koma',
+    ));
+
+    final manga = toMihonBackup(backup).manga.single;
+    expect(manga.updateStrategy, 1);
+    expect(
+      manga.lastModifiedMs,
+      DateTime.utc(2026, 10, 23, 12, 0).millisecondsSinceEpoch,
+    );
+
+    // And back again, through the real encoder.
+    final decoded = decodeBackupBytes(
+      encodeBackupFile(backup),
+    );
+    final plan = planRestore(RestoreInput(
+      koma: komaPayloadFromJson(decoded.komaPayloadJson!),
+      mihon: decoded.mihon,
+      currentSaved: const {},
+      currentLocal: const {},
+      currentMangaPrefsAreDefault: true,
+      replace: false,
+      appSupportsSchemaVersion: kKomaBackupSchemaVersion,
+    ));
+    expect(plan.savedWrites.single.updateStrategy, 1);
+    expect(
+      plan.savedWrites.single.updatedAt,
+      DateTime.utc(2026, 10, 23, 12, 0),
+    );
+  });
 }

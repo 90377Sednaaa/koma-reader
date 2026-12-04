@@ -666,6 +666,17 @@ class _SelectionBar extends StatelessWidget {
 }
 
 
+/// Whether [sourceId] names a source this device cannot run.
+///
+/// Only a community extension can go missing: `local` always exists, and a
+/// legacy payload row with no source id has nothing to miss. Derived from the
+/// live source list, never from stored state - installing the extension makes
+/// the same bookmark resolvable again with no migration.
+bool isMissingSource(String sourceId, Iterable<String> installedSourceIds) {
+  if (!sourceId.startsWith('mihon_')) return false;
+  return !installedSourceIds.contains(sourceId);
+}
+
 String? resolveSourceLabel(
   String sourceId, {
   CatalogProvider? catalog,
@@ -787,6 +798,14 @@ class _SavedGridCard extends StatelessWidget {
     final newChapters = context.select<UpdatesProvider?, int>(
       (u) => u?.newCountFor(bookmark.key) ?? 0,
     );
+    // A stub is a title whose source this device cannot run. Derived from the
+    // registered source list rather than a stored flag, so installing the
+    // extension clears the marker with no migration.
+    final sourceMissing = context.select<CatalogProvider?, bool>(
+      (c) =>
+          c != null &&
+          isMissingSource(bookmark.sourceId, c.sources.map((s) => s.id)),
+    );
     final colors = context.komaColors;
     final mode = displayPrefs.displayMode;
     final isDense = displayPrefs.itemsPerRow >= 4;
@@ -869,6 +888,11 @@ class _SavedGridCard extends StatelessWidget {
           ),
         if (displayPrefs.showTrackerBadge && tracked)
           const Positioned(top: 6, right: 6, child: TrackerBadge()),
+        // Bottom-left: the count badges own the top-left corner and the
+        // tracker badge owns the top-right, so a third status marker needs its
+        // own edge to stay legible.
+        if (sourceMissing)
+          const Positioned(bottom: 6, left: 6, child: _SourceMissingChip()),
         if (!selectionMode)
           Positioned(
             top: 6,
@@ -1147,6 +1171,43 @@ class _NewChaptersPill extends StatelessWidget {
         style: context.komaText.badge.copyWith(
           color: Colors.white,
           height: 1,
+        ),
+      ),
+    );
+  }
+}
+
+/// Marks a title whose source extension is not installed.
+///
+/// Icon-only by design: the grid is scanned visually, and the sentence lives
+/// on the detail screen where there is room to explain and offer the fix. A
+/// pill wide enough to read "source missing" at 4-per-row density would cover
+/// the cover it is annotating.
+class _SourceMissingChip extends StatelessWidget {
+  const _SourceMissingChip();
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.komaColors;
+    return Semantics(
+      label: 'Source extension not installed',
+      child: Container(
+        width: 24,
+        height: 24,
+        decoration: BoxDecoration(
+          // Dark scrim, not a semantic tint: this must stay legible over any
+          // cover art, and the icon shape carries the meaning.
+          color: Colors.black.withValues(alpha: 0.58),
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(
+            color: Colors.white.withValues(alpha: 0.14),
+            width: 1,
+          ),
+        ),
+        child: Icon(
+          Icons.extension_off_rounded,
+          size: 14,
+          color: colors.textPrimary.withValues(alpha: 0.86),
         ),
       ),
     );

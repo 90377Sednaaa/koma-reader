@@ -115,6 +115,58 @@ class ReadEventStore {
     await _persist();
   }
 
+  /// Appends many occurrences in ONE write.
+  ///
+  /// A restore replays a whole reading history. Recording those one at a time
+  /// re-encoded and rewrote the entire log per row - O(n^2) on a large
+  /// library. Duplicates within [events] and against the existing log are
+  /// skipped, the list is sorted, pruned to [cap], and persisted once.
+  Future<void> recordAll(Iterable<ReadEventEntry> events) async {
+    if (!_loaded) await load();
+    var changed = false;
+    for (final event in events) {
+      if (event.bookmarkKey.isEmpty) continue;
+      final dedupeKey = '${event.bookmarkKey}\u0000${event.chapterId}';
+      if (!_seen.add(dedupeKey)) continue;
+      _entries.add(event);
+      changed = true;
+    }
+    if (!changed) return;
+    _entries.sort((a, b) => a.timestamp.compareTo(b.timestamp));
+    while (_entries.length > cap) {
+      final removed = _entries.removeAt(0);
+      _seen.remove('${removed.bookmarkKey}\u0000${removed.chapterId}');
+    }
+    await _persist();
+  }
+
+  /// Re-keys the log so events recorded against a legacy document key follow
+  /// their bookmark onto its canonical key.
+  ///
+  /// Idempotent: entries whose key is absent from [keyMap] are skipped, so an
+  /// interrupted migration can safely run again.
+  Future<void> rekey(Map<String, String> keyMap) async {
+    if (keyMap.isEmpty) return;
+    if (!_loaded) await load();
+    var changed = false;
+    for (var i = 0; i < _entries.length; i++) {
+      final entry = _entries[i];
+      final target = keyMap[entry.bookmarkKey];
+      if (target == null || target == entry.bookmarkKey) continue;
+      _entries[i] = ReadEventEntry(
+        timestamp: entry.timestamp,
+        bookmarkKey: target,
+        chapterId: entry.chapterId,
+      );
+      changed = true;
+    }
+    if (!changed) return;
+    _seen
+      ..clear()
+      ..addAll(_entries.map((e) => '${e.bookmarkKey}\u0000${e.chapterId}'));
+    await _persist();
+  }
+
   Future<void> _persist() async {
     final payload = jsonEncode([
       for (final e in _entries)

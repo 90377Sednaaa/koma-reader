@@ -22,6 +22,7 @@ class Bookmark {
     this.pinnedChapterIndex = 0,
     this.status = '',
     this.score100 = 0,
+    this.updateStrategy = 0,
     this.categories = const [],
     DateTime? updatedAt,
   }) : updatedAt = updatedAt ?? DateTime.fromMillisecondsSinceEpoch(0);
@@ -71,6 +72,14 @@ class Bookmark {
   /// `scoreRaw` when rating sync is enabled.
   final int score100;
 
+  /// Mihon's per-title update strategy: `0` = always update, `1` = only fetch
+  /// once (used for completed series).
+  ///
+  /// Koma has no update-strategy UI, so nothing acts on this yet. It is
+  /// carried purely so a Koma -> Mihon export does not silently reset every
+  /// title the user had set to "only fetch once".
+  final int updateStrategy;
+
   /// Library categories this title belongs to (names, synced with the
   /// bookmark document; the category list itself is derived from all
   /// assignments, never stored separately). Empty on legacy docs.
@@ -91,6 +100,13 @@ class Bookmark {
     return page > 0 && totalPages > 0 ? '$chapter - p.${page + 1}' : chapter;
   }
 
+  /// The same document under [key]. [copyWith] deliberately cannot change the
+  /// key - it is the document identity - so a re-key round-trips through the
+  /// map form. Returns `this` when the key already matches, so the common
+  /// (already-canonical) path allocates nothing.
+  Bookmark withKey(String key) =>
+      key == this.key ? this : Bookmark.fromMap(key, toMap());
+
   Bookmark copyWith({
     String? title,
     String? coverUrl,
@@ -109,6 +125,7 @@ class Bookmark {
     int? pinnedChapterIndex,
     String? status,
     int? score100,
+    int? updateStrategy,
     List<String>? categories,
     DateTime? updatedAt,
   }) {
@@ -131,6 +148,7 @@ class Bookmark {
       pinnedChapterIndex: pinnedChapterIndex ?? this.pinnedChapterIndex,
       status: status ?? this.status,
       score100: score100 ?? this.score100,
+      updateStrategy: updateStrategy ?? this.updateStrategy,
       categories: categories ?? this.categories,
       updatedAt: updatedAt ?? DateTime.now(),
     );
@@ -156,6 +174,7 @@ class Bookmark {
       pinnedChapterIndex: (map['pinnedChapterIndex'] as num?)?.toInt() ?? 0,
       status: _statusOf(map['status']),
       score100: (map['score100'] as num?)?.round().clamp(0, 100) ?? 0,
+      updateStrategy: (map['updateStrategy'] as num?)?.toInt() ?? 0,
       categories: _stringListOf(map['categories']),
       updatedAt: _timestampOf(map['updatedAt']),
     );
@@ -213,6 +232,7 @@ class Bookmark {
         'pinnedChapterIndex': pinnedChapterIndex,
         'status': status,
         'score100': score100,
+        'updateStrategy': updateStrategy,
         'categories': categories,
         'updatedAt': updatedAt,
       };

@@ -6,6 +6,7 @@
 import 'dart:isolate';
 
 import '../../models/bookmark.dart';
+import '../../models/chapter_record.dart';
 import '../read_event_store.dart';
 import 'backup_codec.dart';
 import 'backup_model.dart';
@@ -26,6 +27,7 @@ class BackupBuildInput {
     this.extensionRepos = const [],
     this.mutedUpdates = const [],
     this.libraryDisplayPrefs = const {},
+    this.chaptersByKey = const {},
   });
 
   final List<Bookmark> saved;
@@ -50,6 +52,12 @@ class BackupBuildInput {
 
   /// Library display preferences map (`LibraryDisplayPrefs.toMap()`).
   final Map<String, dynamic> libraryDisplayPrefs;
+
+  /// Per-chapter rows per saved bookmark key, from `ChapterStore`.
+  ///
+  /// Empty falls back to the series-level view derived from the bookmark, so a
+  /// library that has never recorded per-chapter progress still exports.
+  final Map<String, List<ChapterRecord>> chaptersByKey;
 }
 
 KomaBackup buildKomaBackup(BackupBuildInput input) => KomaBackup(
@@ -73,7 +81,10 @@ KomaBackup buildKomaBackup(BackupBuildInput input) => KomaBackup(
 /// Category order = first-seen across saved. Bookmarks with an empty
 /// `sourceId` OR an empty `sourceKey` get NO Mihon entry - the Koma payload
 /// carries them, so nothing is lost.
-MihonBackup toMihonBackup(KomaBackup backup) {
+MihonBackup toMihonBackup(
+  KomaBackup backup, {
+  Map<String, List<ChapterRecord>> chaptersByKey = const {},
+}) {
   final categoryOrder = <String>[];
   for (final b in backup.saved) {
     for (final c in b.categories) {
@@ -92,28 +103,67 @@ MihonBackup toMihonBackup(KomaBackup backup) {
     final historyUrl = b.lastChapterId.isEmpty
         ? ''
         : mihonChapterUrlFor(b.sourceId, b.lastChapterId);
-    // The whole completed list is emitted (read=true); the last-read chapter
-    // carries its label and page so Mihon restores the resume point.
+
+    final stored = chaptersByKey[b.key] ?? const <ChapterRecord>[];
     final chapters = <MihonBackupChapter>[];
-    for (final id in b.completedChapterIds) {
-      final isLastRead = id == b.lastChapterId;
-      chapters.add(MihonBackupChapter(
-        url: mihonChapterUrlFor(b.sourceId, id),
-        name: isLastRead ? b.lastChapterLabel : '',
-        read: true,
-        lastPageRead: isLastRead ? b.page : 0,
-        sourceOrder: chapters.length,
-      ));
+    final history = <MihonBackupHistory>[];
+
+    if (stored.isNotEmpty) {
+      // Real per-chapter state: names, numbers, scanlators, chapter bookmarks
+      // and each chapter's own page survive the round trip.
+      for (final c in stored) {
+        final url = mihonChapterUrlFor(b.sourceId, c.chapterId);
+        if (url.isEmpty) continue;
+        chapters.add(MihonBackupChapter(
+          url: url,
+          name: c.name,
+          read: c.read,
+          lastPageRead: c.lastPageRead,
+          sourceOrder: c.sourceOrder,
+          scanlator: c.scanlator ?? '',
+          bookmark: c.bookmarked,
+          dateUploadMs: c.dateUploadMs,
+          chapterNumber: c.number,
+        ));
+        if (c.lastReadMs > 0) {
+          history.add(MihonBackupHistory(
+            url: url,
+            lastReadMs: c.lastReadMs,
+            readDurationMs: c.readDurationMs,
+          ));
+        }
+      }
+    } else {
+      // Series-level fallback for a library with no per-chapter rows yet: the
+      // completed list is emitted read=true and the last-read chapter carries
+      // its label and page so the resume point survives.
+      for (final id in b.completedChapterIds) {
+        final isLastRead = id == b.lastChapterId;
+        chapters.add(MihonBackupChapter(
+          url: mihonChapterUrlFor(b.sourceId, id),
+          name: isLastRead ? b.lastChapterLabel : '',
+          read: true,
+          lastPageRead: isLastRead ? b.page : 0,
+          sourceOrder: chapters.length,
+        ));
+      }
+      if (b.lastChapterId.isNotEmpty &&
+          !b.completedChapterIds.contains(b.lastChapterId)) {
+        chapters.add(MihonBackupChapter(
+          url: historyUrl,
+          name: b.lastChapterLabel,
+          lastPageRead: b.page,
+          sourceOrder: chapters.length,
+        ));
+      }
+      if (historyUrl.isNotEmpty) {
+        history.add(MihonBackupHistory(
+          url: historyUrl,
+          lastReadMs: b.updatedAt.millisecondsSinceEpoch,
+        ));
+      }
     }
-    if (b.lastChapterId.isNotEmpty &&
-        !b.completedChapterIds.contains(b.lastChapterId)) {
-      chapters.add(MihonBackupChapter(
-        url: historyUrl,
-        name: b.lastChapterLabel,
-        lastPageRead: b.page,
-        sourceOrder: chapters.length,
-      ));
-    }
+
     final tracking = <MihonBackupTracking>[];
     final mediaId = mediaIdByKey[b.key];
     if (mediaId != null && mediaId > 0) {
@@ -137,8 +187,11 @@ MihonBackup toMihonBackup(KomaBackup backup) {
           if (categoryOrder.contains(c)) categoryOrder.indexOf(c),
       ],
       tracking: tracking,
-      historyUrl: historyUrl,
-      historyLastReadMs: b.updatedAt.millisecondsSinceEpoch,
+      history: history,
+      updateStrategy: b.updateStrategy,
+      // The backup's 106 is what Mihon uses to decide which side of a merge
+      // is newer, so it must reflect this row's own timestamp.
+      lastModifiedMs: b.updatedAt.millisecondsSinceEpoch,
     ));
   }
   return MihonBackup(
@@ -154,11 +207,22 @@ MihonBackup toMihonBackup(KomaBackup backup) {
   );
 }
 
-List<int> encodeBackupFile(KomaBackup backup) =>
-    gzipBackup(encodeMihonBackup(toMihonBackup(backup),
-        komaPayloadJson: komaPayloadToJson(backup)));
+List<int> encodeBackupFile(
+  KomaBackup backup, {
+  Map<String, List<ChapterRecord>> chaptersByKey = const {},
+}) =>
+    gzipBackup(encodeMihonBackup(
+      toMihonBackup(backup, chaptersByKey: chaptersByKey),
+      komaPayloadJson: komaPayloadToJson(backup),
+    ));
 
 /// Offloads protobuf encoding + gzip compression to a background isolate so
 /// large backups never hitch the UI thread.
-Future<List<int>> encodeBackupFileAsync(KomaBackup backup) =>
-    Isolate.run(() => encodeBackupFile(backup));
+///
+/// [chaptersByKey] is captured into the closure because `Isolate.run` cannot
+/// close over live state.
+Future<List<int>> encodeBackupFileAsync(
+  KomaBackup backup, {
+  Map<String, List<ChapterRecord>> chaptersByKey = const {},
+}) =>
+    Isolate.run(() => encodeBackupFile(backup, chaptersByKey: chaptersByKey));

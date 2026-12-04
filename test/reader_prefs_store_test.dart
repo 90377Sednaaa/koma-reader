@@ -167,4 +167,23 @@ void main() {
     expect(revived.invertTaps, isTrue);
     expect(revived.invertVolume, isTrue);
   });
+
+  test('setModes stores every override in one write', () async {
+    SharedPreferences.setMockInitialValues({});
+    final store = ReaderPrefsStore();
+    await store.load();
+
+    await store.setModes({
+      'k1': ReaderMode.vertical,
+      'k2': ReaderMode.ltr,
+    });
+
+    expect(store.modeFor('k1'), ReaderMode.vertical);
+    expect(store.modeFor('k2'), ReaderMode.ltr);
+
+    final revived = ReaderPrefsStore();
+    await revived.load();
+    expect(revived.modeFor('k1'), ReaderMode.vertical);
+    expect(revived.modeFor('k2'), ReaderMode.ltr);
+  });
 }

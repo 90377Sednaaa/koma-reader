@@ -140,8 +140,9 @@ void main() {
           ],
           categories: const [0],
           tracking: const [],
-          historyUrl: 'https://source_gamma.com/manga/boku/2',
-          historyLastReadMs: 1750000000000,
+          history: [
+            MihonBackupHistory(url: 'https://source_gamma.com/manga/boku/2', lastReadMs: 1750000000000),
+          ],
         ),
       ],
       categories: const ['Reading'],
@@ -165,5 +166,99 @@ void main() {
       () => decodeBackupBytes(gzip.encode([9, 9, 9])),
       throwsA(isA<BackupFormatException>()),
     );
+  });
+
+  test('full chapter fields and repeated history round-trip', () {
+    final backup = MihonBackup(
+      manga: [
+        MihonBackupManga(
+          source: 12345,
+          url: '/series/x',
+          title: 'X',
+          chapters: [
+            MihonBackupChapter(
+              url: '/ch/1',
+              name: 'Ch. 1',
+              read: true,
+              lastPageRead: 17,
+              sourceOrder: 0,
+              scanlator: 'Group A',
+              bookmark: true,
+              dateFetchMs: 1700000000000,
+              dateUploadMs: 1600000000000,
+              // Fractional: Mihon encodes chapterNumber as a fixed32 float.
+              chapterNumber: 10.5,
+            ),
+            MihonBackupChapter(url: '/ch/2', name: 'Ch. 2', sourceOrder: 1),
+          ],
+          history: [
+            MihonBackupHistory(
+              url: '/ch/1',
+              lastReadMs: 1700000000000,
+              readDurationMs: 90000,
+            ),
+            MihonBackupHistory(url: '/ch/2', lastReadMs: 1700000100000),
+          ],
+        ),
+      ],
+    );
+
+    final decoded = decodeBackupBytes(
+      encodeMihonBackup(backup, komaPayloadJson: '{}'),
+    ).mihon;
+    final manga = decoded.manga.single;
+
+    final ch1 = manga.chapters.first;
+    expect(ch1.url, '/ch/1');
+    expect(ch1.scanlator, 'Group A');
+    expect(ch1.bookmark, isTrue);
+    expect(ch1.read, isTrue);
+    expect(ch1.lastPageRead, 17);
+    expect(ch1.dateFetchMs, 1700000000000);
+    expect(ch1.dateUploadMs, 1600000000000);
+    expect(ch1.chapterNumber, closeTo(10.5, 0.0001));
+
+    // Absent fields decode to defaults rather than throwing.
+    final ch2 = manga.chapters[1];
+    expect(ch2.scanlator, '');
+    expect(ch2.bookmark, isFalse);
+    expect(ch2.chapterNumber, 0);
+
+    // Field 104 is a LIST: the old codec kept only the last one.
+    expect(manga.history, hasLength(2));
+    expect(manga.history.first.url, '/ch/1');
+    expect(manga.history.first.readDurationMs, 90000);
+    expect(manga.history[1].url, '/ch/2');
+    expect(manga.history[1].readDurationMs, 0);
+
+    // Convenience getters pick the most recent row.
+    expect(manga.historyUrl, '/ch/2');
+    expect(manga.historyLastReadMs, 1700000100000);
+  });
+
+  test('update strategy and last-modified round-trip, defaults omitted', () {
+    final backup = MihonBackup(
+      manga: [
+        MihonBackupManga(
+          source: 1,
+          url: '/a',
+          title: 'A',
+          updateStrategy: 1,
+          lastModifiedMs: 1700000000123,
+        ),
+        // Both at their defaults: neither field is written, and both decode
+        // back to the default rather than to garbage.
+        MihonBackupManga(source: 1, url: '/b', title: 'B'),
+      ],
+    );
+
+    final decoded =
+        decodeBackupBytes(encodeMihonBackup(backup, komaPayloadJson: '{}'))
+            .mihon;
+
+    expect(decoded.manga[0].updateStrategy, 1);
+    expect(decoded.manga[0].lastModifiedMs, 1700000000123);
+    expect(decoded.manga[1].updateStrategy, 0);
+    expect(decoded.manga[1].lastModifiedMs, 0);
   });
 }

@@ -486,6 +486,55 @@ class DownloadStore {
     await _persist();
   }
 
+  /// Moves registry entries recorded against a legacy document key onto the
+  /// bookmark's canonical key.
+  ///
+  /// Registry only: the caller renames the on-disk directory, because this
+  /// store does not know the download root. Idempotent - a key already absent
+  /// is skipped. When both keys exist (a title downloaded before *and* after
+  /// the duplicate), the chapter maps are unioned and the surviving record
+  /// keeps the target's cached metadata.
+  Future<void> rekey(Map<String, String> keyMap) async {
+    if (keyMap.isEmpty) return;
+    await _ensureLoaded();
+    var changed = false;
+    for (final entry in keyMap.entries) {
+      final record = _titles.remove(entry.key);
+      if (record == null) continue;
+      final existing = _titles[entry.value];
+      _titles[entry.value] =
+          existing == null ? record : _mergeTitleRecords(existing, record);
+      changed = true;
+    }
+    if (!changed) return;
+    await _persist();
+  }
+
+  /// Target record wins; only the gaps it lacks are filled from [incoming].
+  static Map<String, dynamic> _mergeTitleRecords(
+    Map<String, dynamic> existing,
+    Map<String, dynamic> incoming,
+  ) {
+    final merged = <String, dynamic>{...existing};
+    for (final field in const ['sourceId', 'title', 'coverUrl', 'sourceKey']) {
+      final value = merged[field];
+      if ((value == null || '$value'.isEmpty) && incoming[field] != null) {
+        merged[field] = incoming[field];
+      }
+    }
+    for (final field in const ['metadata', 'entryMeta', 'allChapters']) {
+      if (merged[field] == null && incoming[field] != null) {
+        merged[field] = incoming[field];
+      }
+    }
+    merged['chapters'] = <String, dynamic>{
+      ...(incoming['chapters'] as Map<String, dynamic>? ?? const {}),
+      // Existing entries already resolve against the target directory.
+      ...(existing['chapters'] as Map<String, dynamic>? ?? const {}),
+    };
+    return merged;
+  }
+
   Future<void> clearAll() async {
     await _ensureLoaded();
     _titles.clear();

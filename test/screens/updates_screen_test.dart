@@ -123,6 +123,13 @@ class FakeKnownStore implements UpdateKnownStore {
   Future<void> put(String bookmarkKey, int latestIndex) async => map[bookmarkKey] = latestIndex;
   @override
   Future<void> putAll(Map<String, int> values) async => map.addAll(values);
+  @override
+  Future<void> rekey(Map<String, String> keyMap) async {
+    for (final entry in keyMap.entries) {
+      final value = map.remove(entry.key);
+      if (value != null) map.putIfAbsent(entry.value, () => value);
+    }
+  }
 }
 
 Widget _wrap(Widget child, {

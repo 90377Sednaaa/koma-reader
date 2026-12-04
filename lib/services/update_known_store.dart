@@ -92,4 +92,29 @@ class UpdateKnownStore {
       // Persistence is best-effort; memory governs this session.
     }
   }
+
+  /// Moves baselines recorded against a legacy document key onto the
+  /// bookmark's canonical key. Idempotent: a key already absent is skipped.
+  ///
+  /// The higher of the two baselines wins, so re-running after a partial
+  /// migration can never lower a baseline and re-announce old chapters.
+  Future<void> rekey(Map<String, String> keyMap) async {
+    if (keyMap.isEmpty) return;
+    if (!_loaded) await load();
+    var changed = false;
+    for (final entry in keyMap.entries) {
+      final value = _known.remove(entry.key);
+      if (value == null) continue;
+      final current = _known[entry.value];
+      if (current == null || value > current) _known[entry.value] = value;
+      changed = true;
+    }
+    if (!changed) return;
+    try {
+      final prefs = await _ensurePrefs();
+      await prefs.setString(storageKey, jsonEncode(_known));
+    } catch (_) {
+      // Persistence is best-effort; memory governs this session.
+    }
+  }
 }

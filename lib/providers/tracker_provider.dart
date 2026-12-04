@@ -13,6 +13,8 @@ import 'package:flutter/foundation.dart';
 
 import '../models/bookmark.dart';
 import '../models/bookmark_progress_event.dart';
+import '../services/backup/backup_sources.dart'
+    show canonicalKeyForSource, legacyKeyForSource;
 import '../services/chapter_source.dart';
 import '../tracker/anilist/anilist_api.dart';
 import '../tracker/anilist/anilist_models.dart';
@@ -244,16 +246,49 @@ class TrackerProvider extends ChangeNotifier {
   }
 
   void _absorbMappings(List<TrackerMangaMapping> mappings) {
-    _mappingsByKey
-      ..clear()
-      ..addEntries([
-        for (final m in mappings)
-          if (m.hasBookmark) MapEntry(m.bookmarkKey, m),
-      ]);
+    _mappingsByKey.clear();
+    final repaired = <TrackerMangaMapping>[];
     for (final m in mappings) {
-      if (m.hasBookmark) _unmappedKeys.remove(m.bookmarkKey);
+      if (!m.hasBookmark) continue;
+      // A mapping saved by a pre-canonical-key restore points at a bookmark
+      // key the library no longer uses, so its badge and progress push would
+      // silently stop matching. The mapping carries its own source identity,
+      // so it can repair itself - no journal or migration pass needed.
+      //
+      // Only the exact pre-fix shape (`'$prefix$sourceKey'`) is repaired: a
+      // key that is merely different might belong to a title the user moved
+      // to another source, and rewriting it would break a working link.
+      final legacy = legacyKeyForSource(m.sourceId, m.sourceKey);
+      final canonical = canonicalKeyForSource(
+        m.sourceId,
+        m.sourceKey,
+        fallback: m.bookmarkKey,
+      );
+      final needsRepair =
+          legacy.isNotEmpty && m.bookmarkKey == legacy && canonical != legacy;
+      final mapping =
+          needsRepair ? m.copyWith(bookmarkKey: canonical) : m;
+      if (needsRepair) repaired.add(mapping);
+      _mappingsByKey[mapping.bookmarkKey] = mapping;
+      _unmappedKeys.remove(mapping.bookmarkKey);
+    }
+    if (repaired.isNotEmpty) {
+      // Fire-and-forget: the next snapshot already carries the repaired key,
+      // so a failed write only costs one more repair pass.
+      unawaited(_persistRepairedMappings(repaired));
     }
     notifyListeners();
+  }
+
+  Future<void> _persistRepairedMappings(
+      List<TrackerMangaMapping> mappings) async {
+    for (final mapping in mappings) {
+      try {
+        await _repository.saveMapping(uid, mapping);
+      } catch (_) {
+        // Best-effort: the in-memory map already serves this session.
+      }
+    }
   }
 
   void stopListening() {

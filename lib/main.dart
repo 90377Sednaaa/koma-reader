@@ -17,6 +17,8 @@ import 'screens/root_screen.dart';
 import 'screens/splash_screen.dart';
 import 'services/app_bootstrap.dart';
 import 'services/app_version_service.dart';
+import 'services/backup/library_key_migration.dart';
+import 'services/bookmark_store.dart';
 import 'services/chapter_source.dart';
 import 'services/connectivity_monitor.dart';
 import 'services/crash_log_service.dart';
@@ -24,10 +26,14 @@ import 'services/download_cache_manager.dart';
 import 'services/download_service.dart';
 import 'services/download_store.dart';
 import 'services/foreground_task_notification_manager.dart';
+import 'services/local_progress_store.dart';
 import 'services/manga_preferences.dart';
 import 'services/mihon/mihon_extension_service.dart';
 import 'services/mihon/mihon_source_adapter.dart';
+import 'services/muted_updates_store.dart';
 import 'services/read_event_store.dart';
+import 'services/reader_prefs_store.dart';
+import 'services/update_known_store.dart';
 import 'services/update_settings_store.dart';
 import 'theme/app_theme.dart';
 
@@ -116,6 +122,12 @@ Future<void> main() async {
   );
   final connectivity = ConnectivityMonitor();
 
+  // Shared with BookmarkProvider so the one-time key migration and the
+  // provider's in-memory mirror stay on the same instance (a write through a
+  // second BookmarkStore would never reach the provider's stream).
+  final bookmarkStore = BookmarkStore();
+  final localProgress = LocalProgressStore();
+
   final bootstrap = AppBootstrap(
     loadTheme: theme.load,
     loadMangaPrefs: mangaPrefs.load,
@@ -125,8 +137,27 @@ Future<void> main() async {
     prefsTimeout: _themeLoadTimeout,
     backgroundTasks: [
       CrashLogService.instance.init,
-      readEvents.load,
-      downloads.service.initialize,
+      // One chained task, not three parallel ones: the reading log has to be
+      // loaded before it is re-keyed, and the migration has to finish before
+      // the download service initializes (its orphan sweep deletes any
+      // directory the registry no longer references).
+      () async {
+        await readEvents.load();
+        final report = await LibraryKeyMigration(
+          bookmarks: bookmarkStore,
+          localProgress: localProgress,
+          readEvents: readEvents,
+          known: UpdateKnownStore(),
+          muted: MutedUpdatesStore(),
+          readerPrefs: ReaderPrefsStore(),
+          downloads: downloads.store,
+          downloadsRoot: _downloadsRoot,
+        ).run();
+        if (report.didWork) {
+          debugPrint('Library key migration: $report');
+        }
+        await downloads.service.initialize();
+      },
       () async => connectivity.start(),
       AppVersionService.instance.init,
     ],
@@ -147,6 +178,8 @@ Future<void> main() async {
     readEvents: readEvents,
     downloads: downloads,
     connectivity: connectivity,
+    bookmarkStore: bookmarkStore,
+    localProgress: localProgress,
   ));
 }
 
@@ -162,6 +195,14 @@ class DownloadStack {
 }
 
 final GlobalKey<NavigatorState> rootNavigatorKey = GlobalKey<NavigatorState>();
+
+/// Downloads live under the app documents directory. Resolved through one
+/// shared function so the download service and the key migration can never
+/// disagree about the layout they are moving files between.
+Future<Directory> _downloadsRoot() async {
+  final docs = await getApplicationDocumentsDirectory();
+  return Directory('${docs.path}/downloads');
+}
 
 DownloadStack _buildDownloadStack({
   List<ChapterSource>? sources,
@@ -179,10 +220,7 @@ DownloadStack _buildDownloadStack({
 
   final service = DownloadService(
     store: store,
-    rootResolver: () async {
-      final docs = await getApplicationDocumentsDirectory();
-      return Directory('${docs.path}/downloads');
-    },
+    rootResolver: _downloadsRoot,
     deferInit: true,
     sources: catalogSources,
     sourceResolver: sourceResolver,
@@ -212,6 +250,8 @@ class KomaApp extends StatefulWidget {
     required this.readEvents,
     required this.downloads,
     required this.connectivity,
+    this.bookmarkStore,
+    this.localProgress,
   });
 
   /// Startup coordinator; null in tests that mount [KomaApp] directly.
@@ -236,12 +276,19 @@ class KomaApp extends StatefulWidget {
   /// Network connectivity watcher.
   final ConnectivityMonitor connectivity;
 
+  /// Shared with the one-time key migration so the provider's mirror and the
+  /// migration agree on a single store instance (and therefore one stream).
+  final BookmarkStore? bookmarkStore;
+  final LocalProgressStore? localProgress;
+
   @override
   State<KomaApp> createState() => _KomaAppState();
 }
 
 class _KomaAppState extends State<KomaApp> with WidgetsBindingObserver {
   late final BookmarkProvider _bookmarks = BookmarkProvider(
+    store: widget.bookmarkStore,
+    localProgress: widget.localProgress,
     readEvents: widget.readEvents,
     onBookmarkRemoved: widget.downloads.service.deleteTitle,
   )..startListening();

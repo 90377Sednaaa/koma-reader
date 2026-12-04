@@ -262,6 +262,21 @@ class ReaderPrefsStore {
     await _persist();
   }
 
+  /// Stores several overrides in ONE write. Same contract as [setMode], for a
+  /// restore that would otherwise persist once per title.
+  Future<void> setModes(Map<String, ReaderMode> modes) async {
+    if (modes.isEmpty) return;
+    if (!_loaded) await load();
+    var changed = false;
+    for (final entry in modes.entries) {
+      if (_modes[entry.key] == entry.value) continue;
+      _modes[entry.key] = entry.value;
+      changed = true;
+    }
+    if (!changed) return;
+    await _persist();
+  }
+
   /// Drops the series' override and persists; no-op when absent.
   Future<void> clear(String key) async {
     if (!_loaded) await load();

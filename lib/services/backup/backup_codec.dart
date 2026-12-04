@@ -53,6 +53,14 @@ class _ProtoWriter {
 
   void stringField(int field, String value) => bytesField(field, utf8.encode(value));
 
+  /// Fixed 32-bit IEEE-754 float, wire type 5. Mihon encodes
+  /// `BackupChapter.chapterNumber` this way.
+  void floatField(int field, double value) {
+    _tag(field, 5);
+    final data = ByteData(4)..setFloat32(0, value, Endian.little);
+    _b.add(data.buffer.asUint8List());
+  }
+
   List<int> take() => _b.takeBytes();
 }
 
@@ -126,6 +134,15 @@ class _ProtoReader {
 int? _singleInt(List<_ProtoField> fields, int number) {
   for (final f in fields) {
     if (f.number == number && f.wireType == 0) return f.varint;
+  }
+  return null;
+}
+
+double? _singleFloat(List<_ProtoField> fields, int number) {
+  for (final f in fields) {
+    if (f.number != number || f.wireType != 5 || f.bytes.length != 4) continue;
+    final data = ByteData.sublistView(Uint8List.fromList(f.bytes));
+    return data.getFloat32(0, Endian.little);
   }
   return null;
 }
@@ -238,10 +255,16 @@ List<int> _encodeManga(MihonBackupManga m) {
   for (final c in m.chapters) {
     final cw = _ProtoWriter()
       ..stringField(1, c.url)
-      ..stringField(2, c.name)
+      ..stringField(2, c.name);
+    if (c.scanlator.isNotEmpty) cw.stringField(3, c.scanlator);
+    cw
       ..boolField(4, c.read)
-      ..intField(6, c.lastPageRead)
-      ..intField(10, c.sourceOrder);
+      ..boolField(5, c.bookmark)
+      ..intField(6, c.lastPageRead);
+    if (c.dateFetchMs > 0) cw.intField(7, c.dateFetchMs);
+    if (c.dateUploadMs > 0) cw.intField(8, c.dateUploadMs);
+    if (c.chapterNumber != 0) cw.floatField(9, c.chapterNumber);
+    cw.intField(10, c.sourceOrder);
     w.bytesField(16, cw.take());
   }
   for (final cat in m.categories) {
@@ -255,12 +278,19 @@ List<int> _encodeManga(MihonBackupManga m) {
       ..intField(100, t.mediaId);
     w.bytesField(18, tw.take());
   }
-  if (m.historyUrl.isNotEmpty) {
+  // Field 104 is REPEATED: one message per read chapter, not one per title.
+  for (final h in m.history) {
+    if (h.url.isEmpty) continue;
     final hw = _ProtoWriter()
-      ..stringField(1, m.historyUrl)
-      ..intField(2, m.historyLastReadMs);
+      ..stringField(1, h.url)
+      ..intField(2, h.lastReadMs);
+    if (h.readDurationMs > 0) hw.intField(3, h.readDurationMs);
     w.bytesField(104, hw.take());
   }
+  // 105 = update strategy (0 is Mihon's default, so omit it), 106 = the row's
+  // own modification time, which is what Mihon compares when merging.
+  if (m.updateStrategy != 0) w.intField(105, m.updateStrategy);
+  if (m.lastModifiedMs > 0) w.intField(106, m.lastModifiedMs);
   return w.take();
 }
 
@@ -375,8 +405,13 @@ MihonBackupManga _decodeManga(List<int> bytes) {
         return MihonBackupChapter(
           url: _singleString(cf, 1) ?? '',
           name: _singleString(cf, 2) ?? '',
+          scanlator: _singleString(cf, 3) ?? '',
           read: (_singleInt(cf, 4) ?? 0) != 0,
+          bookmark: (_singleInt(cf, 5) ?? 0) != 0,
           lastPageRead: _singleInt(cf, 6) ?? 0,
+          dateFetchMs: _singleInt(cf, 7) ?? 0,
+          dateUploadMs: _singleInt(cf, 8) ?? 0,
+          chapterNumber: _singleFloat(cf, 9) ?? 0,
           sourceOrder: _singleInt(cf, 10) ?? 0,
         );
       }(),
@@ -393,13 +428,21 @@ MihonBackupManga _decodeManga(List<int> bytes) {
         );
       }(),
   ];
-  String historyUrl = '';
-  int historyLastReadMs = 0;
-  for (final hBytes in _messages(fields, 104)) {
-    final hf = _ProtoReader(hBytes).readAll();
-    historyUrl = _singleString(hf, 1) ?? '';
-    historyLastReadMs = _singleInt(hf, 2) ?? 0;
-  }
+  // Repeated, not a single overwrite: every entry must survive so a restore
+  // rebuilds the whole reading log instead of one chapter's timestamp.
+  final history = <MihonBackupHistory?>[
+    for (final hBytes in _messages(fields, 104))
+      () {
+        final hf = _ProtoReader(hBytes).readAll();
+        final url = _singleString(hf, 1) ?? '';
+        if (url.isEmpty) return null;
+        return MihonBackupHistory(
+          url: url,
+          lastReadMs: _singleInt(hf, 2) ?? 0,
+          readDurationMs: _singleInt(hf, 3) ?? 0,
+        );
+      }(),
+  ].whereType<MihonBackupHistory>().toList(growable: false);
   final viewerFlags = _singleInt(fields, 103);
   final viewerRaw = _singleInt(fields, 14) ?? 0;
   return MihonBackupManga(
@@ -413,7 +456,8 @@ MihonBackupManga _decodeManga(List<int> bytes) {
     chapters: chapters,
     categories: _intList(fields, 17),
     tracking: tracking,
-    historyUrl: historyUrl,
-    historyLastReadMs: historyLastReadMs,
+    history: history,
+    updateStrategy: _singleInt(fields, 105) ?? 0,
+    lastModifiedMs: _singleInt(fields, 106) ?? 0,
   );
 }

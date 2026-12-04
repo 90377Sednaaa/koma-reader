@@ -219,6 +219,11 @@ class MihonBackupChapter {
     this.read = false,
     this.lastPageRead = 0,
     this.sourceOrder = 0,
+    this.scanlator = '',
+    this.bookmark = false,
+    this.dateFetchMs = 0,
+    this.dateUploadMs = 0,
+    this.chapterNumber = 0,
   });
 
   final String url;
@@ -226,6 +231,37 @@ class MihonBackupChapter {
   final bool read;
   final int lastPageRead;
   final int sourceOrder;
+
+  /// Group that translated the chapter; drives scanlator filtering.
+  final String scanlator;
+
+  /// Reader's own chapter bookmark (a "come back to this" marker), distinct
+  /// from the library bookmark a title carries.
+  final bool bookmark;
+
+  final int dateFetchMs;
+  final int dateUploadMs;
+
+  /// Chapter number as the source reports it - fractional for 10.5, 10.1 etc.
+  final double chapterNumber;
+}
+
+/// One reading-history row: `BackupHistory`, repeated on `BackupManga`
+/// (field 104). Koma used to keep a single url + timestamp pair and drop the
+/// rest of the list, so a Mihon backup lost every read session but one.
+class MihonBackupHistory {
+  MihonBackupHistory({
+    required this.url,
+    this.lastReadMs = 0,
+    this.readDurationMs = 0,
+  });
+
+  final String url;
+  final int lastReadMs;
+
+  /// `BackupHistory.readDuration` is a Long in Mihon, already in milliseconds
+  /// - no unit conversion anywhere in the pipeline.
+  final int readDurationMs;
 }
 
 class MihonBackupTracking {
@@ -254,8 +290,9 @@ class MihonBackupManga {
     this.chapters = const [],
     this.categories = const [],
     this.tracking = const [],
-    this.historyUrl = '',
-    this.historyLastReadMs = 0,
+    this.history = const [],
+    this.updateStrategy = 0,
+    this.lastModifiedMs = 0,
   });
 
   final int source;
@@ -268,8 +305,41 @@ class MihonBackupManga {
   final List<MihonBackupChapter> chapters;
   final List<int> categories;
   final List<MihonBackupTracking> tracking;
-  final String historyUrl;
-  final int historyLastReadMs;
+
+  /// Every reading-history row for this title, one per chapter.
+  final List<MihonBackupHistory> history;
+
+  /// `BackupManga.update_strategy` (field 105): 0 = always update,
+  /// 1 = only fetch once.
+  final int updateStrategy;
+
+  /// `BackupManga.last_modified_at` (field 106): the row's own modification
+  /// time, which Mihon uses to resolve which side of a merge is newer.
+  final int lastModifiedMs;
+
+  /// Latest `lastReadMs` across [history], or 0 when the title has none.
+  /// Kept so callers that only need "when was this last opened" do not have to
+  /// reduce the list themselves.
+  int get historyLastReadMs {
+    var latest = 0;
+    for (final entry in history) {
+      if (entry.lastReadMs > latest) latest = entry.lastReadMs;
+    }
+    return latest;
+  }
+
+  /// The most recently read chapter url, or '' when there is none.
+  String get historyUrl {
+    var latest = 0;
+    var url = '';
+    for (final entry in history) {
+      if (entry.lastReadMs > latest) {
+        latest = entry.lastReadMs;
+        url = entry.url;
+      }
+    }
+    return url;
+  }
 }
 
 class MihonBackupSource {

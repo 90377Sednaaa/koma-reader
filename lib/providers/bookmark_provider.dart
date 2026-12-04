@@ -9,6 +9,7 @@ import '../models/bookmark.dart';
 import '../models/bookmark_progress_event.dart';
 import '../models/manga.dart';
 import '../services/bookmark_store.dart';
+import '../services/chapter_store.dart';
 import '../services/crash_log_service.dart';
 import '../services/local_progress_store.dart';
 import '../services/read_event_store.dart';
@@ -29,8 +30,14 @@ class BookmarkProvider extends ChangeNotifier {
     LocalProgressStore? localProgress,
     this.readEvents,
     this.onBookmarkRemoved,
+    ChapterStore? chapters,
   })  : _store = store ?? BookmarkStore(),
-        _localProgress = localProgress ?? LocalProgressStore();
+        _localProgress = localProgress ?? LocalProgressStore(),
+        _chapters = chapters ?? ChapterStore();
+
+  /// Per-chapter progress tier. Table-backed, so it needs no shared instance;
+  /// when SQLite is unavailable every write is a no-op.
+  final ChapterStore _chapters;
 
   /// Invoked when a saved title is removed so callers can clean up
   /// device-local side data (the download service deletes its chapters).
@@ -947,6 +954,46 @@ class BookmarkProvider extends ChangeNotifier {
           chapterLabel: chapterLabel);
     }
     await _writeProgress(next);
+    await _recordChapterProgress(
+      key: key,
+      chapterId: chapterId,
+      chapterLabel: chapterLabel,
+      chapterIndex: chapterIndex,
+      page: page,
+      chapterCompleted: chapterCompleted,
+    );
+  }
+
+  /// Per-chapter tier write.
+  ///
+  /// Deliberately runs AFTER the in-memory bookmark has been updated and
+  /// notified: [saveProgress] promises a synchronous optimistic update, and a
+  /// SQLite round trip at the top would break that. Best-effort - the
+  /// series-level `page` remains the fallback if this write is lost.
+  Future<void> _recordChapterProgress({
+    required String key,
+    required String chapterId,
+    required String chapterLabel,
+    required int chapterIndex,
+    required int page,
+    required bool chapterCompleted,
+  }) async {
+    try {
+      await _chapters.recordReading(
+        key,
+        chapterId,
+        page: page,
+        name: chapterLabel,
+        sourceOrder: chapterIndex,
+        chapterCompleted: chapterCompleted,
+      );
+    } catch (e, st) {
+      CrashLogService.instance.recordSoftError(
+        e,
+        stack: st,
+        context: 'BookmarkProvider._recordChapterProgress',
+      );
+    }
   }
 
   /// Device-local tier of [saveProgress] for never-saved titles: upsert the
@@ -1019,6 +1066,14 @@ class BookmarkProvider extends ChangeNotifier {
     } catch (_) {
       // Local progress is best-effort; memory keeps this session covered.
     }
+    await _recordChapterProgress(
+      key: key,
+      chapterId: chapterId,
+      chapterLabel: chapterLabel,
+      chapterIndex: chapterIndex,
+      page: page,
+      chapterCompleted: chapterCompleted,
+    );
   }
 
   /// Explicitly saves or un-saves a source-scoped title.

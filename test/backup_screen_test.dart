@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
@@ -9,7 +11,19 @@ import 'package:koma/screens/backup/backup_screen.dart';
 import 'package:koma/services/backup/backup_builder.dart';
 import 'package:koma/services/backup/backup_codec.dart';
 import 'package:koma/services/backup/backup_file_io.dart';
+import 'package:koma/services/backup/backup_sources.dart';
 import 'package:koma/services/bookmark_store.dart';
+import 'package:koma/widgets/koma_morphing_loader.dart';
+
+const _extSourceId = 'mihon_12345';
+const _extSourceKey = '/series/one-piece';
+
+/// Canonical key - exactly what the app stores for this title. The old fixture
+/// used the raw `'mihon_12345:/series/one-piece'` form, i.e. the bug itself.
+final _extKey = Bookmark.keyFor(
+  prefix: keyPrefixForSource(_extSourceId),
+  key: _extSourceKey,
+);
 
 class _RecordingFirestore extends BookmarkStore {
   final List<Bookmark> upserted = [];
@@ -41,6 +55,10 @@ class _FakeFileIO implements BackupFileIO {
   String? pickDirectory;
   List<int>? pickedBytes;
 
+  /// When set, `readBackupFile` parks until the test completes it - the only
+  /// way to observe the in-flight restore state without racing the isolate.
+  Completer<void>? readGate;
+
   @override
   Future<String?> pickBackupPath() async => pickPath;
 
@@ -50,7 +68,11 @@ class _FakeFileIO implements BackupFileIO {
   // Real file IO never runs in widget tests (FakeAsync cannot resume
   // dart:io futures) - the picked file's bytes are injected directly.
   @override
-  Future<List<int>?> readBackupFile(String path) async => pickedBytes;
+  Future<List<int>?> readBackupFile(String path) async {
+    final gate = readGate;
+    if (gate != null) await gate.future;
+    return pickedBytes;
+  }
 
   @override
   Future<String?> saveToDevice(String fileName, List<int> bytes) async {
@@ -81,7 +103,7 @@ void main() {
     final provider = BookmarkProvider(uid: 'u1', store: service);
     await provider.restoreBookmarks([
       Bookmark(
-        key: 'mihon_12345:/series/one-piece',
+        key: _extKey,
         title: 'One Piece',
         sourceId: 'mihon_12345',
         sourceKey: '/series/one-piece',
@@ -141,7 +163,7 @@ void main() {
     final backup = buildKomaBackup(BackupBuildInput(
       saved: [
         Bookmark(
-          key: 'mihon_12345:/series/one-piece',
+          key: _extKey,
           title: 'One Piece',
           sourceId: 'mihon_12345',
           sourceKey: '/series/one-piece',
@@ -180,7 +202,7 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
 
-    expect(provider.items.containsKey('mihon_12345:/series/one-piece'), isTrue);
+    expect(provider.items.containsKey(_extKey), isTrue);
     expect(find.textContaining('titles restored'), findsOneWidget);
   });
 
@@ -195,7 +217,7 @@ void main() {
     final backup = buildKomaBackup(BackupBuildInput(
       saved: [
         Bookmark(
-          key: 'mihon_12345:/series/one-piece',
+          key: _extKey,
           title: 'One Piece',
           sourceId: 'mihon_12345',
           sourceKey: '/series/one-piece',
@@ -242,7 +264,106 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
 
     expect(service.deleted, contains('extOLD'));
-    expect(provider.items.containsKey('mihon_12345:/series/one-piece'), isTrue);
+    expect(provider.items.containsKey(_extKey), isTrue);
     expect(provider.items.containsKey('extOLD'), isFalse);
+  });
+
+  testWidgets('restore owns the import loader; export stays inert',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final provider = BookmarkProvider(uid: 'u1', store: _RecordingFirestore());
+    final backup = buildKomaBackup(BackupBuildInput(
+      saved: [
+        Bookmark(
+          key: _extKey,
+          title: 'One Piece',
+          sourceId: 'mihon_12345',
+          sourceKey: '/series/one-piece',
+          updatedAt: DateTime.utc(2026, 10, 23),
+        ),
+      ],
+      local: const [],
+      readerSeriesModes: const {},
+      defaultReaderMode: '',
+      readingEvents: const [],
+      mangaPreferencesJson: '',
+      updateBaselines: const {},
+      trackerMappings: const [],
+      appVersion: 'koma',
+    ));
+    final gate = Completer<void>();
+    final fileIO = _FakeFileIO()
+      ..pickPath = '/fake/koma.tachibk'
+      ..pickedBytes = encodeBackupFile(backup)
+      ..readGate = gate;
+
+    await tester.pumpWidget(MaterialApp(
+      home: ChangeNotifierProvider<BookmarkProvider>.value(
+        value: provider,
+        child: BackupScreen(fileIO: fileIO),
+      ),
+    ));
+    await tester.pump();
+
+    await tester.tap(find.text('Restore backup'));
+    await tester.pump();
+    await tester.pump();
+
+    // The restore owns the spinner, and it lives on the Import button.
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('backup_restore_button')),
+        matching: find.byType(KomaMorphingLoader),
+      ),
+      findsOneWidget,
+    );
+    // Regression: the Export button used to spin for every restore and print
+    // the restore's status line inside the Export card. Asserted by widget
+    // type, not by the new key, so the check also holds against the old code.
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('backup_create_button')),
+        matching: find.byType(KomaMorphingLoader),
+      ),
+      findsNothing,
+    );
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('backup_export_json_button')),
+        matching: find.byType(KomaMorphingLoader),
+      ),
+      findsNothing,
+    );
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('auto_backup_now_button')),
+        matching: find.byType(KomaMorphingLoader),
+      ),
+      findsNothing,
+    );
+
+    // Export is inert rather than silently swallowing the tap, and says why.
+    final create = tester.widget<FilledButton>(
+      find.byKey(const ValueKey('backup_create_button')),
+    );
+    expect(create.onPressed, isNull);
+    // Export and Automatic local backups both explain themselves.
+    expect(
+      find.textContaining('Available when the current task finishes'),
+      findsNWidgets(2),
+    );
+    // Nothing from the restore has leaked into the Export card.
+    expect(find.textContaining('Matching titles'), findsNothing);
+
+    gate.complete();
+    await _settleIsolate(tester);
+
+    // Decode finished: the loader is released and the preview sheet is up.
+    expect(find.byKey(const ValueKey('backup_restore_loader')), findsNothing);
+    expect(find.textContaining('1 titles'), findsWidgets);
+
+    Navigator.of(tester.element(find.textContaining('1 titles').first)).pop();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
   });
 }

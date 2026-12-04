@@ -18,11 +18,11 @@ import 'package:provider/provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import '../../models/bookmark.dart';
 import '../../models/reader_mode.dart';
 import '../../providers/catalog_provider.dart';
-import '../../services/backup/backup_unsupported_resolver.dart';
-import '../../services/chapter_source.dart';
+import '../../models/stub_source.dart';
+import '../../services/chapter_store.dart';
+import '../../services/stub_source_store.dart';
 import '../../widgets/glass/glass.dart';
 import '../../widgets/koma_morphing_loader.dart';
 import '../../providers/bookmark_provider.dart';
@@ -46,14 +46,45 @@ import '../../tracker/tracker_models.dart';
 import '../../widgets/downloaded_manga_sheet.dart';
 import '../library/library_pipeline.dart';
 
+/// The single long-running operation that currently owns this screen's
+/// loader. The screen has one file picker and one apply pipeline, so a second
+/// operation is refused rather than queued - but every operation reports into
+/// its OWN card, so a restore never spins the export button.
+enum _BackupOp {
+  none,
+  creatingTachibk,
+  creatingJson,
+  restoring,
+  autoBackup,
+  pickingFolder,
+}
+
+/// How a status line should read. Colour is derived from the tone, never from
+/// the message text, so a failure can never render as a cheerful success.
+enum _NoticeTone { info, success, warning, error }
+
+@immutable
+class _Notice {
+  const _Notice(this.text, [this.tone = _NoticeTone.info]);
+
+  final String text;
+  final _NoticeTone tone;
+}
+
 class BackupScreen extends StatefulWidget {
-  const BackupScreen({super.key, this.fileIO, this.autoBackup});
+  const BackupScreen({super.key, this.fileIO, this.autoBackup, this.chapterStore, this.stubSources});
 
   /// Injectable file seam (tests fake it; production talks to file_picker).
   final BackupFileIO? fileIO;
 
   /// Injectable automatic local backup service.
   final AutoBackupService? autoBackup;
+
+  /// Injectable per-chapter store; tests hand in one backed by real SQLite.
+  final ChapterStore? chapterStore;
+
+  /// Injectable stub-source registry (tests seed it with mock prefs).
+  final StubSourceStore? stubSources;
 
   @override
   State<BackupScreen> createState() => _BackupScreenState();
@@ -62,23 +93,47 @@ class BackupScreen extends StatefulWidget {
 class _BackupScreenState extends State<BackupScreen> {
   BackupFileIO _fileIO = const BackupFileIO();
   late AutoBackupService _autoBackup;
+  late ChapterStore _chapters;
+  late StubSourceStore _stubSources;
   ReaderPrefsStore _readerPrefs = ReaderPrefsStore();
   UpdateKnownStore _known = UpdateKnownStore();
   MangaPreferencesStore _mangaPrefs = MangaPreferencesStore();
   ReadEventStore? _ownEvents;
-  bool _busy = false;
-  String _status = '';
+
+  /// Exactly one operation owns the loader at a time; each surface keeps its
+  /// own last notice so an export result never bleeds into the import card.
+  _BackupOp _activeOp = _BackupOp.none;
+  _Notice? _exportNotice;
+  _Notice? _importNotice;
+  _Notice? _autoNotice;
+
   bool _autoEnabled = true;
   int _autoIntervalHours = AutoBackupService.defaultIntervalHours;
   AutoBackupFormat _autoFormat = AutoBackupFormat.tachibk;
   String? _customBackupDir;
   List<LocalAutoBackupFile> _localSnapshots = const [];
 
+  bool get _isBusy => _activeOp != _BackupOp.none;
+  bool get _creatingTachibk => _activeOp == _BackupOp.creatingTachibk;
+  bool get _creatingJson => _activeOp == _BackupOp.creatingJson;
+
+  /// A surface is blocked when another surface owns the loader. Blocked
+  /// controls stay visible but inert, and say why.
+  bool get _exportBlocked =>
+      _isBusy && !_creatingTachibk && !_creatingJson;
+  bool get _importBlocked => _isBusy && _activeOp != _BackupOp.restoring;
+  bool get _autoBlocked =>
+      _isBusy &&
+      _activeOp != _BackupOp.autoBackup &&
+      _activeOp != _BackupOp.pickingFolder;
+
   @override
   void initState() {
     super.initState();
     _fileIO = widget.fileIO ?? const BackupFileIO();
     _autoBackup = widget.autoBackup ?? AutoBackupService.instance;
+    _chapters = widget.chapterStore ?? ChapterStore();
+    _stubSources = widget.stubSources ?? StubSourceStore();
     _readerPrefs = ReaderPrefsStore()..load();
     _known = UpdateKnownStore()..load();
     _mangaPrefs = MangaPreferencesStore()..load();
@@ -104,7 +159,11 @@ class _BackupScreenState extends State<BackupScreen> {
   }
 
   Future<void> _pickBackupFolder() async {
-    if (_busy) return;
+    if (_isBusy) return;
+    setState(() {
+      _activeOp = _BackupOp.pickingFolder;
+      _autoNotice = null;
+    });
     try {
       final picked = await _fileIO.pickBackupDirectory();
       if (picked == null || picked.trim().isEmpty) return;
@@ -114,23 +173,47 @@ class _BackupScreenState extends State<BackupScreen> {
       setState(() {
         _customBackupDir = picked;
         _localSnapshots = files;
-        _status = 'Auto-backup folder updated';
+        _autoNotice = const _Notice(
+          'Auto-backup folder updated',
+          _NoticeTone.success,
+        );
       });
     } catch (e) {
-      if (mounted) setState(() => _status = 'Could not select folder: $e');
+      if (mounted) {
+        setState(() => _autoNotice =
+            _Notice('Could not select folder: $e', _NoticeTone.error));
+      }
+    } finally {
+      if (mounted) setState(() => _activeOp = _BackupOp.none);
     }
   }
 
   Future<void> _resetBackupFolder() async {
-    if (_busy) return;
-    await _autoBackup.setCustomDirectory(null);
-    final files = await _autoBackup.listBackups();
-    if (!mounted) return;
+    if (_isBusy) return;
     setState(() {
-      _customBackupDir = null;
-      _localSnapshots = files;
-      _status = 'Using default app backup folder';
+      _activeOp = _BackupOp.pickingFolder;
+      _autoNotice = null;
     });
+    try {
+      await _autoBackup.setCustomDirectory(null);
+      final files = await _autoBackup.listBackups();
+      if (!mounted) return;
+      setState(() {
+        _customBackupDir = null;
+        _localSnapshots = files;
+        _autoNotice = const _Notice(
+          'Using default app backup folder',
+          _NoticeTone.success,
+        );
+      });
+    } catch (e) {
+      if (mounted) {
+        setState(() => _autoNotice =
+            _Notice('Could not reset folder: $e', _NoticeTone.error));
+      }
+    } finally {
+      if (mounted) setState(() => _activeOp = _BackupOp.none);
+    }
   }
 
   Future<BackupBuildInput> _collectBackupInput() async {
@@ -173,22 +256,27 @@ class _BackupScreenState extends State<BackupScreen> {
       extensionRepos: extensionRepos,
       mutedUpdates: mutedUpdates,
       libraryDisplayPrefs: displayPrefs.toMap(),
+      chaptersByKey: await _chapters.forBookmarks(saved.map((b) => b.key)),
       appVersion: 'koma',
     );
   }
 
   Future<void> _createBackup({bool jsonFormat = false}) async {
-    if (_busy) return;
+    if (_isBusy) return;
     setState(() {
-      _busy = true;
-      _status = '';
+      _activeOp =
+          jsonFormat ? _BackupOp.creatingJson : _BackupOp.creatingTachibk;
+      _exportNotice = null;
     });
     try {
       final input = await _collectBackupInput();
       final backup = buildKomaBackup(input);
       final bytes = jsonFormat
           ? encodeJsonBackupBytes(backup)
-          : await encodeBackupFileAsync(backup);
+          : await encodeBackupFileAsync(
+              backup,
+              chaptersByKey: input.chaptersByKey,
+            );
       final stamp = DateTime.now();
       String two(int n) => n.toString().padLeft(2, '0');
       final ext = jsonFormat ? 'json' : 'tachibk';
@@ -200,23 +288,27 @@ class _BackupScreenState extends State<BackupScreen> {
       // The artifact exists - the export itself is done, so the status
       // lands here and the share sheet follows as a post-step.
       if (mounted) {
-        setState(() => _status = savedTo == null
-            ? 'Backup created and shared'
-            : 'Backup created');
+        setState(() => _exportNotice = _Notice(
+              savedTo == null ? 'Backup created and shared' : 'Backup created',
+              _NoticeTone.success,
+            ));
       }
       unawaited(_shareBackup(fileName, bytes));
     } catch (e) {
-      if (mounted) setState(() => _status = 'Backup failed: $e');
+      if (mounted) {
+        setState(() =>
+            _exportNotice = _Notice('Backup failed: $e', _NoticeTone.error));
+      }
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) setState(() => _activeOp = _BackupOp.none);
     }
   }
 
   Future<void> _runLocalAutoBackupNow() async {
-    if (_busy) return;
+    if (_isBusy) return;
     setState(() {
-      _busy = true;
-      _status = '';
+      _activeOp = _BackupOp.autoBackup;
+      _autoNotice = null;
     });
     try {
       final file = await _autoBackup.runIfDue(
@@ -225,12 +317,18 @@ class _BackupScreenState extends State<BackupScreen> {
       );
       await _loadAutoBackupState();
       if (mounted && file != null) {
-        setState(() => _status = 'Saved local snapshot: ${file.fileName}');
+        setState(() => _autoNotice = _Notice(
+              'Saved local snapshot: ${file.fileName}',
+              _NoticeTone.success,
+            ));
       }
     } catch (e) {
-      if (mounted) setState(() => _status = 'Auto-backup failed: $e');
+      if (mounted) {
+        setState(() =>
+            _autoNotice = _Notice('Auto-backup failed: $e', _NoticeTone.error));
+      }
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) setState(() => _activeOp = _BackupOp.none);
     }
   }
 
@@ -278,30 +376,32 @@ class _BackupScreenState extends State<BackupScreen> {
   /// Pick -> decode -> preview -> confirm -> apply. Every decode failure
   /// surfaces as a friendly status line, never a stack trace.
   Future<void> _restoreBackup() async {
-    if (_busy) return;
+    if (_isBusy) return;
     final path = await _fileIO.pickBackupPath();
     if (path == null || !mounted) return;
     await _restoreFromPath(path);
   }
 
   Future<void> _restoreFromPath(String path) async {
-    if (_busy) return;
+    if (_isBusy) return;
+    setState(() {
+      _activeOp = _BackupOp.restoring;
+      _importNotice = null;
+    });
     try {
-      setState(() {
-        _busy = true;
-        _status = '';
-      });
       final bytes = await _fileIO.readBackupFile(path);
       if (bytes == null) {
         if (mounted) {
-          setState(() => _status =
-              'Backup file is too large (over 100 MB) or unreadable');
+          setState(() => _importNotice = const _Notice(
+                'Backup file is too large (over 100 MB) or unreadable',
+                _NoticeTone.error,
+              ));
         }
         return;
       }
       await _restoreFromBytes(bytes);
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) setState(() => _activeOp = _BackupOp.none);
     }
   }
 
@@ -318,63 +418,33 @@ class _BackupScreenState extends State<BackupScreen> {
       }
       if (!mounted) return;
 
-      CatalogProvider? catalog;
-      try {
-        catalog = context.read<CatalogProvider>();
-      } catch (_) {
-        catalog = null;
-      }
-      final bookmarks = context.read<BookmarkProvider>();
-      final sources = catalog?.orderedSources ?? const <ChapterSource>[];
-
-      final initialPlan = _planFor(koma, decoded.mihon, replace: false);
-      final extraBookmarks = <Bookmark>[];
-      var unresolvedManga =
-          List<MihonBackupManga>.from(initialPlan.unsupportedSourceManga);
-
-      final resolver = BackupUnsupportedResolver(
-        sources: sources,
-        existingBookmarks: bookmarks.items,
-      );
-
-      if (sources.isNotEmpty && unresolvedManga.isNotEmpty) {
-        setState(() => _status = 'Matching titles on active sources...');
-        final autoRes = await resolver.autoResolveAll(
-          unsupportedManga: unresolvedManga,
-          parent: decoded.mihon,
-        );
-        extraBookmarks.addAll(autoRes.resolvedBookmarks);
-        unresolvedManga = autoRes.unresolvedManga;
-        if (!mounted) return;
-        setState(() => _status = '');
-      }
-
-      setState(() => _busy = false);
-      final replace = await _previewAndConfirm(
-        koma,
-        decoded.mihon,
-        extraBookmarks: extraBookmarks,
-        unresolvedManga: unresolvedManga,
-        resolver: resolver,
-      );
+      // A restore never drops a title for a missing extension: it keeps a stub
+      // (see RestorePlan.stubSources) and the library annotates it. Matching a
+      // title to a different source is a deliberate, on-demand action from the
+      // detail screen, never something a restore does silently.
+      // The preview sheet is interactive: hand the loader back before it
+      // opens, then take it again for the apply pass.
+      setState(() => _activeOp = _BackupOp.none);
+      final replace = await _previewAndConfirm(koma, decoded.mihon);
       if (replace == null || !mounted) return;
-      setState(() => _busy = true);
-      final finalPlan = _planFor(
-        koma,
-        decoded.mihon,
-        replace: replace,
-        extraBookmarks: extraBookmarks,
-      );
+      setState(() => _activeOp = _BackupOp.restoring);
+      final finalPlan = _planFor(koma, decoded.mihon, replace: replace);
       await _applyPlan(finalPlan);
       if (mounted) {
         await _showRestoreSummaryDialog(finalPlan);
       }
     } on BackupFormatException {
-      if (mounted) setState(() => _status = 'Not a valid backup file');
+      if (mounted) {
+        setState(() =>
+            _importNotice = const _Notice('Not a valid backup file', _NoticeTone.error));
+      }
     } catch (e) {
-      if (mounted) setState(() => _status = 'Restore failed: $e');
+      if (mounted) {
+        setState(() =>
+            _importNotice = _Notice('Restore failed: $e', _NoticeTone.error));
+      }
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) setState(() => _activeOp = _BackupOp.none);
     }
   }
 
@@ -384,7 +454,6 @@ class _BackupScreenState extends State<BackupScreen> {
     KomaBackup? koma,
     MihonBackup mihon, {
     required bool replace,
-    List<Bookmark> extraBookmarks = const [],
   }) {
     final bookmarks = context.read<BookmarkProvider>();
     Set<String> installedSourceIds = const {};
@@ -407,74 +476,24 @@ class _BackupScreenState extends State<BackupScreen> {
       installedSourceIds: installedSourceIds,
     ));
 
-    if (extraBookmarks.isEmpty) return plan;
-
-    final savedWrites = List<Bookmark>.from(plan.savedWrites);
-    var added = plan.addedCount;
-    var merged = plan.mergedCount;
-    var skipped = (plan.skippedCount - extraBookmarks.length).clamp(0, 999999);
-    final existingTitles = {
-      for (final b in bookmarks.items.values)
-        BackupUnsupportedResolver.normalize(b.title): b,
-    };
-
-    for (final extra in extraBookmarks) {
-      final norm = BackupUnsupportedResolver.normalize(extra.title);
-      final inSavedIndex = savedWrites.indexWhere((b) =>
-          b.key == extra.key ||
-          (norm.isNotEmpty &&
-              BackupUnsupportedResolver.normalize(b.title) == norm));
-      if (inSavedIndex >= 0) {
-        savedWrites[inSavedIndex] =
-            mergeBookmarks(savedWrites[inSavedIndex], extra);
-        merged++;
-      } else {
-        final existing = replace
-            ? null
-            : (bookmarks.items[extra.key] ?? existingTitles[norm]);
-        if (existing != null) {
-          savedWrites.add(mergeBookmarks(existing, extra));
-          merged++;
-        } else {
-          savedWrites.add(extra);
-          added++;
-        }
-      }
-    }
-
-    return RestorePlan(
-      savedWrites: savedWrites,
-      localWrites: plan.localWrites,
-      mergedCount: merged,
-      addedCount: added,
-      skippedCount: skipped,
-      skippedSample: plan.skippedSample,
-      readerSeriesModes: plan.readerSeriesModes,
-      defaultReaderMode: plan.defaultReaderMode,
-      readingEvents: plan.readingEvents,
-      mangaPreferencesJson: plan.mangaPreferencesJson,
-      updateBaselines: plan.updateBaselines,
-      trackerMappings: plan.trackerMappings,
-      wipeFirst: plan.wipeFirst,
-      categoriesSeen: plan.categoriesSeen,
-      schemaSkipped: plan.schemaSkipped,
-      unsupportedSourceManga: plan.unsupportedSourceManga,
-      mihonMemo: plan.mihonMemo,
-      extensionRepos: plan.extensionRepos,
-      mutedUpdates: plan.mutedUpdates,
-      libraryDisplayPrefs: plan.libraryDisplayPrefs,
+    // Every planned write is counted exactly once by planRestore. There is no
+    // post-processing step that appends or re-counts rows, which is what used
+    // to let added + merged exceed the number of writes.
+    assert(
+      plan.addedCount + plan.mergedCount == plan.savedWrites.length,
+      'restore counts must match the writes: '
+      '${plan.addedCount} added + ${plan.mergedCount} merged '
+      '!= ${plan.savedWrites.length} writes',
     );
+    return plan;
   }
 
   /// Shows the merge-plan preview and returns null (cancel), false (merge),
   /// or true (replace, after the typed confirmation).
   Future<bool?> _previewAndConfirm(
     KomaBackup? koma,
-    MihonBackup mihon, {
-    List<Bookmark> extraBookmarks = const [],
-    List<MihonBackupManga> unresolvedManga = const [],
-    BackupUnsupportedResolver? resolver,
-  }) {
+    MihonBackup mihon,
+  ) {
     return showKomaGlassSheet<String>(
       context: context,
       title: 'Restore backup',
@@ -484,12 +503,7 @@ class _BackupScreenState extends State<BackupScreen> {
         var replace = false;
         return StatefulBuilder(
           builder: (sheetContext2, setSheet) {
-            final plan = _planFor(
-              koma,
-              mihon,
-              replace: replace,
-              extraBookmarks: extraBookmarks,
-            );
+            final plan = _planFor(koma, mihon, replace: replace);
             return SingleChildScrollView(
               padding: const EdgeInsets.fromLTRB(20, 4, 20, 16),
               child: Column(
@@ -522,73 +536,6 @@ class _BackupScreenState extends State<BackupScreen> {
                     Text(
                       'Skipped: $line',
                       style: sheetContext2.komaText.meta,
-                    ),
-                  ],
-                  if (unresolvedManga.isNotEmpty && resolver != null && resolver.sources.isNotEmpty) ...[
-                    const SizedBox(height: 12),
-                    Container(
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: sheetContext2.komaColors.surface,
-                        borderRadius: BorderRadius.circular(16),
-                        border: Border.all(
-                          color: sheetContext2.komaHairline(
-                            Theme.of(context).brightness == Brightness.dark
-                                ? Colors.white.withValues(alpha: 0.1)
-                                : Colors.black.withValues(alpha: 0.08),
-                          ),
-                        ),
-                      ),
-                      child: Row(
-                        children: [
-                          const Icon(Icons.warning_amber_rounded,
-                              color: AppColors.warning, size: 22),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  '${unresolvedManga.length} unmapped titles',
-                                  style: sheetContext2.komaText.bodySmallStrong.copyWith(
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                                ),
-                                const SizedBox(height: 2),
-                                Text(
-                                  'Sources not installed. Tap to match.',
-                                  style: sheetContext2.komaText.meta,
-                                ),
-                              ],
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          FilledButton.tonal(
-                            style: FilledButton.styleFrom(
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: 10, vertical: 6),
-                              shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(12)),
-                            ),
-                            onPressed: () async {
-                              await _openUnresolvedSourcesSheet(
-                                unresolvedManga: unresolvedManga,
-                                parentBackup: mihon,
-                                resolver: resolver,
-                                onMatched: (manga, bookmark) {
-                                  extraBookmarks.add(bookmark);
-                                  unresolvedManga.remove(manga);
-                                  setSheet(() {});
-                                },
-                              );
-                            },
-                            child: Text(
-                              'Resolve',
-                              style: sheetContext2.komaText.label,
-                            ),
-                          ),
-                        ],
-                      ),
                     ),
                   ],
                   const SizedBox(height: 14),
@@ -654,13 +601,34 @@ class _BackupScreenState extends State<BackupScreen> {
     if (plan.wipeFirst) {
       await bookmarks.wipeLibraryForRestore();
       await _readerPrefs.clearAll();
+      // Chapters hang off bookmark keys, so a replace has to clear them too -
+      // otherwise rows for titles that no longer exist linger in the table.
+      await _chapters.deleteAll();
     }
     await bookmarks.restoreBookmarks(plan.savedWrites);
+    // Per-chapter tier: written after the bookmarks so a chapter row can never
+    // reference a title that is not in the library yet.
+    await _chapters.upsertAll(plan.chapters);
+    // Remember which extensions the restored titles need, so the library can
+    // name them instead of showing a raw `mihon_8123456`.
+    if (plan.stubSources.isNotEmpty) {
+      await _stubSources.recordAll([
+        for (final source in plan.stubSources)
+          StubSource(
+            sourceId: 'mihon_${source.sourceId}',
+            name: source.name,
+          ),
+      ]);
+    }
     await bookmarks.restoreLocalRows(plan.localWrites);
+    // One write for every override: persisting per title rewrote the whole
+    // JSON map once per row.
+    final modes = <String, ReaderMode>{};
     for (final entry in plan.readerSeriesModes.entries) {
       final mode = _modeNamed(entry.value);
-      if (mode != null) await _readerPrefs.setMode(entry.key, mode);
+      if (mode != null) modes[entry.key] = mode;
     }
+    await _readerPrefs.setModes(modes);
     if (plan.defaultReaderMode.isNotEmpty) {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString('reader_mode', plan.defaultReaderMode);
@@ -672,15 +640,22 @@ class _BackupScreenState extends State<BackupScreen> {
       events = _ownEvents ??= ReadEventStore();
       await events.load();
     }
-    for (final event in plan.readingEvents) {
-      await events.record(event.timestamp, event.bookmarkKey, event.chapterId);
-    }
+    // Same reason: the log is one JSON blob, so a per-event record re-encoded
+    // it once per row.
+    await events.recordAll([
+      for (final event in plan.readingEvents)
+        ReadEventEntry(
+          timestamp: event.timestamp,
+          bookmarkKey: event.bookmarkKey,
+          chapterId: event.chapterId,
+        ),
+    ]);
     if (plan.mangaPreferencesJson != null) {
       await _mangaPrefs.replaceFromJson(plan.mangaPreferencesJson!);
     }
-    for (final entry in plan.updateBaselines.entries) {
-      await _known.put(entry.key, entry.value);
-    }
+    // putAll is monotonic by design: restoring an older backup must never
+    // lower a baseline and re-announce chapters the user already saw.
+    await _known.putAll(plan.updateBaselines);
     // Extension memo state rides the backup too: seeded entries overwrite
     // same keys (a restore is the device's canonical state) and persist
     // best-effort through the store.
@@ -714,11 +689,13 @@ class _BackupScreenState extends State<BackupScreen> {
     }
     _restoreTrackerMappings(plan);
     if (!mounted) return;
-    setState(() => _status =
-        '${plan.savedWrites.length} titles restored (${plan.addedCount} new, '
-        '${plan.mergedCount} merged'
-        '${plan.skippedCount > 0 ? ', ${plan.skippedCount} skipped' : ''})'
-        '${plan.mangaPreferencesJson != null ? ' (reading filters fully apply after restart)' : ''}');
+    setState(() => _importNotice = _Notice(
+          '${plan.savedWrites.length} titles restored (${plan.addedCount} new, '
+          '${plan.mergedCount} merged'
+          '${plan.skippedCount > 0 ? ', ${plan.skippedCount} skipped' : ''})'
+          '${plan.mangaPreferencesJson != null ? ' (reading filters fully apply after restart)' : ''}',
+          _NoticeTone.success,
+        ));
   }
 
   /// Best-effort mapping restore; a tracking-off build simply skips it.
@@ -751,25 +728,6 @@ class _BackupScreenState extends State<BackupScreen> {
       if (mode.name == name) return mode;
     }
     return null;
-  }
-
-  Future<void> _openUnresolvedSourcesSheet({
-    required List<MihonBackupManga> unresolvedManga,
-    required MihonBackup parentBackup,
-    required BackupUnsupportedResolver resolver,
-    required void Function(MihonBackupManga manga, Bookmark bookmark) onMatched,
-  }) {
-    return showKomaGlassSheet<void>(
-      context: context,
-      title: 'Resolve Unmapped Titles',
-      maxHeightFactor: 0.85,
-      builder: (sheetContext) => _UnresolvedSourcesSheetContent(
-        unresolvedManga: unresolvedManga,
-        parentBackup: parentBackup,
-        resolver: resolver,
-        onMatched: onMatched,
-      ),
-    );
   }
 
   Future<void> _showRestoreSummaryDialog(RestorePlan plan) {
@@ -894,16 +852,26 @@ class _BackupScreenState extends State<BackupScreen> {
             ),
             const SizedBox(height: 16),
             _ExportCard(
-              busy: _busy,
-              status: _status,
+              busyTachibk: _creatingTachibk,
+              busyJson: _creatingJson,
+              blocked: _exportBlocked,
+              notice: _exportNotice,
               onCreate: () => _createBackup(jsonFormat: false),
               onCreateJson: () => _createBackup(jsonFormat: true),
             ),
             const SizedBox(height: 12),
-            _ImportCard(onRestore: _restoreBackup),
+            _ImportCard(
+              busy: _activeOp == _BackupOp.restoring,
+              blocked: _importBlocked,
+              notice: _importNotice,
+              onRestore: _restoreBackup,
+            ),
             const SizedBox(height: 12),
             _AutoBackupCard(
-              busy: _busy,
+              blocked: _autoBlocked,
+              backupNowBusy: _activeOp == _BackupOp.autoBackup,
+              folderBusy: _activeOp == _BackupOp.pickingFolder,
+              notice: _autoNotice,
               enabled: _autoEnabled,
               intervalHours: _autoIntervalHours,
               format: _autoFormat,
@@ -925,16 +893,21 @@ class _BackupScreenState extends State<BackupScreen> {
               onResetFolder: _resetBackupFolder,
               onBackupNow: _runLocalAutoBackupNow,
               onRestoreSnapshot: (snap) async {
-                if (_busy) return;
+                if (_isBusy) return;
                 setState(() {
-                  _busy = true;
-                  _status = '';
+                  _activeOp = _BackupOp.restoring;
+                  _importNotice = null;
                 });
                 try {
                   final bytes = await File(snap.path).readAsBytes();
                   await _restoreFromBytes(bytes);
+                } catch (e) {
+                  if (mounted) {
+                    setState(() => _importNotice =
+                        _Notice('Restore failed: $e', _NoticeTone.error));
+                  }
                 } finally {
-                  if (mounted) setState(() => _busy = false);
+                  if (mounted) setState(() => _activeOp = _BackupOp.none);
                 }
               },
               onShareSnapshot: (snap) async {
@@ -955,7 +928,9 @@ class _BackupScreenState extends State<BackupScreen> {
 ButtonStyle _backupPrimaryButtonStyle(KomaColors colors) =>
     FilledButton.styleFrom(
       backgroundColor: colors.primary,
-      foregroundColor: Colors.white,
+      // Readable on bright preset accents (Catppuccin lavender, Monochrome
+      // silver) where hardcoded white dropped to ~1.5:1.
+      foregroundColor: colors.onPrimary,
       minimumSize: const Size(0, 46),
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
@@ -979,20 +954,29 @@ ButtonStyle _backupSecondaryButtonStyle(BuildContext context, KomaColors colors)
 
 class _ExportCard extends StatelessWidget {
   const _ExportCard({
-    required this.busy,
-    required this.status,
+    required this.busyTachibk,
+    required this.busyJson,
+    required this.blocked,
+    required this.notice,
     required this.onCreate,
     required this.onCreateJson,
   });
 
-  final bool busy;
-  final String status;
+  /// This card's own export is running: only the matching button spins.
+  final bool busyTachibk;
+  final bool busyJson;
+
+  /// A different surface owns the loader. Actions stay visible but inert, and
+  /// the hint below says why - a dead tap is worse than a disabled button.
+  final bool blocked;
+  final _Notice? notice;
   final VoidCallback onCreate;
   final VoidCallback onCreateJson;
 
   @override
   Widget build(BuildContext context) {
     final colors = context.komaColors;
+    final disabled = blocked || busyTachibk || busyJson;
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
@@ -1029,9 +1013,13 @@ class _ExportCard extends StatelessWidget {
                   child: FilledButton.icon(
                     key: const ValueKey('backup_create_button'),
                     style: _backupPrimaryButtonStyle(colors),
-                    onPressed: busy ? null : onCreate,
-                    icon: busy
-                        ? const KomaMorphingLoader(size: 16, color: Colors.white)
+                    onPressed: disabled ? null : onCreate,
+                    icon: busyTachibk
+                        ? KomaMorphingLoader(
+                            key: const ValueKey('backup_create_loader'),
+                            size: 16,
+                            color: colors.onPrimary,
+                          )
                         : const Icon(Icons.save_alt_rounded, size: 18),
                     label: const FittedBox(
                       fit: BoxFit.scaleDown,
@@ -1052,8 +1040,14 @@ class _ExportCard extends StatelessWidget {
                   child: FilledButton.tonalIcon(
                     key: const ValueKey('backup_export_json_button'),
                     style: _backupSecondaryButtonStyle(context, colors),
-                    onPressed: busy ? null : onCreateJson,
-                    icon: const Icon(Icons.data_object_rounded, size: 18),
+                    onPressed: disabled ? null : onCreateJson,
+                    icon: busyJson
+                        ? KomaMorphingLoader(
+                            key: const ValueKey('backup_json_loader'),
+                            size: 16,
+                            color: colors.textPrimary,
+                          )
+                        : const Icon(Icons.data_object_rounded, size: 18),
                     label: const FittedBox(
                       fit: BoxFit.scaleDown,
                       child: Text(
@@ -1067,17 +1061,10 @@ class _ExportCard extends StatelessWidget {
               ),
             ],
           ),
-          if (status.isNotEmpty) ...[
-            const SizedBox(height: 10),
-            Text(
-              status,
-              style: TextStyle(
-                fontSize: 12.5,
-                fontWeight: FontWeight.w600,
-                color: colors.textPrimary,
-              ),
-            ),
-          ],
+          _NoticeLine(
+            notice: notice,
+            blockedHint: blocked ? 'Available when the current task finishes.' : null,
+          ),
         ],
       ),
     );
@@ -1085,8 +1072,21 @@ class _ExportCard extends StatelessWidget {
 }
 
 class _ImportCard extends StatelessWidget {
-  const _ImportCard({required this.onRestore});
+  const _ImportCard({
+    required this.busy,
+    required this.blocked,
+    required this.notice,
+    required this.onRestore,
+  });
 
+  /// A restore owns the loader: the spinner and every progress line land
+  /// here, never on the export card above.
+  final bool busy;
+
+  /// Another surface owns the loader; the action is inert, not silently
+  /// ignored.
+  final bool blocked;
+  final _Notice? notice;
   final VoidCallback onRestore;
 
   @override
@@ -1125,8 +1125,14 @@ class _ImportCard extends StatelessWidget {
             child: FilledButton.tonalIcon(
               key: const ValueKey('backup_restore_button'),
               style: _backupPrimaryButtonStyle(colors),
-              onPressed: onRestore,
-              icon: const Icon(Icons.file_open_rounded, size: 18),
+              onPressed: (busy || blocked) ? null : onRestore,
+              icon: busy
+                  ? KomaMorphingLoader(
+                      key: const ValueKey('backup_restore_loader'),
+                      size: 16,
+                      color: colors.onPrimary,
+                    )
+                  : const Icon(Icons.file_open_rounded, size: 18),
               label: const FittedBox(
                 fit: BoxFit.scaleDown,
                 child: Text(
@@ -1134,6 +1140,69 @@ class _ImportCard extends StatelessWidget {
                   maxLines: 1,
                   softWrap: false,
                 ),
+              ),
+            ),
+          ),
+          _NoticeLine(
+            notice: notice,
+            blockedHint: blocked ? 'Available when the current task finishes.' : null,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// One status line for a card: a tone-coloured icon plus text in the normal
+/// reading colour. The icon carries the severity so the label stays above
+/// 4.5:1 on every preset instead of relying on a green or amber that fails
+/// on light surfaces.
+class _NoticeLine extends StatelessWidget {
+  const _NoticeLine({this.notice, this.blockedHint});
+
+  final _Notice? notice;
+
+  /// Shown in the info tone when there is no notice but the surface is
+  /// blocked, so a disabled control always explains itself.
+  final String? blockedHint;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.komaColors;
+    final notice = this.notice;
+    final hint = blockedHint;
+    final String text;
+    final _NoticeTone tone;
+    if (notice != null && notice.text.isNotEmpty) {
+      text = notice.text;
+      tone = notice.tone;
+    } else if (hint != null) {
+      text = hint;
+      tone = _NoticeTone.info;
+    } else {
+      return const SizedBox.shrink();
+    }
+    final (Color accent, IconData icon) = switch (tone) {
+      _NoticeTone.success => (AppColors.success, Icons.check_circle_rounded),
+      _NoticeTone.warning => (AppColors.warning, Icons.warning_amber_rounded),
+      _NoticeTone.error => (AppColors.danger, Icons.error_outline_rounded),
+      _NoticeTone.info => (colors.textMuted, Icons.info_outline_rounded),
+    };
+    return Padding(
+      padding: const EdgeInsets.only(top: 10),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(icon, size: 15, color: accent),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(
+              text,
+              style: TextStyle(
+                fontSize: 12.5,
+                height: 1.3,
+                fontWeight: FontWeight.w600,
+                color: colors.textPrimary,
               ),
             ),
           ),
@@ -1226,260 +1295,14 @@ class _TypedReplaceDialogState extends State<_TypedReplaceDialog> {
 }
 
 
-class _UnresolvedSourcesSheetContent extends StatefulWidget {
-  const _UnresolvedSourcesSheetContent({
-    required this.unresolvedManga,
-    required this.parentBackup,
-    required this.resolver,
-    required this.onMatched,
-  });
-
-  final List<MihonBackupManga> unresolvedManga;
-  final MihonBackup parentBackup;
-  final BackupUnsupportedResolver resolver;
-  final void Function(MihonBackupManga manga, Bookmark bookmark) onMatched;
-
-  @override
-  State<_UnresolvedSourcesSheetContent> createState() =>
-      _UnresolvedSourcesSheetContentState();
-}
-
-class _UnresolvedSourcesSheetContentState
-    extends State<_UnresolvedSourcesSheetContent> {
-  final Map<int, List<SourceEntry>> _searchResults = {};
-  final Set<int> _searching = {};
-  final Map<int, TextEditingController> _controllers = {};
-
-  @override
-  void dispose() {
-    for (final c in _controllers.values) {
-      c.dispose();
-    }
-    super.dispose();
-  }
-
-  TextEditingController _controllerFor(MihonBackupManga manga) {
-    return _controllers.putIfAbsent(
-      manga.url.hashCode,
-      () => TextEditingController(
-          text: manga.title.isNotEmpty ? manga.title : manga.url),
-    );
-  }
-
-  Future<void> _searchFor(MihonBackupManga manga) async {
-    final key = manga.url.hashCode;
-    final query = _controllerFor(manga).text.trim();
-    if (query.isEmpty) return;
-    setState(() => _searching.add(key));
-
-    final results = <SourceEntry>[];
-    for (final source in widget.resolver.sources) {
-      try {
-        final matches = await source.search(query);
-        results.addAll(matches);
-      } catch (_) {}
-    }
-
-    if (mounted) {
-      setState(() {
-        _searching.remove(key);
-        _searchResults[key] = results;
-      });
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.komaColors;
-    final unresolved = widget.unresolvedManga;
-
-    return SizedBox(
-      height: MediaQuery.sizeOf(context).height * 0.75,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
-            child: Text(
-              'Search active sources to match and link unmapped titles into your library.',
-              style: TextStyle(color: colors.textMuted, fontSize: 13),
-            ),
-          ),
-          const SizedBox(height: 8),
-          if (unresolved.isEmpty)
-            Expanded(
-              child: Center(
-                child: Padding(
-                  padding: const EdgeInsets.all(32),
-                  child: Text(
-                    'All unmapped titles have been resolved!',
-                    style: TextStyle(
-                      color: colors.primary,
-                      fontSize: 14,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ),
-              ),
-            )
-          else
-            Expanded(
-              child: ListView.builder(
-                padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
-                itemCount: unresolved.length,
-                itemBuilder: (context, i) {
-                  final manga = unresolved[i];
-                  final key = manga.url.hashCode;
-                  final results = _searchResults[key];
-                  final isSearching = _searching.contains(key);
-                  final controller = _controllerFor(manga);
-
-                  return Container(
-                    margin: const EdgeInsets.only(bottom: 12),
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: colors.surface,
-                      borderRadius: BorderRadius.circular(16),
-                      border: Border.all(
-                        color: context.komaHairline(
-                          Theme.of(context).brightness == Brightness.dark
-                              ? Colors.white.withValues(alpha: 0.08)
-                              : Colors.black.withValues(alpha: 0.06),
-                        ),
-                      ),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Text(
-                          manga.title.isNotEmpty ? manga.title : manga.url,
-                          style: TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.bold,
-                            color: colors.textPrimary,
-                          ),
-                        ),
-                        const SizedBox(height: 8),
-                        Row(
-                          children: [
-                            Expanded(
-                              child: TextField(
-                                controller: controller,
-                                style: const TextStyle(fontSize: 13),
-                                decoration: InputDecoration(
-                                  isDense: true,
-                                  hintText: 'Search title...',
-                                  contentPadding: const EdgeInsets.symmetric(
-                                      horizontal: 10, vertical: 8),
-                                  border: OutlineInputBorder(
-                                    borderRadius: BorderRadius.circular(10),
-                                  ),
-                                ),
-                                onSubmitted: (_) => _searchFor(manga),
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            FilledButton.tonal(
-                              style: FilledButton.styleFrom(
-                                padding: const EdgeInsets.symmetric(
-                                    horizontal: 12, vertical: 8),
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(10),
-                                ),
-                              ),
-                              onPressed:
-                                  isSearching ? null : () => _searchFor(manga),
-                              child: isSearching
-                                  ? KomaMorphingLoader(
-                                      size: 14,
-                                      color: colors.primary,
-                                    )
-                                  : const Text('Search',
-                                      style: TextStyle(fontSize: 12)),
-                            ),
-                          ],
-                        ),
-                        if (results != null) ...[
-                          const SizedBox(height: 8),
-                          if (results.isEmpty)
-                            Padding(
-                              padding: const EdgeInsets.all(8),
-                              child: Text(
-                                'No matching titles found.',
-                                style: TextStyle(
-                                    color: colors.textMuted, fontSize: 12),
-                              ),
-                            )
-                          else
-                            Column(
-                              children: [
-                                for (final r in results.take(3))
-                                  ListTile(
-                                    dense: true,
-                                    contentPadding:
-                                        const EdgeInsets.symmetric(horizontal: 4),
-                                    title: Text(
-                                      r.title,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        fontSize: 13,
-                                        color: colors.textPrimary,
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                                    ),
-                                    subtitle: Text(
-                                      r.sourceId,
-                                      style: TextStyle(
-                                          color: colors.textMuted, fontSize: 11),
-                                    ),
-                                    trailing: FilledButton(
-                                      style: FilledButton.styleFrom(
-                                        padding: const EdgeInsets.symmetric(
-                                            horizontal: 10, vertical: 4),
-                                        shape: RoundedRectangleBorder(
-                                          borderRadius: BorderRadius.circular(8),
-                                        ),
-                                      ),
-                                      onPressed: () {
-                                        final source =
-                                            widget.resolver.sources.firstWhere(
-                                          (s) => s.id == r.sourceId,
-                                          orElse: () =>
-                                              widget.resolver.sources.first,
-                                        );
-                                        final bookmark = widget.resolver
-                                            .resolveToBookmark(
-                                          manga: manga,
-                                          parent: widget.parentBackup,
-                                          matchedEntry: r,
-                                          matchedSource: source,
-                                        );
-                                        widget.onMatched(manga, bookmark);
-                                      },
-                                      child: const Text('Link',
-                                          style: TextStyle(fontSize: 11)),
-                                    ),
-                                  ),
-                              ],
-                            ),
-                        ],
-                      ],
-                    ),
-                  );
-                },
-              ),
-            ),
-        ],
-      ),
-    );
-  }
-}
 
 
 class _AutoBackupCard extends StatelessWidget {
   const _AutoBackupCard({
-    required this.busy,
+    required this.blocked,
+    required this.backupNowBusy,
+    required this.folderBusy,
+    required this.notice,
     required this.enabled,
     required this.intervalHours,
     required this.format,
@@ -1495,7 +1318,14 @@ class _AutoBackupCard extends StatelessWidget {
     required this.onShareSnapshot,
   });
 
-  final bool busy;
+  /// A different surface owns the loader.
+  final bool blocked;
+
+  /// "Back up now" / "Change folder" own the loader; each spins its own
+  /// control instead of freezing the whole card.
+  final bool backupNowBusy;
+  final bool folderBusy;
+  final _Notice? notice;
   final bool enabled;
   final int intervalHours;
   final AutoBackupFormat format;
@@ -1529,6 +1359,7 @@ class _AutoBackupCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = context.komaColors;
     final formatLabel = format == AutoBackupFormat.tachibk ? '.tachibk' : 'JSON';
+    final disabled = blocked || backupNowBusy || folderBusy;
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
@@ -1552,7 +1383,7 @@ class _AutoBackupCard extends StatelessWidget {
               Switch.adaptive(
                 key: const ValueKey('auto_backup_enabled_switch'),
                 value: enabled,
-                onChanged: onToggleEnabled,
+                onChanged: disabled ? null : onToggleEnabled,
               ),
             ],
           ),
@@ -1639,12 +1470,18 @@ class _AutoBackupCard extends StatelessWidget {
                       color: colors.textMuted,
                     ),
                     tooltip: 'Use default folder',
-                    onPressed: busy ? null : onResetFolder,
+                    onPressed: disabled ? null : onResetFolder,
                   ),
                 TextButton(
                   key: const ValueKey('auto_backup_pick_folder'),
-                  onPressed: busy ? null : onPickFolder,
-                  child: const Text('Change'),
+                  onPressed: disabled ? null : onPickFolder,
+                  child: folderBusy
+                      ? KomaMorphingLoader(
+                          key: const ValueKey('auto_backup_folder_loader'),
+                          size: 14,
+                          color: colors.textMuted,
+                        )
+                      : const Text('Change'),
                 ),
               ],
             ),
@@ -1656,8 +1493,14 @@ class _AutoBackupCard extends StatelessWidget {
             child: FilledButton.tonalIcon(
               key: const ValueKey('auto_backup_now_button'),
               style: _backupSecondaryButtonStyle(context, colors),
-              onPressed: busy ? null : onBackupNow,
-              icon: const Icon(Icons.backup_rounded, size: 18),
+              onPressed: disabled ? null : onBackupNow,
+              icon: backupNowBusy
+                  ? KomaMorphingLoader(
+                      key: const ValueKey('auto_backup_now_loader'),
+                      size: 16,
+                      color: colors.textPrimary,
+                    )
+                  : const Icon(Icons.backup_rounded, size: 18),
               label: const FittedBox(
                 fit: BoxFit.scaleDown,
                 child: Text(
@@ -1667,6 +1510,10 @@ class _AutoBackupCard extends StatelessWidget {
                 ),
               ),
             ),
+          ),
+          _NoticeLine(
+            notice: notice,
+            blockedHint: blocked ? 'Available when the current task finishes.' : null,
           ),
           if (snapshots.isNotEmpty) ...[
             const SizedBox(height: 8),
@@ -1708,10 +1555,12 @@ class _AutoBackupCard extends StatelessWidget {
                         color: colors.textMuted,
                       ),
                       tooltip: 'Share snapshot',
-                      onPressed: busy ? null : () => onShareSnapshot(snap),
+                      onPressed:
+                          disabled ? null : () => onShareSnapshot(snap),
                     ),
                     TextButton(
-                      onPressed: busy ? null : () => onRestoreSnapshot(snap),
+                      onPressed:
+                          disabled ? null : () => onRestoreSnapshot(snap),
                       child: const Text('Restore'),
                     ),
                   ],

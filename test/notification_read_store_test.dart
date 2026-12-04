@@ -61,6 +61,14 @@ class FakeKnownStore implements UpdateKnownStore {
   Future<void> putAll(Map<String, int> values) async {
     map.addAll(values);
   }
+
+  @override
+  Future<void> rekey(Map<String, String> keyMap) async {
+    for (final entry in keyMap.entries) {
+      final value = map.remove(entry.key);
+      if (value != null) map.putIfAbsent(entry.value, () => value);
+    }
+  }
 }
 
 /// Source fake whose chapter lists can grow between refreshes.

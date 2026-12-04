@@ -40,6 +40,10 @@ class _ChaptersCard extends StatefulWidget {
     required this.expanded,
     required this.onRetry,
     this.onSearchAllSources,
+    this.missingSource = false,
+    this.missingSourceLabel = '',
+    this.onOpenExtensions,
+    this.onMatchSource,
     required this.currentIndex,
     this.currentChapterId = '',
     required this.completedChapterIds,
@@ -68,6 +72,24 @@ class _ChaptersCard extends StatefulWidget {
   final bool expanded;
   final VoidCallback onRetry;
   final VoidCallback? onSearchAllSources;
+
+  /// The title's source extension is not installed on this device.
+  ///
+  /// Replaces the generic error block: there is nothing to retry and nothing
+  /// to search, so the only honest action is to install the extension. The
+  /// chapter list is empty because the source cannot be queried, not because
+  /// the title has no chapters.
+  final bool missingSource;
+
+  /// Display name of the missing extension ('' when the backup did not carry
+  /// one, in which case the copy falls back to "this title's extension").
+  final String missingSourceLabel;
+  final VoidCallback? onOpenExtensions;
+
+  /// Secondary path: the extension may no longer exist in any repo, in which
+  /// case matching the title to a source the device can run is the only way
+  /// back to reading it.
+  final VoidCallback? onMatchSource;
 
   /// Ascending index of the last-read chapter; -1 when none. Read markers
   /// come from [completedChapterIds] alone (no index heuristic).
@@ -482,7 +504,13 @@ class _ChaptersCardState extends State<_ChaptersCard> {
                   : CrossFadeState.showSecond,
               firstChild: widget.loading
                   ? const _ChaptersCardSkeleton()
-                  : widget.error != null && chapters == null
+                  : widget.missingSource
+                      ? _MissingSourceBlock(
+                          label: widget.missingSourceLabel,
+                          onOpenExtensions: widget.onOpenExtensions,
+                          onMatchSource: widget.onMatchSource,
+                        )
+                      : widget.error != null && chapters == null
                       ? SizedBox(
                           height: 340,
                           child: Center(
@@ -1213,3 +1241,82 @@ class _PagerButton extends StatelessWidget {
 }
 
 
+/// Empty-chapter state for a title whose source extension is not installed.
+///
+/// Deliberately not an error state: nothing failed, the user simply does not
+/// have the dependency yet. So there is no Retry and no "search all sources" -
+/// one action, and a sentence that reassures before it instructs.
+class _MissingSourceBlock extends StatelessWidget {
+  const _MissingSourceBlock({
+    required this.label,
+    required this.onOpenExtensions,
+    required this.onMatchSource,
+  });
+
+  final String label;
+  final VoidCallback? onOpenExtensions;
+  final VoidCallback? onMatchSource;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.komaColors;
+    final headline = label.isEmpty
+        ? "This title's extension isn't installed"
+        : "$label isn't installed";
+    return SizedBox(
+      height: 340,
+      child: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.extension_off_rounded,
+                size: 34,
+                color: colors.textMuted,
+              ),
+              const SizedBox(height: 12),
+              Text(
+                headline,
+                textAlign: TextAlign.center,
+                style: context.komaText.bodySmall.copyWith(
+                  color: colors.textPrimary,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 6),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 300),
+                child: Text(
+                  'It came from your backup, so your progress and bookmarks '
+                  'are intact. Install the extension to read it.',
+                  textAlign: TextAlign.center,
+                  style: context.komaText.bodySmall.copyWith(
+                    color: colors.textMuted,
+                    height: 1.45,
+                  ),
+                ),
+              ),
+              if (onOpenExtensions != null) ...[
+                const SizedBox(height: 16),
+                FilledButton.icon(
+                  key: const ValueKey('detail_open_extensions'),
+                  onPressed: onOpenExtensions,
+                  icon: const Icon(Icons.add_circle_outline_rounded, size: 17),
+                  label: const Text('Open extensions'),
+                ),
+                if (onMatchSource != null)
+                  TextButton(
+                    key: const ValueKey('detail_match_source'),
+                    onPressed: onMatchSource,
+                    child: const Text('Match to another source'),
+                  ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
