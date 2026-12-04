@@ -257,8 +257,78 @@ class _BackupScreenState extends State<BackupScreen> {
       mutedUpdates: mutedUpdates,
       libraryDisplayPrefs: displayPrefs.toMap(),
       chaptersByKey: await _chapters.forBookmarks(saved.map((b) => b.key)),
+      sourcePreferences: await _collectSourcePreferences(),
       appVersion: 'koma',
     );
+  }
+
+  /// Reads every installed extension's settings, `sourceId -> {key: value}`.
+  ///
+  /// Mihon keeps these in `SharedPreferences("source_<id>")`, outside the
+  /// `.tachibk` format, so a plain Mihon backup never carried them - which is
+  /// why a restore used to drop every per-extension setting silently.
+  ///
+  /// One channel call per source (each builds a PreferenceScreen natively), so
+  /// this is the slowest part of an export. A source that throws is skipped:
+  /// one broken extension must not fail the whole backup.
+  Future<Map<String, Map<String, Object?>>> _collectSourcePreferences() async {
+    final CatalogProvider catalog;
+    try {
+      catalog = context.read<CatalogProvider>();
+    } catch (_) {
+      return const {};
+    }
+    final service = MihonExtensionService.instance;
+    final out = <String, Map<String, Object?>>{};
+    for (final source in catalog.sources) {
+      if (!source.id.startsWith('mihon_')) continue;
+      try {
+        final defs = await service.getSourcePreferences(source.id);
+        final values = <String, Object?>{};
+        for (final pref in defs) {
+          final key = pref['key'];
+          if (key is! String || key.isEmpty) continue;
+          final value = sourcePreferenceValue(pref);
+          if (value == null) continue;
+          values[key] = value;
+        }
+        if (values.isNotEmpty) out[source.id] = values;
+      } catch (_) {
+        continue;
+      }
+    }
+    return out;
+  }
+
+  /// Pushes restored settings back into each installed extension.
+  ///
+  /// Best-effort and per key: the native setter also fires the extension's own
+  /// `onPreferenceChangeListener`, so an extension that re-authenticates on a
+  /// setting change still behaves correctly. Sources that are not installed
+  /// (stubs) cannot accept writes and are skipped.
+  Future<void> _applySourcePreferences(
+    Map<String, Map<String, Object?>> preferences,
+  ) async {
+    if (preferences.isEmpty) return;
+    final Set<String> installed;
+    try {
+      installed = {
+        for (final s in context.read<CatalogProvider>().sources) s.id,
+      };
+    } catch (_) {
+      return;
+    }
+    final service = MihonExtensionService.instance;
+    for (final entry in preferences.entries) {
+      if (!installed.contains(entry.key)) continue;
+      for (final pref in entry.value.entries) {
+        try {
+          await service.setSourcePreference(entry.key, pref.key, pref.value);
+        } catch (_) {
+          // A rejected value must not abort the rest of the restore.
+        }
+      }
+    }
   }
 
   Future<void> _createBackup({bool jsonFormat = false}) async {
@@ -664,6 +734,7 @@ class _BackupScreenState extends State<BackupScreen> {
       await memoStore.load();
       memoStore.seedAll(plan.mihonMemo);
     }
+    await _applySourcePreferences(plan.sourcePreferences);
     if (plan.extensionRepos.isNotEmpty) {
       final prefs = await SharedPreferences.getInstance();
       final existing =

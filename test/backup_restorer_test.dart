@@ -618,6 +618,30 @@ void main() {
     });
   });
 
+  test('per-extension settings ride the plan', () {
+    final plan = planRestore(RestoreInput(
+      koma: KomaBackup(
+        schemaVersion: kKomaBackupSchemaVersion,
+        appVersion: 'koma',
+        createdAt: DateTime.utc(2026, 12, 4),
+        sourcePreferences: const {
+          'mihon_8123456': {'mirror': 'https://mirror.example', 'nsfw': false},
+        },
+      ),
+      mihon: MihonBackup(),
+      currentSaved: const {},
+      currentLocal: const {},
+      currentMangaPrefsAreDefault: true,
+      replace: false,
+      appSupportsSchemaVersion: kKomaBackupSchemaVersion,
+    ));
+
+    expect(plan.sourcePreferences['mihon_8123456'], {
+      'mirror': 'https://mirror.example',
+      'nsfw': false,
+    });
+  });
+
   group('per-chapter tier', () {
     MihonBackupManga detailed() => MihonBackupManga(
           source: _kExtNumericId,

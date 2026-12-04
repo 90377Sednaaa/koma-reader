@@ -229,4 +229,41 @@ void main() {
       DateTime.utc(2026, 10, 23, 12, 0),
     );
   });
+
+  test('per-extension settings survive a real .tachibk round trip', () {
+    final backup = buildKomaBackup(BackupBuildInput(
+      saved: const [],
+      local: const [],
+      readerSeriesModes: const {},
+      defaultReaderMode: 'ltr',
+      readingEvents: const [],
+      mangaPreferencesJson: '',
+      updateBaselines: const {},
+      trackerMappings: const [],
+      sourcePreferences: const {
+        _kExtSourceId: {
+          'enable_flags': true,
+          'page_limit': 25,
+          'blocked_genres': ['horror'],
+        },
+      },
+      appVersion: 'koma',
+    ));
+
+    final decoded = decodeBackupBytes(encodeBackupFile(backup));
+    final plan = planRestore(RestoreInput(
+      koma: komaPayloadFromJson(decoded.komaPayloadJson!),
+      mihon: decoded.mihon,
+      currentSaved: const {},
+      currentLocal: const {},
+      currentMangaPrefsAreDefault: true,
+      replace: false,
+      appSupportsSchemaVersion: kKomaBackupSchemaVersion,
+    ));
+
+    final prefs = plan.sourcePreferences[_kExtSourceId]!;
+    expect(prefs['enable_flags'], isTrue);
+    expect(prefs['page_limit'], 25);
+    expect(prefs['blocked_genres'], ['horror']);
+  });
 }

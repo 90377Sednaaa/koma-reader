@@ -261,4 +261,80 @@ void main() {
     expect(decoded.manga[1].updateStrategy, 0);
     expect(decoded.manga[1].lastModifiedMs, 0);
   });
+
+  group('source preferences tier', () {
+    test('scalar and list values survive the payload round trip', () {
+      final backup = KomaBackup(
+        schemaVersion: kKomaBackupSchemaVersion,
+        appVersion: 'koma',
+        createdAt: DateTime.utc(2026, 12, 4),
+        sourcePreferences: const {
+          'mihon_8123456': {
+            'enable_flags': true,
+            'page_limit': 25,
+            'mirror': 'https://mirror.example',
+            'blocked_genres': ['horror', 'gore'],
+          },
+        },
+      );
+
+      final decoded = komaPayloadFromJson(komaPayloadToJson(backup));
+      final prefs = decoded.sourcePreferences['mihon_8123456']!;
+      expect(prefs['enable_flags'], isTrue);
+      expect(prefs['page_limit'], 25);
+      expect(prefs['mirror'], 'https://mirror.example');
+      expect(prefs['blocked_genres'], ['horror', 'gore']);
+    });
+
+    test('the key is absent when there is nothing to store', () {
+      final backup = KomaBackup(
+        schemaVersion: kKomaBackupSchemaVersion,
+        appVersion: 'koma',
+        createdAt: DateTime.utc(2026, 12, 4),
+      );
+      // Older builds must read an unchanged payload, so no empty key.
+      expect(komaPayloadToJson(backup), isNot(contains('sourcePrefs')));
+    });
+
+    test('malformed entries are dropped instead of poisoning the store', () {
+      final decoded = komaPayloadFromJson(jsonEncode({
+        'schemaVersion': 1,
+        'sourcePrefs': {
+          'mihon_1': {
+            'ok': true,
+            'nulled': null,
+            'nested': {'nope': 1},
+            'list_with_garbage': [1, 'two', null, {'x': 1}],
+            'empty_list': <Object>[],
+          },
+          'not_a_map': 'nope',
+        },
+      }));
+
+      final prefs = decoded.sourcePreferences['mihon_1']!;
+      expect(prefs['ok'], isTrue);
+      expect(prefs.containsKey('nulled'), isFalse);
+      expect(prefs.containsKey('nested'), isFalse);
+      expect(prefs['list_with_garbage'], [1, 'two']);
+      expect(prefs.containsKey('empty_list'), isFalse);
+      expect(decoded.sourcePreferences.containsKey('not_a_map'), isFalse);
+    });
+
+    test('a multiselect reads its values, other types read value', () {
+      expect(
+        sourcePreferenceValue({
+          'type': 'multiselect',
+          'key': 'genres',
+          'values': ['a', 'b'],
+          'value': null,
+        }),
+        ['a', 'b'],
+      );
+      expect(
+        sourcePreferenceValue({'type': 'switch', 'key': 'x', 'value': true}),
+        isTrue,
+      );
+      expect(sourcePreferenceValue({'type': 'list', 'key': 'x'}), isNull);
+    });
+  });
 }

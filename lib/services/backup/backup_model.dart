@@ -47,6 +47,7 @@ class KomaBackup {
     this.extensionRepos = const [],
     this.mutedUpdates = const [],
     this.libraryDisplayPrefs = const {},
+    this.sourcePreferences = const {},
   });
 
   final int schemaVersion;
@@ -69,6 +70,15 @@ class KomaBackup {
 
   /// Custom Mihon extension repository URLs (purely additive, omitted when empty).
   final List<String> extensionRepos;
+
+  /// Per-extension settings, `sourceId -> {preference key: value}`.
+  ///
+  /// Mihon stores these in `SharedPreferences("source_<id>")`, outside the
+  /// `.tachibk` format, so there is no proto field to carry them - they live in
+  /// the Koma payload and only survive a Koma -> Koma round trip. Purely
+  /// additive: the key is omitted when empty, so older builds read an
+  /// unchanged payload.
+  final Map<String, Map<String, Object?>> sourcePreferences;
 
   /// Bookmark keys muted from chapter update sweeps (purely additive).
   final List<String> mutedUpdates;
@@ -114,6 +124,16 @@ int _intOf(dynamic value) {
   return int.tryParse(value?.toString() ?? '') ?? 0;
 }
 
+/// The stored value of one preference definition from the native host.
+///
+/// A `multiselect` reports its selection as `values`; every other type reports
+/// `value`. Returns null for a row that carries neither (a group header), which
+/// callers skip rather than storing an empty entry.
+Object? sourcePreferenceValue(Map<String, dynamic> definition) =>
+    definition['type'] == 'multiselect'
+        ? definition['values']
+        : definition['value'];
+
 String komaPayloadToJson(KomaBackup backup) => jsonEncode({
       'schemaVersion': backup.schemaVersion,
       'appVersion': backup.appVersion,
@@ -134,6 +154,8 @@ String komaPayloadToJson(KomaBackup backup) => jsonEncode({
       if (backup.mutedUpdates.isNotEmpty) 'mutedUpdates': backup.mutedUpdates,
       if (backup.libraryDisplayPrefs.isNotEmpty)
         'libraryDisplayPrefs': backup.libraryDisplayPrefs,
+      if (backup.sourcePreferences.isNotEmpty)
+        'sourcePrefs': backup.sourcePreferences,
     });
 
 KomaBackup komaPayloadFromJson(String json) {
@@ -180,6 +202,29 @@ KomaBackup komaPayloadFromJson(String json) {
   if (rawDisplay is Map) {
     rawDisplay.forEach((k, v) => libraryDisplayPrefs[k.toString()] = v);
   }
+  // Additive tier: only JSON-safe scalars and lists survive, so a hand-edited
+  // row degrades to a skipped preference instead of poisoning the store.
+  final sourcePreferences = <String, Map<String, Object?>>{};
+  final rawSourcePrefs = decoded['sourcePrefs'];
+  if (rawSourcePrefs is Map) {
+    rawSourcePrefs.forEach((sourceId, values) {
+      if (values is! Map) return;
+      final flat = <String, Object?>{};
+      values.forEach((key, value) {
+        if (key is! String || key.isEmpty || value == null) return;
+        if (value is bool || value is num || value is String) {
+          flat[key] = value;
+        } else if (value is List) {
+          final items = [
+            for (final item in value)
+              if (item is String || item is num || item is bool) item,
+          ];
+          if (items.isNotEmpty) flat[key] = items;
+        }
+      });
+      if (flat.isNotEmpty) sourcePreferences[sourceId.toString()] = flat;
+    });
+  }
   return KomaBackup(
     schemaVersion: _intOf(decoded['schemaVersion']),
     appVersion: decoded['appVersion']?.toString() ?? '',
@@ -204,6 +249,7 @@ KomaBackup komaPayloadFromJson(String json) {
     extensionRepos: extensionRepos,
     mutedUpdates: mutedUpdates,
     libraryDisplayPrefs: libraryDisplayPrefs,
+    sourcePreferences: sourcePreferences,
   );
 }
 

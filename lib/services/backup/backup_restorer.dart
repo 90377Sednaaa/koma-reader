@@ -55,6 +55,7 @@ class RestorePlan {
     this.extensionRepos = const [],
     this.mutedUpdates = const [],
     this.libraryDisplayPrefs = const {},
+    this.sourcePreferences = const {},
   });
 
   final List<Bookmark> savedWrites;
@@ -84,6 +85,13 @@ class RestorePlan {
   /// missing extension. This list lets the app remember the extension's name
   /// so the UI can say which one to install.
   final List<MihonBackupSource> stubSources;
+
+  /// Per-extension settings from the payload, `sourceId -> {key: value}`.
+  ///
+  /// Only meaningful for sources installed at apply time: a stub's extension
+  /// cannot accept writes, so its settings are dropped. Better than the status
+  /// quo, where every extension's settings were dropped.
+  final Map<String, Map<String, Object?>> sourcePreferences;
 
   /// Opaque extension memo entries the screen seam seeds into
   /// `MihonMemoStore` after the writes land. Empty for Mihon-only backups
@@ -546,5 +554,6 @@ RestorePlan planRestore(RestoreInput input) {
     extensionRepos: extensionRepos,
     mutedUpdates: payload?.mutedUpdates ?? const [],
     libraryDisplayPrefs: payload?.libraryDisplayPrefs ?? const {},
+    sourcePreferences: payload?.sourcePreferences ?? const {},
   );
 }

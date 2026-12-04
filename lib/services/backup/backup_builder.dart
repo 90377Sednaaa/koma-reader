@@ -28,6 +28,7 @@ class BackupBuildInput {
     this.mutedUpdates = const [],
     this.libraryDisplayPrefs = const {},
     this.chaptersByKey = const {},
+    this.sourcePreferences = const {},
   });
 
   final List<Bookmark> saved;
@@ -58,6 +59,10 @@ class BackupBuildInput {
   /// Empty falls back to the series-level view derived from the bookmark, so a
   /// library that has never recorded per-chapter progress still exports.
   final Map<String, List<ChapterRecord>> chaptersByKey;
+
+  /// Per-extension settings, `sourceId -> {key: value}`, read from the native
+  /// host. Empty on platforms without extensions.
+  final Map<String, Map<String, Object?>> sourcePreferences;
 }
 
 KomaBackup buildKomaBackup(BackupBuildInput input) => KomaBackup(
@@ -76,6 +81,7 @@ KomaBackup buildKomaBackup(BackupBuildInput input) => KomaBackup(
       extensionRepos: input.extensionRepos,
       mutedUpdates: input.mutedUpdates,
       libraryDisplayPrefs: input.libraryDisplayPrefs,
+      sourcePreferences: input.sourcePreferences,
     );
 
 /// Category order = first-seen across saved. Bookmarks with an empty
