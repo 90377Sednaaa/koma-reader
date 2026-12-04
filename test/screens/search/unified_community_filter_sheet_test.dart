@@ -134,8 +134,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('1 active'), findsOneWidget);
 
-    // Tap "Clear all"
-    await tester.tap(find.text('Clear all'));
+    // Tap "Reset"
+    await tester.tap(find.text('Reset'));
     await tester.pumpAndSettle();
 
     expect(find.text('1 active'), findsNothing);

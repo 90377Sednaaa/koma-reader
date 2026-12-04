@@ -5,12 +5,12 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:koma/providers/catalog_provider.dart';
-import 'package:koma/screens/search/global_source_rail.dart';
 import 'package:koma/screens/search/mihon_filter_list.dart';
 import 'package:koma/screens/search/search_screen.dart';
 import 'package:koma/services/mihon/mihon_extension_service.dart';
 import 'package:koma/services/mihon/mihon_source_adapter.dart';
 import 'package:koma/theme/app_theme.dart';
+import 'package:koma/widgets/infinite_source_grid.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -116,9 +116,9 @@ void main() {
     await tester.tap(find.text('Apply'));
     await tester.pumpAndSettle();
 
-    // Committed: the sheet is gone and search results resolve
+    // Committed: the sheet is gone and specific-source search results resolve
     expect(find.text('Filters'), findsNothing);
-    expect(find.byType(GlobalSourceRail), findsOneWidget);
+    expect(find.byType(InfiniteSourceGrid), findsOneWidget);
 
     final search = calls.where((call) => call.method == 'search').toList();
     expect(search, isNotEmpty);
