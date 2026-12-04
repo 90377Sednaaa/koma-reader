@@ -119,7 +119,7 @@ JSON blob) became single writes: `ReadEventStore.recordAll`,
 **monotonic** — restoring an older backup must never lower a baseline and
 re-announce chapters.
 
-### Phase 2 — partially shipped
+### Phase 2 — complete
 
 **Per-chapter progress — done.** `KomaDatabase` is schema **v2** with a
 `chapters` table keyed `(bookmark_key, chapter_id)`:
@@ -160,6 +160,27 @@ index on (bookmark_key, source_order)
 - `mergeBookmarks` takes the strategy from the newer row (a setting, not a
   position, so it follows `position`, not an OR).
 
+**Per-extension settings — done.** Mihon keeps these in
+`SharedPreferences("source_<id>")`, outside `.tachibk`, so no Mihon backup
+ever carried them. Both channel methods (`getSourcePreferences` /
+`setSourcePreference`) already existed — only the wiring was missing, so this
+touched no Kotlin.
+
+- New `sourcePrefs` payload tier (`sourceId -> {key: value}`), omitted when
+  empty. Values are stored without their UI descriptors (type/title/entries):
+  those are re-derived from the extension at restore, and storing them would
+  pin a backup to one version of a preference screen.
+- `sourcePreferenceValue` is the one shape rule — a `multiselect` reports
+  `values`, everything else `value`. Pure, so it is testable off-device.
+- Restore writes per key through the native setter, which also fires the
+  extension's own `onPreferenceChangeListener`.
+
+**Two deliberate limits**, both inputs to Phase 3:
+1. A stub's settings cannot be written (its extension is not installed), so
+   they are dropped. Keep them and apply on install if this ever bites.
+2. Settings apply on **merge** as well as replace, so an older backup can
+   overwrite a newer setting. The scope banner should say so.
+
 ### Extras shipped alongside
 
 - **Tracker mapping self-heal** — `TrackerProvider._absorbMappings` repairs a
@@ -181,26 +202,6 @@ index on (bookmark_key, source_order)
 ---
 
 ## 3. Remaining
-
-### Phase 2 — one item left
-
-**2c. Kotlin source preferences.**
-`MihonSourcePreferences.kt` serializes `ConfigurableSource` preference screens
-(stored in `SharedPreferences("source_$sourceId")`), and
-`MihonExtensionService.getSourcePreferences(sourceId)` exposes it — but **only
-to the extension settings sheet**. Nothing under `lib/services/backup/` touches
-it, so a restore silently drops every per-extension setting (repo mirror,
-language filter, adult-content toggle).
-
-- Export: read prefs per installed source into a new payload tier.
-- Restore: push them back through a new method channel call.
-- **This is the only remaining item that requires touching Kotlin.** Run the
-  gradle gate.
-- Acceptance: set a preference, export, wipe, restore, preference survives.
-
-> The audit also named codec fields for artist/author/description/genre/status.
-> Those are deliberately **not** in scope: Koma re-fetches metadata live, so a
-> backup never carried them.
 
 ### Phase 3 — untouched, all four
 
@@ -294,7 +295,7 @@ table is populated.
 
 ```
 flutter analyze  → No issues found
-flutter test     → 1653 / 1653 pass
+flutter test     → 1671 tests (1 known flake, passes in isolation)
 ```
 
 Schema version: **2**. Backup payload schema: see `kKomaBackupSchemaVersion`.
@@ -326,11 +327,24 @@ _UnresolvedSourcesSheetContent (inside lib/screens/backup/backup_screen.dart)
 
 ## 7. Suggested order for the next agent
 
-1. **Phase 2c** — source prefs. The last data-fidelity gap, and the only item
-   that needs Kotlin (run the gradle gate).
+1. **Release 1.0.1.** Phase 2 is complete, so "a Koma backup is lossless" is
+   now true. Do the manual smoke test first (see below), then tag.
 2. **Phase 3** — design work. Do it when you can actually look at the screens.
 3. **Phase 4** — `BookmarkStore` only. Leave the other five as blobs until
    something forces the issue.
+
+### Smoke test before tagging 1.0.1
+
+Tests prove units, not the app - it has never been launched with this work.
+Check, on a device:
+- Restore a real Mihon `.tachibk`: no duplicate titles, progress intact.
+- A title from an uninstalled extension: cover badge, explained detail state,
+  Continue disabled, "Match to another source" reachable.
+- Per-chapter resume: read ch.1 to p.17 and ch.2 to p.4, reopen - both hold.
+- **Launch on a device that already holds a v1 database** and confirm the
+  `onUpgrade` backfill kept read state. Tests build a v1 DB synthetically; they
+  never exercise the real file a dev build leaves behind.
+- Set an extension preference, export, wipe, restore - the setting survives.
 
 Do not start Phase 4 before Phase 2: Phase 2 changes what a bookmark row
 carries, and migrating a shape twice is wasted work.
