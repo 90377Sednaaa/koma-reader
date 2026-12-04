@@ -170,7 +170,7 @@ Object? sourcePreferenceValue(Map<String, dynamic> definition) =>
         ? definition['values']
         : definition['value'];
 
-String komaPayloadToJson(KomaBackup backup) => jsonEncode({
+Map<String, dynamic> komaPayloadToMap(KomaBackup backup) => {
       'schemaVersion': backup.schemaVersion,
       'appVersion': backup.appVersion,
       'createdAtMs': backup.createdAt.millisecondsSinceEpoch,
@@ -194,7 +194,10 @@ String komaPayloadToJson(KomaBackup backup) => jsonEncode({
         'sourcePrefs': backup.sourcePreferences,
       if (backup.chapters.isNotEmpty)
         'chapters': [for (final c in backup.chapters) c.toMap()],
-    });
+    };
+
+String komaPayloadToJson(KomaBackup backup) =>
+    jsonEncode(komaPayloadToMap(backup));
 
 KomaBackup komaPayloadFromJson(String json) {
   Map<String, dynamic> decoded;

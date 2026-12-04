@@ -388,7 +388,7 @@ class _BackupScreenState extends State<BackupScreen> {
       final input = await _collectBackupInput(selection: _exportSelection);
       final backup = buildKomaBackup(input);
       final bytes = jsonFormat
-          ? encodeJsonBackupBytes(backup)
+          ? await encodeJsonBackupBytesAsync(backup)
           : await encodeBackupFileAsync(
               backup,
               chaptersByKey: input.chaptersByKey,

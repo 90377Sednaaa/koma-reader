@@ -307,12 +307,17 @@ Future<DecodedBackup> decodeBackupBytesAsync(List<int> raw) {
   return Isolate.run(() => decodeBackupBytes(bytes));
 }
 
-/// Encodes [backup] as a standalone human-readable UTF-8 JSON file.
+/// Encodes [backup] as a standalone human-readable UTF-8 JSON file in one pass
+/// (directly from the payload map without a redundant encode -> decode cycle).
 Uint8List encodeJsonBackupBytes(KomaBackup backup) {
-  final raw = jsonDecode(komaPayloadToJson(backup));
   const encoder = JsonEncoder.withIndent('  ');
-  return Uint8List.fromList(utf8.encode(encoder.convert(raw)));
+  return Uint8List.fromList(utf8.encode(encoder.convert(komaPayloadToMap(backup))));
 }
+
+/// Offloads pretty-printed JSON encoding to a background isolate so large
+/// library exports never hitch the UI thread.
+Future<Uint8List> encodeJsonBackupBytesAsync(KomaBackup backup) =>
+    Isolate.run(() => encodeJsonBackupBytes(backup));
 
 DecodedBackup decodeBackupBytes(List<int> raw) {
   var data = raw;

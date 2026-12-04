@@ -219,6 +219,9 @@ class AutoBackupService {
     if (bookmarks.all.isEmpty) return;
     _startupCheckStarted = true;
     try {
+      // Give cold start and initial Home browsing a calm buffer before reading
+      // chapters or inflating extension PreferenceScreens on Android's Looper.
+      await Future<void>.delayed(const Duration(seconds: 4));
       await runIfDue(
         buildInput: () async {
           final prefs = await _ensurePrefs();
@@ -317,7 +320,7 @@ class AutoBackupService {
     final tmp = File('${dir.path}/.$fileName.tmp');
     final bytes = activeFormat == AutoBackupFormat.tachibk
         ? await encodeBackupFileAsync(backup, chaptersByKey: chaptersByKey)
-        : encodeJsonBackupBytes(backup);
+        : await encodeJsonBackupBytesAsync(backup);
     await tmp.writeAsBytes(bytes, flush: true);
     if (await target.exists()) {
       await target.delete();
