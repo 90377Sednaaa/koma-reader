@@ -153,6 +153,7 @@ class DownloadService extends ChangeNotifier {
     PageFetcher? fetcher,
     CancellablePageFetcher? cancellableFetcher,
     Future<void> Function(Duration duration)? delay,
+    DateTime Function()? now,
   })  : assert(root != null || rootResolver != null,
             'Provide either an eager root or a deferred rootResolver'),
         _root = root,
@@ -163,7 +164,8 @@ class DownloadService extends ChangeNotifier {
             (fetcher != null
                 ? (url, headers, _) => fetcher(url, headers)
                 : _defaultFetcher),
-        _delay = delay ?? _sleep {
+        _delay = delay ?? _sleep,
+        _now = now ?? DateTime.now {
     if (!deferInit) {
       unawaited(initialize());
     }
@@ -210,6 +212,12 @@ class DownloadService extends ChangeNotifier {
   final DownloadNotificationManager notificationManager;
   final CancellablePageFetcher _fetcher;
   final Future<void> Function(Duration duration) _delay;
+
+  /// Clock seam. The politeness gap is computed from wall-clock time, so a
+  /// test that asserts on it is inherently racy under load: enough elapsed
+  /// time between two pages and the gap is already satisfied, which skips the
+  /// delay entirely. Injecting the clock makes that deterministic.
+  final DateTime Function() _now;
 
   static const _defaultGap = Duration(milliseconds: 300);
   static const _jitter = Duration(milliseconds: 150);
@@ -726,7 +734,7 @@ class DownloadService extends ChangeNotifier {
         final gap = _nextGap(urls[i]);
         if (gap > Duration.zero) await _delay(gap);
         if (task.cancelled) throw const _CancelledException();
-        _lastRequest[_hostOf(urls[i])] = DateTime.now();
+        _lastRequest[_hostOf(urls[i])] = _now();
         final bytes = await _fetcher(
           urls[i],
           task.source.imageHeaders,
@@ -792,7 +800,7 @@ class DownloadService extends ChangeNotifier {
     final host = _hostOf(url);
     final last = _lastRequest[host];
     if (last == null) return Duration.zero;
-    final remaining = last.add(_defaultGap).difference(DateTime.now());
+    final remaining = last.add(_defaultGap).difference(_now());
     if (remaining <= Duration.zero) return Duration.zero;
     final jitter = Duration(milliseconds: _random.nextInt(2 * _jitter.inMilliseconds + 1)) - _jitter;
     var wait = remaining + jitter;

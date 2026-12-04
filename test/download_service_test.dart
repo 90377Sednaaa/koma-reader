@@ -93,7 +93,8 @@ void main() {
   /// A fetcher that records every (url) call and hands back 100 bytes.
   (DownloadService, List<String> Function()) makeService(
       {Future<Uint8List> Function(String url)? onFetch,
-      List<Duration>? recordedDelays}) {
+      List<Duration>? recordedDelays,
+      DateTime Function()? now}) {
     final calls = <String>[];
     final service = DownloadService(
       store: store,
@@ -105,6 +106,7 @@ void main() {
         return Uint8List.fromList(List.filled(100, 7));
       },
       delay: (d) async => recordedDelays?.add(d),
+      now: now,
     );
     return (service, () => calls);
   }
@@ -159,7 +161,13 @@ void main() {
   test('politeness: first request immediate, same-host repeats gapped',
       () async {
     final delays = <Duration>[];
-    final (service, _) = makeService(recordedDelays: delays);
+    // Frozen clock: the gap is computed from wall-clock time, so on a loaded
+    // machine enough time can elapse between pages that the gap is already
+    // satisfied and the delay is skipped - which is exactly how this test used
+    // to flake. Freezing time makes the elapsed part always zero.
+    final frozen = DateTime.utc(2026, 1, 1);
+    final (service, _) =
+        makeService(recordedDelays: delays, now: () => frozen);
     await service.enqueue('fsS1', source, _entry, [chapter('ch1')]);
     await service.onIdle;
 
