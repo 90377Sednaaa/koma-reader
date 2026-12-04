@@ -3,6 +3,9 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/services.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 /// Default GitHub `owner/repo` slug for update checks, release notes, and
 /// issue links. Can be overridden at build time with:
@@ -21,6 +24,7 @@ class AppReleaseInfo {
     required this.body,
     required this.htmlUrl,
     this.downloadUrl,
+    this.downloadSizeBytes,
     this.publishedAt,
   });
 
@@ -30,7 +34,20 @@ class AppReleaseInfo {
   final String body;
   final Uri htmlUrl;
   final Uri? downloadUrl;
+  final int? downloadSizeBytes;
   final DateTime? publishedAt;
+
+  /// Clean, user-facing bullet summary parsed from [body].
+  List<String> get summarizedNotes =>
+      AppUpdateService.summarizeReleaseNotes(body);
+}
+
+/// Outcome of handing a downloaded update APK to Android's package installer.
+enum ApkInstallStatus {
+  launched,
+  needsPermission,
+  unsupported,
+  failed,
 }
 
 /// Outcome of checking GitHub Releases for a newer version of Koma.
@@ -74,6 +91,11 @@ class AppUpdateService {
   }) : _repoSlug = _normalizeSlug(repoSlug ?? kDefaultGithubRepo);
 
   static final AppUpdateService instance = AppUpdateService();
+
+  static const MethodChannel _updaterChannel =
+      MethodChannel('koma/app_updater');
+  static const String keyLastCheckMs = 'app_update_last_check_ms';
+  static const String keyDismissedTag = 'app_update_dismissed_tag';
 
   final Dio? dio;
   final String _repoSlug;
@@ -224,7 +246,8 @@ class AppUpdateService {
       final publishedAt = DateTime.tryParse(
         (decoded['published_at'] as String? ?? '').trim(),
       );
-      final downloadUrl = _pickPreferredApkUrl(decoded['assets']);
+      final abis = await supportedAbis();
+      final picked = _pickPreferredApk(decoded['assets'], supportedAbis: abis);
 
       final release = AppReleaseInfo(
         tagName: tagName,
@@ -232,7 +255,8 @@ class AppUpdateService {
         name: name.isEmpty ? tagName : name,
         body: body,
         htmlUrl: htmlUrl,
-        downloadUrl: downloadUrl,
+        downloadUrl: picked?.url,
+        downloadSizeBytes: picked?.sizeBytes,
         publishedAt: publishedAt,
       );
 
@@ -274,9 +298,283 @@ class AppUpdateService {
     }
   }
 
-  static Uri? _pickPreferredApkUrl(dynamic rawAssets) {
+  /// Fetches a specific published release by [version] (e.g. `"1.0.2"`) so
+  /// "What's new" can render the summarized changelog in-app.
+  Future<AppReleaseInfo?> fetchReleaseByTag(String version) async {
+    final clean = stripVersionDecorations(version);
+    if (clean.isEmpty) return null;
+    final dioClient = dio ??
+        Dio(BaseOptions(
+          connectTimeout: const Duration(seconds: 10),
+          receiveTimeout: const Duration(seconds: 10),
+          sendTimeout: const Duration(seconds: 10),
+        ));
+    final ownsClient = dio == null;
+    try {
+      final uri =
+          Uri.https('api.github.com', '/repos/$_repoSlug/releases/tags/v$clean');
+      final response = await dioClient.getUri<dynamic>(
+        uri,
+        options: Options(
+          headers: const {
+            'Accept': 'application/vnd.github+json',
+            'X-GitHub-Api-Version': '2022-11-28',
+          },
+          validateStatus: (_) => true,
+        ),
+      );
+      if ((response.statusCode ?? 0) != 200) return null;
+      final rawData = response.data;
+      final decoded = rawData is String ? jsonDecode(rawData) : rawData;
+      if (decoded is! Map<String, dynamic>) return null;
+      final tagName = (decoded['tag_name'] as String? ?? 'v$clean').trim();
+      final htmlUrl =
+          Uri.tryParse((decoded['html_url'] as String? ?? '').trim()) ??
+              releaseTagUrl(tagName);
+      final name = (decoded['name'] as String? ?? '').trim();
+      final body = (decoded['body'] as String? ?? '').trim();
+      final publishedAt = DateTime.tryParse(
+        (decoded['published_at'] as String? ?? '').trim(),
+      );
+      final picked = _pickPreferredApk(decoded['assets']);
+      return AppReleaseInfo(
+        tagName: tagName,
+        version: stripVersionDecorations(tagName),
+        name: name.isEmpty ? tagName : name,
+        body: body,
+        htmlUrl: htmlUrl,
+        downloadUrl: picked?.url,
+        downloadSizeBytes: picked?.sizeBytes,
+        publishedAt: publishedAt,
+      );
+    } catch (_) {
+      return null;
+    } finally {
+      if (ownsClient) dioClient.close();
+    }
+  }
+
+  /// Background startup update check. Runs at most once per [minInterval] and
+  /// suppresses releases the user already dismissed with "Later".
+  Future<AppReleaseInfo?> checkForUpdatesIfDue({
+    required String currentVersion,
+    SharedPreferences? prefs,
+    DateTime? now,
+    Duration minInterval = const Duration(hours: 12),
+    bool force = false,
+  }) async {
+    if (!force && Platform.environment.containsKey('FLUTTER_TEST')) {
+      return null;
+    }
+    try {
+      final store = prefs ?? await SharedPreferences.getInstance();
+      final clock = now ?? DateTime.now();
+      if (!force) {
+        final lastMs = store.getInt(keyLastCheckMs);
+        if (lastMs != null && lastMs > 0) {
+          final elapsed = clock.difference(
+            DateTime.fromMillisecondsSinceEpoch(lastMs),
+          );
+          if (elapsed < minInterval) return null;
+        }
+      }
+      final result = await checkForUpdates(currentVersion: currentVersion);
+      if (result.status != UpdateCheckStatus.error) {
+        await store.setInt(keyLastCheckMs, clock.millisecondsSinceEpoch);
+      }
+      if (result.status != UpdateCheckStatus.updateAvailable) return null;
+      final release = result.release!;
+      final dismissed = store.getString(keyDismissedTag);
+      if (!force && dismissed == release.tagName) return null;
+      return release;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Remembers that the user dismissed [tagName] so startup checks stay quiet
+  /// until a newer release is published.
+  Future<void> dismissVersion(
+    String tagName, {
+    SharedPreferences? prefs,
+  }) async {
+    try {
+      final store = prefs ?? await SharedPreferences.getInstance();
+      await store.setString(keyDismissedTag, tagName);
+    } catch (_) {}
+  }
+
+  /// Returns Android's `Build.SUPPORTED_ABIS` in priority order, or an empty
+  /// list on non-Android platforms / tests.
+  Future<List<String>> supportedAbis() async {
+    if (!Platform.isAndroid) return const [];
+    try {
+      final abis =
+          await _updaterChannel.invokeListMethod<String>('getSupportedAbis');
+      return abis ?? const [];
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  /// Downloads [release.downloadUrl] into app cache with progress callbacks
+  /// and atomic `.part` -> `.apk` rename. Returns the local APK file path.
+  Future<String> downloadApk(
+    AppReleaseInfo release, {
+    void Function(int received, int total)? onProgress,
+    CancelToken? cancelToken,
+    Future<Directory> Function()? tempDirResolver,
+  }) async {
+    final url = release.downloadUrl;
+    if (url == null) {
+      throw StateError('Release ${release.tagName} has no downloadable APK.');
+    }
+    final dir = await (tempDirResolver ?? getTemporaryDirectory)();
+    final safeVersion =
+        release.version.replaceAll(RegExp(r'[^0-9A-Za-z._-]'), '_');
+    final target = File('${dir.path}/koma-update-$safeVersion.apk');
+    final part = File('${dir.path}/koma-update-$safeVersion.apk.part');
+    if (await part.exists()) {
+      try {
+        await part.delete();
+      } catch (_) {}
+    }
+
+    final dioClient = dio ??
+        Dio(BaseOptions(
+          connectTimeout: const Duration(seconds: 20),
+          receiveTimeout: const Duration(minutes: 5),
+        ));
+    final ownsClient = dio == null;
+    try {
+      await dioClient.downloadUri(
+        url,
+        part.path,
+        cancelToken: cancelToken,
+        deleteOnError: true,
+        onReceiveProgress: (received, total) {
+          final effectiveTotal =
+              total > 0 ? total : (release.downloadSizeBytes ?? -1);
+          onProgress?.call(received, effectiveTotal);
+        },
+      );
+      if (await target.exists()) {
+        await target.delete();
+      }
+      await part.rename(target.path);
+      return target.path;
+    } catch (_) {
+      if (await part.exists()) {
+        try {
+          await part.delete();
+        } catch (_) {}
+      }
+      rethrow;
+    } finally {
+      if (ownsClient) dioClient.close();
+    }
+  }
+
+  /// Hands a locally downloaded APK to Android's system package installer
+  /// without leaving the app to an external browser.
+  Future<ApkInstallStatus> installApk(String filePath) async {
+    if (!Platform.isAndroid) return ApkInstallStatus.unsupported;
+    try {
+      final result = await _updaterChannel.invokeMethod<String>(
+        'installApk',
+        {'path': filePath},
+      );
+      return switch (result) {
+        'launched' => ApkInstallStatus.launched,
+        'needs_permission' => ApkInstallStatus.needsPermission,
+        _ => ApkInstallStatus.failed,
+      };
+    } catch (_) {
+      return ApkInstallStatus.failed;
+    }
+  }
+
+  /// Converts raw GitHub release notes (including `generate_release_notes`
+  /// output) into concise, readable bullet points.
+  static List<String> summarizeReleaseNotes(String rawBody) {
+    final trimmed = rawBody.trim();
+    if (trimmed.isEmpty) return const [];
+
+    final bullets = <String>[];
+    final seen = <String>{};
+    var inNewContributors = false;
+
+    for (final rawLine in trimmed.split(RegExp(r'\r?\n'))) {
+      var line = rawLine.trim();
+      if (line.isEmpty) continue;
+
+      // Skip markdown horizontal rules and GitHub boilerplate headings.
+      if (RegExp(r'^[-*_]{3,}$').hasMatch(line)) continue;
+      if (line.startsWith('#')) {
+        final heading = line.replaceFirst(RegExp(r'^#+\s*'), '').toLowerCase();
+        inNewContributors = heading.contains('new contributor');
+        continue;
+      }
+      if (inNewContributors) continue;
+      if (line.toLowerCase().contains('full changelog')) continue;
+
+      // Strip bullet markers (`* `, `- `, `• `, `1. `).
+      line = line.replaceFirst(RegExp(r'^(?:[-*•]|\d+\.)\s+'), '');
+
+      // Strip GitHub auto-generated trailing "by @user in https://..." & PR links.
+      line = line.replaceAll(
+        RegExp(r'\s+by\s+@[\w-]+\s+in\s+https?://\S+\s*$', caseSensitive: false),
+        '',
+      );
+      line = line.replaceAll(RegExp(r'\s*\(https?://\S+\)\s*$'), '');
+      line = line.replaceAll(RegExp(r'\s*https?://\S+\s*$'), '');
+      // Strip markdown formatting noise (`**`, `__`, backticks).
+      line = line.replaceAll('**', '').replaceAll('__', '').replaceAll('`', '');
+      line = line.trim();
+      if (line.isEmpty) continue;
+
+      // Skip internal version-bump / handoff-only commits in auto notes.
+      final lower = line.toLowerCase();
+      if (lower.startsWith('chore(release):') ||
+          lower.startsWith('docs: phase') ||
+          lower.startsWith('merge pull request') ||
+          lower.startsWith('merge branch')) {
+        continue;
+      }
+
+      // Convert conventional commit prefix (`feat(backup): foo` -> `Backup: Foo`).
+      final conv = RegExp(
+        r'^(?:feat|fix|perf|refactor|style|docs|chore|build|ci)(?:\(([^)]+)\))?!?:\s*(.+)$',
+        caseSensitive: false,
+      ).firstMatch(line);
+      if (conv != null) {
+        final scope = conv.group(1)?.trim() ?? '';
+        var desc = conv.group(2)?.trim() ?? '';
+        if (desc.isEmpty) continue;
+        desc = desc[0].toUpperCase() + desc.substring(1);
+        if (scope.isNotEmpty) {
+          final cleanScope = scope[0].toUpperCase() + scope.substring(1);
+          line = '$cleanScope: $desc';
+        } else {
+          line = desc;
+        }
+      } else {
+        line = line[0].toUpperCase() + line.substring(1);
+      }
+
+      if (seen.add(line.toLowerCase())) {
+        bullets.add(line);
+      }
+    }
+    return bullets;
+  }
+
+  static ({Uri url, int? sizeBytes})? _pickPreferredApk(
+    dynamic rawAssets, {
+    List<String> supportedAbis = const [],
+  }) {
     if (rawAssets is! List) return null;
-    Uri? fallbackApk;
+    final apks = <({String name, Uri url, int? sizeBytes})>[];
     for (final item in rawAssets) {
       if (item is! Map) continue;
       final name = (item['name'] as String? ?? '').toLowerCase();
@@ -284,10 +582,30 @@ class AppUpdateService {
       if (!name.endsWith('.apk') || urlStr.isEmpty) continue;
       final uri = Uri.tryParse(urlStr);
       if (uri == null) continue;
-      if (name.contains('arm64')) return uri;
-      fallbackApk ??= uri;
+      final rawSize = item['size'];
+      final sizeBytes = rawSize is num ? rawSize.toInt() : null;
+      apks.add((name: name, url: uri, sizeBytes: sizeBytes));
     }
-    return fallbackApk;
+    if (apks.isEmpty) return null;
+
+    // Match the device's supported ABIs in priority order first.
+    for (final abi in supportedAbis) {
+      final needle = abi.toLowerCase();
+      for (final apk in apks) {
+        if (apk.name.contains(needle)) {
+          return (url: apk.url, sizeBytes: apk.sizeBytes);
+        }
+      }
+    }
+    // Otherwise prefer arm64 -> universal -> first APK.
+    for (final keyword in const ['arm64-v8a', 'arm64', 'universal']) {
+      for (final apk in apks) {
+        if (apk.name.contains(keyword)) {
+          return (url: apk.url, sizeBytes: apk.sizeBytes);
+        }
+      }
+    }
+    return (url: apks.first.url, sizeBytes: apks.first.sizeBytes);
   }
 
   static String _normalizeSlug(String slug) {

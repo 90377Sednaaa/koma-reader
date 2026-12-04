@@ -12,6 +12,8 @@ import '../../providers/bookmark_provider.dart';
 import '../../providers/catalog_provider.dart';
 import '../../providers/tracker_provider.dart';
 import '../../providers/updates_provider.dart';
+import '../../services/app_update_service.dart';
+import '../../services/app_version_service.dart';
 import '../../services/backup/auto_backup_service.dart';
 import '../../services/bookmark_source_entry.dart';
 import '../../services/metadata/manga_metadata_service.dart';
@@ -28,6 +30,7 @@ import 'catalog_list_screen.dart';
 import '../../widgets/glow_button.dart';
 import '../../widgets/home_source_switcher_pill.dart';
 import '../../widgets/home_updates_pill.dart';
+import '../../widgets/app_update_dialog.dart';
 import '../../widgets/koma_mark.dart';
 import '../../widgets/pressable.dart';
 import '../../widgets/section_header.dart';
@@ -148,23 +151,46 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     });
   }
 
+  bool _appUpdateChecked = false;
+
   void _runDeferredMaintenance() {
     if (!mounted) return;
+    if (!_appUpdateChecked) {
+      _appUpdateChecked = true;
+      unawaited(_checkAppUpdateInBackground());
+    }
     final provider = context.read<BookmarkProvider>();
     if (provider.all.isEmpty) return;
     TrackerProvider? tracker;
     try {
       tracker = context.read<TrackerProvider?>();
     } catch (_) {}
+    CatalogProvider? catalog;
+    try {
+      catalog = context.read<CatalogProvider?>();
+    } catch (_) {}
     unawaited(
       AutoBackupService.instance.runStartupBackupIfDue(
         provider,
         tracker: tracker,
+        catalog: catalog,
       ),
     );
     if (!_autoCheckedUpdates && !_startupUpdateInFlight) {
       unawaited(_runStartupUpdateCheck());
     }
+  }
+
+  Future<void> _checkAppUpdateInBackground() async {
+    final release = await AppUpdateService.instance.checkForUpdatesIfDue(
+      currentVersion: AppVersionService.instance.version,
+    );
+    if (release == null || !mounted) return;
+    await showAppUpdateDialog(
+      context,
+      release,
+      dismissOnLater: true,
+    );
   }
 
   bool _hasUnloadedMihonBookmark(

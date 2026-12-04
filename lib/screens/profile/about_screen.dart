@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:intl/intl.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../services/app_update_service.dart';
@@ -9,6 +8,7 @@ import '../../services/app_version_service.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/koma_typography.dart';
 import '../../widgets/app_top_bar.dart';
+import '../../widgets/app_update_dialog.dart';
 import '../../widgets/glass/glass.dart';
 import '../../widgets/koma_expressive_progress.dart';
 import '../../widgets/koma_vector_logo.dart';
@@ -35,6 +35,7 @@ class AboutScreen extends StatefulWidget {
 
 class _AboutScreenState extends State<AboutScreen> {
   bool _checkingUpdates = false;
+  bool _loadingWhatsNew = false;
   String? _updateSubtitle;
 
   AppUpdateService get _updateService =>
@@ -120,75 +121,29 @@ class _AboutScreenState extends State<AboutScreen> {
   }
 
   Future<void> _showUpdateDialog(AppReleaseInfo release) async {
-    final colors = context.komaColors;
-    final dateLabel = release.publishedAt != null
-        ? DateFormat.yMMMd().format(release.publishedAt!.toLocal())
-        : null;
-    final notes = release.body.isNotEmpty
-        ? release.body
-        : 'A new release is available on GitHub.';
-
-    await showKomaGlassDialog<void>(
-      context: context,
-      title: 'Update available (${release.tagName})',
-      content: ConstrainedBox(
-        constraints: const BoxConstraints(maxHeight: 320),
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              if (dateLabel != null) ...[
-                Text(
-                  'Released $dateLabel',
-                  style: context.komaText.meta,
-                ),
-                const SizedBox(height: 10),
-              ],
-              Text(
-                notes,
-                style: context.komaText.body.copyWith(
-                  color: colors.textMuted,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: Text(
-            'Later',
-            style: TextStyle(color: colors.textMuted),
-          ),
-        ),
-        FilledButton(
-          onPressed: () async {
-            Navigator.of(context).pop();
-            final target = release.downloadUrl ?? release.htmlUrl;
-            final launched = await _openUrl(target);
-            if (!launched) {
-              _showSnack('Could not open release link');
-            }
-          },
-          style: FilledButton.styleFrom(
-            backgroundColor: colors.primary,
-            foregroundColor: colors.onPrimary,
-          ),
-          child: Text(release.downloadUrl != null ? 'Download' : 'View release'),
-        ),
-      ],
+    await showAppUpdateDialog(
+      context,
+      release,
+      updateService: _updateService,
+      launchExternalUrl: widget.launchExternalUrl,
     );
   }
 
   Future<void> _openWhatsNew() async {
+    if (_loadingWhatsNew) return;
     unawaited(HapticFeedback.selectionClick());
-    final url = _updateService.releaseTagUrl(_versionService.version);
-    final launched = await _openUrl(url);
-    if (!launched) {
-      _showSnack('Could not open GitHub release notes');
-    }
+    setState(() => _loadingWhatsNew = true);
+    final release =
+        await _updateService.fetchReleaseByTag(_versionService.version);
+    if (!mounted) return;
+    setState(() => _loadingWhatsNew = false);
+    await showWhatsNewDialog(
+      context,
+      version: _versionService.version,
+      release: release,
+      fallbackUrl: _updateService.releaseTagUrl(_versionService.version),
+      launchExternalUrl: widget.launchExternalUrl,
+    );
   }
 
   Future<void> _openExternalLink(Uri url, String label) async {
@@ -263,7 +218,14 @@ class _AboutScreenState extends State<AboutScreen> {
                             _AboutRow(
                               title: "What's new",
                               subtitle: 'Release notes for v$cleanVersion',
-                              onTap: _openWhatsNew,
+                              trailing: _loadingWhatsNew
+                                  ? KomaCircularProgressIndicator(
+                                      size: 18,
+                                      strokeWidth: 2,
+                                      color: colors.primary,
+                                    )
+                                  : null,
+                              onTap: _loadingWhatsNew ? null : _openWhatsNew,
                             ),
                             const _AboutDivider(),
                             _AboutRow(

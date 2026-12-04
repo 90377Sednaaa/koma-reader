@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:koma/services/app_update_service.dart';
 
@@ -166,6 +167,69 @@ void main() {
           .checkForUpdates(currentVersion: '2.11.2');
       expect(offlineResult.status, UpdateCheckStatus.error);
       expect(offlineResult.errorMessage, isNotEmpty);
+    });
+  });
+
+  group('summarizeReleaseNotes', () {
+    test('cleans GitHub auto-generated notes into concise readable bullets', () {
+      const raw = '''
+## What's Changed
+* feat(backup): carry per-extension settings through a backup by @user in https://github.com/90377Sednaaa/koma-reader/pull/12
+* fix(theme): make selected chips legible on every preset by @user in https://github.com/90377Sednaaa/koma-reader/pull/13
+* chore(release): bump version to 1.0.2+3 by @user in https://github.com/90377Sednaaa/koma-reader/pull/14
+
+## New Contributors
+* @someone made their first contribution in https://github.com/90377Sednaaa/koma-reader/pull/15
+
+**Full Changelog**: https://github.com/90377Sednaaa/koma-reader/compare/v1.0.0...v1.0.1
+''';
+      final summary = AppUpdateService.summarizeReleaseNotes(raw);
+      expect(summary, [
+        'Backup: Carry per-extension settings through a backup',
+        'Theme: Make selected chips legible on every preset',
+      ]);
+    });
+  });
+
+  group('checkForUpdatesIfDue', () {
+    test('throttles checks and suppresses dismissed versions', () async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      var calls = 0;
+      final dio = _mockDio((options, handler) {
+        calls++;
+        handler.resolve(Response<dynamic>(
+          requestOptions: options,
+          statusCode: 200,
+          data: {
+            'tag_name': 'v2.0.0',
+            'name': 'v2.0.0',
+            'body': '* feat(reader): faster page preload',
+            'html_url': 'https://github.com/90377Sednaaa/koma-reader/releases/tag/v2.0.0',
+            'assets': const [],
+          },
+        ));
+      });
+      final service = AppUpdateService(dio: dio);
+      final t0 = DateTime.utc(2026, 12, 4, 12, 0);
+
+      final first = await service.checkForUpdatesIfDue(
+        currentVersion: '1.0.2',
+        prefs: prefs,
+        now: t0,
+        force: true,
+      );
+      expect(first?.tagName, 'v2.0.0');
+      expect(calls, 1);
+
+      // Dismissing v2.0.0 suppresses it even when checked again later.
+      await service.dismissVersion('v2.0.0', prefs: prefs);
+      final afterDismiss = await service.checkForUpdatesIfDue(
+        currentVersion: '1.0.2',
+        prefs: prefs,
+        now: t0.add(const Duration(hours: 24)),
+      );
+      expect(afterDismiss, isNull);
     });
   });
 }

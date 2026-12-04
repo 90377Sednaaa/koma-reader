@@ -92,13 +92,22 @@ void main() {
     );
     expect(find.text('Copied version to clipboard'), findsOneWidget);
 
-    // What's new points to GitHub release tag
+    // What's new opens summarized changelog dialog in-app with GitHub fallback
     await tester.tap(find.text("What's new"));
+    await tester.pumpAndSettle();
+    expect(
+      find.text("What's new in v${AppVersionService.instance.version}"),
+      findsOneWidget,
+    );
+    expect(find.text('Added awesome update'), findsOneWidget);
+    await tester.tap(find.text('GitHub'));
     await tester.pump();
     expect(
       launchedUrls.last.toString(),
-      'https://github.com/90377Sednaaa/koma/releases/tag/v${AppVersionService.instance.version}',
+      'https://github.com/90377Sednaaa/koma/releases/tag/v99.0.0',
     );
+    await tester.tap(find.text('Done'));
+    await tester.pumpAndSettle();
 
     // Footer GitHub links
     await tester.tap(find.byTooltip('GitHub'));
@@ -126,11 +135,11 @@ void main() {
       'bug_report.yml',
     );
 
-    // Check for updates opens update dialog and launches APK download
+    // Check for updates opens update dialog with summarized changelog
     await tester.tap(find.text('Check for updates'));
     await tester.pumpAndSettle();
     expect(find.text('Update available (v99.0.0)'), findsOneWidget);
-    expect(find.text('- Added awesome update'), findsOneWidget);
+    expect(find.text('Added awesome update'), findsOneWidget);
 
     await tester.tap(find.text('Download'));
     await tester.pumpAndSettle();

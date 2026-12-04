@@ -3,8 +3,11 @@ package app.koma.reader
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.util.Log
 import android.view.KeyEvent
 import android.view.WindowManager
@@ -21,6 +24,7 @@ class MainActivity : FlutterActivity() {
     private var mihonChannel: MethodChannel? = null
     private var mihonHandler: MihonMethodChannelHandler? = null
     private var volumeKeyChannel: MethodChannel? = null
+    private var updaterChannel: MethodChannel? = null
     @Volatile
     private var interceptVolumeKeys: Boolean = false
 
@@ -87,6 +91,33 @@ class MainActivity : FlutterActivity() {
                 }
             }
         }
+
+        updaterChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "koma/app_updater",
+        ).apply {
+            setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "getSupportedAbis" -> {
+                        result.success(Build.SUPPORTED_ABIS.toList())
+                    }
+                    "installApk" -> {
+                        val path = call.argument<String>("path")
+                        if (path.isNullOrBlank()) {
+                            result.error("INVALID_ARGS", "path is required", null)
+                            return@setMethodCallHandler
+                        }
+                        try {
+                            result.success(installApkFile(path))
+                        } catch (e: Exception) {
+                            Log.w("KomaUpdater", "installApk failed", e)
+                            result.error("INSTALL_FAILED", e.message, null)
+                        }
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+        }
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -109,6 +140,8 @@ class MainActivity : FlutterActivity() {
         interceptVolumeKeys = false
         volumeKeyChannel?.setMethodCallHandler(null)
         volumeKeyChannel = null
+        updaterChannel?.setMethodCallHandler(null)
+        updaterChannel = null
         mihonChannel?.setMethodCallHandler(null)
         mihonHandler?.dispose()
         mihonHandler = null
@@ -141,5 +174,37 @@ class MainActivity : FlutterActivity() {
         val clip = ClipData(description, item)
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         cm.setPrimaryClip(clip)
+    }
+
+    /// Launches Android's system package installer for a downloaded update APK
+    /// using the app's FileProvider (keeping the update flow inside the app
+    /// without opening an external browser).
+    private fun installApkFile(path: String): String {
+        val file = File(path)
+        require(file.exists()) { "APK file missing: $path" }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            !packageManager.canRequestPackageInstalls()
+        ) {
+            val settingsIntent = Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:$packageName"),
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(settingsIntent)
+            return "needs_permission"
+        }
+        val uri = FileProvider.getUriForFile(
+            this,
+            "$packageName.fileprovider",
+            file,
+        )
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        startActivity(intent)
+        return "launched"
     }
 }
