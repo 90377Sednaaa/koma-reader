@@ -28,6 +28,7 @@ import 'catalog_list_screen.dart';
 import '../../widgets/glow_button.dart';
 import '../../widgets/home_source_switcher_pill.dart';
 import '../../widgets/home_updates_pill.dart';
+import '../../widgets/koma_mark.dart';
 import '../../widgets/pressable.dart';
 import '../../widgets/section_header.dart';
 import '../../widgets/shell_metrics.dart';
@@ -785,15 +786,11 @@ class _Header extends StatelessWidget {
           Row(
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
-              ClipRRect(
-                borderRadius: BorderRadius.circular(8),
-                child: Image.asset(
-                  'assets/logo/Koma.png',
-                  width: 28,
-                  height: 28,
-                  fit: BoxFit.cover,
-                ),
-              ),
+              // 30px, not the 22px that matches the wordmark's cap height: the
+              // mark's hairline orbit and sparkle collapse into the glyphs
+              // below ~28px, and a logo that reads as a smudge is worse than
+              // one slightly taller than the text beside it.
+              const KomaMark(height: 30),
               const SizedBox(width: 10),
               Expanded(
                 child: Text(
