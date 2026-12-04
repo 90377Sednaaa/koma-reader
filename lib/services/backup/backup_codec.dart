@@ -382,6 +382,9 @@ DecodedBackup decodeBackupBytes(List<int> raw) {
     return cmp != 0 ? cmp : a.index.compareTo(b.index);
   });
   final categories = <String>[for (final c in rawCategories) c.name];
+  final categoryByOrder = <int, String>{
+    for (final c in rawCategories) c.order: c.name,
+  };
   final sources = <MihonBackupSource>[
     for (final bytes in _messages(fields, 101))
       MihonBackupSource(
@@ -403,6 +406,7 @@ DecodedBackup decodeBackupBytes(List<int> raw) {
     mihon: MihonBackup(
       manga: manga,
       categories: categories,
+      categoryByOrder: categoryByOrder,
       sources: sources,
       extensionRepos: extensionRepos,
     ),
@@ -434,12 +438,13 @@ MihonBackupManga _decodeManga(List<int> bytes) {
     for (final tBytes in _messages(fields, 18))
       () {
         final tf = _ProtoReader(tBytes).readAll();
+        // Field 100 is mediaId (int64); older Tachiyomi backups wrote legacy
+        // field 3 (mediaIdInt), sometimes alongside an explicit 0 on field 100.
+        final id100 = _singleInt(tf, 100) ?? 0;
         return MihonBackupTracking(
           syncId: _singleInt(tf, 1) ?? 0,
           libraryId: _singleInt(tf, 2) ?? 0,
-          // Field 100 is mediaId (int64); older Tachiyomi backups wrote
-          // legacy field 3 (mediaIdInt).
-          mediaId: _singleInt(tf, 100) ?? _singleInt(tf, 3) ?? 0,
+          mediaId: id100 > 0 ? id100 : (_singleInt(tf, 3) ?? 0),
           title: _singleString(tf, 5) ?? '',
         );
       }(),

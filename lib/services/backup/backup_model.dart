@@ -446,12 +446,17 @@ class MihonBackup {
   MihonBackup({
     this.manga = const [],
     this.categories = const [],
+    this.categoryByOrder = const {},
     this.sources = const [],
     this.extensionRepos = const [],
   });
 
   final List<MihonBackupManga> manga;
   final List<String> categories;
+
+  /// Maps each `BackupCategory.order` (field 2) to its name so non-contiguous
+  /// order values (e.g. `[0, 2]` after deleting a middle category) still resolve.
+  final Map<int, String> categoryByOrder;
   final List<MihonBackupSource> sources;
   final List<String> extensionRepos;
 }

@@ -180,8 +180,11 @@ Bookmark? bookmarkFromMihon(
   // ch.10 -> position 9, count 6) and pointed resumes at the wrong chapter.
   final lastIndex = chapterOrder.indexOf(lastId);
   final categoryNames = <String>[
-    for (final index in m.categories)
-      if (index >= 0 && index < parent.categories.length) parent.categories[index],
+    for (final order in m.categories)
+      ?(parent.categoryByOrder[order] ??
+          (order >= 0 && order < parent.categories.length
+              ? parent.categories[order]
+              : null)),
   ];
   return Bookmark(
     // Canonical form, never the raw '$prefix$sourceKey': every other writer

@@ -181,11 +181,21 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    await tester.tap(find.byIcon(Icons.tune_rounded).first);
+    // On All Sources, the Filter button is hidden and no extension hits getFilters.
+    expect(find.byKey(const ValueKey('search_filter_button')), findsNothing);
+    expect(calls.where((call) => call.method == 'getFilters'), isEmpty);
+
+    // Selecting Extension 1 and opening Filters only loads Extension 1, never Extension 2.
+    await tester.tap(find.byKey(const ValueKey('search_source_dropdown')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Extension 1').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('search_filter_button')));
     await tester.pumpAndSettle();
 
-    // Both community cards stay folded: their filter trees load on demand.
-    expect(calls.where((call) => call.method == 'getFilters'), isEmpty);
+    final filterCalls = calls.where((call) => call.method == 'getFilters').toList();
+    expect(filterCalls, hasLength(1));
+    expect((filterCalls.single.arguments as Map)['sourceId'], '1');
     expect(tester.takeException(), isNull);
   });
 }

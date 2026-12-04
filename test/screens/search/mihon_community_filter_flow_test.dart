@@ -77,10 +77,13 @@ void main() {
   Finder inMihonList(Finder matching) =>
       find.descendant(of: find.byType(MihonFilterList), matching: matching);
 
-  /// Every source card starts folded in All scope, and a community extension
-  /// loads its filters on unfold (one native call, on demand).
-  Future<void> openCommunityCard(WidgetTester tester) async {
+  /// Selects Asura Scans from the source dropdown and opens its filter sheet.
+  Future<void> openAsuraFilters(WidgetTester tester) async {
+    await tester.tap(find.byKey(const ValueKey('search_source_dropdown')));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Asura Scans').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('search_filter_button')));
     await tester.pumpAndSettle();
   }
 
@@ -89,9 +92,7 @@ void main() {
     mockHost();
     await pumpSearch(tester);
 
-    await tester.tap(find.byIcon(Icons.tune_rounded).first);
-    await tester.pumpAndSettle();
-    await openCommunityCard(tester);
+    await openAsuraFilters(tester);
 
     expect(find.text('Set up'), findsNothing);
     expect(find.text('Edit'), findsNothing);
@@ -105,9 +106,7 @@ void main() {
     mockHost();
     await pumpSearch(tester);
 
-    await tester.tap(find.byIcon(Icons.tune_rounded).first);
-    await tester.pumpAndSettle();
-    await openCommunityCard(tester);
+    await openAsuraFilters(tester);
 
     await tester.tap(inMihonList(find.text('Action')));
     await tester.pumpAndSettle();
@@ -141,9 +140,7 @@ void main() {
     });
     await pumpSearch(tester);
 
-    await tester.tap(find.byIcon(Icons.tune_rounded).first);
-    await tester.pumpAndSettle();
-    await openCommunityCard(tester);
+    await openAsuraFilters(tester);
 
     // The failure is surfaced WITH the native reason instead of a bare
     // "no filters" dead end.
@@ -157,9 +154,7 @@ void main() {
     mockHost();
     await pumpSearch(tester);
 
-    await tester.tap(find.byIcon(Icons.tune_rounded).first);
-    await tester.pumpAndSettle();
-    await openCommunityCard(tester);
+    await openAsuraFilters(tester);
 
     await tester.tap(inMihonList(find.text('Action')));
     await tester.pumpAndSettle();

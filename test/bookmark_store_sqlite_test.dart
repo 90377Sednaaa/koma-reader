@@ -128,5 +128,11 @@ void main() {
     expect(rows.single.page, 15);
     expect(rows.single.categories, ['Seinen']);
     expect(rows.single.completedChapterIds, ['/ch/1', '/ch/2']);
+
+    // Clearing the migrated library must NOT resurrect pre-upgrade bookmarks
+    // on the next launch.
+    await store.deleteAllBookmarks(['k1']);
+    final afterRestart = await BookmarkStore(db: db).loadBookmarks();
+    expect(afterRestart, isEmpty);
   });
 }

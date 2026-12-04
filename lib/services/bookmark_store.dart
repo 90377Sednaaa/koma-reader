@@ -91,6 +91,7 @@ class BookmarkStore {
               if (_rows.isNotEmpty) {
                 await _upsertSqlRows(db, _rows.values);
               }
+              await _db.remove(storageKey);
             }
           }
           return;

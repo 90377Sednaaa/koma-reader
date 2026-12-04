@@ -51,10 +51,13 @@ void main() {
     });
   }
 
-  /// Every source card starts folded in All scope, and a community extension
-  /// loads its filters on unfold (one native call, on demand).
-  Future<void> openCommunityCard(WidgetTester tester) async {
+  /// Selects Asura Scans from the source dropdown and opens its filter sheet.
+  Future<void> openAsuraFilters(WidgetTester tester) async {
+    await tester.tap(find.byKey(const ValueKey('search_source_dropdown')));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Asura Scans').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('search_filter_button')));
     await tester.pumpAndSettle();
   }
 
@@ -86,9 +89,7 @@ void main() {
     await pumpSearch(tester);
 
     // Open filter sheet
-    await tester.tap(find.byIcon(Icons.tune_rounded).first);
-    await tester.pumpAndSettle();
-    await openCommunityCard(tester);
+    await openAsuraFilters(tester);
 
     // Verify there is NO "Set up" or "Edit" button
     expect(find.text('Set up'), findsNothing);
@@ -125,9 +126,7 @@ void main() {
     mockHost();
     await pumpSearch(tester);
 
-    await tester.tap(find.byIcon(Icons.tune_rounded).first);
-    await tester.pumpAndSettle();
-    await openCommunityCard(tester);
+    await openAsuraFilters(tester);
 
     final actionChip = find.descendant(of: find.byType(MihonFilterList), matching: find.text('Action'));
     await tester.tap(actionChip);

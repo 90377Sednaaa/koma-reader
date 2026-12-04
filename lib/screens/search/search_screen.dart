@@ -288,77 +288,79 @@ class _SearchScreenState extends State<SearchScreen> {
                         ),
                       ),
                     ),
-                    const SizedBox(width: 8),
-                    PressableScale(
-                      key: const ValueKey('search_filter_button'),
-                      onTap: () => _openFilterSheet(),
-                      child: Container(
-                        width: 52,
-                        height: 52,
-                        decoration: BoxDecoration(
-                          color: _activeFilterCount > 0
-                              ? colors.primary
-                              : colors.surface,
-                          borderRadius: BorderRadius.circular(26),
-                          border: Border.all(
-                              color: _activeFilterCount > 0
-                                  ? colors.primary
-                                  : context.komaHairline(
-                                      Colors.white.withValues(alpha: 0.06))),
-                          boxShadow: _activeFilterCount > 0
-                              ? [
-                                  BoxShadow(
-                                      color:
-                                          colors.primary.withValues(alpha: 0.25),
-                                      blurRadius: 10,
-                                      offset: const Offset(0, 4))
-                                ]
-                              : null,
-                        ),
-                        child: Stack(
-                          alignment: Alignment.center,
-                          children: [
-                            Icon(
-                              Icons.tune_rounded,
-                              size: 20,
-                              color: _activeFilterCount > 0
-                                  ? colors.onPrimary
-                                  : colors.textMuted,
-                            ),
-                            if (_activeFilterCount > 0)
-                              Positioned(
-                                right: 6,
-                                top: 6,
-                                child: Container(
-                                  width: 16,
-                                  height: 16,
-                                  decoration: BoxDecoration(
-                                    color: colors.onPrimary,
-                                    shape: BoxShape.circle,
-                                    border: Border.all(
-                                      color: colors.primary,
-                                      width: 1.5,
-                                    ),
-                                  ),
-                                  child: Center(
-                                    child: Text(
-                                      '$_activeFilterCount',
-                                      style: context.komaText.badge.copyWith(
+                    if (_scope.startsWith('mihon_')) ...[
+                      const SizedBox(width: 8),
+                      PressableScale(
+                        key: const ValueKey('search_filter_button'),
+                        onTap: () => _openFilterSheet(),
+                        child: Container(
+                          width: 52,
+                          height: 52,
+                          decoration: BoxDecoration(
+                            color: _activeFilterCount > 0
+                                ? colors.primary
+                                : colors.surface,
+                            borderRadius: BorderRadius.circular(26),
+                            border: Border.all(
+                                color: _activeFilterCount > 0
+                                    ? colors.primary
+                                    : context.komaHairline(
+                                        Colors.white.withValues(alpha: 0.06))),
+                            boxShadow: _activeFilterCount > 0
+                                ? [
+                                    BoxShadow(
+                                        color: colors.primary
+                                            .withValues(alpha: 0.25),
+                                        blurRadius: 10,
+                                        offset: const Offset(0, 4))
+                                  ]
+                                : null,
+                          ),
+                          child: Stack(
+                            alignment: Alignment.center,
+                            children: [
+                              Icon(
+                                Icons.tune_rounded,
+                                size: 20,
+                                color: _activeFilterCount > 0
+                                    ? colors.onPrimary
+                                    : colors.textMuted,
+                              ),
+                              if (_activeFilterCount > 0)
+                                Positioned(
+                                  right: 6,
+                                  top: 6,
+                                  child: Container(
+                                    width: 16,
+                                    height: 16,
+                                    decoration: BoxDecoration(
+                                      color: colors.onPrimary,
+                                      shape: BoxShape.circle,
+                                      border: Border.all(
                                         color: colors.primary,
+                                        width: 1.5,
+                                      ),
+                                    ),
+                                    child: Center(
+                                      child: Text(
+                                        '$_activeFilterCount',
+                                        style: context.komaText.badge.copyWith(
+                                          color: colors.primary,
+                                        ),
                                       ),
                                     ),
                                   ),
                                 ),
-                              ),
-                          ],
+                            ],
+                          ),
                         ),
                       ),
-                    ),
+                    ],
                   ],
                 ),
               ),
-              const SizedBox(height: 10),
-              if (_debouncedQuery.isEmpty)
+              if (_debouncedQuery.isEmpty && _recentQueries.isNotEmpty) ...[
+                const SizedBox(height: 10),
                 RecentSearchBar(
                   queries: _recentQueries,
                   onTap: (q) {
@@ -376,6 +378,7 @@ class _SearchScreenState extends State<SearchScreen> {
                     setState(() => _recentQueries = const []);
                   },
                 ),
+              ],
               const SizedBox(height: 12),
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 20),

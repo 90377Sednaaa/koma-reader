@@ -272,7 +272,7 @@ void main() {
       ];
     }
 
-    final c1 = catMsg('Second', 1);
+    final c1 = catMsg('Second', 2);
     final c2 = catMsg('First', 0);
     final raw = <int>[
       0x12, c1.length, ...c1, // root field 2: BackupCategory
@@ -280,11 +280,15 @@ void main() {
     ];
     final decoded = decodeBackupBytes(raw).mihon;
     expect(decoded.categories, ['First', 'Second']);
+    expect(decoded.categoryByOrder[0], 'First');
+    expect(decoded.categoryByOrder[2], 'Second');
   });
 
-  test('BackupTracking falls back to legacy field 3 (mediaIdInt)', () {
-    // BackupTracking: field 1 syncId=2 (AniList), field 3 mediaIdInt=42 (varint).
-    final track = <int>[0x08, 2, 0x18, 42];
+  test('BackupTracking falls back to legacy field 3 even when field 100 is 0',
+      () {
+    // BackupTracking: field 1 syncId=2 (AniList), field 3 mediaIdInt=42,
+    // field 100 mediaId=0 (tag = 100<<3|0 = 800 = 0xa0 0x06).
+    final track = <int>[0x08, 2, 0x18, 42, 0xa0, 0x06, 0];
     final urlBytes = utf8.encode('/series/legacy');
     final manga = <int>[
       0x08, 1, // field 1: source

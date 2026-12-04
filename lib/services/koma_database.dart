@@ -228,6 +228,13 @@ class KomaDatabase {
           conflictAlgorithm: ConflictAlgorithm.ignore,
         );
       }
+      // Remove the legacy blob once migrated so clearing the library later
+      // never resurrects pre-upgrade bookmarks on the next launch.
+      await db.delete(
+        _tableKv,
+        where: 'store_key = ?',
+        whereArgs: const ['saved_bookmarks_v1'],
+      );
     } catch (_) {
       // An upgrade must never fail the open.
     }

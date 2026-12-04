@@ -59,7 +59,7 @@ void main() {
   });
 
   testWidgets(
-      'Filter sheet requires picking a specific source when on All Sources',
+      'Filter button is hidden on All Sources and appears after selecting a specific source',
       (tester) async {
     SharedPreferences.setMockInitialValues({});
     final catalog = CatalogProvider();
@@ -82,16 +82,20 @@ void main() {
     );
     await tester.pump();
 
-    // Opening Filters while on All Sources prompts to pick a specific source
-    // first, with no "All" filter option and no Apply button yet.
+    // Filter button is hidden while on All Sources.
+    expect(find.byKey(const ValueKey('search_filter_button')), findsNothing);
+
+    // Pick Asura Scans from the source dropdown.
+    await tester.tap(find.byKey(const ValueKey('search_source_dropdown')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Asura Scans'));
+    await tester.pumpAndSettle();
+
+    // Now the Filter button appears and opens directly to Asura Scans filters.
+    expect(find.byKey(const ValueKey('search_filter_button')), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('search_filter_button')));
     await tester.pumpAndSettle();
-    expect(find.text('Filter by source'), findsOneWidget);
-    expect(
-      find.text('Pick a specific source to filter its catalog.'),
-      findsOneWidget,
-    );
-    expect(find.text('Asura Scans'), findsOneWidget);
-    expect(find.text('Apply'), findsNothing);
+    expect(find.text('Filters'), findsOneWidget);
+    expect(find.text('Apply'), findsOneWidget);
   });
 }
