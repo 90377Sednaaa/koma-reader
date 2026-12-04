@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite/sqflite.dart';
 
 import 'koma_database.dart';
 
@@ -22,12 +23,10 @@ class ReadEventEntry {
 /// Device-local log of completed chapters, fed from
 /// [BookmarkProvider]'s chapter-completed broadcast.
 ///
-/// One SharedPreferences string holding a compact JSON array of
-/// `{ts, k, c}` entries. A chapter counts ONCE per title, ever -
-/// re-reading or re-marking never inflates stats. A generous rolling cap
-/// (20,000 entries) preserves multi-year history for yearly stats and
-/// Unfold archives while keeping the blob bounded; corrupt payloads
-/// degrade to empty rather than crashing.
+/// Backed by the relational `reading_events` SQLite table in [KomaDatabase]
+/// (v4+) for O(1) single-row inserts and atomic batch operations, with
+/// transparent fallback to `SharedPreferences` in headless tests. A chapter
+/// counts ONCE per title, ever - re-reading or re-marking never inflates stats.
 class ReadEventStore {
   ReadEventStore({
     SharedPreferences? prefs,
@@ -36,7 +35,7 @@ class ReadEventStore {
   })  : _prefsOverride = prefs,
         _dbOverride = db;
 
-  /// Storage key backing the whole log.
+  /// Legacy storage key backing the log prior to DB v4 and in headless prefs mode.
   static const String storageKey = 'reading_events';
 
   /// Newest entries kept on write; oldest are pruned.
@@ -59,11 +58,78 @@ class ReadEventStore {
   Future<SharedPreferences> _ensurePrefs() async =>
       _prefs ??= _prefsOverride ?? await SharedPreferences.getInstance();
 
+  Future<Database?> _openSqlDb() async {
+    if (!_useDatabase) return null;
+    return _db.open();
+  }
+
+  void _parseLegacyPayload(String raw) {
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is List) {
+        for (final element in decoded) {
+          if (element is! Map) continue;
+          final ts = element['ts']?.toString();
+          final k = element['k']?.toString();
+          final c = element['c']?.toString();
+          if (ts == null || k == null || c == null || k.isEmpty) continue;
+          final time = DateTime.tryParse(ts);
+          if (time == null) continue;
+          final dedupeKey = '$k\u0000$c';
+          if (!_seen.add(dedupeKey)) continue;
+          _entries.add(
+            ReadEventEntry(timestamp: time, bookmarkKey: k, chapterId: c),
+          );
+        }
+        _entries.sort((a, b) => a.timestamp.compareTo(b.timestamp));
+      }
+    } catch (_) {
+      // Corrupt payloads degrade to an empty log.
+    }
+  }
+
   /// Decodes persisted entries into memory. Safe to call repeatedly;
   /// writes call it first so a stray early write cannot wipe the log.
   Future<void> load() async {
     _entries.clear();
     _seen.clear();
+
+    final sqlDb = await _openSqlDb();
+    if (sqlDb != null) {
+      final rows = await sqlDb.query(
+        KomaDatabase.tableReadingEvents,
+        orderBy: 'timestamp_ms ASC',
+      );
+      for (final row in rows) {
+        final k = row['bookmark_key'] as String? ?? '';
+        final c = row['chapter_id'] as String? ?? '';
+        final tsMs = (row['timestamp_ms'] as num?)?.toInt();
+        if (k.isEmpty || tsMs == null) continue;
+        final dedupeKey = '$k\u0000$c';
+        if (!_seen.add(dedupeKey)) continue;
+        _entries.add(ReadEventEntry(
+          timestamp: DateTime.fromMillisecondsSinceEpoch(tsMs),
+          bookmarkKey: k,
+          chapterId: c,
+        ));
+      }
+
+      if (_entries.isEmpty) {
+        // One-time migration for any unmigrated SharedPreferences/kv_store blob.
+        final legacyRaw =
+            await _db.readString(storageKey, legacyPrefs: _prefsOverride);
+        if (legacyRaw != null && legacyRaw.isNotEmpty) {
+          _parseLegacyPayload(legacyRaw);
+          if (_entries.isNotEmpty) {
+            await _insertRowsSql(sqlDb, _entries);
+          }
+          await _db.remove(storageKey);
+        }
+      }
+      _loaded = true;
+      return;
+    }
+
     final String? raw;
     if (_useDatabase) {
       raw = await _db.readString(storageKey, legacyPrefs: _prefsOverride);
@@ -72,72 +138,108 @@ class ReadEventStore {
       raw = prefs.getString(storageKey);
     }
     if (raw != null && raw.isNotEmpty) {
-      try {
-        final decoded = jsonDecode(raw);
-        if (decoded is List) {
-          for (final element in decoded) {
-            if (element is! Map) continue;
-            final ts = element['ts']?.toString();
-            final k = element['k']?.toString();
-            final c = element['c']?.toString();
-            if (ts == null || k == null || c == null || k.isEmpty) continue;
-            final time = DateTime.tryParse(ts);
-            if (time == null) continue;
-            _entries.add(ReadEventEntry(
-                timestamp: time, bookmarkKey: k, chapterId: c));
-            _seen.add('$k\u0000$c');
-          }
-          _entries.sort((a, b) => a.timestamp.compareTo(b.timestamp));
-        }
-      } catch (_) {
-        // Corrupt payloads degrade to an empty log; the next write
-        // re-serializes whatever is in memory.
-      }
+      _parseLegacyPayload(raw);
     }
     _loaded = true;
   }
 
   /// Appends one completed-chapter occurrence unless this title+chapter
   /// was already recorded. Prunes to [cap] newest on write.
-  Future<void> record(DateTime timestamp, String bookmarkKey,
-      String chapterId) async {
+  Future<void> record(
+    DateTime timestamp,
+    String bookmarkKey,
+    String chapterId,
+  ) async {
     if (!_loaded) await load();
     final dedupeKey = '$bookmarkKey\u0000$chapterId';
     if (_seen.contains(dedupeKey)) return;
     _seen.add(dedupeKey);
-    _entries.add(ReadEventEntry(
-        timestamp: timestamp, bookmarkKey: bookmarkKey, chapterId: chapterId));
+    final entry = ReadEventEntry(
+      timestamp: timestamp,
+      bookmarkKey: bookmarkKey,
+      chapterId: chapterId,
+    );
+    _entries.add(entry);
     _entries.sort((a, b) => a.timestamp.compareTo(b.timestamp));
+
+    final pruned = <ReadEventEntry>[];
     while (_entries.length > cap) {
       final removed = _entries.removeAt(0);
       _seen.remove('${removed.bookmarkKey}\u0000${removed.chapterId}');
+      pruned.add(removed);
     }
-    await _persist();
+
+    final sqlDb = await _openSqlDb();
+    if (sqlDb != null) {
+      try {
+        await sqlDb.insert(
+          KomaDatabase.tableReadingEvents,
+          {
+            'bookmark_key': entry.bookmarkKey,
+            'chapter_id': entry.chapterId,
+            'timestamp_ms': entry.timestamp.millisecondsSinceEpoch,
+          },
+          conflictAlgorithm: ConflictAlgorithm.ignore,
+        );
+        if (pruned.isNotEmpty) {
+          await _deleteRowsSql(sqlDb, pruned);
+        }
+      } catch (_) {}
+      return;
+    }
+    await _persistLegacy();
   }
 
-  /// Appends many occurrences in ONE write.
-  ///
-  /// A restore replays a whole reading history. Recording those one at a time
-  /// re-encoded and rewrote the entire log per row - O(n^2) on a large
-  /// library. Duplicates within [events] and against the existing log are
-  /// skipped, the list is sorted, pruned to [cap], and persisted once.
+  /// Appends many occurrences in ONE transaction / write.
   Future<void> recordAll(Iterable<ReadEventEntry> events) async {
     if (!_loaded) await load();
-    var changed = false;
+    final added = <ReadEventEntry>[];
     for (final event in events) {
       if (event.bookmarkKey.isEmpty) continue;
       final dedupeKey = '${event.bookmarkKey}\u0000${event.chapterId}';
       if (!_seen.add(dedupeKey)) continue;
       _entries.add(event);
-      changed = true;
+      added.add(event);
     }
-    if (!changed) return;
+    if (added.isEmpty) return;
     _entries.sort((a, b) => a.timestamp.compareTo(b.timestamp));
+
+    final pruned = <ReadEventEntry>[];
     while (_entries.length > cap) {
       final removed = _entries.removeAt(0);
       _seen.remove('${removed.bookmarkKey}\u0000${removed.chapterId}');
+      pruned.add(removed);
     }
-    await _persist();
+
+    final sqlDb = await _openSqlDb();
+    if (sqlDb != null) {
+      try {
+        await sqlDb.transaction((txn) async {
+          final batch = txn.batch();
+          for (final e in added) {
+            batch.insert(
+              KomaDatabase.tableReadingEvents,
+              {
+                'bookmark_key': e.bookmarkKey,
+                'chapter_id': e.chapterId,
+                'timestamp_ms': e.timestamp.millisecondsSinceEpoch,
+              },
+              conflictAlgorithm: ConflictAlgorithm.ignore,
+            );
+          }
+          for (final p in pruned) {
+            batch.delete(
+              KomaDatabase.tableReadingEvents,
+              where: 'bookmark_key = ? AND chapter_id = ?',
+              whereArgs: [p.bookmarkKey, p.chapterId],
+            );
+          }
+          await batch.commit(noResult: true);
+        });
+      } catch (_) {}
+      return;
+    }
+    await _persistLegacy();
   }
 
   /// Re-keys the log so events recorded against a legacy document key follow
@@ -148,23 +250,72 @@ class ReadEventStore {
   Future<void> rekey(Map<String, String> keyMap) async {
     if (keyMap.isEmpty) return;
     if (!_loaded) await load();
+    final affectedOldKeys = <String>{};
+    final remapped = <ReadEventEntry>[];
+    final nextEntries = <ReadEventEntry>[];
+    final nextSeen = <String>{};
     var changed = false;
-    for (var i = 0; i < _entries.length; i++) {
-      final entry = _entries[i];
+
+    for (final entry in _entries) {
       final target = keyMap[entry.bookmarkKey];
-      if (target == null || target == entry.bookmarkKey) continue;
-      _entries[i] = ReadEventEntry(
-        timestamp: entry.timestamp,
-        bookmarkKey: target,
-        chapterId: entry.chapterId,
-      );
-      changed = true;
+      final effectiveKey =
+          (target != null && target != entry.bookmarkKey) ? target : entry.bookmarkKey;
+      if (effectiveKey != entry.bookmarkKey) {
+        changed = true;
+        affectedOldKeys.add(entry.bookmarkKey);
+      }
+      final dedupeKey = '$effectiveKey\u0000${entry.chapterId}';
+      if (!nextSeen.add(dedupeKey)) continue;
+      final updated = effectiveKey == entry.bookmarkKey
+          ? entry
+          : ReadEventEntry(
+              timestamp: entry.timestamp,
+              bookmarkKey: effectiveKey,
+              chapterId: entry.chapterId,
+            );
+      nextEntries.add(updated);
+      if (effectiveKey != entry.bookmarkKey) {
+        remapped.add(updated);
+      }
     }
     if (!changed) return;
+
+    _entries
+      ..clear()
+      ..addAll(nextEntries);
     _seen
       ..clear()
-      ..addAll(_entries.map((e) => '${e.bookmarkKey}\u0000${e.chapterId}'));
-    await _persist();
+      ..addAll(nextSeen);
+
+    final sqlDb = await _openSqlDb();
+    if (sqlDb != null) {
+      try {
+        await sqlDb.transaction((txn) async {
+          final batch = txn.batch();
+          for (final oldKey in affectedOldKeys) {
+            batch.delete(
+              KomaDatabase.tableReadingEvents,
+              where: 'bookmark_key = ?',
+              whereArgs: [oldKey],
+            );
+          }
+          for (final entry in remapped) {
+            batch.insert(
+              KomaDatabase.tableReadingEvents,
+              {
+                'bookmark_key': entry.bookmarkKey,
+                'chapter_id': entry.chapterId,
+                'timestamp_ms': entry.timestamp.millisecondsSinceEpoch,
+              },
+              conflictAlgorithm: ConflictAlgorithm.ignore,
+            );
+          }
+          await batch.commit(noResult: true);
+        });
+      } catch (_) {}
+      return;
+    }
+    await _persistLegacy();
   }
 
   /// Drops every reading event (replace-mode restore).
@@ -172,10 +323,56 @@ class ReadEventStore {
     if (!_loaded) await load();
     _entries.clear();
     _seen.clear();
-    await _persist();
+    final sqlDb = await _openSqlDb();
+    if (sqlDb != null) {
+      try {
+        await sqlDb.delete(KomaDatabase.tableReadingEvents);
+        await _db.remove(storageKey);
+      } catch (_) {}
+      return;
+    }
+    await _persistLegacy();
   }
 
-  Future<void> _persist() async {
+  static Future<void> _insertRowsSql(
+    Database db,
+    Iterable<ReadEventEntry> rows,
+  ) async {
+    await db.transaction((txn) async {
+      final batch = txn.batch();
+      for (final e in rows) {
+        batch.insert(
+          KomaDatabase.tableReadingEvents,
+          {
+            'bookmark_key': e.bookmarkKey,
+            'chapter_id': e.chapterId,
+            'timestamp_ms': e.timestamp.millisecondsSinceEpoch,
+          },
+          conflictAlgorithm: ConflictAlgorithm.ignore,
+        );
+      }
+      await batch.commit(noResult: true);
+    });
+  }
+
+  static Future<void> _deleteRowsSql(
+    Database db,
+    Iterable<ReadEventEntry> rows,
+  ) async {
+    await db.transaction((txn) async {
+      final batch = txn.batch();
+      for (final e in rows) {
+        batch.delete(
+          KomaDatabase.tableReadingEvents,
+          where: 'bookmark_key = ? AND chapter_id = ?',
+          whereArgs: [e.bookmarkKey, e.chapterId],
+        );
+      }
+      await batch.commit(noResult: true);
+    });
+  }
+
+  Future<void> _persistLegacy() async {
     final payload = jsonEncode([
       for (final e in _entries)
         {'ts': e.timestamp.toIso8601String(), 'k': e.bookmarkKey, 'c': e.chapterId},

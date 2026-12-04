@@ -221,13 +221,18 @@ class DownloadService extends ChangeNotifier {
 
   static const _defaultGap = Duration(milliseconds: 300);
   static const _jitter = Duration(milliseconds: 150);
+
+  /// Maximum number of distinct sources downloading concurrently. Each source
+  /// is still strictly serialized (1 active chapter per source) so host rate
+  /// limits and Cloudflare gates are respected.
+  static const int maxConcurrentSources = 3;
+
   final Map<String, DateTime> _lastRequest = {};
   final Random _random = Random();
 
   final List<_Task> _queue = [];
-  _Task? _current;
-  Future<void>? _currentDone;
-  bool _running = false;
+  final Map<String, _Task> _activeBySource = {};
+  final Map<String, Future<void>> _activeFutures = {};
   final Set<String> _failed = {};
   Completer<void>? _idleCompleter;
   bool _disposed = false;
@@ -244,8 +249,8 @@ class DownloadService extends ChangeNotifier {
   bool get isPaused => _paused;
 
   DownloadQueueItem? get currentItem {
-    final c = _current;
-    if (c == null) return null;
+    if (_activeBySource.isEmpty) return null;
+    final c = _activeBySource.values.first;
     return DownloadQueueItem(
       key: c.key,
       chapterId: c.chapter.id,
@@ -259,6 +264,24 @@ class DownloadService extends ChangeNotifier {
       progressTotal: c.total,
     );
   }
+
+  /// All currently active chapter downloads across distinct sources.
+  List<DownloadQueueItem> get activeItems => _activeBySource.values
+      .map(
+        (c) => DownloadQueueItem(
+          key: c.key,
+          chapterId: c.chapter.id,
+          chapterLabel: c.chapter.label,
+          chapterNumber: c.chapter.number,
+          mangaTitle: c.entry.title,
+          coverUrl: c.entry.coverUrl,
+          sourceId: c.source.id,
+          isActive: true,
+          progressDone: c.done,
+          progressTotal: c.total,
+        ),
+      )
+      .toList();
 
   List<DownloadQueueItem> get queueItems {
     return _queue
@@ -275,17 +298,18 @@ class DownloadService extends ChangeNotifier {
         .toList();
   }
 
-  int get totalPendingCount => (_current != null ? 1 : 0) + _queue.length;
+  int get totalPendingCount => _activeBySource.length + _queue.length;
 
   void pause() {
     if (_paused) return;
     _paused = true;
     _notify();
+    final (done, total) = _aggregateActiveProgress();
     unawaited(notificationManager.updateProgress(
       title: 'Downloads Paused ($_completedBatchCount/$_totalBatchCount chapters)',
       text: 'Tap to resume or view download queue',
-      progress: _current?.done ?? 0,
-      maxProgress: (_current?.total ?? 0) > 0 ? _current!.total : 1,
+      progress: done,
+      maxProgress: total > 0 ? total : 1,
       isPaused: true,
     ));
   }
@@ -294,19 +318,10 @@ class DownloadService extends ChangeNotifier {
     if (!_paused) return;
     _paused = false;
     _notify();
-    final c = _current;
-    if (c != null) {
-      final currentChapterIndex = _completedBatchCount + 1;
-      final totalBatch = _totalBatchCount > 0 ? _totalBatchCount : currentChapterIndex;
-      unawaited(notificationManager.updateProgress(
-        title: 'Downloading: ${c.entry.title}',
-        text: '${c.chapter.label} • Page ${c.done}/${c.total} ($currentChapterIndex/$totalBatch chapters)',
-        progress: c.done,
-        maxProgress: c.total > 0 ? c.total : 1,
-        isPaused: false,
-      ));
+    if (_activeBySource.isNotEmpty) {
+      _pushOngoingNotification(force: true);
     }
-    unawaited(_pump());
+    _pump();
   }
 
   void reorderQueue(int oldIndex, int newIndex) {
@@ -325,10 +340,13 @@ class DownloadService extends ChangeNotifier {
       task.cancel('queue cleared');
     }
     _queue.clear();
-    final current = _current;
-    if (current != null) {
-      current.cancel('queue cleared');
-      await _currentDone;
+    final activeTasksSnapshot = _activeBySource.values.toList();
+    final activeFuturesSnapshot = _activeFutures.values.toList();
+    for (final task in activeTasksSnapshot) {
+      task.cancel('queue cleared');
+    }
+    if (activeFuturesSnapshot.isNotEmpty) {
+      await Future.wait(activeFuturesSnapshot);
     }
     unawaited(notificationManager.stopOngoing());
     _totalBatchCount = 0;
@@ -364,9 +382,10 @@ class DownloadService extends ChangeNotifier {
     if (store.isDownloaded(key, chapterId)) {
       return DownloadTaskStatus.downloaded;
     }
-    final current = _current;
-    if (current != null && current.key == key && current.id == chapterId) {
-      return DownloadTaskStatus.active;
+    for (final active in _activeBySource.values) {
+      if (active.key == key && active.id == chapterId) {
+        return DownloadTaskStatus.active;
+      }
     }
     for (final task in _queue) {
       if (task.key == key && task.id == chapterId) {
@@ -379,22 +398,24 @@ class DownloadService extends ChangeNotifier {
   }
 
   DownloadProgress? progressFor(String key, String chapterId) {
-    final current = _current;
-    if (current == null || current.key != key || current.id != chapterId) {
-      return null;
+    for (final active in _activeBySource.values) {
+      if (active.key == key && active.id == chapterId) {
+        return DownloadProgress(done: active.done, total: active.total);
+      }
     }
-    return DownloadProgress(done: current.done, total: current.total);
+    return null;
   }
 
   /// Active task chapter IDs currently being downloaded.
-  List<String> get activeTasks => _current != null ? [_current!.id] : const [];
+  List<String> get activeTasks =>
+      _activeBySource.values.map((t) => t.id).toList();
 
   /// Chapter IDs waiting in the download queue.
   List<String> get queue => _queue.map((t) => t.id).toList();
 
   /// Completes once nothing is queued or running (immediately if idle).
   Future<void> get onIdle {
-    if (!_running && _queue.isEmpty) return Future.value();
+    if (_activeBySource.isEmpty && _queue.isEmpty) return Future.value();
     return (_idleCompleter ??= Completer<void>()).future;
   }
 
@@ -424,7 +445,7 @@ class DownloadService extends ChangeNotifier {
       addedCount++;
     }
     if (added) {
-      if (_queue.length == addedCount && _current == null) {
+      if (_queue.length == addedCount && _activeBySource.isEmpty) {
         _totalBatchCount = addedCount;
         _completedBatchCount = 0;
         _failedBatchCount = 0;
@@ -449,7 +470,24 @@ class DownloadService extends ChangeNotifier {
           title: entry.title,
           coverUrl: entry.coverUrl);
       _notify();
-      unawaited(_pump());
+      _pump();
+    }
+  }
+
+  Future<void> _cancelActiveMatching(
+    bool Function(_Task task) predicate,
+    String reason,
+  ) async {
+    final futures = <Future<void>>[];
+    for (final entry in _activeBySource.entries.toList()) {
+      if (predicate(entry.value)) {
+        entry.value.cancel(reason);
+        final future = _activeFutures[entry.key];
+        if (future != null) futures.add(future);
+      }
+    }
+    if (futures.isNotEmpty) {
+      await Future.wait(futures);
     }
   }
 
@@ -458,11 +496,10 @@ class DownloadService extends ChangeNotifier {
   /// then discards the chapter's partial directory.
   Future<void> cancel(String key, String chapterId) async {
     _queue.removeWhere((t) => t.key == key && t.id == chapterId);
-    final current = _current;
-    if (current != null && current.key == key && current.id == chapterId) {
-      current.cancel('chapter cancelled');
-      await _currentDone;
-    }
+    await _cancelActiveMatching(
+      (t) => t.key == key && t.id == chapterId,
+      'chapter cancelled',
+    );
     _notify();
   }
 
@@ -470,11 +507,10 @@ class DownloadService extends ChangeNotifier {
   /// Prunes the parent title record and directory once its last chapter is gone.
   Future<void> deleteChapter(String key, String chapterId) async {
     await initialize();
-    final current = _current;
-    if (current != null && current.key == key && current.id == chapterId) {
-      current.cancel('chapter deleted');
-      await _currentDone;
-    }
+    await _cancelActiveMatching(
+      (t) => t.key == key && t.id == chapterId,
+      'chapter deleted',
+    );
     _queue.removeWhere((t) => t.key == key && t.id == chapterId);
     _failed.remove('$key\x00$chapterId');
     await store.removeChapter(key, chapterId);
@@ -483,7 +519,7 @@ class DownloadService extends ChangeNotifier {
     );
     if (store.chapterCount(key) == 0 &&
         !_queue.any((t) => t.key == key) &&
-        !(_current != null && _current!.key == key)) {
+        !_activeBySource.values.any((t) => t.key == key)) {
       await store.removeTitle(key);
       await _deleteDir(Directory('${root.path}/${_sanitize(key)}'));
     }
@@ -540,13 +576,10 @@ class DownloadService extends ChangeNotifier {
     for (final entry in summary.chapterIdsByTitle.entries) {
       final key = entry.key;
       for (final chapterId in entry.value) {
-        final current = _current;
-        if (current != null &&
-            current.key == key &&
-            current.id == chapterId) {
-          current.cancel('read chapter deleted');
-          await _currentDone;
-        }
+        await _cancelActiveMatching(
+          (t) => t.key == key && t.id == chapterId,
+          'read chapter deleted',
+        );
         _queue.removeWhere((t) => t.key == key && t.id == chapterId);
         _failed.remove('$key\x00$chapterId');
         await store.removeChapter(key, chapterId);
@@ -556,7 +589,7 @@ class DownloadService extends ChangeNotifier {
       }
       if (store.chapterCount(key) == 0 &&
           !_queue.any((t) => t.key == key) &&
-          !(_current != null && _current!.key == key)) {
+          !_activeBySource.values.any((t) => t.key == key)) {
         await store.removeTitle(key);
         await _deleteDir(Directory('${root.path}/${_sanitize(key)}'));
       }
@@ -568,11 +601,7 @@ class DownloadService extends ChangeNotifier {
   /// Deletes everything belonging to [key] (the unsave cleanup path).
   Future<void> deleteTitle(String key) async {
     await initialize();
-    final current = _current;
-    if (current != null && current.key == key) {
-      current.cancel('title deleted');
-      await _currentDone;
-    }
+    await _cancelActiveMatching((t) => t.key == key, 'title deleted');
     _queue.removeWhere((t) => t.key == key);
     _failed.removeWhere((f) => f.startsWith('$key\x00'));
     await store.removeTitle(key);
@@ -583,11 +612,7 @@ class DownloadService extends ChangeNotifier {
   /// Deletes every download and drains the queue.
   Future<void> clearAll() async {
     await initialize();
-    final current = _current;
-    if (current != null) {
-      current.cancel('downloads cleared');
-      await _currentDone;
-    }
+    await _cancelActiveMatching((_) => true, 'downloads cleared');
     _queue.clear();
     _failed.clear();
     await store.clearAll();
@@ -646,50 +671,117 @@ class DownloadService extends ChangeNotifier {
     for (final task in _queue) {
       task.cancel('service disposed');
     }
-    _current?.cancel('service disposed');
+    for (final task in _activeBySource.values) {
+      task.cancel('service disposed');
+    }
     unawaited(notificationManager.stopOngoing());
     super.dispose();
   }
 
   // -------------------------------------------------------------- engine
 
-  Future<void> _pump() async {
-    if (_running || _disposed || _paused) return;
-    _running = true;
-    try {
-      while (_queue.isNotEmpty && !_paused) {
-        final task = _queue.removeAt(0);
-        if (task.cancelled) continue;
-        _current = task;
-        final done = _process(task);
-        _currentDone = done;
-        try {
-          await done;
-        } finally {
-          if (identical(_current, task)) {
-            _current = null;
-            _currentDone = null;
-          }
-          _notify();
+  (int done, int total) _aggregateActiveProgress() {
+    var done = 0;
+    var total = 0;
+    for (final task in _activeBySource.values) {
+      done += task.done;
+      total += task.total;
+    }
+    return (done, total);
+  }
+
+  void _pushOngoingNotification({bool force = false}) {
+    if (_activeBySource.isEmpty) return;
+    final now = DateTime.now();
+    if (!force &&
+        now.difference(_lastNotificationUpdate) <
+            const Duration(milliseconds: 400)) {
+      return;
+    }
+    _lastNotificationUpdate = now;
+
+    final currentChapterIndex = _completedBatchCount + 1;
+    final totalBatch =
+        _totalBatchCount > 0 ? _totalBatchCount : currentChapterIndex;
+
+    if (_activeBySource.length == 1) {
+      final task = _activeBySource.values.first;
+      unawaited(notificationManager.updateProgress(
+        title: 'Downloading: ${task.entry.title}',
+        text:
+            '${task.chapter.label} • Page ${task.done}/${task.total} ($currentChapterIndex/$totalBatch chapters)',
+        progress: task.done,
+        maxProgress: task.total > 0 ? task.total : 1,
+        isPaused: _paused,
+      ));
+    } else {
+      final (done, total) = _aggregateActiveProgress();
+      unawaited(notificationManager.updateProgress(
+        title: 'Downloading (${_activeBySource.length} sources)',
+        text:
+            'Page $done/$total ($_completedBatchCount/$totalBatch chapters)',
+        progress: done,
+        maxProgress: total > 0 ? total : 1,
+        isPaused: _paused,
+      ));
+    }
+  }
+
+  void _pump() {
+    if (_disposed || _paused) return;
+    _queue.removeWhere((t) => t.cancelled);
+
+    while (_activeBySource.length < maxConcurrentSources) {
+      final nextIdx = _queue.indexWhere(
+        (t) => !t.cancelled && !_activeBySource.containsKey(t.source.id),
+      );
+      if (nextIdx == -1) break;
+      final task = _queue.removeAt(nextIdx);
+      final sourceId = task.source.id;
+      _activeBySource[sourceId] = task;
+      final future = _process(task);
+      _activeFutures[sourceId] = future;
+      _notify();
+      unawaited(future.whenComplete(() {
+        if (identical(_activeBySource[sourceId], task)) {
+          _activeBySource.remove(sourceId);
+          _activeFutures.remove(sourceId);
         }
-      }
-    } finally {
-      _running = false;
-      if (!_paused && _queue.isEmpty && _current == null) {
-        unawaited(notificationManager.stopOngoing());
-        if (_completedBatchCount > 0 || _failedBatchCount > 0) {
-          unawaited(notificationManager.showComplete(
-            completedCount: _completedBatchCount,
-            failedCount: _failedBatchCount,
-          ));
+        _notify();
+        if (!_disposed && !_paused) {
+          _pump();
+          _checkIdle();
         }
-        _totalBatchCount = 0;
-        _completedBatchCount = 0;
-        _failedBatchCount = 0;
-        final idle = _idleCompleter;
-        _idleCompleter = null;
-        idle?.complete();
+      }));
+    }
+
+    _checkIdle();
+  }
+
+  void _checkIdle() {
+    if (!_paused && _queue.isEmpty && _activeBySource.isEmpty) {
+      unawaited(notificationManager.stopOngoing());
+      if (_completedBatchCount > 0 || _failedBatchCount > 0) {
+        unawaited(notificationManager.showComplete(
+          completedCount: _completedBatchCount,
+          failedCount: _failedBatchCount,
+        ));
       }
+      _totalBatchCount = 0;
+      _completedBatchCount = 0;
+      _failedBatchCount = 0;
+      final idle = _idleCompleter;
+      _idleCompleter = null;
+      idle?.complete();
+    }
+  }
+
+  Future<void> _pruneTitleIfUnused(String key, _Task finishedTask) async {
+    if (store.chapterCount(key) == 0 &&
+        !_queue.any((t) => t.key == key) &&
+        !_activeBySource.values
+            .any((t) => !identical(t, finishedTask) && t.key == key)) {
+      await store.removeTitle(key);
     }
   }
 
@@ -714,15 +806,7 @@ class DownloadService extends ChangeNotifier {
       task.total = urls.length;
       task.done = 0;
 
-      final currentChapterIndex = _completedBatchCount + 1;
-      final totalBatch = _totalBatchCount > 0 ? _totalBatchCount : currentChapterIndex;
-      unawaited(notificationManager.updateProgress(
-        title: 'Downloading: ${task.entry.title}',
-        text: '${task.chapter.label} • Page 0/${task.total} ($currentChapterIndex/$totalBatch chapters)',
-        progress: 0,
-        maxProgress: task.total > 0 ? task.total : 1,
-        isPaused: _paused,
-      ));
+      _pushOngoingNotification(force: true);
 
       var total = 0;
       for (var i = 0; i < urls.length; i++) {
@@ -747,17 +831,7 @@ class DownloadService extends ChangeNotifier {
         total += bytes.length;
         task.done = i + 1;
 
-        final now = DateTime.now();
-        if (now.difference(_lastNotificationUpdate) >= const Duration(milliseconds: 400) || task.done == task.total) {
-          _lastNotificationUpdate = now;
-          unawaited(notificationManager.updateProgress(
-            title: 'Downloading: ${task.entry.title}',
-            text: '${task.chapter.label} • Page ${task.done}/${task.total} ($currentChapterIndex/$totalBatch chapters)',
-            progress: task.done,
-            maxProgress: task.total > 0 ? task.total : 1,
-            isPaused: _paused,
-          ));
-        }
+        _pushOngoingNotification(force: task.done == task.total);
 
         _notify();
       }
@@ -771,16 +845,16 @@ class DownloadService extends ChangeNotifier {
       _notify();
     } on _CancelledException {
       await _deleteDir(dir);
-      if (store.chapterCount(key) == 0) await store.removeTitle(key);
+      await _pruneTitleIfUnused(key, task);
     } on DioException catch (e) {
       if (e.type == DioExceptionType.cancel || task.cancelled) {
         await _deleteDir(dir);
-        if (store.chapterCount(key) == 0) await store.removeTitle(key);
+        await _pruneTitleIfUnused(key, task);
       } else {
         await _deleteDir(dir);
         _failedBatchCount++;
         _failed.add('$key\x00${chapter.id}');
-        if (store.chapterCount(key) == 0) await store.removeTitle(key);
+        await _pruneTitleIfUnused(key, task);
       }
     } catch (_) {
       await _deleteDir(dir);
@@ -788,7 +862,7 @@ class DownloadService extends ChangeNotifier {
         _failedBatchCount++;
         _failed.add('$key\x00${chapter.id}');
       }
-      if (store.chapterCount(key) == 0) await store.removeTitle(key);
+      await _pruneTitleIfUnused(key, task);
     }
   }
 

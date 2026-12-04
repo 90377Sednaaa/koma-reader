@@ -3,9 +3,11 @@ import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/reader_background_color.dart';
+import '../models/reader_color_filter.dart';
 import '../models/reader_mode.dart';
 import '../models/reader_scale_type.dart';
 import '../models/reader_spread_mode.dart';
+import '../models/reader_tap_zone_layout.dart';
 
 /// Device-local per-series reading-mode overrides and general reader preferences.
 ///
@@ -44,6 +46,8 @@ class ReaderPrefsStore {
       'reader_auto_download_wifi_only';
   static const String keyPreloadNextWifiOnly =
       'reader_preload_next_wifi_only';
+  static const String keyTapZoneLayout = 'reader_tap_zone_layout';
+  static const String keyColorFilter = 'reader_color_filter';
 
   final SharedPreferences? _prefsOverride;
   SharedPreferences? _prefs;
@@ -63,6 +67,8 @@ class ReaderPrefsStore {
   bool _autoDownloadNext = false;
   bool _autoDownloadWifiOnly = true;
   bool _preloadNextWifiOnly = false;
+  ReaderTapZoneLayout _tapZoneLayout = ReaderTapZoneLayout.rightAndLeft;
+  ReaderColorFilter _colorFilter = ReaderColorFilter.none;
 
   Future<SharedPreferences> _ensurePrefs() async =>
       _prefs ??= _prefsOverride ?? await SharedPreferences.getInstance();
@@ -107,6 +113,9 @@ class ReaderPrefsStore {
     _autoDownloadNext = prefs.getBool(keyAutoDownloadNext) ?? false;
     _autoDownloadWifiOnly = prefs.getBool(keyAutoDownloadWifiOnly) ?? true;
     _preloadNextWifiOnly = prefs.getBool(keyPreloadNextWifiOnly) ?? false;
+    _tapZoneLayout =
+        readerTapZoneLayoutFromName(prefs.getString(keyTapZoneLayout));
+    _colorFilter = readerColorFilterFromName(prefs.getString(keyColorFilter));
 
     _loaded = true;
   }
@@ -116,6 +125,30 @@ class ReaderPrefsStore {
 
   /// Current canvas background color (default [ReaderBackgroundColor.black]).
   ReaderBackgroundColor get backgroundColor => _backgroundColor;
+
+  /// Current tap-zone layout (default [ReaderTapZoneLayout.rightAndLeft]).
+  ReaderTapZoneLayout get tapZoneLayout => _tapZoneLayout;
+
+  /// Current color filter preset (default [ReaderColorFilter.none]).
+  ReaderColorFilter get colorFilter => _colorFilter;
+
+  Future<void> setTapZoneLayout(ReaderTapZoneLayout value) async {
+    if (!_loaded) await load();
+    _tapZoneLayout = value;
+    try {
+      final prefs = await _ensurePrefs();
+      await prefs.setString(keyTapZoneLayout, value.name);
+    } catch (_) {}
+  }
+
+  Future<void> setColorFilter(ReaderColorFilter value) async {
+    if (!_loaded) await load();
+    _colorFilter = value;
+    try {
+      final prefs = await _ensurePrefs();
+      await prefs.setString(keyColorFilter, value.name);
+    } catch (_) {}
+  }
 
   /// Whether page number is shown in the HUD (default true).
   bool get showPageNumber => _showPageNumber;

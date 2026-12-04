@@ -17,18 +17,10 @@ import '../../widgets/pressable.dart';
 import '../../widgets/skeleton.dart';
 import '../detail/cloudflare_solve_flow.dart';
 import '../detail/detail_screen.dart';
+import 'global_search_controller.dart';
 
-enum GlobalRailStatus {
-  loading,
-  success,
-  empty,
-  error,
-
-  /// The source answered, but Manga Preferences hid every entry. It is NOT
-  /// "no results found": the source has results, this device chose not to
-  /// show them, and the reader deserves to know which one happened.
-  filtered,
-}
+export 'global_search_controller.dart'
+    show GlobalRailStatus, GlobalSourceResult;
 
 /// The rail's content slot. It is deliberately the SAME for every status.
 ///
@@ -47,6 +39,11 @@ class GlobalSourceRail extends StatefulWidget {
     required this.query,
     this.mihonFilters,
     required this.onOpenSource,
+    this.result,
+    this.onRetry,
+    this.onSolveCloudflare,
+    this.isPinned = false,
+    this.onTogglePin,
   });
 
   final ChapterSource source;
@@ -55,6 +52,14 @@ class GlobalSourceRail extends StatefulWidget {
   /// Serialized community-extension filters, keyed by the adapter's source id.
   final Map<String, List<Map<String, dynamic>>>? mihonFilters;
   final VoidCallback onOpenSource;
+
+  /// When provided (controlled mode via [GlobalSearchController]), this widget
+  /// acts as a pure presentational view and does not run its own fetches.
+  final GlobalSourceResult? result;
+  final VoidCallback? onRetry;
+  final VoidCallback? onSolveCloudflare;
+  final bool isPinned;
+  final VoidCallback? onTogglePin;
 
   @override
   State<GlobalSourceRail> createState() => _GlobalSourceRailState();
@@ -74,24 +79,34 @@ class _GlobalSourceRailState extends State<GlobalSourceRail>
   /// the rail needs the reason to offer the right action.
   String? _errorMessage;
 
-  /// Keep the resolved rail alive while the reader scrolls through the other
-  /// sources. Without this, nudging the list at the tail disposed the last
-  /// rails and re-mounted them at the (taller) loading size, which changed
-  /// the scroll extent on every bounce.
+  bool get _isControlled => widget.result != null;
+
+  GlobalRailStatus get _effectiveStatus =>
+      _isControlled ? widget.result!.status : _status;
+  List<SourceEntry> get _effectiveEntries =>
+      _isControlled ? widget.result!.entries : _entries;
+  String? get _effectiveErrorMessage =>
+      _isControlled ? widget.result!.errorMessage : _errorMessage;
+
+  /// Keep standalone rails alive while scrolling; controlled rails get their
+  /// state directly from [GlobalSearchController] so they don't need keep-alive.
   @override
-  bool get wantKeepAlive => true;
+  bool get wantKeepAlive => !_isControlled;
 
   @override
   void initState() {
     super.initState();
-    _metadataService = MangaMetadataService.instance
-      ..addListener(_onFilterContextChanged);
-    _fetch();
+    if (!_isControlled) {
+      _metadataService = MangaMetadataService.instance
+        ..addListener(_onFilterContextChanged);
+      _fetch();
+    }
   }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    if (_isControlled) return;
     CatalogProvider? nextCatalog;
     try {
       nextCatalog = Provider.of<CatalogProvider>(context, listen: false);
@@ -135,6 +150,7 @@ class _GlobalSourceRailState extends State<GlobalSourceRail>
   @override
   void didUpdateWidget(covariant GlobalSourceRail oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (_isControlled) return;
     if (oldWidget.query != widget.query ||
         oldWidget.source.id != widget.source.id ||
         oldWidget.mihonFilters != widget.mihonFilters) {
@@ -309,15 +325,23 @@ class _GlobalSourceRailState extends State<GlobalSourceRail>
   /// the one error this rail can actually clear, by solving it.
   bool get _canSolveCloudflare =>
       widget.source is MihonSourceAdapter &&
-      (_errorMessage?.toLowerCase().contains('cloudflare') ?? false);
+      (_effectiveErrorMessage?.toLowerCase().contains('cloudflare') ?? false);
 
   Future<void> _solveChallenge() async {
+    if (widget.onSolveCloudflare != null) {
+      widget.onSolveCloudflare!();
+      return;
+    }
     final source = widget.source;
     if (source is! MihonSourceAdapter) return;
     final solved = await solveCloudflareForSource(context, source);
     if (!mounted) return;
     if (solved) {
-      unawaited(_fetch());
+      if (_isControlled) {
+        widget.onRetry?.call();
+      } else {
+        unawaited(_fetch());
+      }
       return;
     }
     ScaffoldMessenger.of(context).showSnackBar(
@@ -325,6 +349,14 @@ class _GlobalSourceRailState extends State<GlobalSourceRail>
         content: Text('The challenge is still blocking this source.'),
       ),
     );
+  }
+
+  void _handleRetry() {
+    if (_isControlled) {
+      widget.onRetry?.call();
+    } else {
+      unawaited(_fetch());
+    }
   }
 
   String _sourceSubtitle() {
@@ -376,6 +408,38 @@ class _GlobalSourceRailState extends State<GlobalSourceRail>
                   ),
                 ),
               ),
+              if (widget.onTogglePin != null) ...[
+                PressableScale(
+                  onTap: widget.onTogglePin!,
+                  child: Tooltip(
+                    message: widget.isPinned ? 'Unpin source' : 'Pin source',
+                    child: Container(
+                      width: 36,
+                      height: 36,
+                      decoration: BoxDecoration(
+                        color: colors.surface,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: widget.isPinned
+                              ? colors.primary.withValues(alpha: 0.35)
+                              : context.komaHairline(
+                                  Colors.white.withValues(alpha: 0.08)),
+                        ),
+                      ),
+                      child: Icon(
+                        widget.isPinned
+                            ? Icons.push_pin_rounded
+                            : Icons.push_pin_outlined,
+                        size: 16,
+                        color: widget.isPinned
+                            ? colors.primary
+                            : colors.textMuted,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+              ],
               PressableScale(
                 onTap: widget.onOpenSource,
                 child: Container(
@@ -400,7 +464,7 @@ class _GlobalSourceRailState extends State<GlobalSourceRail>
         ),
 
         // Rail Content
-        switch (_status) {
+        switch (_effectiveStatus) {
           GlobalRailStatus.loading => _buildLoadingShimmer(context),
           GlobalRailStatus.empty => _buildEmptyState(colors),
           GlobalRailStatus.filtered => _buildFilteredState(colors),
@@ -551,7 +615,7 @@ class _GlobalSourceRailState extends State<GlobalSourceRail>
                       _solveChallenge,
                       filled: true,
                     ),
-                  _railAction(colors, 'Retry', _fetch),
+                  _railAction(colors, 'Retry', _handleRetry),
                 ],
               ),
             ],
@@ -597,10 +661,10 @@ class _GlobalSourceRailState extends State<GlobalSourceRail>
         padding: const EdgeInsets.symmetric(horizontal: 20),
         scrollDirection: Axis.horizontal,
         physics: const BouncingScrollPhysics(),
-        itemCount: _entries.length,
+        itemCount: _effectiveEntries.length,
         separatorBuilder: (_, _) => const SizedBox(width: 12),
         itemBuilder: (context, index) {
-          final entry = _entries[index];
+          final entry = _effectiveEntries[index];
           final heroTag = coverHeroTag(
             section: 'search',
             sourceId: entry.sourceId,

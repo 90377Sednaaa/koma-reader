@@ -8,11 +8,13 @@
 library;
 
 import 'dart:async';
+import 'dart:convert';
 
 import '../../models/bookmark.dart';
 import '../../models/bookmark_progress_event.dart';
 import '../../models/chapter.dart';
 import '../../services/chapter_source.dart';
+import '../../services/koma_database.dart';
 import '../anilist/anilist_api.dart';
 import '../anilist/anilist_models.dart';
 import '../matching/match_engine.dart';
@@ -84,6 +86,82 @@ class _PendingPush {
   int number = 0;
 }
 
+/// One durable pending AniList mutation queued when offline or during a
+/// transient failure. Stored in [KomaDatabase] under
+/// [SyncEngine.outboxStorageKey] and drained automatically on reconnect.
+class PendingTrackerPush {
+  const PendingTrackerPush({
+    required this.uid,
+    required this.bookmarkKey,
+    required this.mediaId,
+    this.progress,
+    this.status,
+    this.scoreRaw,
+    required this.updatedAtMs,
+  });
+
+  final String uid;
+  final String bookmarkKey;
+  final int mediaId;
+  final int? progress;
+  final TrackerStatus? status;
+  final int? scoreRaw;
+  final int updatedAtMs;
+
+  PendingTrackerPush mergeWith(PendingTrackerPush incoming) {
+    final mergedProgress = switch ((progress, incoming.progress)) {
+      (final int a, final int b) => a >= b ? a : b,
+      (final int a, null) => a,
+      (null, final int b) => b,
+      (null, null) => null,
+    };
+    return PendingTrackerPush(
+      uid: incoming.uid.isNotEmpty ? incoming.uid : uid,
+      bookmarkKey: bookmarkKey,
+      mediaId: incoming.mediaId > 0 ? incoming.mediaId : mediaId,
+      progress: mergedProgress,
+      status: incoming.status ?? status,
+      scoreRaw: incoming.scoreRaw ?? scoreRaw,
+      updatedAtMs:
+          incoming.updatedAtMs >= updatedAtMs ? incoming.updatedAtMs : updatedAtMs,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'uid': uid,
+        'bookmarkKey': bookmarkKey,
+        'mediaId': mediaId,
+        'progress': ?progress,
+        if (status != null) 'status': status!.name,
+        'scoreRaw': ?scoreRaw,
+        'updatedAtMs': updatedAtMs,
+      };
+
+  static PendingTrackerPush? fromJson(Map<String, dynamic> map) {
+    final bookmarkKey = map['bookmarkKey'] as String? ?? '';
+    if (bookmarkKey.isEmpty) return null;
+    final statusName = map['status'] as String?;
+    TrackerStatus? parsedStatus;
+    if (statusName != null) {
+      for (final s in TrackerStatus.values) {
+        if (s.name == statusName) {
+          parsedStatus = s;
+          break;
+        }
+      }
+    }
+    return PendingTrackerPush(
+      uid: map['uid'] as String? ?? '',
+      bookmarkKey: bookmarkKey,
+      mediaId: (map['mediaId'] as num?)?.toInt() ?? 0,
+      progress: (map['progress'] as num?)?.toInt(),
+      status: parsedStatus,
+      scoreRaw: (map['scoreRaw'] as num?)?.toInt(),
+      updatedAtMs: (map['updatedAtMs'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
 class SyncEngine {
   SyncEngine({
     required this.api,
@@ -91,29 +169,39 @@ class SyncEngine {
     required this.tokens,
     required this.settings,
     this.sourceResolver,
+    KomaDatabase? outboxDb,
     DateTime Function()? now,
     void Function(Duration delay, void Function() callback)? schedule,
     Future<void> Function(Duration)? sleep,
     this.maxAttemptsPerPush = 3,
-  })  : _now = now ?? DateTime.now,
+  })  : _outboxDb = outboxDb ?? KomaDatabase.instance,
+        _now = now ?? DateTime.now,
         _schedule =
             schedule ?? ((delay, callback) => Timer(delay, callback)),
         _sleep = sleep ?? ((d) => Future<void>.delayed(d));
 
   static const String trackerId = 'anilist';
+  static const String outboxStorageKey = 'tracker_pending_pushes_v1';
 
   final AniListApiClient api;
   final TrackerRepository repository;
   final TrackerTokenStore tokens;
   final TrackerSettingsStore settings;
   final ChapterSource? Function(String sourceId)? sourceResolver;
+  final KomaDatabase _outboxDb;
   final DateTime Function() _now;
   final void Function(Duration, void Function()) _schedule;
   final Future<void> Function(Duration) _sleep;
   final int maxAttemptsPerPush;
 
   final Map<String, _PendingPush> _pending = {};
+  final Map<String, PendingTrackerPush> _outbox = {};
+  bool _outboxLoaded = false;
+  bool _flushingOutbox = false;
   bool _disposed = false;
+
+  /// Number of pending pushes currently held in the durable outbox.
+  int get pendingOutboxCount => _outbox.length;
 
   /// Cancels pending debounced pushes. Timers themselves are injected (so
   /// tests can drive the clock); the flag makes any that already fired a
@@ -121,6 +209,126 @@ class SyncEngine {
   void dispose() {
     _disposed = true;
     _pending.clear();
+  }
+
+  Future<void> _ensureOutboxLoaded() async {
+    if (_outboxLoaded) return;
+    _outboxLoaded = true;
+    try {
+      final raw = await _outboxDb.readString(outboxStorageKey);
+      if (raw == null || raw.isEmpty) return;
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return;
+      for (final item in decoded) {
+        if (item is! Map) continue;
+        final parsed =
+            PendingTrackerPush.fromJson(Map<String, dynamic>.from(item));
+        if (parsed == null) continue;
+        final existing = _outbox[parsed.bookmarkKey];
+        _outbox[parsed.bookmarkKey] =
+            existing == null ? parsed : existing.mergeWith(parsed);
+      }
+    } catch (_) {
+      // Corrupt or unavailable outbox degrades cleanly to empty.
+    }
+  }
+
+  Future<void> _persistOutbox() async {
+    try {
+      if (_outbox.isEmpty) {
+        await _outboxDb.remove(outboxStorageKey);
+        return;
+      }
+      final encoded = jsonEncode([
+        for (final entry in _outbox.values) entry.toJson(),
+      ]);
+      await _outboxDb.writeString(outboxStorageKey, encoded);
+    } catch (_) {
+      // Best-effort persistence so tests without SharedPreferences still run.
+    }
+  }
+
+  Future<void> _enqueueOutbox(PendingTrackerPush entry) async {
+    await _ensureOutboxLoaded();
+    final existing = _outbox[entry.bookmarkKey];
+    _outbox[entry.bookmarkKey] =
+        existing == null ? entry : existing.mergeWith(entry);
+    await _persistOutbox();
+  }
+
+  Future<void> _removeFromOutbox(String bookmarkKey, int pushedAtMs) async {
+    await _ensureOutboxLoaded();
+    final current = _outbox[bookmarkKey];
+    if (current == null) return;
+    // Keep the entry if a newer local mutation arrived while the push was in flight.
+    if (current.updatedAtMs > pushedAtMs) return;
+    _outbox.remove(bookmarkKey);
+    await _persistOutbox();
+  }
+
+  /// Drops every queued offline push (e.g. on AniList sign-out or Replace
+  /// library restore).
+  Future<void> clearOutbox() async {
+    _outboxLoaded = true;
+    _outbox.clear();
+    _pending.clear();
+    try {
+      await _outboxDb.remove(outboxStorageKey);
+    } catch (_) {}
+  }
+
+  /// Drains any durable pending pushes in FIFO order (by `updatedAtMs`).
+  /// Safe to call repeatedly on app startup or connectivity reconnect.
+  Future<void> flushOutbox({String? uid}) async {
+    if (_disposed || _flushingOutbox) return;
+    _flushingOutbox = true;
+    try {
+      await _ensureOutboxLoaded();
+      if (_outbox.isEmpty) return;
+
+      final snapshot = _outbox.values.toList()
+        ..sort((a, b) => a.updatedAtMs.compareTo(b.updatedAtMs));
+
+      for (final item in snapshot) {
+        if (_disposed) return;
+        final effectiveUid = (uid != null && uid.isNotEmpty) ? uid : item.uid;
+        if (effectiveUid.isEmpty) continue;
+
+        final mapping = await _mappingFor(effectiveUid, item.bookmarkKey);
+        if (mapping == null) {
+          // Mapping was removed locally; discard the stale outbox entry.
+          await _removeFromOutbox(item.bookmarkKey, item.updatedAtMs);
+          continue;
+        }
+
+        final effectiveProgress =
+            item.progress != null && item.progress! > _maxKnownProgress(mapping)
+                ? item.progress
+                : null;
+        if (effectiveProgress == null &&
+            item.status == null &&
+            item.scoreRaw == null) {
+          await _removeFromOutbox(item.bookmarkKey, item.updatedAtMs);
+          continue;
+        }
+
+        final ok = await _pushToAniList(
+          effectiveUid,
+          mapping,
+          progress: effectiveProgress,
+          status: item.status,
+          scoreRaw: item.scoreRaw,
+          fromOutbox: true,
+          outboxTimestampMs: item.updatedAtMs,
+        );
+        if (!ok) {
+          // Stop draining on first persistent failure (still offline / auth).
+          break;
+        }
+      }
+    } finally {
+      _flushingOutbox = false;
+    }
   }
 
   // ---------------- PUSH ----------------
@@ -148,6 +356,21 @@ class SyncEngine {
 
     final n = event.chapterNumber!.floor();
     if (n <= _maxKnownProgress(mapping)) return; // echo/no-op
+
+    // Persist immediately into the durable outbox so progress survives if the
+    // app is killed during the debounce window or while offline.
+    var nextStatus = mapping.status;
+    if (nextStatus == TrackerStatus.planToRead) {
+      nextStatus = TrackerStatus.reading;
+    }
+    await _enqueueOutbox(PendingTrackerPush(
+      uid: uid,
+      bookmarkKey: event.key,
+      mediaId: mapping.trackerMangaId,
+      progress: n,
+      status: nextStatus != mapping.status ? nextStatus : null,
+      updatedAtMs: _now().millisecondsSinceEpoch,
+    ));
 
     final pending = _pending.putIfAbsent(event.key, _PendingPush.new);
     if (pending.number > 0) {
@@ -187,21 +410,36 @@ class SyncEngine {
     await _pushToAniList(uid, mapping, progress: n, status: status);
   }
 
-  /// Shared push core for [_flush], [pushStatus], [pushScore], and the pull's
-  /// divergence push-back: mirrors [progress]/[status]/[scoreRaw] to AniList
-  /// with the engine's retry/backoff policy and refreshes the mapping cache on
-  /// success. Never throws to the caller - failures land in mapping state.
-  Future<void> _pushToAniList(
+  /// Shared push core for [_flush], [pushStatus], [pushScore], [flushOutbox],
+  /// and the pull's divergence push-back: persists to the durable outbox before
+  /// calling AniList, removes the outbox entry on `200 OK`, and keeps it queued
+  /// on failure so reconnect drains it. Returns `true` on success.
+  Future<bool> _pushToAniList(
     String uid,
     TrackerMangaMapping mapping, {
     int? progress,
     TrackerStatus? status,
     int? scoreRaw,
+    bool fromOutbox = false,
+    int? outboxTimestampMs,
   }) async {
+    final pushTimestampMs = outboxTimestampMs ?? _now().millisecondsSinceEpoch;
+    if (!fromOutbox) {
+      await _enqueueOutbox(PendingTrackerPush(
+        uid: uid,
+        bookmarkKey: mapping.bookmarkKey,
+        mediaId: mapping.trackerMangaId,
+        progress: progress,
+        status: status,
+        scoreRaw: scoreRaw,
+        updatedAtMs: pushTimestampMs,
+      ));
+    }
+
     final token = await tokens.readAniListToken();
     if (token == null) {
       await _markReconnectNeeded(uid);
-      return;
+      return false;
     }
 
     Object? lastError;
@@ -231,17 +469,24 @@ class SyncEngine {
               state: TrackerMappingState.ok,
               errorMessage: '',
             ));
-        return;
+        await _removeFromOutbox(mapping.bookmarkKey, pushTimestampMs);
+        return true;
       } on AniListRateLimitException catch (e) {
         lastError = e;
         await _sleep(e.retryAfter);
       } on AniListAuthException {
         await _markReconnectNeeded(uid);
-        return;
+        return false;
       } on AniListApiException catch (e) {
         lastError = e;
         if (attempt < maxAttemptsPerPush) {
           await _sleep(Duration(seconds: 1 << attempt)); // 2s, 4s, ...
+        }
+      } catch (e) {
+        // Network/SocketException while offline: leave entry in durable outbox.
+        lastError = e;
+        if (attempt < maxAttemptsPerPush) {
+          await _sleep(Duration(seconds: 1 << attempt));
         }
       }
     }
@@ -253,6 +498,7 @@ class SyncEngine {
               'AniList update failed after $maxAttemptsPerPush attempts: '
               '$lastError',
         ));
+    return false;
   }
 
   /// Status-only mutation for a mapped title. Status is unordered, so the

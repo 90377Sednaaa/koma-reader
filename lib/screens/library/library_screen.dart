@@ -511,8 +511,17 @@ class _LibraryScreenState extends State<LibraryScreen>
     final categories = bookmarks.categoryNames;
     _syncTabController(categories);
 
-    final tracker = context.watch<TrackerProvider?>();
-    final updates = context.watch<UpdatesProvider?>();
+    // Narrow provider watches so unrelated tracker ticks or per-title update
+    // sweep progress notifications do not rebuild and re-sort every tab.
+    context.select<TrackerProvider?, int>(
+      (t) => t?.allMappings.length ?? 0,
+    );
+    final tracker = context.read<TrackerProvider?>();
+    final (newTitlesCount, isCheckingUpdates) =
+        context.select<UpdatesProvider?, (int, bool)>(
+      (u) => (u?.totalNewTitlesCount ?? 0, u?.checking ?? false),
+    );
+    final updates = context.read<UpdatesProvider?>();
     CatalogProvider? catalog;
     try {
       catalog = context.read<CatalogProvider?>();
@@ -529,7 +538,6 @@ class _LibraryScreenState extends State<LibraryScreen>
         updates?.lastCheckedAtFor(b.key);
 
     final downloadedBookmarkCount = allBookmarks.where(isDownloaded).length;
-    final newTitlesCount = updates?.totalNewTitlesCount ?? 0;
     final savedQuery = _query;
 
     // Never let the Saved tab's "New chapters" filter hide Continue entries.
@@ -549,16 +557,14 @@ class _LibraryScreenState extends State<LibraryScreen>
       newChaptersCount: newChaptersCount,
       lastChapterUpdateAt: lastChapterUpdateAt,
     );
+    // Filter category tabs from the already-filtered & sorted `allSavedEntries`
+    // instead of re-running `applyLibraryPipeline()` once per category tab.
     final categoryEntries = <String, List<Bookmark>>{
       for (final name in categories)
-        name: applyLibraryPipeline(
-          allBookmarks.where((b) => b.categories.contains(name)).toList(),
-          savedQuery,
-          isDownloaded: isDownloaded,
-          isTracked: isTracked,
-          newChaptersCount: newChaptersCount,
-          lastChapterUpdateAt: lastChapterUpdateAt,
-        ),
+        name: [
+          for (final b in allSavedEntries)
+            if (b.categories.contains(name)) b,
+        ],
     };
 
     final tabLabels = ['Continue', 'Saved', ...categories];
@@ -570,7 +576,6 @@ class _LibraryScreenState extends State<LibraryScreen>
 
     final colors = context.komaColors;
     final canCheckUpdates = updates != null && catalog != null;
-    final isCheckingUpdates = updates != null && updates.checking;
     if (isCheckingUpdates && !_wasCheckingUpdates) {
       _showUpdateBanner = true;
     }

@@ -440,4 +440,3 @@ class _ChapterSheetListState extends State<_ChapterSheetList> {
 }
 
 /// Thirds of the screen for the opt-in tap-edge page turning.
-enum _TapZone { left, center, right }

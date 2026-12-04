@@ -220,3 +220,60 @@ class _SourceDropdownTrigger extends StatelessWidget {
     );
   }
 }
+
+/// Compact toggle pill tucked beside [_SourceDropdownTrigger] while searching
+/// across All Sources (e.g. "Hide empty" and "Pinned").
+class _GlobalTogglePill extends StatelessWidget {
+  const _GlobalTogglePill({
+    super.key,
+    required this.label,
+    required this.icon,
+    required this.active,
+    required this.onTap,
+  });
+
+  final String label;
+  final IconData icon;
+  final bool active;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.komaColors;
+    return PressableScale(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+        decoration: BoxDecoration(
+          color: active
+              ? colors.primary.withValues(alpha: 0.14)
+              : colors.surface,
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(
+            color: active
+                ? colors.primary.withValues(alpha: 0.35)
+                : context.komaHairline(Colors.white.withValues(alpha: 0.08)),
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              icon,
+              size: 15,
+              color: active ? colors.primary : colors.textMuted,
+            ),
+            const SizedBox(width: 6),
+            Text(
+              label,
+              style: context.komaText.bodySmallStrong.copyWith(
+                color: active ? colors.textPrimary : colors.textMuted,
+                fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

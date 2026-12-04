@@ -47,6 +47,7 @@ class _ChaptersCard extends StatefulWidget {
     required this.currentIndex,
     this.currentChapterId = '',
     required this.completedChapterIds,
+    this.chapterRecords = const {},
     this.pinnedChapterId = '',
     required this.onToggle,
     required this.onOpenChapter,
@@ -101,6 +102,9 @@ class _ChaptersCard extends StatefulWidget {
 
   /// Chapters the reader finished, as recorded by the reader.
   final List<String> completedChapterIds;
+
+  /// Per-chapter progress & bookmark records loaded from `ChapterStore`.
+  final Map<String, ChapterRecord> chapterRecords;
 
   /// Chapter pinned as the resume anchor ('' when none).
   final String pinnedChapterId;
@@ -391,9 +395,16 @@ class _ChaptersCardState extends State<_ChaptersCard> {
     final dateFormat = context.select<ThemeProvider?, AppDateFormat>(
       (t) => t?.dateFormat ?? AppDateFormat.short,
     );
-    // Watching keeps badges live as the queue advances; null when this
-    // card cannot download (no identity / no service provided).
-    final downloads = widget.downloadKey.isEmpty ? null : context.watch<DownloadService?>();
+    // Avoid rebuilding the whole chapter list on every downloaded page of any
+    // manga: only subscribe to this title's downloaded-chapter count when the
+    // "Downloaded" filter is active; individual rows use a per-chapter Selector.
+    final hasDownloadService =
+        widget.downloadKey.isNotEmpty && context.read<DownloadService?>() != null;
+    if (hasDownloadService && widget.viewOptions.downloadedOnly) {
+      context.select<DownloadService?, int>(
+        (d) => d?.store.chapterCount(widget.downloadKey) ?? 0,
+      );
+    }
     // The order toggle flips the VIEW only (source rows stay untouched)
     // and the filters run on the ordered view so both compose.
     // Pagination slices AFTER the filter so page labels stay truthful.
@@ -668,6 +679,15 @@ class _ChaptersCardState extends State<_ChaptersCard> {
                                             .pinnedChapterId.isNotEmpty &&
                                         widget.pinnedChapterId == chapter.id;
                                     final isRead = _isRead(chapter);
+                                    final record =
+                                        widget.chapterRecords[chapter.id];
+                                    final isBookmarked =
+                                        record?.bookmarked ?? false;
+                                    final resumePageLabel = (!isRead &&
+                                            record != null &&
+                                            record.lastPageRead > 0)
+                                        ? 'Page ${record.lastPageRead + 1}'
+                                        : null;
                                     final isSelected =
                                         widget.selectedChapterIds
                                             .contains(chapter.id);
@@ -816,6 +836,17 @@ class _ChaptersCardState extends State<_ChaptersCard> {
                                                                     .primary,
                                                               ),
                                                             ],
+                                                            if (isBookmarked) ...[
+                                                              const SizedBox(
+                                                                  width: 5),
+                                                              Icon(
+                                                                Icons
+                                                                    .bookmark_rounded,
+                                                                size: 13,
+                                                                color: colors
+                                                                    .primary,
+                                                              ),
+                                                            ],
                                                           ],
                                                         ),
                                                         // Comfortable breathing room
@@ -823,6 +854,7 @@ class _ChaptersCardState extends State<_ChaptersCard> {
                                                         // and its date/origin line.
                                                         const SizedBox(height: 6),
                                                         if (subtitleText != null ||
+                                                            resumePageLabel != null ||
                                                             originLabel != null)
                                                           Row(
                                                             children: [
@@ -846,6 +878,44 @@ class _ChaptersCardState extends State<_ChaptersCard> {
                                                                 ),
                                                               if (subtitleText !=
                                                                       null &&
+                                                                  resumePageLabel !=
+                                                                      null)
+                                                                Padding(
+                                                                  padding:
+                                                                      const EdgeInsets
+                                                                          .symmetric(
+                                                                          horizontal:
+                                                                              5),
+                                                                  child: Text(
+                                                                    '·',
+                                                                    style: KomaText
+                                                                        .meta
+                                                                        .copyWith(
+                                                                      height: 1.2,
+                                                                      color: colors
+                                                                          .textMuted,
+                                                                    ),
+                                                                  ),
+                                                                ),
+                                                              if (resumePageLabel !=
+                                                                  null)
+                                                                Text(
+                                                                  resumePageLabel,
+                                                                  style: KomaText
+                                                                      .meta
+                                                                      .copyWith(
+                                                                    height: 1.2,
+                                                                    fontWeight:
+                                                                        FontWeight
+                                                                            .w600,
+                                                                    color: colors
+                                                                        .primary,
+                                                                  ),
+                                                                ),
+                                                              if ((subtitleText !=
+                                                                          null ||
+                                                                      resumePageLabel !=
+                                                                          null) &&
                                                                   originLabel !=
                                                                       null)
                                                                 const SizedBox(
@@ -879,21 +949,54 @@ class _ChaptersCardState extends State<_ChaptersCard> {
                                               // download). Non-interactive while
                                               // multi-select is active so tapping
                                               // anywhere on the row toggles selection.
-                                              if (downloads != null)
+                                              if (hasDownloadService)
                                                 IgnorePointer(
                                                   ignoring: _selecting,
-                                                  child: _ChapterDownloadBadge(
-                                                    status: _statusOf(
-                                                        downloads, chapter),
-                                                    progress:
-                                                        downloads.progressFor(
-                                                            widget.downloadKey,
-                                                            chapter.id),
-                                                    onTap: () => _onBadgeTap(
-                                                        downloads, chapter),
-                                                    onDelete: () =>
-                                                        _deleteDownloadedChapter(
-                                                            downloads, chapter),
+                                                  child: Selector<
+                                                      DownloadService?,
+                                                      ({
+                                                        DownloadTaskStatus
+                                                            status,
+                                                        DownloadProgress?
+                                                            progress,
+                                                      })>(
+                                                    selector: (_, d) => d == null
+                                                        ? (
+                                                            status:
+                                                                DownloadTaskStatus
+                                                                    .none,
+                                                            progress: null,
+                                                          )
+                                                        : (
+                                                            status: _statusOf(
+                                                                d, chapter),
+                                                            progress: d
+                                                                .progressFor(
+                                                              widget
+                                                                  .downloadKey,
+                                                              chapter.id,
+                                                            ),
+                                                          ),
+                                                    builder: (ctx, state, _) {
+                                                      final service = ctx.read<
+                                                          DownloadService?>();
+                                                      if (service == null) {
+                                                        return const SizedBox
+                                                            .shrink();
+                                                      }
+                                                      return _ChapterDownloadBadge(
+                                                        status: state.status,
+                                                        progress:
+                                                            state.progress,
+                                                        onTap: () => _onBadgeTap(
+                                                            service, chapter),
+                                                        onDelete: () =>
+                                                            _deleteDownloadedChapter(
+                                                          service,
+                                                          chapter,
+                                                        ),
+                                                      );
+                                                    },
                                                   ),
                                                 ),
                                             ],

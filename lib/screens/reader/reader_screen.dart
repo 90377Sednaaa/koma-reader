@@ -21,9 +21,11 @@ import '../../models/chapter.dart';
 import '../../models/chapter_view_options.dart';
 import '../../models/manga.dart';
 import '../../models/reader_mode.dart';
+import '../../models/reader_color_filter.dart';
 import '../../models/reader_scale_type.dart';
 import '../../models/reader_spread_mode.dart';
 import '../../models/reader_background_color.dart';
+import '../../models/reader_tap_zone_layout.dart';
 import '../../providers/bookmark_provider.dart';
 import '../../services/chapter_prewarm_service.dart';
 import '../../services/chapter_source.dart';
@@ -57,6 +59,7 @@ import 'reader_hud_pill.dart';
 import 'reader_image_decode.dart';
 import 'reader_manga_loader.dart';
 import 'reader_page_image.dart';
+import 'reader_prefetch_queue.dart';
 import 'reader_settings_sheet.dart';
 import 'stacked_page_provider.dart';
 import '../../widgets/glass/glass.dart';
@@ -134,7 +137,7 @@ class ReaderScreen extends StatefulWidget {
 }
 
 class ReaderScreenState extends State<ReaderScreen>
-    with TickerProviderStateMixin {
+    with TickerProviderStateMixin, WidgetsBindingObserver {
   static const _modePrefKey = 'reader_mode';
 
   late final ChapterSource _source = widget.source ?? LocalSource();
@@ -419,13 +422,18 @@ class ReaderScreenState extends State<ReaderScreen>
   /// Every image url already handed to [precacheImage] - the set-guard that
   /// keeps repeated scroll notifications from starting duplicate work.
   final Set<String> _prefetchedImageUrls = {};
+  late final ReaderPrefetchQueue _prefetchQueue = ReaderPrefetchQueue(
+    loader: _precacheSingleUrl,
+    maxConcurrency: 2,
+  );
   bool _nextChapterPrefetched = false;
 
   @visibleForTesting
   bool get nextChapterPrefetched => _nextChapterPrefetched;
 
   @visibleForTesting
-  Set<String> get prefetchedImageUrls => Set.unmodifiable(_prefetchedImageUrls);
+  Set<String> get prefetchedImageUrls => Set.unmodifiable(
+      {..._prefetchedImageUrls, ..._prefetchQueue.queuedAndStartedUrls});
 
   /// Applies a reading mode without going through the settings sheet.
   @visibleForTesting
@@ -493,9 +501,10 @@ class ReaderScreenState extends State<ReaderScreen>
       List.unmodifiable(_verticalPageHeights);
 
   @visibleForTesting
-  bool get debugOverlayVisible => _overlayVisible;
+  bool get debugOverlayVisible => _overlayVisibleNotifier.value;
 
-  bool _overlayVisible = true;
+  final ValueNotifier<bool> _overlayVisibleNotifier = ValueNotifier<bool>(true);
+  bool get _overlayVisible => _overlayVisibleNotifier.value;
   Timer? _overlayTimer;
   DateTime _lastSave = DateTime.now();
 
@@ -513,6 +522,22 @@ class ReaderScreenState extends State<ReaderScreen>
   /// Guards the exit path so a double back gesture cannot pop twice while
   /// the forced progress write is still awaiting.
   bool _leaving = false;
+
+  /// Active foreground reading stopwatch for the currently displayed chapter.
+  /// Pauses automatically when the app backgrounds and flushes into
+  /// `ChapterStore.readDurationMs` on progress saves and exit.
+  final Stopwatch _readStopwatch = Stopwatch();
+
+  int _consumeReadDurationMs() {
+    final elapsed = _readStopwatch.elapsedMilliseconds;
+    if (elapsed <= 0) return 0;
+    final wasRunning = _readStopwatch.isRunning;
+    _readStopwatch.reset();
+    if (wasRunning && !_leaving) {
+      _readStopwatch.start();
+    }
+    return elapsed;
+  }
 
   ReaderMode _mode = ReaderMode.ltr;
 
@@ -558,6 +583,8 @@ class ReaderScreenState extends State<ReaderScreen>
   bool _autoDownloadNext = false;
   bool _autoDownloadWifiOnly = true;
   bool _preloadNextWifiOnly = false;
+  ReaderTapZoneLayout _tapZoneLayout = ReaderTapZoneLayout.rightAndLeft;
+  ReaderColorFilter _colorFilter = ReaderColorFilter.none;
 
   @override
   void initState() {
@@ -594,6 +621,23 @@ class ReaderScreenState extends State<ReaderScreen>
     _loadDisplayPrefs();
     _loadChapters();
     _showOverlay();
+    WidgetsBinding.instance.addObserver(this);
+    _readStopwatch.start();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      if (!_leaving) _readStopwatch.start();
+    } else if (state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
+      _readStopwatch.stop();
+      if (!_leaving) {
+        unawaited(_saveProgress(force: true));
+      }
+    }
   }
 
   StreamSubscription<VolumeKeyDirection>? _volumeKeySub;
@@ -632,6 +676,10 @@ class ReaderScreenState extends State<ReaderScreen>
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _readStopwatch.stop();
+    _prefetchQueue.dispose();
+    _overlayVisibleNotifier.dispose();
     unawaited(_volumeKeySub?.cancel());
     unawaited(VolumeKeyChannel.instance.setInterceptEnabled(false));
     unawaited(_connectivitySub?.cancel());
@@ -806,6 +854,8 @@ class ReaderScreenState extends State<ReaderScreen>
       final autoDownloadNext = _readerPrefs.autoDownloadNext;
       final autoDownloadWifiOnly = _readerPrefs.autoDownloadWifiOnly;
       final preloadNextWifiOnly = _readerPrefs.preloadNextWifiOnly;
+      final tapZoneLayout = _readerPrefs.tapZoneLayout;
+      final colorFilter = _readerPrefs.colorFilter;
       if (!mounted) return;
       setState(() {
         _dim = ((prefs.getInt(_dimPrefKey) ?? 0).clamp(0, 100)) / 100;
@@ -829,6 +879,8 @@ class ReaderScreenState extends State<ReaderScreen>
         _autoDownloadNext = autoDownloadNext;
         _autoDownloadWifiOnly = autoDownloadWifiOnly;
         _preloadNextWifiOnly = preloadNextWifiOnly;
+        _tapZoneLayout = tapZoneLayout;
+        _colorFilter = colorFilter;
       });
       unawaited(VolumeKeyChannel.instance.setInterceptEnabled(_volumePaging));
       if (_autoDownloadNext && _chapters != null) {
@@ -971,6 +1023,16 @@ class ReaderScreenState extends State<ReaderScreen>
       onTapPagingChanged: (v) {
         setState(() => _tapPaging = v);
         _persistDisplayPrefs();
+      },
+      tapZoneLayout: _tapZoneLayout,
+      onTapZoneLayoutChanged: (v) async {
+        setState(() => _tapZoneLayout = v);
+        await _readerPrefs.setTapZoneLayout(v);
+      },
+      colorFilter: _colorFilter,
+      onColorFilterChanged: (v) async {
+        setState(() => _colorFilter = v);
+        await _readerPrefs.setColorFilter(v);
       },
       invertTaps: _invertTaps,
       onInvertTapsChanged: (v) async {
@@ -1792,6 +1854,7 @@ class ReaderScreenState extends State<ReaderScreen>
       _pageNotifier.value = _pageIndex;
       _pageRetryGen.clear();
       _pageErrors.clear();
+      _prefetchQueue.clearPending();
       // A new chapter is a new strip: heights measured from the previous
       // chapter's tiles would otherwise be reused for its pages, and the
       // scroll-to-page mapping would drift from the real geometry.
@@ -1824,6 +1887,24 @@ class ReaderScreenState extends State<ReaderScreen>
     unawaited(_preloadNeighbors(_chapterIndex));
   }
 
+  Future<void> _precacheSingleUrl(String url) async {
+    if (!mounted || url.isEmpty) return;
+    _prefetchedImageUrls.add(url);
+    final decodeWidth = readerDecodeWidth(context, scaleType: _scaleType);
+    await precacheImage(
+      wrapReaderImageProvider(
+        CachedNetworkImageProvider(
+          url,
+          headers: _source.imageHeaders,
+          cacheManager: _pageManager,
+        ),
+        maxWidth: decodeWidth,
+      ),
+      context,
+      onError: (_, _) {},
+    );
+  }
+
   /// Precaches [urls] through one shared provider shape so visible images,
   /// prefetches and neighbour warm-ups all send identical CDN headers.
   /// The set-guard runs BEFORE any await so repeated notifications cannot
@@ -1834,6 +1915,7 @@ class ReaderScreenState extends State<ReaderScreen>
     final pending = <Future<void>>[];
     for (final url in urls) {
       if (!_prefetchedImageUrls.add(url)) continue;
+      _prefetchQueue.markStarted(url);
       pending.add(precacheImage(
         wrapReaderImageProvider(
           CachedNetworkImageProvider(
@@ -1853,27 +1935,24 @@ class ReaderScreenState extends State<ReaderScreen>
     await Future.wait(pending.map((f) => f.catchError((Object _) {})));
   }
 
-  /// Warms the pages BEYOND the one the pager is already loading.
-  ///
-  /// The pager itself keeps the adjacent page alive (Mihon's
-  /// offscreenPageLimit = 1) and that page's own image widget requests it,
-  /// so prefetching the same url here would download the page TWICE - once
-  /// by the pager, once by the prefetch - and the duplicate steals
-  /// bandwidth from the page the reader is looking at.
-  ///
-  /// [anchor] overrides the position the window is built around. It matters
-  /// right after a jump: the reader lands on a page the live [_pageIndex]
-  /// has not caught up with yet, and warming the window around the OLD
-  /// index warms the wrong pages.
+  /// Warms the pages BEYOND the one the pager is already loading, using
+  /// [_prefetchQueue] so slider scrubs immediately drop stale queued pages
+  /// and prioritize pages nearest the active reading position.
   void _prefetchAheadImages({int? anchor}) {
     if (!mounted || _pages.isEmpty) return;
+    final current = anchor ?? _pageIndex;
     final targets = forwardPrefetchIndices(
-      currentIndex: (anchor ?? _pageIndex) + 1,
+      currentIndex: current + 1,
       length: _pages.length,
     );
-    unawaited(_precacheWithHeaders([
-      for (final i in targets) ..._chunksOf(i),
-    ]));
+    _prefetchQueue.schedule(
+      anchorIndex: current,
+      requests: [
+        for (final i in targets)
+          for (final url in _chunksOf(i))
+            PrefetchRequest(pageIndex: i, url: url),
+      ],
+    );
   }
 
   /// Warms the pages BEHIND [anchor] - the window a reader swipes into when
@@ -1883,13 +1962,19 @@ class ReaderScreenState extends State<ReaderScreen>
   /// out: it is already being fetched.
   void _prefetchBehindImages({int? anchor}) {
     if (!mounted || _pages.isEmpty) return;
+    final current = anchor ?? _pageIndex;
     final targets = backwardPrefetchIndices(
-      currentIndex: (anchor ?? _pageIndex) - 1,
+      currentIndex: current - 1,
       length: _pages.length,
     );
-    unawaited(_precacheWithHeaders([
-      for (final i in targets) ..._chunksOf(i),
-    ]));
+    _prefetchQueue.schedule(
+      anchorIndex: current,
+      requests: [
+        for (final i in targets)
+          for (final url in _chunksOf(i))
+            PrefetchRequest(pageIndex: i, url: url),
+      ],
+    );
   }
 
   /// Pre-buffers the complete next chapter into image cache when reading
@@ -2798,6 +2883,7 @@ class ReaderScreenState extends State<ReaderScreen>
 
     // Bookmarks track every title. Entry-mode titles have no Jikan record,
     // so the stable source-scoped key is passed through explicitly.
+    final durationDelta = _consumeReadDurationMs();
     await context.read<BookmarkProvider>().saveProgress(
       manga: widget.manga ??
           Manga(
@@ -2815,6 +2901,7 @@ class ReaderScreenState extends State<ReaderScreen>
       totalPages: targetTotalPages,
       totalChapters: saveTotalChapters,
       chapterCompleted: chapterCompleted,
+      addReadDurationMs: durationDelta,
     );
   }
 
@@ -2843,11 +2930,13 @@ class ReaderScreenState extends State<ReaderScreen>
   bool _isScrubbingSlider = false;
 
   void _showOverlay() {
-    setState(() => _overlayVisible = true);
+    _overlayVisibleNotifier.value = true;
     _overlayTimer?.cancel();
     if (!_isScrubbingSlider) {
       _overlayTimer = Timer(const Duration(seconds: 3), () {
-        if (mounted && !_isScrubbingSlider) setState(() => _overlayVisible = false);
+        if (mounted && !_isScrubbingSlider) {
+          _overlayVisibleNotifier.value = false;
+        }
       });
     }
   }
@@ -2855,7 +2944,7 @@ class ReaderScreenState extends State<ReaderScreen>
   void _toggleOverlay() {
     if (_overlayVisible) {
       _overlayTimer?.cancel();
-      setState(() => _overlayVisible = false);
+      _overlayVisibleNotifier.value = false;
     } else {
       _showOverlay();
     }
@@ -3020,20 +3109,19 @@ class ReaderScreenState extends State<ReaderScreen>
       return;
     }
 
-    // Tap-paging edge zones:
+    // Tap-paging zones (Default, L-shaped, Kindlish, Edge, Disabled):
     if (_tapPaging && _mode != ReaderMode.vertical && _pages.isNotEmpty) {
-      final width = MediaQuery.sizeOf(context).width;
-      const edge = 0.33;
-      final zone = global.dx < width * edge
-          ? _TapZone.left
-          : global.dx > width * (1 - edge)
-              ? _TapZone.right
-              : _TapZone.center;
-      if (zone != _TapZone.center) {
-        final normalForward = _mode == ReaderMode.ltr
-            ? zone == _TapZone.right
-            : zone == _TapZone.left;
-        final forward = _invertTaps ? !normalForward : normalForward;
+      final size = MediaQuery.sizeOf(context);
+      final nx = size.width > 0 ? global.dx / size.width : 0.5;
+      final ny = size.height > 0 ? global.dy / size.height : 0.5;
+      final action = resolveTapZoneAction(
+        layout: _tapZoneLayout,
+        normalized: Offset(nx, ny),
+        isRtl: _mode == ReaderMode.rtl,
+        invertTaps: _invertTaps,
+      );
+      if (action != TapZoneAction.menu) {
+        final forward = action == TapZoneAction.next;
         _showOverlay();
         if (_isDisplayedSlotPage &&
             (_pagedControllers[(_chapterIndex, _pageIndex)]
@@ -3112,7 +3200,15 @@ class ReaderScreenState extends State<ReaderScreen>
           onKeyEvent: _handleKeyEvent,
           child: Stack(
             children: [
-              Positioned.fill(child: _buildBody()),
+              Positioned.fill(
+                child: _colorFilter.colorFilter != null
+                    ? ColorFiltered(
+                        key: const ValueKey('reader_color_filter_layer'),
+                        colorFilter: _colorFilter.colorFilter!,
+                        child: _buildBody(),
+                      )
+                    : _buildBody(),
+              ),
               // Ambient display filter (dim + warmth): covers the pages
               // ONLY - it sits below the tap catcher, chrome and counter
               // pill so the UI stays readable at maximum dim.
@@ -3181,24 +3277,31 @@ class ReaderScreenState extends State<ReaderScreen>
                 child: Padding(
                   padding: const EdgeInsets.only(bottom: 18),
                   child: Center(
-                    child: AnimatedOpacity(
-                      duration: _chromeDuration,
-                      curve: Curves.easeOutCubic,
-                      opacity: _overlayVisible ? 0 : 1,
+                    child: ValueListenableBuilder<bool>(
+                      valueListenable: _overlayVisibleNotifier,
+                      builder: (context, visible, child) => AnimatedOpacity(
+                        duration: _chromeDuration,
+                        curve: Curves.easeOutCubic,
+                        opacity: visible ? 0 : 1,
+                        child: child,
+                      ),
                       child: _pageCounter(),
                     ),
                   ),
                 ),
               ),
             ),
-            IgnorePointer(
-              ignoring: !_overlayVisible,
-              child: Column(
-                children: [
-                  _topBar(),
-                  const Spacer(),
-                  _bottomBar(),
-                ],
+            ValueListenableBuilder<bool>(
+              valueListenable: _overlayVisibleNotifier,
+              builder: (context, visible, _) => IgnorePointer(
+                ignoring: !visible,
+                child: Column(
+                  children: [
+                    _topBar(),
+                    const Spacer(),
+                    _bottomBar(),
+                  ],
+                ),
               ),
             ),
           ],
@@ -3391,20 +3494,39 @@ class ReaderScreenState extends State<ReaderScreen>
         _chapterTransitionLabel(_chapterIndex);
     var neighborLabel = item.neighborLabel;
 
+    int missingCount = 0;
+    final chapters = _chapters;
+    double? chapterNumAt(int idx) =>
+        (chapters != null && idx >= 0 && idx < chapters.length)
+            ? chapters[idx].number
+            : null;
+
     if (item.slotKind == EdgeSlotKind.finishedInfo) {
       if (item.chapterIndex < _chapterIndex) {
         effectiveKind = EdgeSlotKind.prevInfo;
         neighborLabel = _chapterTransitionLabel(item.chapterIndex);
         chapterLabel = _chapterTransitionLabel(_chapterIndex);
+        missingCount = missingChaptersBetween(
+          chapterNumAt(item.chapterIndex),
+          chapterNumAt(_chapterIndex),
+        );
       } else {
         neighborLabel = _chapterTransitionLabel(item.chapterIndex + 1) ??
             item.neighborLabel;
+        missingCount = missingChaptersBetween(
+          chapterNumAt(item.chapterIndex),
+          chapterNumAt(item.chapterIndex + 1),
+        );
       }
     } else if (item.slotKind == EdgeSlotKind.prevInfo) {
       neighborLabel =
           _chapterTransitionLabel(item.chapterIndex - 1) ?? item.neighborLabel;
       chapterLabel = _chapterTransitionLabel(item.chapterIndex) ??
           _chapterTransitionLabel(_chapterIndex);
+      missingCount = missingChaptersBetween(
+        chapterNumAt(item.chapterIndex - 1),
+        chapterNumAt(item.chapterIndex),
+      );
     }
 
     return EdgeTransition(
@@ -3416,6 +3538,7 @@ class ReaderScreenState extends State<ReaderScreen>
       deadEndHeading: rawIndex <= 0 ? 'START OF BOOK' : 'NO MORE CHAPTERS',
       deadEndActionKey:
           rawIndex <= 0 ? _backwardDeadEndKey : _forwardDeadEndKey,
+      missingChapterCount: missingCount,
     );
   }
 
@@ -3487,6 +3610,7 @@ class ReaderScreenState extends State<ReaderScreen>
                         headers: _source.imageHeaders,
                         cacheManager: _pageManager,
                         scaleType: _scaleType,
+                        splitTallStrips: true,
                         fit: switch (_scaleType) {
                           ReaderScaleType.fitScreen => BoxFit.contain,
                           ReaderScaleType.fitWidth => BoxFit.fitWidth,

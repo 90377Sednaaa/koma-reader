@@ -42,7 +42,11 @@ class KomaDatabase {
   ///
   /// v3 adds the `bookmarks` table so single-bookmark writes do not re-encode
   /// and rewrite the entire library JSON blob in `kv_store`.
-  static const int _dbVersion = 3;
+  ///
+  /// v4 adds `reading_events`, `download_titles`, and `downloads` tables so
+  /// high-churn reading history and download mutations execute O(1) row writes
+  /// instead of re-encoding and rewriting entire JSON blobs.
+  static const int _dbVersion = 4;
 
   static const String _tableKv = 'kv_store';
 
@@ -51,6 +55,15 @@ class KomaDatabase {
 
   /// Per-bookmark rows, keyed by `key`.
   static const String tableBookmarks = 'bookmarks';
+
+  /// Per-completed-chapter reading events, keyed by `(bookmark_key, chapter_id)`.
+  static const String tableReadingEvents = 'reading_events';
+
+  /// Per-title download metadata/catalog rows, keyed by `bookmark_key`.
+  static const String tableDownloadTitles = 'download_titles';
+
+  /// Per-chapter downloaded entries, keyed by `(bookmark_key, chapter_id)`.
+  static const String tableDownloads = 'downloads';
 
   /// Column list for [tableChapters], in `ChapterRecord` order.
   static const List<String> chapterColumns = [
@@ -110,6 +123,8 @@ class KomaDatabase {
             await _createKvTable(db);
             await _createChaptersTable(db);
             await _createBookmarksTable(db);
+            await _createReadingEventsTable(db);
+            await _createDownloadsTables(db);
           },
           onUpgrade: (db, oldVersion, newVersion) async {
             if (oldVersion < 2) {
@@ -119,6 +134,12 @@ class KomaDatabase {
             if (oldVersion < 3) {
               await _createBookmarksTable(db);
               await _backfillBookmarks(db);
+            }
+            if (oldVersion < 4) {
+              await _createReadingEventsTable(db);
+              await _backfillReadingEvents(db);
+              await _createDownloadsTables(db);
+              await _backfillDownloads(db);
             }
           },
         ),
@@ -188,6 +209,178 @@ class KomaDatabase {
         updated_at_ms INTEGER NOT NULL DEFAULT 0
       )
     ''');
+  }
+
+  static Future<void> _createReadingEventsTable(DatabaseExecutor db) async {
+    await db.execute('''
+      CREATE TABLE $tableReadingEvents (
+        bookmark_key TEXT NOT NULL,
+        chapter_id TEXT NOT NULL,
+        timestamp_ms INTEGER NOT NULL,
+        PRIMARY KEY (bookmark_key, chapter_id)
+      )
+    ''');
+    await db.execute(
+      'CREATE INDEX idx_reading_events_ts '
+      'ON $tableReadingEvents (timestamp_ms DESC)',
+    );
+  }
+
+  static Future<void> _createDownloadsTables(DatabaseExecutor db) async {
+    await db.execute('''
+      CREATE TABLE $tableDownloadTitles (
+        bookmark_key TEXT PRIMARY KEY,
+        source_id TEXT NOT NULL DEFAULT '',
+        source_key TEXT NOT NULL DEFAULT '',
+        title TEXT NOT NULL DEFAULT '',
+        cover_url TEXT NOT NULL DEFAULT '',
+        metadata_json TEXT,
+        entry_meta_json TEXT,
+        all_chapters_json TEXT
+      )
+    ''');
+    await db.execute('''
+      CREATE TABLE $tableDownloads (
+        bookmark_key TEXT NOT NULL,
+        chapter_id TEXT NOT NULL,
+        chapter_label TEXT NOT NULL DEFAULT '',
+        chapter_number REAL NOT NULL DEFAULT 0,
+        pages_json TEXT NOT NULL DEFAULT '[]',
+        groups_json TEXT,
+        bytes INTEGER NOT NULL DEFAULT 0,
+        downloaded_at_ms INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (bookmark_key, chapter_id)
+      )
+    ''');
+    await db.execute(
+      'CREATE INDEX idx_downloads_bookmark '
+      'ON $tableDownloads (bookmark_key)',
+    );
+  }
+
+  /// Seeds v4 `reading_events` rows from legacy `kv_store['reading_events']`
+  /// sequentially, then deletes the legacy blob to prevent resurrection.
+  static Future<void> _backfillReadingEvents(DatabaseExecutor db) async {
+    try {
+      final rows = await db.query(
+        _tableKv,
+        columns: ['payload'],
+        where: 'store_key = ?',
+        whereArgs: const ['reading_events'],
+        limit: 1,
+      );
+      if (rows.isEmpty) return;
+      final payload = rows.first['payload'];
+      if (payload is String && payload.isNotEmpty) {
+        final decoded = jsonDecode(payload);
+        if (decoded is List) {
+          for (final element in decoded) {
+            if (element is! Map) continue;
+            final ts = element['ts']?.toString();
+            final k = element['k']?.toString();
+            final c = element['c']?.toString();
+            if (ts == null || k == null || c == null || k.isEmpty) continue;
+            final time = DateTime.tryParse(ts);
+            if (time == null) continue;
+            await db.insert(
+              tableReadingEvents,
+              {
+                'bookmark_key': k,
+                'chapter_id': c,
+                'timestamp_ms': time.millisecondsSinceEpoch,
+              },
+              conflictAlgorithm: ConflictAlgorithm.ignore,
+            );
+          }
+        }
+      }
+      await db.delete(
+        _tableKv,
+        where: 'store_key = ?',
+        whereArgs: const ['reading_events'],
+      );
+    } catch (_) {
+      // An upgrade must never fail the open.
+    }
+  }
+
+  /// Seeds v4 `download_titles` and `downloads` rows from legacy
+  /// `kv_store['downloads']` sequentially, then deletes the legacy blob.
+  static Future<void> _backfillDownloads(DatabaseExecutor db) async {
+    try {
+      final rows = await db.query(
+        _tableKv,
+        columns: ['payload'],
+        where: 'store_key = ?',
+        whereArgs: const ['downloads'],
+        limit: 1,
+      );
+      if (rows.isEmpty) return;
+      final payload = rows.first['payload'];
+      if (payload is String && payload.isNotEmpty) {
+        final decoded = jsonDecode(payload);
+        if (decoded is Map) {
+          for (final entry in decoded.entries) {
+            final key = entry.key;
+            final value = entry.value;
+            if (key is! String || key.isEmpty || value is! Map) continue;
+            await db.insert(
+              tableDownloadTitles,
+              {
+                'bookmark_key': key,
+                'source_id': '${value['sourceId'] ?? ''}',
+                'source_key': '${value['sourceKey'] ?? ''}',
+                'title': '${value['title'] ?? ''}',
+                'cover_url': '${value['coverUrl'] ?? ''}',
+                'metadata_json': value['metadata'] != null
+                    ? jsonEncode(value['metadata'])
+                    : null,
+                'entry_meta_json': value['entryMeta'] != null
+                    ? jsonEncode(value['entryMeta'])
+                    : null,
+                'all_chapters_json': value['allChapters'] != null
+                    ? jsonEncode(value['allChapters'])
+                    : null,
+              },
+              conflictAlgorithm: ConflictAlgorithm.ignore,
+            );
+            final chapters = value['chapters'];
+            if (chapters is Map) {
+              for (final chEntry in chapters.entries) {
+                final chId = chEntry.key;
+                final chVal = chEntry.value;
+                if (chId is! String || chId.isEmpty || chVal is! Map) continue;
+                await db.insert(
+                  tableDownloads,
+                  {
+                    'bookmark_key': key,
+                    'chapter_id': chId,
+                    'chapter_label': '${chVal['label'] ?? ''}',
+                    'chapter_number':
+                        (chVal['number'] as num?)?.toDouble() ?? 0.0,
+                    'pages_json': jsonEncode(chVal['pages'] ?? const []),
+                    'groups_json': chVal['groups'] != null
+                        ? jsonEncode(chVal['groups'])
+                        : null,
+                    'bytes': (chVal['bytes'] as num?)?.toInt() ?? 0,
+                    'downloaded_at_ms':
+                        (chVal['downloadedAt'] as num?)?.toInt() ?? 0,
+                  },
+                  conflictAlgorithm: ConflictAlgorithm.ignore,
+                );
+              }
+            }
+          }
+        }
+      }
+      await db.delete(
+        _tableKv,
+        where: 'store_key = ?',
+        whereArgs: const ['downloads'],
+      );
+    } catch (_) {
+      // An upgrade must never fail the open.
+    }
   }
 
   /// Seeds v3 `bookmarks` rows from the legacy `saved_bookmarks_v1` blob so an

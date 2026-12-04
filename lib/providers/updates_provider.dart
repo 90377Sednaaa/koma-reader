@@ -433,6 +433,8 @@ class UpdatesProvider extends ChangeNotifier {
     DateTime? now,
   }) {
     if (_muted.isMuted(bookmark.key)) return false;
+    // Honor Mihon's ONLY_FETCH_ONCE strategy once chapters have been fetched.
+    if (bookmark.updateStrategy == 1 && bookmark.chapterCount > 0) return false;
 
     final settings = settingsOverride ?? settingsStore;
 

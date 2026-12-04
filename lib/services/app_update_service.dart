@@ -92,6 +92,14 @@ class AppUpdateService {
 
   static final AppUpdateService instance = AppUpdateService();
 
+  /// Shared HTTP client reused across update checks, changelog fetches, and
+  /// APK downloads for TLS/HTTP2 connection pooling.
+  static final Dio _sharedDio = Dio(BaseOptions(
+    connectTimeout: const Duration(seconds: 15),
+    receiveTimeout: const Duration(seconds: 15),
+    sendTimeout: const Duration(seconds: 15),
+  ));
+
   static const MethodChannel _updaterChannel =
       MethodChannel('koma/app_updater');
   static const String keyLastCheckMs = 'app_update_last_check_ms';
@@ -186,13 +194,7 @@ class AppUpdateService {
   Future<UpdateCheckResult> checkForUpdates({
     required String currentVersion,
   }) async {
-    final dioClient = dio ??
-        Dio(BaseOptions(
-          connectTimeout: const Duration(seconds: 12),
-          receiveTimeout: const Duration(seconds: 12),
-          sendTimeout: const Duration(seconds: 12),
-        ));
-    final ownsClient = dio == null;
+    final dioClient = dio ?? _sharedDio;
     try {
       final uri = Uri.https('api.github.com', '/repos/$_repoSlug/releases/latest');
       final response = await dioClient.getUri<dynamic>(
@@ -291,10 +293,6 @@ class AppUpdateService {
       );
     } on FormatException {
       return const UpdateCheckResult.error('Could not parse GitHub release data.');
-    } finally {
-      if (ownsClient) {
-        dioClient.close();
-      }
     }
   }
 
@@ -303,13 +301,7 @@ class AppUpdateService {
   Future<AppReleaseInfo?> fetchReleaseByTag(String version) async {
     final clean = stripVersionDecorations(version);
     if (clean.isEmpty) return null;
-    final dioClient = dio ??
-        Dio(BaseOptions(
-          connectTimeout: const Duration(seconds: 10),
-          receiveTimeout: const Duration(seconds: 10),
-          sendTimeout: const Duration(seconds: 10),
-        ));
-    final ownsClient = dio == null;
+    final dioClient = dio ?? _sharedDio;
     try {
       final uri =
           Uri.https('api.github.com', '/repos/$_repoSlug/releases/tags/v$clean');
@@ -349,8 +341,6 @@ class AppUpdateService {
       );
     } catch (_) {
       return null;
-    } finally {
-      if (ownsClient) dioClient.close();
     }
   }
 
@@ -440,16 +430,12 @@ class AppUpdateService {
       } catch (_) {}
     }
 
-    final dioClient = dio ??
-        Dio(BaseOptions(
-          connectTimeout: const Duration(seconds: 20),
-          receiveTimeout: const Duration(minutes: 5),
-        ));
-    final ownsClient = dio == null;
+    final dioClient = dio ?? _sharedDio;
     try {
       await dioClient.downloadUri(
         url,
         part.path,
+        options: Options(receiveTimeout: const Duration(minutes: 5)),
         cancelToken: cancelToken,
         deleteOnError: true,
         onReceiveProgress: (received, total) {
@@ -470,8 +456,6 @@ class AppUpdateService {
         } catch (_) {}
       }
       rethrow;
-    } finally {
-      if (ownsClient) dioClient.close();
     }
   }
 

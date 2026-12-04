@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 
-import 'package:archive/archive.dart';
+import 'package:archive/archive_io.dart';
 import 'package:path/path.dart' as p;
 
 /// Standard `ComicInfo.xml` metadata fields supported by Mihon, Komga, and Kavita.
@@ -100,27 +100,33 @@ class CbzPackager {
     final outPath = outputCbz.path;
 
     await Isolate.run(() {
-      final archive = Archive();
-      if (xml != null) {
-        final xmlBytes = utf8.encode(xml);
-        archive.addFile(ArchiveFile('ComicInfo.xml', xmlBytes.length, xmlBytes));
-      }
-      final padWidth = pagePaths.length.toString().length.clamp(3, 6);
-      for (var i = 0; i < pagePaths.length; i++) {
-        final file = File(pagePaths[i]);
-        if (!file.existsSync()) continue;
-        final bytes = file.readAsBytesSync();
-        final ext = p.extension(file.path).isEmpty ? '.jpg' : p.extension(file.path);
-        final entryName = '${(i + 1).toString().padLeft(padWidth, '0')}$ext';
-        // Images are already compressed (JPEG/PNG/WebP): store uncompressed
-        // for instant random-access reads and zero wasted CPU.
-        final af = ArchiveFile.noCompress(entryName, bytes.length, bytes);
-        archive.addFile(af);
-      }
-      final encoded = ZipEncoder().encode(archive);
       final out = File(outPath);
       out.parent.createSync(recursive: true);
-      out.writeAsBytesSync(encoded, flush: true);
+
+      final encoder = ZipFileEncoder()
+        ..create(outPath, level: ZipFileEncoder.store);
+      try {
+        if (xml != null) {
+          final xmlBytes = utf8.encode(xml);
+          encoder.addArchiveFile(
+            ArchiveFile.noCompress('ComicInfo.xml', xmlBytes.length, xmlBytes),
+          );
+        }
+        final padWidth = pagePaths.length.toString().length.clamp(3, 6);
+        for (var i = 0; i < pagePaths.length; i++) {
+          final file = File(pagePaths[i]);
+          if (!file.existsSync()) continue;
+          final ext = p.extension(file.path).isEmpty
+              ? '.jpg'
+              : p.extension(file.path);
+          final entryName = '${(i + 1).toString().padLeft(padWidth, '0')}$ext';
+          // Stream each already-compressed image directly to disk in STORE
+          // mode so peak RAM stays flat (~1 page) even on long webtoons.
+          encoder.addFileSync(file, entryName, ZipFileEncoder.store);
+        }
+      } finally {
+        encoder.closeSync();
+      }
     });
 
     return outputCbz;
@@ -136,28 +142,36 @@ class CbzPackager {
     final destPath = destinationDir.path;
 
     return Isolate.run(() {
-      final bytes = File(cbzPath).readAsBytesSync();
-      final archive = ZipDecoder().decodeBytes(bytes);
-      final imageFiles = archive.files
-          .where((f) => f.isFile && isImageFileName(f.name))
-          .toList()
-        ..sort((a, b) => compareNatural(a.name, b.name));
+      final input = InputFileStream(cbzPath);
+      try {
+        final archive = ZipDecoder().decodeStream(input);
+        final imageFiles = archive.files
+            .where((f) => f.isFile && isImageFileName(f.name))
+            .toList()
+          ..sort((a, b) => compareNatural(a.name, b.name));
 
-      final dest = Directory(destPath)..createSync(recursive: true);
-      final extracted = <String>[];
-      final padWidth = imageFiles.length.toString().length.clamp(3, 6);
+        final dest = Directory(destPath)..createSync(recursive: true);
+        final extracted = <String>[];
+        final padWidth = imageFiles.length.toString().length.clamp(3, 6);
 
-      for (var i = 0; i < imageFiles.length; i++) {
-        final entry = imageFiles[i];
-        final ext = p.extension(entry.name).toLowerCase();
-        // Flatten into safe sequential filenames to eliminate zip-slip risk.
-        final safeName = '${(i + 1).toString().padLeft(padWidth, '0')}$ext';
-        final outFile = File(p.join(dest.path, safeName));
-        final content = entry.content as List<int>;
-        outFile.writeAsBytesSync(content, flush: true);
-        extracted.add(outFile.path);
+        for (var i = 0; i < imageFiles.length; i++) {
+          final entry = imageFiles[i];
+          final ext = p.extension(entry.name).toLowerCase();
+          // Flatten into safe sequential filenames to eliminate zip-slip risk.
+          final safeName = '${(i + 1).toString().padLeft(padWidth, '0')}$ext';
+          final outFile = File(p.join(dest.path, safeName));
+          final output = OutputFileStream(outFile.path);
+          try {
+            entry.writeContent(output, freeMemory: true);
+          } finally {
+            output.closeSync();
+          }
+          extracted.add(outFile.path);
+        }
+        return extracted;
+      } finally {
+        input.closeSync();
       }
-      return extracted;
     });
   }
 

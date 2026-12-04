@@ -190,12 +190,14 @@ class ChapterStore {
     String? name,
     int? sourceOrder,
     bool chapterCompleted = false,
+    int addReadDurationMs = 0,
     DateTime? at,
   }) async {
     if (chapterId.isEmpty) return;
     final existing = await _single(bookmarkKey, chapterId);
     final base = existing ??
         ChapterRecord(bookmarkKey: bookmarkKey, chapterId: chapterId);
+    final deltaMs = addReadDurationMs > 0 ? addReadDurationMs : 0;
     await _write(ChapterRecord(
       bookmarkKey: bookmarkKey,
       chapterId: chapterId,
@@ -208,7 +210,7 @@ class ChapterStore {
       sourceOrder: sourceOrder ?? base.sourceOrder,
       dateUploadMs: base.dateUploadMs,
       lastReadMs: (at ?? DateTime.now()).millisecondsSinceEpoch,
-      readDurationMs: base.readDurationMs,
+      readDurationMs: base.readDurationMs + deltaMs,
     ));
   }
 

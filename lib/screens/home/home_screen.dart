@@ -539,7 +539,16 @@ class _UnfoldBannerSectionState extends State<_UnfoldBannerSection> {
 
   @override
   Widget build(BuildContext context) {
-    final bookmarks = context.watch<BookmarkProvider>();
+    // Only rebuild when read-event count/latest timestamp or saved count
+    // changes, rather than on every page-turn bookmark update.
+    context.select<BookmarkProvider, (int, DateTime?, int)>(
+      (b) => (
+        b.readEvents?.entries.length ?? 0,
+        b.readEvents?.entries.lastOrNull?.timestamp,
+        b.all.length,
+      ),
+    );
+    final bookmarks = context.read<BookmarkProvider>();
     final readEvents = bookmarks.readEvents?.entries ?? const [];
     final now = DateTime.now();
     final isDecember = now.month == 12;

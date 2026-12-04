@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 import '../../models/reader_background_color.dart';
+import '../../models/reader_color_filter.dart';
 import '../../models/reader_mode.dart';
 import '../../models/reader_scale_type.dart';
 import '../../models/reader_spread_mode.dart';
+import '../../models/reader_tap_zone_layout.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/koma_typography.dart';
 import '../../widgets/glass/glass.dart';
@@ -32,6 +34,8 @@ class ReaderSettingsSheet extends StatefulWidget {
     this.spreadMode = ReaderSpreadMode.smartPan,
     this.autoDownloadNext = false,
     this.autoDownloadWifiOnly = true,
+    this.tapZoneLayout = ReaderTapZoneLayout.rightAndLeft,
+    this.colorFilter = ReaderColorFilter.none,
     required this.onModeChanged,
     required this.onResetMode,
     required this.onScaleTypeChanged,
@@ -51,6 +55,8 @@ class ReaderSettingsSheet extends StatefulWidget {
     this.onSpreadModeChanged,
     this.onAutoDownloadNextChanged,
     this.onAutoDownloadWifiOnlyChanged,
+    this.onTapZoneLayoutChanged,
+    this.onColorFilterChanged,
   });
 
   final ReaderMode currentMode;
@@ -72,6 +78,8 @@ class ReaderSettingsSheet extends StatefulWidget {
   final ReaderSpreadMode spreadMode;
   final bool autoDownloadNext;
   final bool autoDownloadWifiOnly;
+  final ReaderTapZoneLayout tapZoneLayout;
+  final ReaderColorFilter colorFilter;
 
   final ValueChanged<ReaderMode> onModeChanged;
   final VoidCallback onResetMode;
@@ -92,6 +100,8 @@ class ReaderSettingsSheet extends StatefulWidget {
   final ValueChanged<ReaderSpreadMode>? onSpreadModeChanged;
   final ValueChanged<bool>? onAutoDownloadNextChanged;
   final ValueChanged<bool>? onAutoDownloadWifiOnlyChanged;
+  final ValueChanged<ReaderTapZoneLayout>? onTapZoneLayoutChanged;
+  final ValueChanged<ReaderColorFilter>? onColorFilterChanged;
 
   @override
   State<ReaderSettingsSheet> createState() => _ReaderSettingsSheetState();
@@ -126,6 +136,8 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet>
   late ReaderSpreadMode _spreadMode;
   late bool _autoDownloadNext;
   late bool _autoDownloadWifiOnly;
+  late ReaderTapZoneLayout _tapZoneLayout;
+  late ReaderColorFilter _colorFilter;
 
   @override
   void initState() {
@@ -156,6 +168,8 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet>
     _spreadMode = widget.spreadMode;
     _autoDownloadNext = widget.autoDownloadNext;
     _autoDownloadWifiOnly = widget.autoDownloadWifiOnly;
+    _tapZoneLayout = widget.tapZoneLayout;
+    _colorFilter = widget.colorFilter;
   }
 
   @override
@@ -235,6 +249,12 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet>
     }
     if (widget.autoDownloadWifiOnly != oldWidget.autoDownloadWifiOnly) {
       _autoDownloadWifiOnly = widget.autoDownloadWifiOnly;
+    }
+    if (widget.tapZoneLayout != oldWidget.tapZoneLayout) {
+      _tapZoneLayout = widget.tapZoneLayout;
+    }
+    if (widget.colorFilter != oldWidget.colorFilter) {
+      _colorFilter = widget.colorFilter;
     }
   }
 
@@ -749,6 +769,53 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet>
             ],
           ),
         ),
+        const SizedBox(height: 18),
+        _buildSectionHeader('COLOR FILTER', colors),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final filter in ReaderColorFilter.values)
+              Material(
+                color: _colorFilter == filter
+                    ? colors.primary.withValues(alpha: 0.16)
+                    : colors.surface,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  side: BorderSide(
+                    color: _colorFilter == filter
+                        ? colors.primary
+                        : Colors.white.withValues(alpha: 0.08),
+                    width: _colorFilter == filter ? 1.5 : 1.0,
+                  ),
+                ),
+                child: InkWell(
+                  key: ValueKey('reader_color_filter_${filter.name}'),
+                  borderRadius: BorderRadius.circular(12),
+                  onTap: () {
+                    setState(() => _colorFilter = filter);
+                    widget.onColorFilterChanged?.call(filter);
+                  },
+                  child: Container(
+                    constraints: const BoxConstraints(minHeight: 44),
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 16, vertical: 11),
+                    child: Text(
+                      filter.label,
+                      style: context.komaText.bodySmallStrong.copyWith(
+                        fontWeight: _colorFilter == filter
+                            ? FontWeight.w700
+                            : FontWeight.w500,
+                        color: _colorFilter == filter
+                            ? colors.primary
+                            : colors.textPrimary,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
       ],
     );
   }
@@ -788,6 +855,53 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet>
               ),
             ],
           ),
+        ),
+        const SizedBox(height: 18),
+        _buildSectionHeader('TAP ZONE LAYOUT', colors),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final layout in ReaderTapZoneLayout.values)
+              Material(
+                color: _tapZoneLayout == layout
+                    ? colors.primary.withValues(alpha: 0.16)
+                    : colors.surface,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  side: BorderSide(
+                    color: _tapZoneLayout == layout
+                        ? colors.primary
+                        : Colors.white.withValues(alpha: 0.08),
+                    width: _tapZoneLayout == layout ? 1.5 : 1.0,
+                  ),
+                ),
+                child: InkWell(
+                  key: ValueKey('reader_tap_zone_${layout.name}'),
+                  borderRadius: BorderRadius.circular(12),
+                  onTap: () {
+                    setState(() => _tapZoneLayout = layout);
+                    widget.onTapZoneLayoutChanged?.call(layout);
+                  },
+                  child: Container(
+                    constraints: const BoxConstraints(minHeight: 44),
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 16, vertical: 11),
+                    child: Text(
+                      layout.label,
+                      style: context.komaText.bodySmallStrong.copyWith(
+                        fontWeight: _tapZoneLayout == layout
+                            ? FontWeight.w700
+                            : FontWeight.w500,
+                        color: _tapZoneLayout == layout
+                            ? colors.primary
+                            : colors.textPrimary,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+          ],
         ),
         const SizedBox(height: 18),
         _buildSectionHeader('HARDWARE BUTTONS', colors),
@@ -924,6 +1038,8 @@ Future<void> showReaderSettingsSheet({
   ReaderSpreadMode spreadMode = ReaderSpreadMode.smartPan,
   bool autoDownloadNext = false,
   bool autoDownloadWifiOnly = true,
+  ReaderTapZoneLayout tapZoneLayout = ReaderTapZoneLayout.rightAndLeft,
+  ReaderColorFilter colorFilter = ReaderColorFilter.none,
   required ValueChanged<ReaderMode> onModeSelected,
   required VoidCallback onResetMode,
   required ValueChanged<ReaderScaleType> onScaleSelected,
@@ -943,6 +1059,8 @@ Future<void> showReaderSettingsSheet({
   ValueChanged<ReaderSpreadMode>? onSpreadModeChanged,
   ValueChanged<bool>? onAutoDownloadNextChanged,
   ValueChanged<bool>? onAutoDownloadWifiOnlyChanged,
+  ValueChanged<ReaderTapZoneLayout>? onTapZoneLayoutChanged,
+  ValueChanged<ReaderColorFilter>? onColorFilterChanged,
 }) {
   return showKomaSheetModal<void>(
     context: context,
@@ -966,6 +1084,8 @@ Future<void> showReaderSettingsSheet({
       spreadMode: spreadMode,
       autoDownloadNext: autoDownloadNext,
       autoDownloadWifiOnly: autoDownloadWifiOnly,
+      tapZoneLayout: tapZoneLayout,
+      colorFilter: colorFilter,
       onModeChanged: onModeSelected,
       onResetMode: onResetMode,
       onScaleTypeChanged: onScaleSelected,
@@ -985,6 +1105,8 @@ Future<void> showReaderSettingsSheet({
       onSpreadModeChanged: onSpreadModeChanged,
       onAutoDownloadNextChanged: onAutoDownloadNextChanged,
       onAutoDownloadWifiOnlyChanged: onAutoDownloadWifiOnlyChanged,
+      onTapZoneLayoutChanged: onTapZoneLayoutChanged,
+      onColorFilterChanged: onColorFilterChanged,
     ),
   );
 }

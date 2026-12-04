@@ -16,6 +16,7 @@ import '../models/bookmark_progress_event.dart';
 import '../services/backup/backup_sources.dart'
     show canonicalKeyForSource, legacyKeyForSource;
 import '../services/chapter_source.dart';
+import '../services/connectivity_monitor.dart';
 import '../tracker/anilist/anilist_api.dart';
 import '../tracker/anilist/anilist_models.dart';
 import '../tracker/anilist/anilist_oauth.dart'
@@ -43,11 +44,13 @@ class TrackerProvider extends ChangeNotifier {
     TrackerTokenStore? tokenStore,
     TrackerSettingsStore? settings,
     SyncEngine? engine,
+    ConnectivityMonitor? connectivityMonitor,
   })  : _api = api ?? AniListApiClient.shared,
         _repository = repository ?? LocalTrackerRepository(),
         _tokens = tokenStore ?? TrackerTokenStore(),
         _settings = settings ?? TrackerSettingsStore(),
-        _engineOverride = engine {
+        _engineOverride = engine,
+        _connectivityOverride = connectivityMonitor {
     // Reader progress must flow into the engine as soon as both ends exist;
     // [_onProgressEvent] gates on connection + settings, so a disconnected
     // provider stays inert. startListening/attach re-run this safely.
@@ -65,11 +68,14 @@ class TrackerProvider extends ChangeNotifier {
   final TrackerSettingsStore _settings;
   final SyncEngine? _engineOverride;
   SyncEngine? _engine;
+  final ConnectivityMonitor? _connectivityOverride;
+  ConnectivityMonitor? _ownedConnectivity;
 
   StreamSubscription? _accountSub;
   StreamSubscription? _mappingsSub;
   StreamSubscription<BookmarkProgressEvent>? _eventSub;
   StreamSubscription<String>? _savedSub;
+  StreamSubscription<bool>? _onlineSub;
   bool _listening = false;
 
   TrackerAccount? _account;
@@ -159,6 +165,18 @@ class TrackerProvider extends ChangeNotifier {
     _mappingsSub =
         _repository.watchMappings(uid, trackerId).listen(_absorbMappings);
     _wireEventSubscription();
+    _wireConnectivitySubscription();
+  }
+
+  void _wireConnectivitySubscription() {
+    unawaited(_onlineSub?.cancel());
+    final monitor = _connectivityOverride ??
+        (_ownedConnectivity ??= ConnectivityMonitor());
+    monitor.start();
+    _onlineSub = monitor.onOnline.listen((online) {
+      if (!online || _disposed || !isConnected) return;
+      unawaited(_sync.flushOutbox(uid: uid).catchError((_) {}));
+    });
   }
 
   void _wireEventSubscription() {
@@ -242,6 +260,9 @@ class TrackerProvider extends ChangeNotifier {
       _account = await _repository.loadAccount(uid, trackerId);
       _absorbMappings(await _repository.fetchMappings(uid, trackerId));
       notifyListeners();
+      if (isConnected) {
+        unawaited(_sync.flushOutbox(uid: uid).catchError((_) {}));
+      }
     } catch (_) {/* offline: watchers will fill in */}
   }
 
@@ -334,6 +355,11 @@ class TrackerProvider extends ChangeNotifier {
     unawaited(_mappingsSub?.cancel());
     unawaited(_eventSub?.cancel());
     unawaited(_savedSub?.cancel());
+    unawaited(_onlineSub?.cancel());
+    if (_ownedConnectivity != null) {
+      unawaited(_ownedConnectivity!.dispose());
+      _ownedConnectivity = null;
+    }
     super.dispose();
   }
 
@@ -384,6 +410,7 @@ class TrackerProvider extends ChangeNotifier {
 
   Future<void> disconnect() async {
     await _tokens.deleteAniListToken();
+    await _sync.clearOutbox();
     try {
       await _repository.deleteAccount(uid, trackerId);
     } catch (_) {}
@@ -866,6 +893,7 @@ class TrackerProvider extends ChangeNotifier {
   Future<void> clearMappings() async {
     final existing = _mappingsByKey.values.toList(growable: false);
     _mappingsByKey.clear();
+    await _sync.clearOutbox();
     notifyListeners();
     if (uid.isEmpty || existing.isEmpty) return;
     final repo = _repository;

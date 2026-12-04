@@ -4,6 +4,20 @@ import '../../theme/app_theme.dart';
 import '../../widgets/pressable.dart';
 import 'edge_slots.dart';
 
+/// Returns the number of whole chapters missing between [fromNumber] and
+/// [toNumber] (Mihon-style `calculateChapterGap`).
+///
+/// For example: Ch. 12 -> Ch. 13 is `0`, Ch. 12.5 -> Ch. 13 is `0`,
+/// Ch. 12 -> Ch. 14 is `1`, and Ch. 12 -> Ch. 15 is `2`.
+int missingChaptersBetween(double? fromNumber, double? toNumber) {
+  if (fromNumber == null || toNumber == null) return 0;
+  if (fromNumber <= 0 || toNumber <= 0) return 0;
+  final higher = fromNumber > toNumber ? fromNumber : toNumber;
+  final lower = fromNumber > toNumber ? toNumber : fromNumber;
+  final gap = higher.floor() - lower.floor() - 1;
+  return gap > 0 ? gap : 0;
+}
+
 /// Full-bleed transition surface rendered in the virtual slots at either
 /// end of a chapter (Mihon-style two-phase transitions).
 ///
@@ -20,6 +34,7 @@ class EdgeTransition extends StatelessWidget {
     this.coverUrl,
     this.deadEndHeading = 'NO MORE CHAPTERS',
     this.deadEndActionKey,
+    this.missingChapterCount = 0,
   });
 
   /// Which transition this surface renders.
@@ -45,6 +60,38 @@ class EdgeTransition extends StatelessWidget {
   /// Where the dead-end pill rendered, so the reader's tap catcher can
   /// route taps on it.
   final GlobalKey? deadEndActionKey;
+
+  /// Number of whole chapters missing between the current and adjacent chapter.
+  final int missingChapterCount;
+
+  Widget _buildMissingChapterNotice() {
+    if (missingChapterCount <= 0) return const SizedBox.shrink();
+    final label = missingChapterCount == 1
+        ? 'Missing 1 chapter'
+        : 'Missing $missingChapterCount chapters';
+    return Padding(
+      padding: const EdgeInsets.only(top: 12),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(
+            Icons.warning_amber_rounded,
+            size: 16,
+            color: AppColors.danger,
+          ),
+          const SizedBox(width: 6),
+          Text(
+            label,
+            style: const TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+              color: Colors.white,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -122,6 +169,7 @@ class EdgeTransition extends StatelessWidget {
               ),
             ),
           ],
+          _buildMissingChapterNotice(),
           const Spacer(),
         ],
       ),
@@ -176,6 +224,7 @@ class EdgeTransition extends StatelessWidget {
               ),
             ),
           ],
+          _buildMissingChapterNotice(),
           const Spacer(),
         ],
       ),

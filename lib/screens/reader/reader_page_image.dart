@@ -8,6 +8,7 @@ import '../../models/reader_scale_type.dart';
 import '../../theme/app_theme.dart';
 import 'reader_image_decode.dart';
 import 'stacked_page_provider.dart';
+import 'tall_strip_splitter.dart';
 import '../../widgets/koma_expressive_progress.dart';
 import '../../widgets/koma_morphing_loader.dart';
 
@@ -89,6 +90,7 @@ class ReaderPageImage extends StatelessWidget {
     this.generation = 0,
     this.fit = BoxFit.contain,
     this.scaleType = ReaderScaleType.fitScreen,
+    this.splitTallStrips = false,
     this.onPageError,
     required this.retryButtonKey,
     this.retryContainerKey,
@@ -107,6 +109,7 @@ class ReaderPageImage extends StatelessWidget {
   final int generation;
   final BoxFit fit;
   final ReaderScaleType scaleType;
+  final bool splitTallStrips;
 
   /// Called when the page renders its failure state. Invoked during build,
   /// so receivers must only do un-notified bookkeeping (the reader's tap
@@ -148,7 +151,7 @@ class ReaderPageImage extends StatelessWidget {
       );
     }
     final url = urls.isEmpty ? '' : urls.first;
-    return CachedNetworkImage(
+    final imageWidget = CachedNetworkImage(
       key: ValueKey('$url#$generation'),
       imageUrl: url,
       cacheKey: generation == 0 ? null : '$url#retry$generation',
@@ -170,6 +173,15 @@ class ReaderPageImage extends StatelessWidget {
           ),
         );
       },
+    );
+    if (!splitTallStrips || url.isEmpty) {
+      return imageWidget;
+    }
+    return TallStripAwareImage(
+      url: url,
+      cacheManager: cacheManager,
+      headers: headers,
+      fallback: imageWidget,
     );
   }
 }

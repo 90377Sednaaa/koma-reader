@@ -37,6 +37,7 @@ class _LocalMangaScreenState extends State<LocalMangaScreen> {
   LocalSource? _source;
   List<SourceEntry> _entries = const [];
   final Map<String, List<Chapter>> _chaptersByKey = {};
+  final Map<String, String> _resolvedCoverPaths = {};
   bool _loading = true;
 
   @override
@@ -78,8 +79,17 @@ class _LocalMangaScreenState extends State<LocalMangaScreen> {
     final source = LocalSource(rootDir: dir, cacheDir: _cacheDir);
     final feed = await source.discover();
     final map = <String, List<Chapter>>{};
+    final covers = <String, String>{};
     for (final entry in feed.entries) {
       map[entry.key] = await source.chapters(entry);
+      if (entry.coverUrl.isNotEmpty) {
+        try {
+          final file = File.fromUri(Uri.parse(entry.coverUrl));
+          if (await file.exists()) {
+            covers[entry.key] = file.path;
+          }
+        } catch (_) {}
+      }
     }
     if (!mounted) return;
     setState(() {
@@ -88,6 +98,9 @@ class _LocalMangaScreenState extends State<LocalMangaScreen> {
       _chaptersByKey
         ..clear()
         ..addAll(map);
+      _resolvedCoverPaths
+        ..clear()
+        ..addAll(covers);
       _loading = false;
     });
   }
@@ -275,9 +288,7 @@ class _LocalMangaScreenState extends State<LocalMangaScreen> {
                             final entry = _entries[index];
                             final count =
                                 _chaptersByKey[entry.key]?.length ?? 0;
-                            final coverFile = entry.coverUrl.isNotEmpty
-                                ? File.fromUri(Uri.parse(entry.coverUrl))
-                                : null;
+                            final coverPath = _resolvedCoverPaths[entry.key];
                             return PressableScale(
                               onTap: () => _openChapterPicker(entry),
                               child: Container(
@@ -298,10 +309,9 @@ class _LocalMangaScreenState extends State<LocalMangaScreen> {
                                       child: SizedBox(
                                         width: 44,
                                         height: 64,
-                                        child: coverFile != null &&
-                                                coverFile.existsSync()
+                                        child: coverPath != null
                                             ? Image.file(
-                                                coverFile,
+                                                File(coverPath),
                                                 fit: BoxFit.cover,
                                               )
                                             : Container(

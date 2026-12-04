@@ -1,4 +1,5 @@
 import 'dart:collection';
+import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
@@ -101,10 +102,14 @@ BorderCropInsets analyzeRgbaBorders(
   bool isMarginPixel(int luma, bool bright) =>
       bright ? luma >= 235 : luma <= 20;
 
+  final stepX = width > 1200 ? 2 : 1;
+  final stepY = height > 1200 ? 2 : 1;
+
   bool isRowMargin(int y, bool bright) {
     var nonMargin = 0;
-    final allowed = (width * 0.04).floor();
-    for (var x = 0; x < width; x++) {
+    final sampled = (width + stepX - 1) ~/ stepX;
+    final allowed = (sampled * 0.04).floor();
+    for (var x = 0; x < width; x += stepX) {
       if (!isMarginPixel(lumaAt(x, y), bright)) {
         nonMargin++;
         if (nonMargin > allowed) return false;
@@ -117,8 +122,9 @@ BorderCropInsets analyzeRgbaBorders(
     final span = yEnd - yStart;
     if (span <= 0) return false;
     var nonMargin = 0;
-    final allowed = (span * 0.04).floor();
-    for (var y = yStart; y < yEnd; y++) {
+    final sampled = (span + stepY - 1) ~/ stepY;
+    final allowed = (sampled * 0.04).floor();
+    for (var y = yStart; y < yEnd; y += stepY) {
       if (!isMarginPixel(lumaAt(x, y), bright)) {
         nonMargin++;
         if (nonMargin > allowed) return false;
@@ -178,6 +184,24 @@ BorderCropInsets analyzeRgbaBorders(
   );
 }
 
+/// Runs [analyzeRgbaBorders] on a worker isolate so raw RGBA scanline work
+/// never stalls UI frames.
+Future<BorderCropInsets> analyzeRgbaBordersAsync(
+  Uint8List rgba,
+  int width,
+  int height, {
+  double maxTrimFraction = kMaxBorderTrimFraction,
+}) {
+  return Isolate.run(
+    () => analyzeRgbaBorders(
+      rgba,
+      width,
+      height,
+      maxTrimFraction: maxTrimFraction,
+    ),
+  );
+}
+
 /// LRU-cached asynchronous border analyzer for decoded [ui.Image] pages.
 ///
 /// Downscales the image to at most 96px on the long edge before reading RGBA
@@ -220,7 +244,7 @@ class ReaderBorderCropCache {
       sample = await picture.toImage(sampleW, sampleH);
       final data = await sample.toByteData(format: ui.ImageByteFormat.rawRgba);
       if (data == null) return BorderCropInsets.zero;
-      final insets = analyzeRgbaBorders(
+      final insets = await analyzeRgbaBordersAsync(
         data.buffer.asUint8List(),
         sampleW,
         sampleH,

@@ -13,6 +13,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../models/appearance_settings.dart';
 import '../../models/bookmark.dart';
 import '../../models/chapter.dart';
+import '../../models/chapter_record.dart';
 import '../../models/chapter_view_options.dart';
 import '../../models/detail_args.dart';
 import '../../models/manga.dart';
@@ -1476,7 +1477,7 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
         return;
       }
     }
-    Navigator.of(context).push(MaterialPageRoute<void>(
+    await Navigator.of(context).push(MaterialPageRoute<void>(
       builder: (_) => ReaderScreen(
         source: source,
         entry: entry,
@@ -1488,6 +1489,23 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
         downloadedOnly: view.downloadedOnly,
       ),
     ));
+    if (mounted) {
+      unawaited(_refreshChapterRecords(bKey, force: true));
+    }
+  }
+
+  Map<String, ChapterRecord> _chapterRecords = const {};
+  String _chapterRecordsKey = '';
+
+  Future<void> _refreshChapterRecords(String key, {bool force = false}) async {
+    if (key.isEmpty) return;
+    if (!force && _chapterRecordsKey == key) return;
+    _chapterRecordsKey = key;
+    try {
+      final records = await context.read<BookmarkProvider>().chapterRecordsFor(key);
+      if (!mounted || _chapterRecordsKey != key) return;
+      setState(() => _chapterRecords = records);
+    } catch (_) {}
   }
 
   /// Opens the extension list so the user can install the missing source.
@@ -1508,7 +1526,14 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
   /// over (see `SourceMatcher.migrateToSource`).
   Future<void> _matchToAnotherSource(String bookmarkKey) async {
     final bookmarks = context.read<BookmarkProvider>();
-    final bookmark = bookmarks.progressFor(bookmarkKey);
+    final (bookmark, _) = context.select<BookmarkProvider, (Bookmark?, bool)>(
+      (b) => (b.progressFor(bookmarkKey), b.isBookmarkedKey(bookmarkKey)),
+    );
+    if (bookmarkKey.isNotEmpty && _chapterRecordsKey != bookmarkKey) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _refreshChapterRecords(bookmarkKey);
+      });
+    }
     if (bookmark == null) return;
 
     final matcher = SourceMatcher(
@@ -1547,7 +1572,9 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
       return const Scaffold(body: Center(child: Text('Missing title.')));
     }
 
-    final bookmarks = context.watch<BookmarkProvider>();
+    // Narrowed to a key-scoped context.select below once `bookmarkKey` is
+    // resolved, so updates to unrelated titles never rebuild this screen.
+    final bookmarks = context.read<BookmarkProvider>();
 
     // Only the source order is rendered here, but if an explicit entry comes
     // from a community extension not yet present in orderedSources, dynamically
@@ -1746,7 +1773,14 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
             prefix: activeSource.keyPrefix,
             key: activeEntry.key,
           );
-    final bookmark = bookmarks.progressFor(bookmarkKey);
+    final (bookmark, _) = context.select<BookmarkProvider, (Bookmark?, bool)>(
+      (b) => (b.progressFor(bookmarkKey), b.isBookmarkedKey(bookmarkKey)),
+    );
+    if (bookmarkKey.isNotEmpty && _chapterRecordsKey != bookmarkKey) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _refreshChapterRecords(bookmarkKey);
+      });
+    }
     // The view sheet needs the active source's chapters (for the origins
     // it can filter on) and its bookmark key (for the saved default).
     _currentChapters = chaptersForSource;
@@ -2435,6 +2469,7 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
                       currentChapterId: bookmark?.lastChapterId ?? '',
                       completedChapterIds:
                           bookmark?.completedChapterIds ?? const [],
+                      chapterRecords: _chapterRecords,
                       pinnedChapterId: bookmark?.pinnedChapterId ?? '',
                       // Downloads speak the active source's bookmark key;
                       // legacy manga-mode routes (no entry) hide the UI.
@@ -2462,15 +2497,20 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
                       ),
                       onOpenChapter: activeEntry == null
                           ? null
-                          : (chapter) => _openReader(
+                          : (chapter) {
+                              final rec = _chapterRecords[chapter.id];
+                              final resumePage = rec != null
+                                  ? (rec.read ? 0 : rec.lastPageRead)
+                                  : (chapter.id == bookmark?.lastChapterId
+                                      ? bookmark!.page
+                                      : 0);
+                              _openReader(
                                 source: activeSource,
                                 entry: activeEntry,
                                 initialChapter: chapter,
-                                initialPage:
-                                    chapter.id == bookmark?.lastChapterId
-                                        ? bookmark!.page
-                                        : 0,
-                              ),
+                                initialPage: resumePage,
+                              );
+                            },
                       // Long-press actions write through the active source's
                       // bookmark key; unsaved titles land in the local tier.
                       onPinChapter: activeEntry == null

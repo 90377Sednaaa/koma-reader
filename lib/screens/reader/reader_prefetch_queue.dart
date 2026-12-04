@@ -1,0 +1,142 @@
+import 'dart:async';
+
+/// One prefetch candidate paired with its logical page index for distance-based
+/// prioritization.
+class PrefetchRequest {
+  const PrefetchRequest({required this.pageIndex, required this.url});
+
+  final int pageIndex;
+  final String url;
+}
+
+/// Priority-ordered, scrub-aware bounded prefetch queue modeled on Mihon's
+/// `HttpPageLoader`.
+///
+/// - Limits concurrent background prefetches to [maxConcurrency] (default 2) so
+///   the currently visible page always has bandwidth priority.
+/// - Re-prioritizes pending requests whenever the reader moves or scrubs to a
+///   new anchor index, dropping stale queued URLs far from the active page
+///   before they start.
+/// - Tracks only URLs that actually started/completed so dropped URLs can still
+///   be prefetched if the reader returns to them later.
+class ReaderPrefetchQueue {
+  ReaderPrefetchQueue({
+    required this.loader,
+    this.maxConcurrency = 2,
+  }) : assert(maxConcurrency > 0);
+
+  final Future<void> Function(String url) loader;
+  final int maxConcurrency;
+
+  final List<PrefetchRequest> _pending = [];
+  final Set<String> _startedOrDone = {};
+  int _activeCount = 0;
+  int _anchorIndex = 0;
+  int _generation = 0;
+  bool _disposed = false;
+
+  /// All URLs that have been started or completed by this queue.
+  Set<String> get startedUrls => Set.unmodifiable(_startedOrDone);
+
+  /// All URLs currently queued or already started by this queue.
+  Set<String> get queuedAndStartedUrls => Set.unmodifiable({
+        ..._startedOrDone,
+        for (final req in _pending) req.url,
+      });
+
+  /// Current number of in-flight prefetch requests.
+  int get activeCount => _activeCount;
+
+  /// Current number of waiting requests in the priority queue.
+  int get pendingCount => _pending.length;
+
+  /// Replaces the pending queue around [anchorIndex] with [requests],
+  /// prioritized by proximity to [anchorIndex] (forward pages preferred on ties).
+  ///
+  /// When the anchor jumps by more than 2 pages (e.g. mid-chapter resume or
+  /// slider scrub), the active generation advances so slow/hung requests from
+  /// the abandoned position cannot starve the new reading window.
+  void schedule({
+    required int anchorIndex,
+    required List<PrefetchRequest> requests,
+  }) {
+    if (_disposed) return;
+    if ((anchorIndex - _anchorIndex).abs() > 2) {
+      _generation++;
+      _activeCount = 0;
+    }
+    _anchorIndex = anchorIndex;
+
+    // Retain any still-relevant queued pages immediately ahead of the new
+    // anchor, while dropping stale pages far behind or far ahead of it.
+    final retained = <PrefetchRequest>[
+      for (final req in _pending)
+        if (req.pageIndex > anchorIndex && req.pageIndex <= anchorIndex + 5)
+          req,
+    ];
+    _pending.clear();
+
+    final seenInBatch = <String>{};
+    for (final req in [...requests, ...retained]) {
+      if (req.url.isEmpty) continue;
+      if (_startedOrDone.contains(req.url)) continue;
+      if (!seenInBatch.add(req.url)) continue;
+      _pending.add(req);
+    }
+
+    _pending.sort((a, b) => _comparePriority(a.pageIndex, b.pageIndex));
+    _pump();
+  }
+
+  /// Marks [url] as already prefetched (used by direct warm-up paths such as
+  /// next-chapter head prebuffering).
+  void markStarted(String url) {
+    if (url.isNotEmpty) _startedOrDone.add(url);
+  }
+
+  /// Drops all waiting requests (e.g. on chapter switch). In-flight requests
+  /// finish cleanly without launching further stale pages.
+  void clearPending() {
+    _pending.clear();
+  }
+
+  /// Resets both pending and completed URL tracking (e.g. when clearing cache).
+  void resetAll() {
+    _pending.clear();
+    _startedOrDone.clear();
+  }
+
+  void dispose() {
+    _disposed = true;
+    _pending.clear();
+  }
+
+  int _comparePriority(int a, int b) {
+    final distA = (a - _anchorIndex).abs();
+    final distB = (b - _anchorIndex).abs();
+    if (distA != distB) return distA.compareTo(distB);
+    // Prefer forward reading direction (+delta) over backward (-delta) on ties.
+    final forwardA = a >= _anchorIndex ? 0 : 1;
+    final forwardB = b >= _anchorIndex ? 0 : 1;
+    if (forwardA != forwardB) return forwardA.compareTo(forwardB);
+    return a.compareTo(b);
+  }
+
+  void _pump() {
+    if (_disposed) return;
+    final gen = _generation;
+    while (_activeCount < maxConcurrency && _pending.isNotEmpty) {
+      final next = _pending.removeAt(0);
+      if (!_startedOrDone.add(next.url)) continue;
+      _activeCount++;
+      unawaited(
+        loader(next.url).catchError((Object _) {}).whenComplete(() {
+          if (gen == _generation && _activeCount > 0) {
+            _activeCount--;
+            _pump();
+          }
+        }),
+      );
+    }
+  }
+}

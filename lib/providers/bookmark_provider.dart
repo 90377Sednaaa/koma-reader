@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/bookmark.dart';
 import '../models/bookmark_progress_event.dart';
+import '../models/chapter_record.dart';
 import '../models/manga.dart';
 import '../services/bookmark_store.dart';
 import '../services/chapter_store.dart';
@@ -894,6 +895,7 @@ class BookmarkProvider extends ChangeNotifier {
     String? sourceId,
     String? sourceKey,
     bool chapterCompleted = false,
+    int addReadDurationMs = 0,
   }) async {
     final key = keyOverride ??
         Bookmark.keyFor(malId: manga.id, mdMangaId: mdMangaId);
@@ -961,7 +963,21 @@ class BookmarkProvider extends ChangeNotifier {
       chapterIndex: chapterIndex,
       page: page,
       chapterCompleted: chapterCompleted,
+      addReadDurationMs: addReadDurationMs,
     );
+  }
+
+  /// Returns stored per-chapter records for [key], keyed by `chapterId`.
+  Future<Map<String, ChapterRecord>> chapterRecordsFor(String key) =>
+      _chapters.byChapterId(key);
+
+  /// Toggles the per-chapter bookmark marker for [chapterId] on [key] and
+  /// returns the new bookmarked state.
+  Future<bool> toggleChapterBookmark(String key, String chapterId) async {
+    final existing = await _chapters.byChapterId(key);
+    final next = !(existing[chapterId]?.bookmarked ?? false);
+    await _chapters.setBookmarked(key, chapterId, bookmarked: next);
+    return next;
   }
 
   /// Per-chapter tier write.
@@ -977,6 +993,7 @@ class BookmarkProvider extends ChangeNotifier {
     required int chapterIndex,
     required int page,
     required bool chapterCompleted,
+    int addReadDurationMs = 0,
   }) async {
     try {
       await _chapters.recordReading(
@@ -986,6 +1003,7 @@ class BookmarkProvider extends ChangeNotifier {
         name: chapterLabel,
         sourceOrder: chapterIndex,
         chapterCompleted: chapterCompleted,
+        addReadDurationMs: addReadDurationMs,
       );
     } catch (e, st) {
       CrashLogService.instance.recordSoftError(
@@ -1011,6 +1029,7 @@ class BookmarkProvider extends ChangeNotifier {
     String? sourceId,
     String? sourceKey,
     bool chapterCompleted = false,
+    int addReadDurationMs = 0,
   }) async {
     await ensureLocalProgressLoaded();
     final prior = _localItems[key];
@@ -1073,6 +1092,7 @@ class BookmarkProvider extends ChangeNotifier {
       chapterIndex: chapterIndex,
       page: page,
       chapterCompleted: chapterCompleted,
+      addReadDurationMs: addReadDurationMs,
     );
   }
 
