@@ -90,4 +90,71 @@ void main() {
       expect(midnight.onSecondary, const Color(0xFF101216));
     });
   });
+
+  group('selected chip contrast', () {
+    /// WCAG 2.x relative-contrast ratio for two opaque colours.
+    double contrast(Color a, Color b) {
+      final la = a.computeLuminance();
+      final lb = b.computeLuminance();
+      final hi = la > lb ? la : lb;
+      final lo = la > lb ? lb : la;
+      return (hi + 0.05) / (lo + 0.05);
+    }
+
+    test('every preset keeps AA on a selected chip in both brightnesses', () {
+      for (final brightness in Brightness.values) {
+        for (final preset in AppThemePreset.values) {
+          final theme = AppTheme.buildTheme(
+            preset: preset,
+            brightness: brightness,
+            customPrimary: const Color(0xFF06B6D4),
+          );
+          final colors = theme.extension<KomaColors>()!;
+          final chip = theme.chipTheme;
+          // `ChoiceChip` resolves `chipTheme.secondarySelectedColor` for its
+          // selected fill; `labelStyle` pins the label colour.
+          final fill = chip.secondarySelectedColor;
+          final label = chip.labelStyle?.color;
+          expect(fill, isNotNull, reason: '${preset.name}/$brightness fill');
+          expect(label, isNotNull, reason: '${preset.name}/$brightness label');
+          final composited = Color.alphaBlend(fill!, colors.surface);
+          expect(
+            contrast(composited, label!),
+            greaterThanOrEqualTo(4.5),
+            reason: '${preset.name}/$brightness selected chip must stay '
+                'readable (${composited.toARGB32().toRadixString(16)} on '
+                '${label.toARGB32().toRadixString(16)})',
+          );
+        }
+      }
+    });
+
+    test('a bright preset accent never fills a selected chip raw', () {
+      final theme = AppTheme.buildTheme(
+        preset: AppThemePreset.midnightDusk,
+        brightness: Brightness.dark,
+      );
+      final chip = theme.chipTheme;
+      // Regression: ColorScheme falls back `secondaryContainer` to
+      // `secondary` (#FFD54F), so a null `secondarySelectedColor` painted the
+      // chip bright yellow while the label stayed white (~1.4:1).
+      expect(
+        chip.secondarySelectedColor,
+        isNot(AppThemePreset.midnightDusk.secondary),
+      );
+      expect(chip.secondarySelectedColor!.a, lessThan(1.0));
+      // The checkmark has to read on the new translucent fill too.
+      expect(chip.checkmarkColor, isNotNull);
+      expect(
+        contrast(
+          Color.alphaBlend(
+            chip.secondarySelectedColor!,
+            theme.extension<KomaColors>()!.surface,
+          ),
+          chip.checkmarkColor!,
+        ),
+        greaterThanOrEqualTo(4.5),
+      );
+    });
+  });
 }

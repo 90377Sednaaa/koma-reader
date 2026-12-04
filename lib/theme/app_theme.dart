@@ -405,6 +405,15 @@ class AppTheme {
     final chipFill = isLight
         ? const Color(0x0D14161C)
         : const Color(0x1AFFFFFF);
+    // Selected chips tint with the preset's primary, never with Material 3's
+    // `secondaryContainer`. `ColorScheme` falls back
+    // `secondaryContainer => _secondaryContainer ?? secondary`, so a bright
+    // preset accent (Midnight Dusk `#FFD54F`) used to flood the selected fill
+    // while `labelStyle` below pins the label to `textPrimary` (white) -
+    // ~1.4:1, unreadable. `secondarySelectedColor` is the property
+    // `ChoiceChip` actually resolves (choice_chip.dart); `selectedColor`
+    // covers the FilterChip family.
+    final chipSelectedFill = c.primary.withValues(alpha: isLight ? 0.16 : 0.24);
     final filledForeground = c.onPrimary;
     final borderColor = isLight ? lightHairline : c.surfaceHigh;
 
@@ -509,6 +518,9 @@ class AppTheme {
       ),
       chipTheme: base.chipTheme.copyWith(
         backgroundColor: chipFill,
+        selectedColor: chipSelectedFill,
+        secondarySelectedColor: chipSelectedFill,
+        checkmarkColor: isLight ? c.primary : c.textPrimary,
         shape: const StadiumBorder(),
         side: BorderSide.none,
         labelStyle: textTheme.labelMedium?.copyWith(
