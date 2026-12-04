@@ -49,14 +49,6 @@ class AppBootstrap extends ChangeNotifier {
   Future<void> _run() async {
     final sw = Stopwatch()..start();
 
-    // Kick off non-blocking background tasks immediately; failures are isolated
-    // and never delay first interactive Home.
-    for (final task in backgroundTasks) {
-      unawaited(task().catchError((Object e) {
-        debugPrint('AppBootstrap background task error: $e');
-      }));
-    }
-
     // Start extension warmup concurrently so it overlaps prefs I/O.
     final extFuture = warmExtensions().catchError((Object e) {
       debugPrint('AppBootstrap extension warmup error: $e');
@@ -90,6 +82,14 @@ class AppBootstrap extends ChangeNotifier {
       );
     }
     _notify();
+
+    // Launch non-blocking background tasks AFTER boot readiness so Frame 0 and
+    // the Splash -> Home transition never compete with SQLite/migration I/O.
+    for (final task in backgroundTasks) {
+      unawaited(task().catchError((Object e) {
+        debugPrint('AppBootstrap background task error: $e');
+      }));
+    }
   }
 
   void _notify() {

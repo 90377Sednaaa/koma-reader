@@ -19,6 +19,7 @@ import 'services/app_bootstrap.dart';
 import 'services/app_version_service.dart';
 import 'services/backup/library_key_migration.dart';
 import 'services/bookmark_store.dart';
+import 'services/chapter_store.dart';
 import 'services/chapter_source.dart';
 import 'services/connectivity_monitor.dart';
 import 'services/crash_log_service.dart';
@@ -142,6 +143,9 @@ Future<void> main() async {
       // the download service initializes (its orphan sweep deletes any
       // directory the registry no longer references).
       () async {
+        // Let the first Home frames paint smoothly before starting SQLite
+        // migration and download-registry initialization.
+        await Future<void>.delayed(const Duration(milliseconds: 350));
         await readEvents.load();
         final report = await LibraryKeyMigration(
           bookmarks: bookmarkStore,
@@ -150,6 +154,7 @@ Future<void> main() async {
           known: UpdateKnownStore(),
           muted: MutedUpdatesStore(),
           readerPrefs: ReaderPrefsStore(),
+          chapters: ChapterStore(),
           downloads: downloads.store,
           downloadsRoot: _downloadsRoot,
         ).run();
