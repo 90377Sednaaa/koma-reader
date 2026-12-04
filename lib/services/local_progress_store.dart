@@ -110,3 +110,17 @@ class LocalProgressStore {
     }
   }
 }
+
+/// Batched write helper kept as a same-library extension so test fakes that
+/// `implements LocalProgressStore` do not need to implement it.
+extension LocalProgressStoreBatch on LocalProgressStore {
+  Future<void> upsertAll(Iterable<Bookmark> bookmarks) async {
+    final list = bookmarks is List<Bookmark> ? bookmarks : bookmarks.toList();
+    if (list.isEmpty) return;
+    if (!_loaded) await load();
+    for (final b in list) {
+      _rows[b.key] = b;
+    }
+    await _persist();
+  }
+}

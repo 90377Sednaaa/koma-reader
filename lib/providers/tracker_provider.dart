@@ -837,20 +837,54 @@ class TrackerProvider extends ChangeNotifier {
   Iterable<TrackerMangaMapping> get allMappings => _mappingsByKey.values;
 
   /// Restore path: bulk mapping write. Cache-first so the UI sees the
-  /// mappings immediately; Firestore persistence is best-effort per row.
+  /// mappings immediately; persists in a single batched write on
+  /// [LocalTrackerRepository] instead of O(n^2) per-row rewrites.
   Future<void> restoreMappings(List<TrackerMangaMapping> mappings) async {
     if (mappings.isEmpty) return;
     for (final m in mappings) {
       _mappingsByKey[m.bookmarkKey] = m;
-      if (uid.isNotEmpty) {
-        try {
-          await _repository.saveMapping(uid, m);
-        } catch (_) {
-          // Best-effort: the pull sync re-links mappings later.
-        }
-      }
     }
     notifyListeners();
+    if (uid.isEmpty) return;
+    final repo = _repository;
+    if (repo is LocalTrackerRepository) {
+      try {
+        await repo.saveMappingsBatch(uid, mappings);
+      } catch (_) {}
+      return;
+    }
+    for (final m in mappings) {
+      try {
+        await _repository.saveMapping(uid, m);
+      } catch (_) {
+        // Best-effort: the pull sync re-links mappings later.
+      }
+    }
+  }
+
+  /// Drops every stored tracker mapping (replace-mode restore).
+  Future<void> clearMappings() async {
+    final existing = _mappingsByKey.values.toList(growable: false);
+    _mappingsByKey.clear();
+    notifyListeners();
+    if (uid.isEmpty || existing.isEmpty) return;
+    final repo = _repository;
+    if (repo is LocalTrackerRepository) {
+      final trackers = {for (final m in existing) m.tracker};
+      for (final trackerId in trackers) {
+        try {
+          await repo.clearMappingsForTracker(uid, trackerId);
+        } catch (_) {}
+      }
+      return;
+    }
+    for (final m in existing) {
+      try {
+        await _repository.deleteMapping(uid, m.tracker, m.trackerMangaId);
+      } catch (_) {
+        // Best-effort cleanup; memory is already cleared.
+      }
+    }
   }
 
   Future<void> resolvePendingPosition(String bookmarkKey) async {

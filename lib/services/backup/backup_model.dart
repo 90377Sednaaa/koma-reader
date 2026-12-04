@@ -2,12 +2,43 @@
 import 'dart:convert';
 
 import '../../models/bookmark.dart';
+import '../../models/chapter_record.dart';
 import '../read_event_store.dart';
 
 /// Current Koma payload schema. Bump ONLY on incompatible payload changes;
 /// the restorer imports older payloads unchanged and reports skipping for
 /// newer ones it cannot understand.
 const int kKomaBackupSchemaVersion = 1;
+
+/// Which optional tiers cross an export or restore boundary. Saved library
+/// titles and their per-chapter read state always travel.
+class BackupSelection {
+  const BackupSelection({
+    this.includeLocalProgress = true,
+    this.includeHistory = true,
+    this.includeTrackers = true,
+    this.includeSourcePrefs = true,
+  });
+
+  final bool includeLocalProgress;
+  final bool includeHistory;
+  final bool includeTrackers;
+  final bool includeSourcePrefs;
+
+  BackupSelection copyWith({
+    bool? includeLocalProgress,
+    bool? includeHistory,
+    bool? includeTrackers,
+    bool? includeSourcePrefs,
+  }) =>
+      BackupSelection(
+        includeLocalProgress:
+            includeLocalProgress ?? this.includeLocalProgress,
+        includeHistory: includeHistory ?? this.includeHistory,
+        includeTrackers: includeTrackers ?? this.includeTrackers,
+        includeSourcePrefs: includeSourcePrefs ?? this.includeSourcePrefs,
+      );
+}
 
 /// One AniList mapping row: enough to re-link a restored bookmark to its
 /// tracked media without a re-match.
@@ -48,6 +79,7 @@ class KomaBackup {
     this.mutedUpdates = const [],
     this.libraryDisplayPrefs = const {},
     this.sourcePreferences = const {},
+    this.chapters = const [],
   });
 
   final int schemaVersion;
@@ -85,6 +117,10 @@ class KomaBackup {
 
   /// Persisted `LibraryDisplayPrefs.toMap()` map (purely additive).
   final Map<String, dynamic> libraryDisplayPrefs;
+
+  /// Per-chapter reading state (`ChapterStore` rows, purely additive, omitted
+  /// when empty). Lets standalone `.json` backups stay lossless too.
+  final List<ChapterRecord> chapters;
 }
 
 /// LocalProgressStore idiom: toMap() carries a DateTime, which jsonEncode
@@ -156,6 +192,8 @@ String komaPayloadToJson(KomaBackup backup) => jsonEncode({
         'libraryDisplayPrefs': backup.libraryDisplayPrefs,
       if (backup.sourcePreferences.isNotEmpty)
         'sourcePrefs': backup.sourcePreferences,
+      if (backup.chapters.isNotEmpty)
+        'chapters': [for (final c in backup.chapters) c.toMap()],
     });
 
 KomaBackup komaPayloadFromJson(String json) {
@@ -225,6 +263,14 @@ KomaBackup komaPayloadFromJson(String json) {
       if (flat.isNotEmpty) sourcePreferences[sourceId.toString()] = flat;
     });
   }
+  final chapters = <ChapterRecord>[
+    if (decoded['chapters'] is List)
+      for (final row in decoded['chapters'] as List)
+        if (row is Map<String, dynamic> &&
+            row['bookmark_key'] is String &&
+            row['chapter_id'] is String)
+          ChapterRecord.fromMap(row),
+  ];
   return KomaBackup(
     schemaVersion: _intOf(decoded['schemaVersion']),
     appVersion: decoded['appVersion']?.toString() ?? '',
@@ -250,6 +296,7 @@ KomaBackup komaPayloadFromJson(String json) {
     mutedUpdates: mutedUpdates,
     libraryDisplayPrefs: libraryDisplayPrefs,
     sourcePreferences: sourcePreferences,
+    chapters: chapters,
   );
 }
 

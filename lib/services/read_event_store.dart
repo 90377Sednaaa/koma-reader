@@ -167,6 +167,14 @@ class ReadEventStore {
     await _persist();
   }
 
+  /// Drops every reading event (replace-mode restore).
+  Future<void> clear() async {
+    if (!_loaded) await load();
+    _entries.clear();
+    _seen.clear();
+    await _persist();
+  }
+
   Future<void> _persist() async {
     final payload = jsonEncode([
       for (final e in _entries)

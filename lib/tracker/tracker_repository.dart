@@ -186,3 +186,30 @@ class LocalTrackerRepository implements TrackerRepository {
     await _writeMappingsMap(trackerId, map);
   }
 }
+
+/// Batched persistence helpers for [LocalTrackerRepository] so backup restores
+/// and replace-mode wipes perform one SQLite write per tracker instead of
+/// rewriting the entire JSON blob once per title.
+extension LocalTrackerRepositoryBatch on LocalTrackerRepository {
+  Future<void> saveMappingsBatch(
+    String uid,
+    List<TrackerMangaMapping> mappings,
+  ) async {
+    if (mappings.isEmpty) return;
+    final byTracker = <String, List<TrackerMangaMapping>>{};
+    for (final m in mappings) {
+      byTracker.putIfAbsent(m.tracker, () => []).add(m);
+    }
+    for (final entry in byTracker.entries) {
+      final map = await _readMappingsMap(entry.key);
+      for (final m in entry.value) {
+        map[m.documentId] = m;
+      }
+      await _writeMappingsMap(entry.key, map);
+    }
+  }
+
+  Future<void> clearMappingsForTracker(String uid, String trackerId) async {
+    await _writeMappingsMap(trackerId, const {});
+  }
+}

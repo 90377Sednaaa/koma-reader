@@ -3,9 +3,12 @@ import 'dart:io';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../models/chapter_record.dart';
 import '../../providers/bookmark_provider.dart';
+import '../../providers/catalog_provider.dart';
 import '../../providers/tracker_provider.dart';
 import '../../screens/library/library_pipeline.dart';
+import '../chapter_store.dart';
 import '../mihon/mihon_extension_service.dart';
 import '../mihon/mihon_preferences.dart';
 import '../muted_updates_store.dart';
@@ -191,7 +194,11 @@ class AutoBackupService {
 
     final input = await buildInput();
     final backup = buildKomaBackup(input);
-    final file = await writeSnapshot(backup, now: clock);
+    final file = await writeSnapshot(
+      backup,
+      now: clock,
+      chaptersByKey: input.chaptersByKey,
+    );
     await prefs.setInt(keyLastRunMs, clock.millisecondsSinceEpoch);
     await _pruneOldBackups();
     return file;
@@ -204,6 +211,7 @@ class AutoBackupService {
   Future<void> runStartupBackupIfDue(
     BookmarkProvider bookmarks, {
     TrackerProvider? tracker,
+    CatalogProvider? catalog,
   }) async {
     if (_startupCheckStarted || Platform.environment.containsKey('FLUTTER_TEST')) {
       return;
@@ -221,6 +229,9 @@ class AutoBackupService {
           final memoStore = MihonExtensionService.instance.memoStore;
           await memoStore.load();
           final displayPrefs = await LibraryDisplayPrefs.load();
+          final chaptersByKey = await ChapterStore()
+              .forBookmarks(bookmarks.all.map((b) => b.key));
+          final sourcePreferences = await _collectSourcePreferences(catalog);
           return BackupBuildInput(
             saved: bookmarks.all,
             local: bookmarks.localEntriesForStats,
@@ -252,11 +263,39 @@ class AutoBackupService {
             mutedUpdates: prefs.getStringList(MutedUpdatesStore.storageKey) ??
                 const <String>[],
             libraryDisplayPrefs: displayPrefs.toMap(),
+            chaptersByKey: chaptersByKey,
+            sourcePreferences: sourcePreferences,
             appVersion: 'koma',
           );
         },
       );
     } catch (_) {}
+  }
+
+  Future<Map<String, Map<String, Object?>>> _collectSourcePreferences(
+    CatalogProvider? catalog,
+  ) async {
+    if (catalog == null) return const {};
+    final service = MihonExtensionService.instance;
+    final out = <String, Map<String, Object?>>{};
+    for (final source in catalog.sources) {
+      if (!source.id.startsWith('mihon_')) continue;
+      try {
+        final defs = await service.getSourcePreferences(source.id);
+        final values = <String, Object?>{};
+        for (final pref in defs) {
+          final key = pref['key'];
+          if (key is! String || key.isEmpty) continue;
+          final value = sourcePreferenceValue(pref);
+          if (value == null) continue;
+          values[key] = value;
+        }
+        if (values.isNotEmpty) out[source.id] = values;
+      } catch (_) {
+        continue;
+      }
+    }
+    return out;
   }
 
   /// Atomically writes [backup] as a `.tachibk` (Mihon-compatible) or `.json`
@@ -265,6 +304,7 @@ class AutoBackupService {
     KomaBackup backup, {
     DateTime? now,
     AutoBackupFormat? format,
+    Map<String, List<ChapterRecord>> chaptersByKey = const {},
   }) async {
     final dir = await resolveBackupDirectory();
     final activeFormat = format ?? await this.format();
@@ -276,7 +316,7 @@ class AutoBackupService {
     final target = File('${dir.path}/$fileName');
     final tmp = File('${dir.path}/.$fileName.tmp');
     final bytes = activeFormat == AutoBackupFormat.tachibk
-        ? await encodeBackupFileAsync(backup)
+        ? await encodeBackupFileAsync(backup, chaptersByKey: chaptersByKey)
         : encodeJsonBackupBytes(backup);
     await tmp.writeAsBytes(bytes, flush: true);
     if (await target.exists()) {

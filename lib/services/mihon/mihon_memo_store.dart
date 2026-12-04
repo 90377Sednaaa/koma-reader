@@ -135,6 +135,18 @@ class MihonMemoStore {
   /// format - the shape the backup payload's `mihonMemo` map carries.
   Map<String, String> exportAll() => Map.of(_memo);
 
+  /// Drops every stored memo (replace-mode restore).
+  Future<void> clear() async {
+    await load();
+    _memo.clear();
+    try {
+      final prefs = await _ensurePrefs();
+      await prefs.remove(storageKey);
+    } catch (_) {
+      // Persistence is best-effort; memory governs this session.
+    }
+  }
+
   void _insert(String key, String value) {
     // Remove-then-insert refreshes recency for re-recorded keys.
     _memo.remove(key);

@@ -39,12 +39,18 @@ class KomaDatabase {
   /// bookmarks and ordering. Before it, a series carried one `page` and a flat
   /// `completedChapterIds` list, which cannot express "read ch.1-5, stopped on
   /// page 12 of ch.6".
-  static const int _dbVersion = 2;
+  ///
+  /// v3 adds the `bookmarks` table so single-bookmark writes do not re-encode
+  /// and rewrite the entire library JSON blob in `kv_store`.
+  static const int _dbVersion = 3;
 
   static const String _tableKv = 'kv_store';
 
   /// Per-chapter rows, keyed by `(bookmark_key, chapter_id)`.
   static const String tableChapters = 'chapters';
+
+  /// Per-bookmark rows, keyed by `key`.
+  static const String tableBookmarks = 'bookmarks';
 
   /// Column list for [tableChapters], in `ChapterRecord` order.
   static const List<String> chapterColumns = [
@@ -103,11 +109,16 @@ class KomaDatabase {
           onCreate: (db, version) async {
             await _createKvTable(db);
             await _createChaptersTable(db);
+            await _createBookmarksTable(db);
           },
           onUpgrade: (db, oldVersion, newVersion) async {
             if (oldVersion < 2) {
               await _createChaptersTable(db);
               await _backfillChapters(db);
+            }
+            if (oldVersion < 3) {
+              await _createBookmarksTable(db);
+              await _backfillBookmarks(db);
             }
           },
         ),
@@ -169,6 +180,59 @@ class KomaDatabase {
     );
   }
 
+  static Future<void> _createBookmarksTable(DatabaseExecutor db) async {
+    await db.execute('''
+      CREATE TABLE $tableBookmarks (
+        key TEXT PRIMARY KEY,
+        payload TEXT NOT NULL,
+        updated_at_ms INTEGER NOT NULL DEFAULT 0
+      )
+    ''');
+  }
+
+  /// Seeds v3 `bookmarks` rows from the legacy `saved_bookmarks_v1` blob so an
+  /// upgraded device keeps its entire library without re-reading the blob.
+  /// Inserts sequentially (never `batch().commit()` inside `onUpgrade`).
+  static Future<void> _backfillBookmarks(DatabaseExecutor db) async {
+    try {
+      final rows = await db.query(
+        _tableKv,
+        columns: ['payload'],
+        where: 'store_key = ?',
+        whereArgs: const ['saved_bookmarks_v1'],
+        limit: 1,
+      );
+      if (rows.isEmpty) return;
+      final payload = rows.first['payload'];
+      if (payload is! String || payload.isEmpty) return;
+      final decoded = jsonDecode(payload);
+      if (decoded is! Map) return;
+
+      final seed = <Map<String, Object?>>[];
+      decoded.forEach((key, value) {
+        if (key is! String || key.isEmpty || value is! Map) return;
+        final updatedAtMs =
+            DateTime.tryParse('${value['updatedAt']}')?.millisecondsSinceEpoch ??
+                0;
+        seed.add({
+          'key': key,
+          'payload': jsonEncode(value),
+          'updated_at_ms': updatedAtMs,
+        });
+      });
+
+      for (final row in seed) {
+        await db.insert(
+          tableBookmarks,
+          row,
+          conflictAlgorithm: ConflictAlgorithm.ignore,
+        );
+      }
+    } catch (_) {
+      // An upgrade must never fail the open.
+    }
+  }
+
   /// Seeds v2 chapter rows from the v1 bookmark blob so an upgraded device
   /// keeps the read state it had.
   ///
@@ -202,6 +266,7 @@ class KomaDatabase {
         String bookmarkKey,
         String chapterId,
         int order, {
+        required bool read,
         required bool isLast,
         required int lastPage,
         required int lastReadMs,
@@ -212,7 +277,7 @@ class KomaDatabase {
           'name': '',
           'number': 0,
           'scanlator': null,
-          'read': 1,
+          'read': read ? 1 : 0,
           'bookmarked': 0,
           'last_page_read': isLast ? lastPage : 0,
           'source_order': order,
@@ -241,6 +306,7 @@ class KomaDatabase {
             key,
             ids[i],
             i,
+            read: true,
             isLast: ids[i] == lastId,
             lastPage: lastPage,
             lastReadMs: lastReadMs,
@@ -251,6 +317,7 @@ class KomaDatabase {
             key,
             lastId,
             ids.length,
+            read: false,
             isLast: true,
             lastPage: lastPage,
             lastReadMs: lastReadMs,

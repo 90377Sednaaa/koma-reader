@@ -262,6 +262,41 @@ void main() {
     expect(decoded.manga[1].lastModifiedMs, 0);
   });
 
+  test('BackupCategory order (field 2) sorts decoded categories', () {
+    // Wire-encode two categories in reverse order: "Second" (order=1) then "First" (order=0).
+    List<int> catMsg(String name, int order) {
+      final nameBytes = utf8.encode(name);
+      return [
+        0x0a, nameBytes.length, ...nameBytes, // field 1: name
+        0x10, order, // field 2: order
+      ];
+    }
+
+    final c1 = catMsg('Second', 1);
+    final c2 = catMsg('First', 0);
+    final raw = <int>[
+      0x12, c1.length, ...c1, // root field 2: BackupCategory
+      0x12, c2.length, ...c2, // root field 2: BackupCategory
+    ];
+    final decoded = decodeBackupBytes(raw).mihon;
+    expect(decoded.categories, ['First', 'Second']);
+  });
+
+  test('BackupTracking falls back to legacy field 3 (mediaIdInt)', () {
+    // BackupTracking: field 1 syncId=2 (AniList), field 3 mediaIdInt=42 (varint).
+    final track = <int>[0x08, 2, 0x18, 42];
+    final urlBytes = utf8.encode('/series/legacy');
+    final manga = <int>[
+      0x08, 1, // field 1: source
+      0x12, urlBytes.length, ...urlBytes, // field 2: url
+      0x92, 0x01, track.length, ...track, // field 18: tracking (tag = 18<<3|2 = 146 = 0x92 0x01)
+    ];
+    final raw = <int>[0x0a, manga.length, ...manga]; // root field 1: manga
+    final decoded = decodeBackupBytes(raw).mihon;
+    expect(decoded.manga.single.tracking.single.syncId, 2);
+    expect(decoded.manga.single.tracking.single.mediaId, 42);
+  });
+
   group('source preferences tier', () {
     test('scalar and list values survive the payload round trip', () {
       final backup = KomaBackup(

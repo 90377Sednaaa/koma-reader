@@ -11,6 +11,7 @@
 // inset from the scroll padding.
 import 'dart:async';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
@@ -18,6 +19,7 @@ import 'package:provider/provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../models/bookmark.dart';
 import '../../models/reader_mode.dart';
 import '../../providers/catalog_provider.dart';
 import '../../models/stub_source.dart';
@@ -45,6 +47,40 @@ import '../../theme/koma_typography.dart';
 import '../../tracker/tracker_models.dart';
 import '../../widgets/downloaded_manga_sheet.dart';
 import '../library/library_pipeline.dart';
+
+/// Offloads gzip/protobuf decode, Koma JSON parse, and initial merge planning
+/// into one background isolate so large backups never hitch the UI thread.
+/// Kept top-level so the isolate closure never captures `State` / `BuildContext`.
+Future<({MihonBackup mihon, KomaBackup? koma, RestorePlan mergePlan})>
+    _decodeAndPlanBackupAsync({
+  required List<int> bytes,
+  required Map<String, Bookmark> currentSaved,
+  required Map<String, Bookmark> currentLocal,
+  required bool currentMangaPrefsAreDefault,
+  required Set<String> installedSourceIds,
+}) =>
+        Isolate.run(() {
+          final decoded = decodeBackupBytes(bytes);
+          KomaBackup? koma;
+          if (decoded.komaPayloadJson != null) {
+            try {
+              koma = komaPayloadFromJson(decoded.komaPayloadJson!);
+            } catch (_) {
+              koma = null; // Corrupt payload degrades to a Mihon-only import.
+            }
+          }
+          final mergePlan = planRestore(RestoreInput(
+            koma: koma,
+            mihon: decoded.mihon,
+            currentSaved: currentSaved,
+            currentLocal: currentLocal,
+            currentMangaPrefsAreDefault: currentMangaPrefsAreDefault,
+            replace: false,
+            appSupportsSchemaVersion: kKomaBackupSchemaVersion,
+            installedSourceIds: installedSourceIds,
+          ));
+          return (mihon: decoded.mihon, koma: koma, mergePlan: mergePlan);
+        });
 
 /// The single long-running operation that currently owns this screen's
 /// loader. The screen has one file picker and one apply pipeline, so a second
@@ -112,6 +148,7 @@ class _BackupScreenState extends State<BackupScreen> {
   AutoBackupFormat _autoFormat = AutoBackupFormat.tachibk;
   String? _customBackupDir;
   List<LocalAutoBackupFile> _localSnapshots = const [];
+  BackupSelection _exportSelection = const BackupSelection();
 
   bool get _isBusy => _activeOp != _BackupOp.none;
   bool get _creatingTachibk => _activeOp == _BackupOp.creatingTachibk;
@@ -216,13 +253,20 @@ class _BackupScreenState extends State<BackupScreen> {
     }
   }
 
-  Future<BackupBuildInput> _collectBackupInput() async {
+  Future<BackupBuildInput> _collectBackupInput({
+    BackupSelection selection = const BackupSelection(),
+  }) async {
     final bookmarks = context.read<BookmarkProvider>();
     final saved = bookmarks.all;
-    final local = bookmarks.localEntriesForStats;
-    final readingEvents =
-        bookmarks.readEvents?.entries ?? const <ReadEventEntry>[];
-    final trackerMappings = _trackerMappingsOf(bookmarks.items.keys);
+    final local = selection.includeLocalProgress
+        ? bookmarks.localEntriesForStats
+        : const <Bookmark>[];
+    final readingEvents = selection.includeHistory
+        ? (bookmarks.readEvents?.entries ?? const <ReadEventEntry>[])
+        : const <ReadEventEntry>[];
+    final trackerMappings = selection.includeTrackers
+        ? _trackerMappingsOf(bookmarks.items.keys)
+        : const <BackupTrackerMapping>[];
 
     await _readerPrefs.load();
     await _known.load();
@@ -257,7 +301,9 @@ class _BackupScreenState extends State<BackupScreen> {
       mutedUpdates: mutedUpdates,
       libraryDisplayPrefs: displayPrefs.toMap(),
       chaptersByKey: await _chapters.forBookmarks(saved.map((b) => b.key)),
-      sourcePreferences: await _collectSourcePreferences(),
+      sourcePreferences: selection.includeSourcePrefs
+          ? await _collectSourcePreferences()
+          : const {},
       appVersion: 'koma',
     );
   }
@@ -339,7 +385,7 @@ class _BackupScreenState extends State<BackupScreen> {
       _exportNotice = null;
     });
     try {
-      final input = await _collectBackupInput();
+      final input = await _collectBackupInput(selection: _exportSelection);
       final backup = buildKomaBackup(input);
       final bytes = jsonFormat
           ? encodeJsonBackupBytes(backup)
@@ -452,6 +498,25 @@ class _BackupScreenState extends State<BackupScreen> {
     await _restoreFromPath(path);
   }
 
+  Future<void> _restoreSnapshotFile(LocalAutoBackupFile snap) async {
+    if (_isBusy) return;
+    setState(() {
+      _activeOp = _BackupOp.restoring;
+      _importNotice = null;
+    });
+    try {
+      final bytes = await File(snap.path).readAsBytes();
+      await _restoreFromBytes(bytes);
+    } catch (e) {
+      if (mounted) {
+        setState(() => _importNotice =
+            _Notice('Restore failed: $e', _NoticeTone.error));
+      }
+    } finally {
+      if (mounted) setState(() => _activeOp = _BackupOp.none);
+    }
+  }
+
   Future<void> _restoreFromPath(String path) async {
     if (_isBusy) return;
     setState(() {
@@ -477,15 +542,27 @@ class _BackupScreenState extends State<BackupScreen> {
 
   Future<void> _restoreFromBytes(List<int> bytes) async {
     try {
-      final decoded = await decodeBackupBytesAsync(bytes);
-      KomaBackup? koma;
-      if (decoded.komaPayloadJson != null) {
-        try {
-          koma = komaPayloadFromJson(decoded.komaPayloadJson!);
-        } catch (_) {
-          koma = null; // Corrupt payload degrades to a Mihon-only import.
-        }
+      final bookmarks = context.read<BookmarkProvider>();
+      Set<String> installedSourceIds = const {};
+      try {
+        installedSourceIds =
+            context.read<CatalogProvider>().sources.map((s) => s.id).toSet();
+      } catch (_) {
+        // CatalogProvider may not be mounted in isolated widget tests.
       }
+
+      // Decode gzip/protobuf, parse Koma JSON, AND compute the initial merge
+      // plan in a single top-level background isolate (never captures `this`).
+      final parsed = await _decodeAndPlanBackupAsync(
+        bytes: bytes,
+        currentSaved: Map<String, Bookmark>.of(bookmarks.items),
+        currentLocal: {
+          for (final b in bookmarks.localEntriesForStats) b.key: b,
+        },
+        currentMangaPrefsAreDefault: _mangaPrefs.isDefault,
+        installedSourceIds: installedSourceIds,
+      );
+      _assertPlanCounts(parsed.mergePlan);
       if (!mounted) return;
 
       // A restore never drops a title for a missing extension: it keeps a stub
@@ -495,13 +572,16 @@ class _BackupScreenState extends State<BackupScreen> {
       // The preview sheet is interactive: hand the loader back before it
       // opens, then take it again for the apply pass.
       setState(() => _activeOp = _BackupOp.none);
-      final replace = await _previewAndConfirm(koma, decoded.mihon);
-      if (replace == null || !mounted) return;
+      final choice = await _previewAndConfirm(
+        parsed.koma,
+        parsed.mihon,
+        initialMergePlan: parsed.mergePlan,
+      );
+      if (choice == null || !mounted) return;
       setState(() => _activeOp = _BackupOp.restoring);
-      final finalPlan = _planFor(koma, decoded.mihon, replace: replace);
-      await _applyPlan(finalPlan);
+      await _applyPlan(choice.plan, selection: choice.selection);
       if (mounted) {
-        await _showRestoreSummaryDialog(finalPlan);
+        await _showRestoreSummaryDialog(choice.plan);
       }
     } on BackupFormatException {
       if (mounted) {
@@ -518,9 +598,7 @@ class _BackupScreenState extends State<BackupScreen> {
     }
   }
 
-  /// One re-plannable entry point: the preview builds the merge plan, and
-  /// an Apply with Replace re-plans with wipe semantics before applying.
-  RestorePlan _planFor(
+  RestoreInput _buildRestoreInput(
     KomaBackup? koma,
     MihonBackup mihon, {
     required bool replace,
@@ -533,7 +611,7 @@ class _BackupScreenState extends State<BackupScreen> {
     } catch (_) {
       // CatalogProvider may not be mounted in isolated widget tests.
     }
-    final plan = planRestore(RestoreInput(
+    return RestoreInput(
       koma: koma,
       mihon: mihon,
       currentSaved: Map.of(bookmarks.items),
@@ -544,8 +622,10 @@ class _BackupScreenState extends State<BackupScreen> {
       replace: replace,
       appSupportsSchemaVersion: kKomaBackupSchemaVersion,
       installedSourceIds: installedSourceIds,
-    ));
+    );
+  }
 
+  void _assertPlanCounts(RestorePlan plan) {
     // Every planned write is counted exactly once by planRestore. There is no
     // post-processing step that appends or re-counts rows, which is what used
     // to let added + merged exceed the number of writes.
@@ -555,30 +635,58 @@ class _BackupScreenState extends State<BackupScreen> {
       '${plan.addedCount} added + ${plan.mergedCount} merged '
       '!= ${plan.savedWrites.length} writes',
     );
+  }
+
+  /// Synchronous fallback used when lazily switching to Replace mode once in
+  /// the preview sheet (cached immediately so subsequent chip taps are O(1)).
+  RestorePlan _planFor(
+    KomaBackup? koma,
+    MihonBackup mihon, {
+    required bool replace,
+  }) {
+    final plan = planRestore(_buildRestoreInput(koma, mihon, replace: replace));
+    _assertPlanCounts(plan);
     return plan;
   }
 
-  /// Shows the merge-plan preview and returns null (cancel), false (merge),
-  /// or true (replace, after the typed confirmation).
-  Future<bool?> _previewAndConfirm(
+  /// Shows the merge-plan preview and returns null (cancel), or the chosen
+  /// plan + selective tier flags (after the typed confirmation for replace).
+  Future<({RestorePlan plan, BackupSelection selection})?> _previewAndConfirm(
     KomaBackup? koma,
-    MihonBackup mihon,
-  ) {
-    return showKomaGlassSheet<String>(
+    MihonBackup mihon, {
+    required RestorePlan initialMergePlan,
+  }) {
+    return showKomaGlassSheet<({RestorePlan plan, BackupSelection selection})>(
       context: context,
       title: 'Restore backup',
       isScrollControlled: true,
       maxHeightFactor: 0.90,
       builder: (sheetContext) {
         var replace = false;
+        var selection = const BackupSelection();
+        RestorePlan? cachedReplacePlan;
+        final cachedMergeMissing = groupedMissingSources(initialMergePlan);
+        List<GroupedMissingSource>? cachedReplaceMissing;
         return StatefulBuilder(
           builder: (sheetContext2, setSheet) {
-            final plan = _planFor(koma, mihon, replace: replace);
-            return SingleChildScrollView(
-              padding: const EdgeInsets.fromLTRB(20, 4, 20, 16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
+            final colors = sheetContext2.komaColors;
+            final plan = replace
+                ? (cachedReplacePlan ??= _planFor(koma, mihon, replace: true))
+                : initialMergePlan;
+            final missingGroups = replace
+                ? (cachedReplaceMissing ??= groupedMissingSources(plan))
+                : cachedMergeMissing;
+            final hasKomaPayload = koma != null && !plan.schemaSkipped;
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Flexible(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
                   Text(
                     '${plan.savedWrites.length} titles - '
                     '${plan.addedCount} new, ${plan.mergedCount} merged'
@@ -588,27 +696,78 @@ class _BackupScreenState extends State<BackupScreen> {
                   const SizedBox(height: 4),
                   Text(
                     '${plan.categoriesSeen.length} categories - '
-                    '${plan.trackerMappings.length} tracked titles',
+                    '${selection.includeTrackers ? plan.trackerMappings.length : 0} tracked titles',
                     style: sheetContext2.komaText.bodySmall,
                   ),
-                  if (plan.schemaSkipped) ...[
-                    const SizedBox(height: 8),
-                    Text(
-                      'This backup is from a newer Koma - only the '
-                      'Mihon-compatible part restores.',
-                      style: sheetContext2.komaText.bodySmallStrong.copyWith(
-                        color: AppColors.warning,
+                  const SizedBox(height: 10),
+                  // Scope banner: plain statement of what crosses the boundary
+                  // before the user commits.
+                  Container(
+                    key: const ValueKey('backup_scope_banner'),
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: colors.surfaceHigh,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: sheetContext2.komaHairline(const Color(0x1AFFFFFF)),
                       ),
                     ),
-                  ],
-                  for (final line in plan.skippedSample) ...[
-                    const SizedBox(height: 4),
-                    Text(
-                      'Skipped: $line',
-                      style: sheetContext2.komaText.meta,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Icon(
+                              Icons.info_outline_rounded,
+                              size: 15,
+                              color: colors.primary,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                hasKomaPayload
+                                    ? 'Koma backup: restores library, per-chapter progress, categories, and selected tiers below.'
+                                    : 'Mihon backup: restores library, chapters, categories, history, and AniList links. Koma-only display preferences stay unchanged.',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  height: 1.35,
+                                  color: colors.textPrimary,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        if (plan.sourcePreferences.isNotEmpty &&
+                            !replace &&
+                            selection.includeSourcePrefs) ...[
+                          const SizedBox(height: 6),
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Icon(
+                                Icons.tune_rounded,
+                                size: 15,
+                                color: AppColors.warning,
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  'Extension settings overwrite existing values even in Merge mode.',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    height: 1.35,
+                                    color: colors.textPrimary,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ],
                     ),
-                  ],
-                  const SizedBox(height: 14),
+                  ),
+                  const SizedBox(height: 10),
                   Wrap(
                     spacing: 8,
                     children: [
@@ -620,6 +779,14 @@ class _BackupScreenState extends State<BackupScreen> {
                       ChoiceChip(
                         label: const Text('Replace library'),
                         selected: replace,
+                        selectedColor: AppColors.danger,
+                        checkmarkColor: Colors.white,
+                        labelStyle: replace
+                            ? const TextStyle(
+                                color: Colors.white,
+                                fontWeight: FontWeight.w600,
+                              )
+                            : null,
                         onSelected: (_) => setSheet(() => replace = true),
                       ),
                     ],
@@ -633,23 +800,161 @@ class _BackupScreenState extends State<BackupScreen> {
                       style: sheetContext2.komaText.bodySmall,
                     ),
                   ],
-                  const SizedBox(height: 14),
-                  FilledButton(
+                  if (missingGroups.isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    Container(
+                      key: const ValueKey('backup_missing_sources_group'),
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: colors.surfaceHigh,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: sheetContext2.komaHairline(const Color(0x1AFFFFFF)),
+                        ),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              const Icon(
+                                Icons.extension_off_rounded,
+                                size: 15,
+                                color: AppColors.warning,
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  '${missingGroups.length} missing ${missingGroups.length == 1 ? 'extension' : 'extensions'}',
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: colors.textPrimary,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 6),
+                          for (final group in missingGroups.take(6))
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 2),
+                              child: Text(
+                                '${group.name} · ${group.titleCount} ${group.titleCount == 1 ? 'title' : 'titles'}',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: colors.textPrimary,
+                                ),
+                              ),
+                            ),
+                          if (missingGroups.length > 6)
+                            Text(
+                              '+${missingGroups.length - 6} more extensions',
+                              style: sheetContext2.komaText.meta,
+                            ),
+                          const SizedBox(height: 4),
+                          Text(
+                            'Titles still restore and can be matched to another source later.',
+                            style: sheetContext2.komaText.meta,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                  if (plan.schemaSkipped) ...[
+                    const SizedBox(height: 8),
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Icon(
+                          Icons.warning_amber_rounded,
+                          size: 15,
+                          color: AppColors.warning,
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            'This backup is from a newer Koma - only the '
+                            'Mihon-compatible part restores.',
+                            style: sheetContext2.komaText.bodySmallStrong,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                  for (final line in plan.skippedSample) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      'Skipped: $line',
+                      style: sheetContext2.komaText.meta,
+                    ),
+                  ],
+                  const SizedBox(height: 12),
+                  Text(
+                    'Include in restore',
+                    style: sheetContext2.komaText.meta,
+                  ),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: [
+                      FilterChip(
+                        label: const Text('Local progress'),
+                        selected: selection.includeLocalProgress,
+                        onSelected: (v) => setSheet(() => selection =
+                            selection.copyWith(includeLocalProgress: v)),
+                      ),
+                      FilterChip(
+                        label: const Text('History'),
+                        selected: selection.includeHistory,
+                        onSelected: (v) => setSheet(() =>
+                            selection = selection.copyWith(includeHistory: v)),
+                      ),
+                      FilterChip(
+                        label: const Text('Trackers'),
+                        selected: selection.includeTrackers,
+                        onSelected: (v) => setSheet(() =>
+                            selection = selection.copyWith(includeTrackers: v)),
+                      ),
+                      FilterChip(
+                        label: const Text('Extension settings'),
+                        selected: selection.includeSourcePrefs,
+                        onSelected: (v) => setSheet(() => selection =
+                            selection.copyWith(includeSourcePrefs: v)),
+                      ),
+                    ],
+                  ),
+                      ],
+                    ),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 8, 20, 16),
+                  child: FilledButton(
+                    style: replace
+                        ? FilledButton.styleFrom(
+                            backgroundColor: AppColors.danger,
+                            foregroundColor: Colors.white,
+                          )
+                        : null,
                     onPressed: () => Navigator.pop(
-                        sheetContext2, replace ? 'replace' : 'merge'),
+                      sheetContext2,
+                      (plan: plan, selection: selection),
+                    ),
                     child: const Text('Apply'),
                   ),
-                ],
-              ),
+                ),
+              ],
             );
           },
         );
       },
     ).then((choice) async {
-      if (choice == 'merge') return false;
-      if (choice != 'replace') return null;
+      if (choice == null) return null;
+      if (!choice.plan.wipeFirst) return choice;
       final confirmed = await _typedReplaceConfirm();
-      return confirmed ? true : null;
+      return confirmed ? choice : null;
     });
   }
 
@@ -666,16 +971,43 @@ class _BackupScreenState extends State<BackupScreen> {
   /// Applies the plan through the provider and the device-local stores.
   /// Wipe strictly precedes the writes; the accepted residual race is a
   /// single in-flight write re-landing after the batch delete.
-  Future<void> _applyPlan(RestorePlan plan) async {
+  Future<void> _applyPlan(
+    RestorePlan plan, {
+    BackupSelection selection = const BackupSelection(),
+  }) async {
     final bookmarks = context.read<BookmarkProvider>();
+    TrackerProvider? tracker;
+    try {
+      tracker = Provider.of<TrackerProvider>(context, listen: false);
+    } on ProviderNotFoundException {
+      // No tracker on this build/harness.
+    }
+    final ReadEventStore events;
+    if (bookmarks.readEvents != null) {
+      events = bookmarks.readEvents!;
+    } else {
+      events = _ownEvents ??= ReadEventStore();
+      await events.load();
+    }
     if (plan.wipeFirst) {
       await bookmarks.wipeLibraryForRestore();
       await _readerPrefs.clearAll();
       // Chapters hang off bookmark keys, so a replace has to clear them too -
       // otherwise rows for titles that no longer exist linger in the table.
       await _chapters.deleteAll();
+      await events.clear();
+      await _known.clearAll();
+      await _stubSources.clear();
+      await MihonExtensionService.instance.memoStore.clear();
+      await tracker?.clearMappings();
     }
     await bookmarks.restoreBookmarks(plan.savedWrites);
+    if (plan.categoriesSeen.isNotEmpty || plan.wipeFirst) {
+      await bookmarks.restoreCategories(
+        plan.categoriesSeen,
+        replace: plan.wipeFirst,
+      );
+    }
     // Per-chapter tier: written after the bookmarks so a chapter row can never
     // reference a title that is not in the library yet.
     await _chapters.upsertAll(plan.chapters);
@@ -690,7 +1022,9 @@ class _BackupScreenState extends State<BackupScreen> {
           ),
       ]);
     }
-    await bookmarks.restoreLocalRows(plan.localWrites);
+    if (selection.includeLocalProgress) {
+      await bookmarks.restoreLocalRows(plan.localWrites);
+    }
     // One write for every override: persisting per title rewrote the whole
     // JSON map once per row.
     final modes = <String, ReaderMode>{};
@@ -703,23 +1037,18 @@ class _BackupScreenState extends State<BackupScreen> {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString('reader_mode', plan.defaultReaderMode);
     }
-    final ReadEventStore events;
-    if (bookmarks.readEvents != null) {
-      events = bookmarks.readEvents!;
-    } else {
-      events = _ownEvents ??= ReadEventStore();
-      await events.load();
-    }
     // Same reason: the log is one JSON blob, so a per-event record re-encoded
     // it once per row.
-    await events.recordAll([
-      for (final event in plan.readingEvents)
-        ReadEventEntry(
-          timestamp: event.timestamp,
-          bookmarkKey: event.bookmarkKey,
-          chapterId: event.chapterId,
-        ),
-    ]);
+    if (selection.includeHistory) {
+      await events.recordAll([
+        for (final event in plan.readingEvents)
+          ReadEventEntry(
+            timestamp: event.timestamp,
+            bookmarkKey: event.bookmarkKey,
+            chapterId: event.chapterId,
+          ),
+      ]);
+    }
     if (plan.mangaPreferencesJson != null) {
       await _mangaPrefs.replaceFromJson(plan.mangaPreferencesJson!);
     }
@@ -734,7 +1063,9 @@ class _BackupScreenState extends State<BackupScreen> {
       await memoStore.load();
       memoStore.seedAll(plan.mihonMemo);
     }
-    await _applySourcePreferences(plan.sourcePreferences);
+    if (selection.includeSourcePrefs) {
+      await _applySourcePreferences(plan.sourcePreferences);
+    }
     if (plan.extensionRepos.isNotEmpty) {
       final prefs = await SharedPreferences.getInstance();
       final existing =
@@ -758,7 +1089,9 @@ class _BackupScreenState extends State<BackupScreen> {
           LibraryDisplayPrefs.fromMap(plan.libraryDisplayPrefs);
       await restoredPrefs.save();
     }
-    _restoreTrackerMappings(plan);
+    if (selection.includeTrackers) {
+      _restoreTrackerMappings(plan);
+    }
     if (!mounted) return;
     setState(() => _importNotice = _Notice(
           '${plan.savedWrites.length} titles restored (${plan.addedCount} new, '
@@ -927,6 +1260,9 @@ class _BackupScreenState extends State<BackupScreen> {
               busyJson: _creatingJson,
               blocked: _exportBlocked,
               notice: _exportNotice,
+              selection: _exportSelection,
+              onSelectionChanged: (next) =>
+                  setState(() => _exportSelection = next),
               onCreate: () => _createBackup(jsonFormat: false),
               onCreateJson: () => _createBackup(jsonFormat: true),
             ),
@@ -935,7 +1271,12 @@ class _BackupScreenState extends State<BackupScreen> {
               busy: _activeOp == _BackupOp.restoring,
               blocked: _importBlocked,
               notice: _importNotice,
+              latestSnapshot:
+                  _localSnapshots.isEmpty ? null : _localSnapshots.first,
               onRestore: _restoreBackup,
+              onRestoreLatestSnapshot: _localSnapshots.isEmpty
+                  ? null
+                  : () => _restoreSnapshotFile(_localSnapshots.first),
             ),
             const SizedBox(height: 12),
             _AutoBackupCard(
@@ -963,24 +1304,7 @@ class _BackupScreenState extends State<BackupScreen> {
               onPickFolder: _pickBackupFolder,
               onResetFolder: _resetBackupFolder,
               onBackupNow: _runLocalAutoBackupNow,
-              onRestoreSnapshot: (snap) async {
-                if (_isBusy) return;
-                setState(() {
-                  _activeOp = _BackupOp.restoring;
-                  _importNotice = null;
-                });
-                try {
-                  final bytes = await File(snap.path).readAsBytes();
-                  await _restoreFromBytes(bytes);
-                } catch (e) {
-                  if (mounted) {
-                    setState(() => _importNotice =
-                        _Notice('Restore failed: $e', _NoticeTone.error));
-                  }
-                } finally {
-                  if (mounted) setState(() => _activeOp = _BackupOp.none);
-                }
-              },
+              onRestoreSnapshot: _restoreSnapshotFile,
               onShareSnapshot: (snap) async {
                 try {
                   final bytes = await File(snap.path).readAsBytes();
@@ -1029,6 +1353,8 @@ class _ExportCard extends StatelessWidget {
     required this.busyJson,
     required this.blocked,
     required this.notice,
+    required this.selection,
+    required this.onSelectionChanged,
     required this.onCreate,
     required this.onCreateJson,
   });
@@ -1041,6 +1367,8 @@ class _ExportCard extends StatelessWidget {
   /// the hint below says why - a dead tap is worse than a disabled button.
   final bool blocked;
   final _Notice? notice;
+  final BackupSelection selection;
+  final ValueChanged<BackupSelection> onSelectionChanged;
   final VoidCallback onCreate;
   final VoidCallback onCreateJson;
 
@@ -1074,7 +1402,47 @@ class _ExportCard extends StatelessWidget {
             'preference into a .tachibk (Mihon-compatible) or readable .json file.',
             style: TextStyle(fontSize: 12, height: 1.3, color: colors.textMuted),
           ),
-          const SizedBox(height: 14),
+          const SizedBox(height: 10),
+          Wrap(
+            key: const ValueKey('backup_export_selection'),
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              FilterChip(
+                label: const Text('Local progress'),
+                selected: selection.includeLocalProgress,
+                onSelected: disabled
+                    ? null
+                    : (v) => onSelectionChanged(
+                        selection.copyWith(includeLocalProgress: v)),
+              ),
+              FilterChip(
+                label: const Text('History'),
+                selected: selection.includeHistory,
+                onSelected: disabled
+                    ? null
+                    : (v) => onSelectionChanged(
+                        selection.copyWith(includeHistory: v)),
+              ),
+              FilterChip(
+                label: const Text('Trackers'),
+                selected: selection.includeTrackers,
+                onSelected: disabled
+                    ? null
+                    : (v) => onSelectionChanged(
+                        selection.copyWith(includeTrackers: v)),
+              ),
+              FilterChip(
+                label: const Text('Extension settings'),
+                selected: selection.includeSourcePrefs,
+                onSelected: disabled
+                    ? null
+                    : (v) => onSelectionChanged(
+                        selection.copyWith(includeSourcePrefs: v)),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
           Row(
             children: [
               Expanded(
@@ -1148,6 +1516,8 @@ class _ImportCard extends StatelessWidget {
     required this.blocked,
     required this.notice,
     required this.onRestore,
+    this.latestSnapshot,
+    this.onRestoreLatestSnapshot,
   });
 
   /// A restore owns the loader: the spinner and every progress line land
@@ -1159,6 +1529,8 @@ class _ImportCard extends StatelessWidget {
   final bool blocked;
   final _Notice? notice;
   final VoidCallback onRestore;
+  final LocalAutoBackupFile? latestSnapshot;
+  final VoidCallback? onRestoreLatestSnapshot;
 
   @override
   Widget build(BuildContext context) {
@@ -1193,7 +1565,7 @@ class _ImportCard extends StatelessWidget {
           SizedBox(
             width: double.infinity,
             height: 46,
-            child: FilledButton.tonalIcon(
+            child: FilledButton.icon(
               key: const ValueKey('backup_restore_button'),
               style: _backupPrimaryButtonStyle(colors),
               onPressed: (busy || blocked) ? null : onRestore,
@@ -1214,6 +1586,27 @@ class _ImportCard extends StatelessWidget {
               ),
             ),
           ),
+          if (latestSnapshot != null && onRestoreLatestSnapshot != null) ...[
+            const SizedBox(height: 8),
+            SizedBox(
+              width: double.infinity,
+              height: 42,
+              child: FilledButton.tonalIcon(
+                key: const ValueKey('backup_restore_latest_button'),
+                style: _backupSecondaryButtonStyle(context, colors),
+                onPressed: (busy || blocked) ? null : onRestoreLatestSnapshot,
+                icon: const Icon(Icons.history_rounded, size: 17),
+                label: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    'Restore latest snapshot (${latestSnapshot!.fileName})',
+                    maxLines: 1,
+                    softWrap: false,
+                  ),
+                ),
+              ),
+            ),
+          ],
           _NoticeLine(
             notice: notice,
             blockedHint: blocked ? 'Available when the current task finishes.' : null,

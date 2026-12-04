@@ -363,11 +363,25 @@ DecodedBackup decodeBackupBytes(List<int> raw) {
     throw const BackupFormatException('not a protobuf backup');
   }
 
-  final categories = <String>[
-    for (final bytes in _messages(fields, 2))
-      // Null-aware element: adds the name only when field 1 is present.
-      ?_singleString(_ProtoReader(bytes).readAll(), 1),
-  ];
+  final rawCategories = <({String name, int order, int index})>[];
+  var catIndex = 0;
+  for (final bytes in _messages(fields, 2)) {
+    final cf = _ProtoReader(bytes).readAll();
+    final name = _singleString(cf, 1);
+    if (name != null) {
+      rawCategories.add((
+        name: name,
+        order: _singleInt(cf, 2) ?? catIndex,
+        index: catIndex,
+      ));
+    }
+    catIndex++;
+  }
+  rawCategories.sort((a, b) {
+    final cmp = a.order.compareTo(b.order);
+    return cmp != 0 ? cmp : a.index.compareTo(b.index);
+  });
+  final categories = <String>[for (final c in rawCategories) c.name];
   final sources = <MihonBackupSource>[
     for (final bytes in _messages(fields, 101))
       MihonBackupSource(
@@ -423,7 +437,9 @@ MihonBackupManga _decodeManga(List<int> bytes) {
         return MihonBackupTracking(
           syncId: _singleInt(tf, 1) ?? 0,
           libraryId: _singleInt(tf, 2) ?? 0,
-          mediaId: _singleInt(tf, 100) ?? 0,
+          // Field 100 is mediaId (int64); older Tachiyomi backups wrote
+          // legacy field 3 (mediaIdInt).
+          mediaId: _singleInt(tf, 100) ?? _singleInt(tf, 3) ?? 0,
           title: _singleString(tf, 5) ?? '',
         );
       }(),

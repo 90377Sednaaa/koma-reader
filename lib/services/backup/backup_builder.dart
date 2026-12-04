@@ -82,6 +82,9 @@ KomaBackup buildKomaBackup(BackupBuildInput input) => KomaBackup(
       mutedUpdates: input.mutedUpdates,
       libraryDisplayPrefs: input.libraryDisplayPrefs,
       sourcePreferences: input.sourcePreferences,
+      chapters: [
+        for (final list in input.chaptersByKey.values) ...list,
+      ],
     );
 
 /// Category order = first-seen across saved. Bookmarks with an empty
@@ -100,6 +103,15 @@ MihonBackup toMihonBackup(
   final mediaIdByKey = {
     for (final t in backup.trackerMappings) t.bookmarkKey: t.anilistMediaId,
   };
+  final effectiveChaptersByKey = chaptersByKey.isNotEmpty
+      ? chaptersByKey
+      : () {
+          final grouped = <String, List<ChapterRecord>>{};
+          for (final c in backup.chapters) {
+            grouped.putIfAbsent(c.bookmarkKey, () => []).add(c);
+          }
+          return grouped;
+        }();
   final manga = <MihonBackupManga>[];
   final sourceIdByMihonId = <int, String>{};
   for (final b in backup.saved) {
@@ -110,7 +122,7 @@ MihonBackup toMihonBackup(
         ? ''
         : mihonChapterUrlFor(b.sourceId, b.lastChapterId);
 
-    final stored = chaptersByKey[b.key] ?? const <ChapterRecord>[];
+    final stored = effectiveChaptersByKey[b.key] ?? const <ChapterRecord>[];
     final chapters = <MihonBackupChapter>[];
     final history = <MihonBackupHistory>[];
 

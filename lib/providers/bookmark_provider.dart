@@ -1182,18 +1182,50 @@ class BookmarkProvider extends ChangeNotifier {
 
   /// Restore path for the unsaved device-local tier: every row is mirrored
   /// into the in-memory local tier (so progressFor/continueEntries see it
-  /// immediately) and persisted through [LocalProgressStore].
+  /// immediately) and persisted in a single batched write through
+  /// [LocalProgressStore].
   Future<void> restoreLocalRows(List<Bookmark> rows) async {
     if (rows.isEmpty) return;
     await ensureLocalProgressLoaded();
     for (final b in rows) {
       _localItems[b.key] = b;
-      try {
-        await _localProgress.upsert(b);
-      } catch (_) {
-        // Local progress is best-effort; memory keeps this session covered.
+    }
+    try {
+      await _localProgress.upsertAll(rows);
+    } catch (_) {
+      // Local progress is best-effort; memory keeps this session covered.
+    }
+    notifyListeners();
+  }
+
+  /// Persists category names restored from a backup (preserving order and
+  /// empty categories). In replace mode, replaces [_customCategories]; in
+  /// merge mode, appends any category not already present.
+  Future<void> restoreCategories(
+    List<String> categories, {
+    bool replace = false,
+  }) async {
+    await ensureLocalProgressLoaded();
+    final cleaned = <String>[];
+    final seen = <String>{};
+    for (final raw in categories) {
+      final name = raw.trim();
+      if (name.isEmpty) continue;
+      if (seen.add(name.toLowerCase())) cleaned.add(name);
+    }
+    if (replace) {
+      _customCategories
+        ..clear()
+        ..addAll(cleaned);
+    } else {
+      final existing = _customCategories.map((c) => c.toLowerCase()).toSet();
+      for (final name in cleaned) {
+        if (existing.add(name.toLowerCase())) {
+          _customCategories.add(name);
+        }
       }
     }
+    await _persistCategories();
     notifyListeners();
   }
 

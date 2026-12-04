@@ -4,12 +4,15 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import 'package:koma/models/bookmark.dart';
+import 'package:koma/models/chapter_record.dart';
 import 'package:koma/models/reader_mode.dart';
 import 'package:koma/services/backup/backup_sources.dart';
 import 'package:koma/services/backup/library_key_migration.dart';
 import 'package:koma/services/bookmark_store.dart';
+import 'package:koma/services/chapter_store.dart';
 import 'package:koma/services/download_store.dart';
 import 'package:koma/services/koma_database.dart';
 import 'package:koma/services/local_progress_store.dart';
@@ -53,6 +56,7 @@ LibraryKeyMigration _migration(
   UpdateKnownStore? known,
   MutedUpdatesStore? muted,
   ReaderPrefsStore? readerPrefs,
+  ChapterStore? chapters,
   DownloadStore? downloads,
   Future<Directory?> Function()? root,
 }) =>
@@ -63,6 +67,7 @@ LibraryKeyMigration _migration(
       known: known ?? UpdateKnownStore(),
       muted: muted ?? MutedUpdatesStore(),
       readerPrefs: readerPrefs ?? ReaderPrefsStore(),
+      chapters: chapters,
       downloads: downloads,
       downloadsRoot: root,
     );
@@ -478,6 +483,40 @@ void main() {
       expect(rows, hasLength(1));
       expect(rows.single.key, wcKey);
       expect(rows.single.updatedAt, DateTime.utc(2026, 11, 1));
+    });
+
+    test('re-keys ChapterStore rows onto the canonical bookmark key', () async {
+      sqfliteFfiInit();
+      SharedPreferences.setMockInitialValues({});
+      final tempDir = await Directory.systemTemp.createTemp('koma_mig_ch_');
+      final db = KomaDatabase(
+        factory: databaseFactoryFfi,
+        pathOverride: '${tempDir.path}/test.db',
+      );
+      addTearDown(() async {
+        await (await db.open())?.close();
+        if (tempDir.existsSync()) await tempDir.delete(recursive: true);
+      });
+      final chapters = ChapterStore(database: db);
+      await chapters.upsertAll([
+        ChapterRecord(
+          bookmarkKey: _legacyKey,
+          chapterId: '/ch/1',
+          read: true,
+          lastPageRead: 9,
+          sourceOrder: 0,
+        ),
+      ]);
+      final store = BookmarkStore();
+      await store.upsertBookmarks([_row(key: _legacyKey, completed: ['/ch/1'])]);
+
+      await _migration(store, chapters: chapters).run();
+
+      expect(await chapters.forBookmark(_legacyKey), isEmpty);
+      final moved = await chapters.forBookmark(_canonicalKey);
+      expect(moved, hasLength(1));
+      expect(moved.single.chapterId, '/ch/1');
+      expect(moved.single.lastPageRead, 9);
     });
   });
 }

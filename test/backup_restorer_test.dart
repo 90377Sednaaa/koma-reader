@@ -616,6 +616,143 @@ void main() {
       expect(plan.addedCount, 0);
       expect(plan.mergedCount, 1);
     });
+
+    test('duplicate entries in one backup keep added + merged == savedWrites.length',
+        () {
+      final plan = planRestore(RestoreInput(
+        koma: null,
+        mihon: MihonBackup(manga: [
+          MihonBackupManga(
+            source: _kExtNumericId,
+            url: '/series/dup',
+            title: 'Dup A',
+            chapters: [
+              MihonBackupChapter(
+                  url: '/ch/1', name: 'Ch. 1', read: true, sourceOrder: 0),
+            ],
+          ),
+          MihonBackupManga(
+            source: _kExtNumericId,
+            url: '/series/dup',
+            title: 'Dup B',
+            chapters: [
+              MihonBackupChapter(
+                  url: '/ch/2', name: 'Ch. 2', read: true, sourceOrder: 1),
+            ],
+          ),
+        ]),
+        currentSaved: const {},
+        currentLocal: const {},
+        currentMangaPrefsAreDefault: true,
+        replace: false,
+        appSupportsSchemaVersion: kKomaBackupSchemaVersion,
+        installedSourceIds: _kInstalledSources,
+      ));
+      expect(plan.savedWrites, hasLength(1));
+      expect(plan.addedCount, 1);
+      expect(plan.mergedCount, 0);
+      expect(plan.addedCount + plan.mergedCount, plan.savedWrites.length);
+      expect(
+        plan.savedWrites.single.completedChapterIds,
+        containsAll(['/ch/1', '/ch/2']),
+      );
+    });
+
+    test('Mihon favorite == false lands in localWrites instead of savedWrites',
+        () {
+      final plan = planRestore(RestoreInput(
+        koma: null,
+        mihon: MihonBackup(manga: [
+          MihonBackupManga(
+            source: _kExtNumericId,
+            url: '/series/unsaved',
+            title: 'Unsaved History',
+            favorite: false,
+            chapters: [
+              MihonBackupChapter(
+                url: '/ch/1',
+                name: 'Ch. 1',
+                read: false,
+                lastPageRead: 5,
+                sourceOrder: 0,
+              ),
+            ],
+          ),
+        ]),
+        currentSaved: const {},
+        currentLocal: const {},
+        currentMangaPrefsAreDefault: true,
+        replace: false,
+        appSupportsSchemaVersion: kKomaBackupSchemaVersion,
+        installedSourceIds: _kInstalledSources,
+      ));
+      expect(plan.savedWrites, isEmpty);
+      expect(plan.localWrites, hasLength(1));
+      expect(plan.localWrites.single.title, 'Unsaved History');
+    });
+
+    test('Mihon BackupTracking (AniList) imports into plan.trackerMappings',
+        () {
+      final plan = planRestore(RestoreInput(
+        koma: null,
+        mihon: MihonBackup(manga: [
+          MihonBackupManga(
+            source: _kExtNumericId,
+            url: '/series/tracked',
+            title: 'Tracked Title',
+            tracking: [
+              MihonBackupTracking(
+                syncId: kAniListSyncId,
+                libraryId: 99,
+                mediaId: 30002,
+                title: 'Tracked Title',
+              ),
+            ],
+          ),
+        ]),
+        currentSaved: const {},
+        currentLocal: const {},
+        currentMangaPrefsAreDefault: true,
+        replace: false,
+        appSupportsSchemaVersion: kKomaBackupSchemaVersion,
+        installedSourceIds: _kInstalledSources,
+      ));
+      expect(plan.trackerMappings, hasLength(1));
+      expect(plan.trackerMappings.single.anilistMediaId, 30002);
+      expect(
+        plan.trackerMappings.single.bookmarkKey,
+        plan.savedWrites.single.key,
+      );
+    });
+
+    test('groupedMissingSources aggregates one row per missing extension', () {
+      final plan = planRestore(RestoreInput(
+        koma: null,
+        mihon: MihonBackup(
+          manga: [
+            MihonBackupManga(source: 1001, url: '/a', title: 'A'),
+            MihonBackupManga(source: 1001, url: '/b', title: 'B'),
+            MihonBackupManga(source: 2002, url: '/c', title: 'C'),
+          ],
+          sources: [
+            MihonBackupSource(sourceId: 1001, name: 'MangaDex'),
+            MihonBackupSource(sourceId: 2002, name: 'Asura'),
+          ],
+        ),
+        currentSaved: const {},
+        currentLocal: const {},
+        currentMangaPrefsAreDefault: true,
+        replace: false,
+        appSupportsSchemaVersion: kKomaBackupSchemaVersion,
+        installedSourceIds: const {},
+      ));
+      final groups = groupedMissingSources(plan);
+      expect(groups, hasLength(2));
+      expect(groups[0].name, 'MangaDex');
+      expect(groups[0].titleCount, 2);
+      expect(groups[1].name, 'Asura');
+      expect(groups[1].titleCount, 1);
+    });
   });
 
   test('per-extension settings ride the plan', () {

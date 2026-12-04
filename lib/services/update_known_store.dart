@@ -118,3 +118,18 @@ class UpdateKnownStore {
     }
   }
 }
+
+/// Replace-mode wipe helper kept as a same-library extension so test fakes
+/// that `implements UpdateKnownStore` do not need to implement it.
+extension UpdateKnownStoreClear on UpdateKnownStore {
+  Future<void> clearAll() async {
+    if (!_loaded) await load();
+    _known.clear();
+    try {
+      final prefs = await _ensurePrefs();
+      await prefs.remove(UpdateKnownStore.storageKey);
+    } catch (_) {
+      // Persistence is best-effort; memory governs this session.
+    }
+  }
+}

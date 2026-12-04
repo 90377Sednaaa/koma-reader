@@ -128,27 +128,48 @@ class ChapterStore {
     if (grouped.isEmpty) return;
 
     await db.transaction((txn) async {
-      for (final entry in grouped.entries) {
-        final stored = <String, ChapterRecord>{};
+      // Read existing rows in chunks of 500 bookmark keys instead of one
+      // SELECT per title (cuts hundreds of platform-channel round trips to ~1).
+      final keys = grouped.keys.toList(growable: false);
+      final stored = <String, Map<String, ChapterRecord>>{};
+      for (var i = 0; i < keys.length; i += 500) {
+        final chunk = keys.sublist(i, (i + 500).clamp(0, keys.length));
+        final placeholders = List.filled(chunk.length, '?').join(', ');
         final rows = await txn.query(
           _table,
-          where: 'bookmark_key = ?',
-          whereArgs: [entry.key],
+          where: 'bookmark_key IN ($placeholders)',
+          whereArgs: chunk,
         );
         for (final row in rows) {
           final record = ChapterRecord.fromMap(row);
-          stored[record.chapterId] = record;
+          stored.putIfAbsent(record.bookmarkKey, () => {})[record.chapterId] =
+              record;
         }
-        final batch = txn.batch();
+      }
+
+      // Commit merged inserts in bounded batches of 1,000 rows so large
+      // backups stay fast without overflowing the platform channel buffer.
+      var batch = txn.batch();
+      var pending = 0;
+      for (final entry in grouped.entries) {
+        final existingById = stored[entry.key];
         for (final incoming in entry.value.values) {
-          final prior = stored[incoming.chapterId];
+          final prior = existingById?[incoming.chapterId];
           final merged = prior == null ? incoming : prior.mergedWith(incoming);
           batch.insert(
             _table,
             merged.toMap(),
             conflictAlgorithm: ConflictAlgorithm.replace,
           );
+          pending++;
+          if (pending >= 1000) {
+            await batch.commit(noResult: true);
+            batch = txn.batch();
+            pending = 0;
+          }
         }
+      }
+      if (pending > 0) {
         await batch.commit(noResult: true);
       }
     });

@@ -264,6 +264,8 @@ void main() {
     final resumeOnly = await store.forBookmark('k2');
     expect(resumeOnly, hasLength(1));
     expect(resumeOnly.single.chapterId, '/b/7');
+    expect(resumeOnly.single.read, isFalse,
+        reason: 'an in-progress chapter not in completedChapterIds must stay unread');
     expect(resumeOnly.single.lastPageRead, 3);
 
     // Close so the temp directory can be removed on Windows.

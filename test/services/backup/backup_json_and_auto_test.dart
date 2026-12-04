@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:koma/models/bookmark.dart';
+import 'package:koma/models/chapter_record.dart';
 import 'package:koma/services/backup/auto_backup_service.dart';
 import 'package:koma/services/backup/backup_builder.dart';
 import 'package:koma/services/backup/backup_codec.dart';
@@ -193,5 +194,113 @@ void main() {
 
     await service.setCustomDirectory(null);
     expect(await service.customDirectory(), isNull);
+  });
+
+  test('AutoBackupService preserves per-chapter ChapterStore rows in .tachibk',
+      () async {
+    final dir = await Directory.systemTemp.createTemp('koma_auto_ch_');
+    addTearDown(() async {
+      if (dir.existsSync()) await dir.delete(recursive: true);
+    });
+    final service = AutoBackupService(directoryResolver: () async => dir);
+    await service.setFormat(AutoBackupFormat.tachibk);
+
+    final bookmark = Bookmark(
+      key: 'm_12345:%2Fseries%2Fvagabond',
+      title: 'Vagabond',
+      sourceId: 'mihon_12345',
+      sourceKey: '/series/vagabond',
+      updatedAt: DateTime.utc(2026, 12, 2),
+    );
+    final snap = await service.runIfDue(
+      force: true,
+      now: DateTime(2026, 12, 2, 12, 0, 0),
+      buildInput: () async => BackupBuildInput(
+        saved: [bookmark],
+        local: const [],
+        readerSeriesModes: const {},
+        defaultReaderMode: '',
+        readingEvents: const [],
+        mangaPreferencesJson: '',
+        updateBaselines: const {},
+        trackerMappings: const [],
+        chaptersByKey: {
+          bookmark.key: [
+            ChapterRecord(
+              bookmarkKey: bookmark.key,
+              chapterId: '/ch/4',
+              name: 'Ch. 4',
+              scanlator: 'ScanTeam',
+              read: false,
+              bookmarked: true,
+              lastPageRead: 14,
+              sourceOrder: 3,
+              number: 4,
+              lastReadMs: 1700000000000,
+              readDurationMs: 45000,
+            ),
+          ],
+        },
+        appVersion: 'koma',
+      ),
+    );
+    expect(snap, isNotNull);
+    final decoded = decodeBackupBytes(await File(snap!.path).readAsBytes());
+    expect(decoded.mihon.manga, hasLength(1));
+    final ch = decoded.mihon.manga.single.chapters.single;
+    expect(ch.url, '/ch/4');
+    expect(ch.scanlator, 'ScanTeam');
+    expect(ch.bookmark, isTrue);
+    expect(ch.lastPageRead, 14);
+  });
+
+  test('standalone .json backup round-trips ChapterStore rows', () {
+    final bookmark = Bookmark(
+      key: 'm_12345:%2Fseries%2Fvagabond',
+      title: 'Vagabond',
+      sourceId: 'mihon_12345',
+      sourceKey: '/series/vagabond',
+      updatedAt: DateTime.utc(2026, 12, 2),
+    );
+    final backup = buildKomaBackup(BackupBuildInput(
+      saved: [bookmark],
+      local: const [],
+      readerSeriesModes: const {},
+      defaultReaderMode: '',
+      readingEvents: const [],
+      mangaPreferencesJson: '',
+      updateBaselines: const {},
+      trackerMappings: const [],
+      chaptersByKey: {
+        bookmark.key: [
+          ChapterRecord(
+            bookmarkKey: bookmark.key,
+            chapterId: '/ch/9',
+            name: 'Ch. 9',
+            read: false,
+            bookmarked: true,
+            lastPageRead: 11,
+            sourceOrder: 8,
+            readDurationMs: 60000,
+          ),
+        ],
+      },
+      appVersion: 'koma',
+    ));
+    final decoded = decodeBackupBytes(encodeJsonBackupBytes(backup));
+    final plan = planRestore(RestoreInput(
+      koma: komaPayloadFromJson(decoded.komaPayloadJson!),
+      mihon: decoded.mihon,
+      currentSaved: const {},
+      currentLocal: const {},
+      currentMangaPrefsAreDefault: true,
+      replace: false,
+      appSupportsSchemaVersion: kKomaBackupSchemaVersion,
+    ));
+    expect(plan.chapters, hasLength(1));
+    expect(plan.chapters.single.chapterId, '/ch/9');
+    expect(plan.chapters.single.bookmarked, isTrue);
+    expect(plan.chapters.single.lastPageRead, 11);
+    expect(plan.chapters.single.readDurationMs, 60000);
   });
 }

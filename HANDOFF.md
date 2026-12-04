@@ -160,11 +160,14 @@ index on (bookmark_key, source_order)
 - `mergeBookmarks` takes the strategy from the newer row (a setting, not a
   position, so it follows `position`, not an OR).
 
-**Per-extension settings — done.** Mihon keeps these in
-`SharedPreferences("source_<id>")`, outside `.tachibk`, so no Mihon backup
-ever carried them. Both channel methods (`getSourcePreferences` /
-`setSourcePreference`) already existed — only the wiring was missing, so this
-touched no Kotlin.
+**Per-extension settings — done.** Mihon stores these in
+`SharedPreferences("source_<id>")` and exports them in `.tachibk` via root
+protobuf field `105` (`BackupSourcePreferences`). Koma currently carries them
+in the Koma field-50 JSON `sourcePrefs` tier (`sourceId -> {key: value}`) for
+Koma ↔ Koma round trips with zero Kotlin changes; wiring root field `105` in
+`backup_codec.dart` remains a future enhancement for Mihon ↔ Koma source
+settings. Both channel methods (`getSourcePreferences` / `setSourcePreference`)
+already existed — only the wiring was missing, so this touched no Kotlin.
 
 - New `sourcePrefs` payload tier (`sourceId -> {key: value}`), omitted when
   empty. Values are stored without their UI descriptors (type/title/entries):
@@ -199,51 +202,63 @@ touched no Kotlin.
   from `Koma.png`, IoU 0.983) + `lib/widgets/koma_mark.dart`. Transparent,
   tinted to `textPrimary`, 30px (below ~28 the hairline orbit collapses).
 
+### Phase 3 — complete
+
+1. **Selective create/restore options** — `BackupSelection` in `backup_model.dart`
+   drives `FilterChip` toggles (`Local progress`, `History`, `Trackers`,
+   `Extension settings`) on both `_ExportCard` and the restore preview sheet.
+2. **Scope banner** — `_previewAndConfirm` renders a factual scope banner
+   (`backup_scope_banner`) distinguishing Koma full backups from Mihon-only
+   backups and warning when Merge mode will overwrite extension settings.
+3. **Grouped missing-source warnings** — `groupedMissingSources(plan)` collapses
+   missing extensions into one row per extension with title counts
+   (`backup_missing_sources_group`).
+4. **Import button hierarchy** — `_ImportCard` keeps `Restore backup` as the
+   single primary CTA, with a secondary `Restore latest snapshot` button when
+   local snapshots exist and subtle `TextButton` rows in `_AutoBackupCard`.
+
+### Phase 4 — `BookmarkStore` migrated (schema v3)
+
+`KomaDatabase` is now schema **v3** with a relational `bookmarks` table
+(`key TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at_ms INTEGER`).
+`BookmarkStore` keeps its public API identical while performing single-row
+upserts/deletes and batch commits against SQLite, with an `onUpgrade(2→3)`
+backfill from `kv_store`'s `saved_bookmarks_v1` blob and automatic
+`SharedPreferences` fallback for headless tests.
+
+### Audit fixes & Phase 1/2 edge cases (1.0.2)
+
+- `_backfillChapters()` passes `read: false` for unfinished `lastChapterId` rows.
+- `writeSaved()` no longer increments `mergedCount` when folding a duplicate key
+  in-place, preserving `addedCount + mergedCount == savedWrites.length`.
+- `LibraryKeyMigration` accepts `ChapterStore` (wired in `main.dart`) and
+  re-keys `chapters` alongside all other dependent stores.
+- `AutoBackupService` forwards `chaptersByKey` through `writeSnapshot()` to
+  `encodeBackupFileAsync`, and `runStartupBackupIfDue` collects `chaptersByKey`
+  and `sourcePreferences`.
+- Standalone `.json` backups carry `chapters` (`ChapterRecord` rows).
+- Mihon `favorite == false` entries route to `localWrites` instead of `savedWrites`.
+- Mihon `BackupTracking` (AniList) imports into `plan.trackerMappings`, and
+  `backup_codec.dart` falls back to legacy field 3 (`mediaIdInt`).
+- `BackupCategory.order` (field 2) sorts decoded categories, and `_applyPlan`
+  persists `plan.categoriesSeen` into `BookmarkProvider`.
+- Replace-mode wipe clears secondary stores (`ReadEventStore`,
+  `UpdateKnownStore`, `StubSourceStore`, `MihonMemoStore`, `TrackerProvider`),
+  `restoreLocalRows` uses batched `LocalProgressStore.upsertAll`, and the
+  Replace chip + Apply button use `AppColors.danger`.
+
 ---
 
 ## 3. Remaining
 
-### Phase 3 — untouched, all four
+### Optional future enhancements
 
-1. **Selective create/restore options** — choose what crosses the boundary
-   (saved only / + local progress / + reading history / + tracker mappings),
-   in both directions. Today an export and a restore are all-or-nothing.
-2. **Scope banner** — say plainly what a given backup will and won't restore,
-   before the user commits. The preview currently shows counts but not scope.
-3. **Grouped missing-source warnings** — one row per missing extension with a
-   title count, not one row per title. Stub sources made this visible: a
-   library from a 20-extension setup can now show 20 separate notices.
-4. **Import button hierarchy** — "Import" is currently three equally weighted
-   entry points (`Restore backup`, file pick, auto-backup). One primary, the
-   rest secondary.
-
-Phase 3 is the biggest design surface in the plan. Read `.impeccable.md`
-first. Do not dim or hide library rows to make these states look clean.
-
-### Phase 4 — half done
-
-`chapters` is relational. These six are **still whole-collection JSON blobs** in
-`kv_store`, so a single-row edit still re-encodes and rewrites the entire
-collection:
-
-| Store | File |
-| :--- | :--- |
-| `BookmarkStore` | `lib/services/bookmark_store.dart` |
-| `DownloadStore` | `lib/services/download_store.dart` |
-| `ReadEventStore` | `lib/services/read_event_store.dart` |
-| `LocalProgressStore` | `lib/services/local_progress_store.dart` |
-| `UpdatesStore` | `lib/services/updates_store.dart` |
-| `LocalTrackerRepository` | `lib/tracker/tracker_repository.dart` |
-
-`BookmarkStore` is the one that matters: it is the largest and the most
-frequently written. Its **public API can stay identical** (`loadBookmarks`,
-`upsertBookmarks`, `deleteAllBookmarks`, `streamBookmarks`) while the
-implementation moves to a `bookmarks` table — that is the contained way to do
-it, and it is why Phase 4 was sequenced last.
-
-Follow the `chapters` table as the template: bump `_dbVersion`, add an
-`onUpgrade` branch, backfill from the blob, keep the blob read path until the
-table is populated.
+- **Mihon ↔ Koma source settings (proto field 105):** Wire root protobuf field
+  `105` (`BackupSourcePreferences`) in `backup_codec.dart` so extension settings
+  also transfer directly from/to Mihon `.tachibk` files.
+- **Remaining five KV blob stores:** `DownloadStore`, `ReadEventStore`,
+  `LocalProgressStore`, `UpdatesStore`, and `LocalTrackerRepository` remain in
+  `kv_store` until collection sizes warrant dedicated tables.
 
 ---
 
@@ -298,7 +313,7 @@ flutter analyze  → No issues found
 flutter test     → 1671 tests (1 known flake, passes in isolation)
 ```
 
-Schema version: **2**. Backup payload schema: see `kKomaBackupSchemaVersion`.
+Schema version: **3**. Backup payload schema: see `kKomaBackupSchemaVersion`.
 
 Files created by this work:
 

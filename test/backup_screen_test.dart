@@ -11,6 +11,7 @@ import 'package:koma/screens/backup/backup_screen.dart';
 import 'package:koma/services/backup/backup_builder.dart';
 import 'package:koma/services/backup/backup_codec.dart';
 import 'package:koma/services/backup/backup_file_io.dart';
+import 'package:koma/services/backup/backup_model.dart';
 import 'package:koma/services/backup/backup_sources.dart';
 import 'package:koma/services/bookmark_store.dart';
 import 'package:koma/widgets/koma_morphing_loader.dart';
@@ -363,6 +364,56 @@ void main() {
     expect(find.textContaining('1 titles'), findsWidgets);
 
     Navigator.of(tester.element(find.textContaining('1 titles').first)).pop();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+  });
+
+  testWidgets(
+      'preview shows scope banner, grouped missing extensions, and selective chips',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final provider = BookmarkProvider(uid: 'u1', store: _RecordingFirestore());
+    final rawMihon = gzipBackup(encodeMihonBackup(
+      MihonBackup(
+        manga: [
+          MihonBackupManga(source: 1001, url: '/a', title: 'Alpha'),
+          MihonBackupManga(source: 1001, url: '/b', title: 'Beta'),
+        ],
+        sources: [
+          MihonBackupSource(sourceId: 1001, name: 'MangaDex'),
+        ],
+      ),
+      komaPayloadJson: '',
+    ));
+    final fileIO = _FakeFileIO()
+      ..pickPath = '/fake/mihon.tachibk'
+      ..pickedBytes = rawMihon;
+
+    await tester.pumpWidget(MaterialApp(
+      home: ChangeNotifierProvider<BookmarkProvider>.value(
+        value: provider,
+        child: BackupScreen(fileIO: fileIO),
+      ),
+    ));
+    await tester.pump();
+
+    // Export selective chips are rendered.
+    expect(find.byKey(const ValueKey('backup_export_selection')), findsOneWidget);
+
+    await tester.tap(find.text('Restore backup'));
+    await _settleIsolate(tester);
+
+    // Scope banner and grouped missing extension row appear in preview.
+    expect(find.byKey(const ValueKey('backup_scope_banner')), findsOneWidget);
+    expect(find.textContaining('Mihon backup:'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('backup_missing_sources_group')),
+      findsOneWidget,
+    );
+    expect(find.text('MangaDex · 2 titles'), findsOneWidget);
+    expect(find.text('Include in restore'), findsOneWidget);
+
+    Navigator.of(tester.element(find.text('MangaDex · 2 titles'))).pop();
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
   });

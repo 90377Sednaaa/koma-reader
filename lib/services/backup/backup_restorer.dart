@@ -323,9 +323,12 @@ RestorePlan planRestore(RestoreInput input) {
   // (the Mihon view and a payload-only legacy row) can never produce two
   // writes even when they are discovered in different loops.
   final savedWriteIndex = <String, int>{};
+  final localWrites = <Bookmark>[];
+  final localWriteIndex = <String, int>{};
   final unsupportedSourceManga = <MihonBackupManga>[];
   final chapterRecords = <ChapterRecord>[];
   final historyEvents = <ReadEventEntry>[];
+  final mihonTrackerByKey = <String, int>{};
   final stubSources = <MihonBackupSource>[];
   final stubSourceIds = <String>{};
   final modes = <String, String>{};
@@ -338,11 +341,23 @@ RestorePlan planRestore(RestoreInput input) {
     if (skippedSample.length < 5) skippedSample.add('$title ($reason)');
   }
 
+  void writeLocal(Bookmark row) {
+    final pending = localWriteIndex[row.key];
+    if (pending != null) {
+      localWrites[pending] = mergeBookmarks(localWrites[pending], row);
+      return;
+    }
+    final existing = input.replace ? null : currentLocalByKey[row.key];
+    localWriteIndex[row.key] = localWrites.length;
+    localWrites.add(existing == null ? row : mergeBookmarks(existing, row));
+  }
+
   void writeSaved(Bookmark row) {
     final pending = savedWriteIndex[row.key];
     if (pending != null) {
+      // Already counted as added or merged when first placed in savedWrites;
+      // folding a duplicate in-place must not inflate mergedCount.
       savedWrites[pending] = mergeBookmarks(savedWrites[pending], row);
-      merged++;
       return;
     }
     final existing = input.replace ? null : currentSavedByKey[row.key];
@@ -420,8 +435,20 @@ RestorePlan planRestore(RestoreInput input) {
             : mergeBookmarks(payloadRow, legacyRow))
         : (legacyRow == null ? derived : mergeBookmarks(derived, legacyRow));
 
-    writeSaved(incoming);
+    // Mihon backups can include non-library entries (favorite == false) that
+    // only have reading history. Keep those in the device-local tier unless
+    // the Koma payload explicitly saved the title.
+    if (!m.favorite && payloadRow == null) {
+      writeLocal(incoming);
+    } else {
+      writeSaved(incoming);
+    }
     _collectChapters(m, derived, chapterRecords, historyEvents);
+    for (final t in m.tracking) {
+      if (t.syncId == kAniListSyncId && t.mediaId > 0) {
+        mihonTrackerByKey[derived.key] = t.mediaId;
+      }
+    }
     final payloadMode = payloadModes.remove(derived.key) ??
         (legacyKey == null ? null : payloadModes.remove(legacyKey));
     if (payloadMode != null) {
@@ -447,19 +474,6 @@ RestorePlan planRestore(RestoreInput input) {
     writeSaved(rehomed);
   }
 
-  final localWrites = <Bookmark>[];
-  final localWriteIndex = <String, int>{};
-  void writeLocal(Bookmark row) {
-    final pending = localWriteIndex[row.key];
-    if (pending != null) {
-      localWrites[pending] = mergeBookmarks(localWrites[pending], row);
-      return;
-    }
-    final existing = input.replace ? null : currentLocalByKey[row.key];
-    localWriteIndex[row.key] = localWrites.length;
-    localWrites.add(existing == null ? row : mergeBookmarks(existing, row));
-  }
-
   if (payload != null) {
     for (final b in payload.local) {
       final canonical = rekeyedBookmark(b, canonicalBookmarkKey(b));
@@ -469,6 +483,9 @@ RestorePlan planRestore(RestoreInput input) {
       final row = rehomeLegacyBookmark(canonical) ?? canonical;
       if (row.key != b.key) rekeyedFrom[b.key] = row.key;
       writeLocal(row);
+    }
+    for (final c in payload.chapters) {
+      chapterRecords.add(c.withBookmarkKey(rekey(c.bookmarkKey)));
     }
   }
 
@@ -537,11 +554,16 @@ RestorePlan planRestore(RestoreInput input) {
         rekey(entry.key): entry.value,
     },
     trackerMappings: [
-      for (final mapping
-          in payload?.trackerMappings ?? const <BackupTrackerMapping>[])
+      for (final entry in {
+        ...mihonTrackerByKey,
+        for (final mapping
+            in payload?.trackerMappings ?? const <BackupTrackerMapping>[])
+          if (mapping.anilistMediaId > 0)
+            rekey(mapping.bookmarkKey): mapping.anilistMediaId,
+      }.entries)
         BackupTrackerMapping(
-          bookmarkKey: rekey(mapping.bookmarkKey),
-          anilistMediaId: mapping.anilistMediaId,
+          bookmarkKey: entry.key,
+          anilistMediaId: entry.value,
         ),
     ],
     wipeFirst: input.replace,
@@ -556,4 +578,47 @@ RestorePlan planRestore(RestoreInput input) {
     libraryDisplayPrefs: payload?.libraryDisplayPrefs ?? const {},
     sourcePreferences: payload?.sourcePreferences ?? const {},
   );
+}
+
+/// One missing extension and how many titles in a [RestorePlan] depend on it.
+class GroupedMissingSource {
+  const GroupedMissingSource({
+    required this.sourceId,
+    required this.name,
+    required this.titleCount,
+  });
+
+  final String sourceId;
+  final String name;
+  final int titleCount;
+}
+
+/// Groups [RestorePlan.stubSources] into one row per missing extension with
+/// its title count (sorted by count descending, then name).
+List<GroupedMissingSource> groupedMissingSources(RestorePlan plan) {
+  if (plan.stubSources.isEmpty) return const [];
+  final counts = <String, int>{};
+  for (final b in plan.savedWrites) {
+    counts[b.sourceId] = (counts[b.sourceId] ?? 0) + 1;
+  }
+  for (final b in plan.localWrites) {
+    counts[b.sourceId] = (counts[b.sourceId] ?? 0) + 1;
+  }
+  final out = <GroupedMissingSource>[
+    for (final stub in plan.stubSources)
+      () {
+        final id = 'mihon_${stub.sourceId}';
+        final label = stub.name.trim().isNotEmpty ? stub.name.trim() : id;
+        return GroupedMissingSource(
+          sourceId: id,
+          name: label,
+          titleCount: counts[id] ?? 0,
+        );
+      }(),
+  ];
+  out.sort((a, b) {
+    final cmp = b.titleCount.compareTo(a.titleCount);
+    return cmp != 0 ? cmp : a.name.toLowerCase().compareTo(b.name.toLowerCase());
+  });
+  return out;
 }

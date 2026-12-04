@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite/sqflite.dart';
 
 import '../models/bookmark.dart';
 import 'koma_database.dart';
@@ -60,29 +61,120 @@ class BookmarkStore {
         _loaded = true;
         return;
       }
-      final String? raw;
       if (_useDatabase) {
-        raw = await _db.readString(storageKey, legacyPrefs: _prefsOverride);
-      } else {
-        final prefs = await _ensurePrefs();
-        raw = prefs.getString(storageKey);
-      }
-      if (raw != null && raw.isNotEmpty) {
-        try {
-          final decoded = jsonDecode(raw) as Map<String, dynamic>;
-          decoded.forEach((key, value) {
-            if (value is Map<String, dynamic>) {
-              _rows.putIfAbsent(key, () => Bookmark.fromMap(key, value));
+        final db = await _db.open();
+        if (db != null) {
+          final rows = await db.query(
+            KomaDatabase.tableBookmarks,
+            columns: ['key', 'payload'],
+          );
+          for (final row in rows) {
+            final key = row['key'];
+            final raw = row['payload'];
+            if (key is! String || raw is! String || raw.isEmpty) continue;
+            try {
+              final decoded = jsonDecode(raw);
+              if (decoded is Map<String, dynamic>) {
+                _rows.putIfAbsent(key, () => Bookmark.fromMap(key, decoded));
+              }
+            } catch (_) {
+              // Corrupt single row degrades cleanly without dropping others.
             }
-          });
-        } catch (_) {
-          // Corrupt payload degrades cleanly rather than crashing startup.
+          }
+          // Keep the legacy blob read path until the table is populated (e.g.
+          // fresh v3 DB migrating a SharedPreferences-only library).
+          if (_rows.isEmpty) {
+            final legacy =
+                await _db.readString(storageKey, legacyPrefs: _prefsOverride);
+            if (legacy != null && legacy.isNotEmpty) {
+              _decodeBlobIntoRows(legacy);
+              if (_rows.isNotEmpty) {
+                await _upsertSqlRows(db, _rows.values);
+              }
+            }
+          }
+          return;
         }
+      }
+      // Headless fallback (no SQLite factory registered) or prefs-only override.
+      final prefs = await _ensurePrefs();
+      final raw = prefs.getString(storageKey);
+      if (raw != null && raw.isNotEmpty) {
+        _decodeBlobIntoRows(raw);
       }
     } finally {
       _loaded = true;
       _loading = null;
     }
+  }
+
+  void _decodeBlobIntoRows(String raw) {
+    try {
+      final decoded = jsonDecode(raw) as Map<String, dynamic>;
+      decoded.forEach((key, value) {
+        if (value is Map<String, dynamic>) {
+          _rows.putIfAbsent(key, () => Bookmark.fromMap(key, value));
+        }
+      });
+    } catch (_) {
+      // Corrupt payload degrades cleanly rather than crashing startup.
+    }
+  }
+
+  static Map<String, Object?> _sqlRow(Bookmark b) => {
+        'key': b.key,
+        'payload': jsonEncode(
+          {
+            ...b.toMap(),
+            'updatedAt': b.updatedAt.toIso8601String(),
+          },
+          toEncodable: (obj) => obj is DateTime ? obj.toIso8601String() : obj,
+        ),
+        'updated_at_ms': b.updatedAt.millisecondsSinceEpoch,
+      };
+
+  Future<void> _upsertSqlRows(Database db, Iterable<Bookmark> bookmarks) async {
+    final list = bookmarks is List<Bookmark> ? bookmarks : bookmarks.toList();
+    if (list.isEmpty) return;
+    if (list.length == 1) {
+      await db.insert(
+        KomaDatabase.tableBookmarks,
+        _sqlRow(list.single),
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+      return;
+    }
+    final batch = db.batch();
+    for (final b in list) {
+      batch.insert(
+        KomaDatabase.tableBookmarks,
+        _sqlRow(b),
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    }
+    await batch.commit(noResult: true);
+  }
+
+  Future<void> _deleteSqlKeys(Database db, Iterable<String> keys) async {
+    final list = keys is List<String> ? keys : keys.toList();
+    if (list.isEmpty) return;
+    if (list.length == 1) {
+      await db.delete(
+        KomaDatabase.tableBookmarks,
+        where: 'key = ?',
+        whereArgs: [list.single],
+      );
+      return;
+    }
+    final batch = db.batch();
+    for (final key in list) {
+      batch.delete(
+        KomaDatabase.tableBookmarks,
+        where: 'key = ?',
+        whereArgs: [key],
+      );
+    }
+    await batch.commit(noResult: true);
   }
 
   Future<List<Bookmark>> loadBookmarks() async {
@@ -102,14 +194,38 @@ class BookmarkStore {
   Future<void> upsertBookmark(Bookmark bookmark) async {
     await _ensureLoaded();
     _rows[bookmark.key] = bookmark;
-    await _persist();
+    if (!inMemory) {
+      if (_useDatabase) {
+        final db = await _db.open();
+        if (db != null) {
+          try {
+            await _upsertSqlRows(db, [bookmark]);
+          } catch (_) {}
+          _emit();
+          return;
+        }
+      }
+      await _persistPrefs();
+    }
     _emit();
   }
 
   Future<void> deleteBookmark(String key) async {
     await _ensureLoaded();
     if (_rows.remove(key) == null) return;
-    await _persist();
+    if (!inMemory) {
+      if (_useDatabase) {
+        final db = await _db.open();
+        if (db != null) {
+          try {
+            await _deleteSqlKeys(db, [key]);
+          } catch (_) {}
+          _emit();
+          return;
+        }
+      }
+      await _persistPrefs();
+    }
     _emit();
   }
 
@@ -119,18 +235,42 @@ class BookmarkStore {
     for (final b in bookmarks) {
       _rows[b.key] = b;
     }
-    await _persist();
+    if (!inMemory) {
+      if (_useDatabase) {
+        final db = await _db.open();
+        if (db != null) {
+          try {
+            await _upsertSqlRows(db, bookmarks);
+          } catch (_) {}
+          _emit();
+          return;
+        }
+      }
+      await _persistPrefs();
+    }
     _emit();
   }
 
   Future<void> deleteAllBookmarks(Iterable<String> keys) async {
     await _ensureLoaded();
-    var changed = false;
+    final removed = <String>[];
     for (final key in keys) {
-      if (_rows.remove(key) != null) changed = true;
+      if (_rows.remove(key) != null) removed.add(key);
     }
-    if (!changed) return;
-    await _persist();
+    if (removed.isEmpty) return;
+    if (!inMemory) {
+      if (_useDatabase) {
+        final db = await _db.open();
+        if (db != null) {
+          try {
+            await _deleteSqlKeys(db, removed);
+          } catch (_) {}
+          _emit();
+          return;
+        }
+      }
+      await _persistPrefs();
+    }
     _emit();
   }
 
@@ -140,7 +280,7 @@ class BookmarkStore {
     }
   }
 
-  Future<void> _persist() async {
+  Future<void> _persistPrefs() async {
     if (inMemory) return;
     final payload = {
       for (final entry in _rows.entries)
@@ -154,12 +294,8 @@ class BookmarkStore {
         payload,
         toEncodable: (obj) => obj is DateTime ? obj.toIso8601String() : obj,
       );
-      if (_useDatabase) {
-        await _db.writeString(storageKey, encoded, fallbackPrefs: _prefsOverride);
-      } else {
-        final prefs = await _ensurePrefs();
-        await prefs.setString(storageKey, encoded);
-      }
+      final prefs = await _ensurePrefs();
+      await prefs.setString(storageKey, encoded);
     } catch (_) {
       // Best-effort persistence: in-memory map keeps serving this session.
     }

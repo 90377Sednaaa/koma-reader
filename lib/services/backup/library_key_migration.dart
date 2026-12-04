@@ -37,6 +37,7 @@ import 'package:flutter/foundation.dart';
 
 import '../../models/bookmark.dart';
 import '../bookmark_store.dart';
+import '../chapter_store.dart';
 import '../crash_log_service.dart';
 import '../download_store.dart';
 import '../koma_database.dart';
@@ -116,6 +117,7 @@ class LibraryKeyMigration {
     required this.known,
     required this.muted,
     required this.readerPrefs,
+    this.chapters,
     this.downloads,
     this.downloadsRoot,
     this.database,
@@ -127,6 +129,7 @@ class LibraryKeyMigration {
   final UpdateKnownStore known;
   final MutedUpdatesStore muted;
   final ReaderPrefsStore readerPrefs;
+  final ChapterStore? chapters;
   final DownloadStore? downloads;
   final Future<Directory?> Function()? downloadsRoot;
   final KomaDatabase? database;
@@ -297,6 +300,7 @@ class LibraryKeyMigration {
   ) async {
     await readEvents.rekey(keyMap);
     await known.rekey(keyMap);
+    await chapters?.rekey({...keyMap, ...localRehomes});
 
     await muted.load();
     for (final entry in keyMap.entries) {
