@@ -100,17 +100,15 @@ class _SearchScreenState extends State<SearchScreen> {
     }
   }
 
-  bool get _hasActiveFilters => _mihonCounts.value.isNotEmpty;
+  bool get _hasActiveFilters => _activeFilterCount > 0;
   bool get _isSearching =>
-      _debouncedQuery.isNotEmpty || _hasActiveFilters || _scope != 'all';
+      _debouncedQuery.isNotEmpty || _activeFilterCount > 0 || _scope != 'all';
 
   int get _activeFilterCount {
     if (_scope.startsWith('mihon_')) {
       return _mihonCounts.value[_scope] ?? 0;
     }
-    if (_scope == 'all') {
-      return _mihonCounts.value.length;
-    }
+    // Filtering requires a specific source; All Sources does not apply filters.
     return 0;
   }
 
@@ -292,6 +290,7 @@ class _SearchScreenState extends State<SearchScreen> {
                     ),
                     const SizedBox(width: 8),
                     PressableScale(
+                      key: const ValueKey('search_filter_button'),
                       onTap: () => _openFilterSheet(),
                       child: Container(
                         width: 52,
@@ -377,40 +376,34 @@ class _SearchScreenState extends State<SearchScreen> {
                     setState(() => _recentQueries = const []);
                   },
                 ),
-              const SizedBox(height: 14),
+              const SizedBox(height: 12),
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 20),
-                child: SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  padding: const EdgeInsets.only(right: 8),
-                  child: Row(
-                    children: [
-                      _ScopeChip(
-                        label: 'All Sources',
-                        leading: const Icon(Icons.public_rounded, size: 16),
-                        selected: _scope == 'all',
-                        onTap: () {
-                          setState(() => _scope = 'all');
-                          _bumpSearch();
-                        },
-                      ),
-                      for (final source in catalog.sources) ...[
-                        const SizedBox(width: 8),
-                        _ScopeChip(
-                          label: source.name,
-                          leading: SourceLogo(sourceId: source.id, size: 16),
-                          selected: _scope == source.id,
-                          onTap: () {
-                            setState(() => _scope = source.id);
-                            _bumpSearch();
-                          },
-                        ),
-                      ],
-                    ],
-                  ),
+                child: Row(
+                  children: [
+                    _SourceDropdownTrigger(
+                      key: const ValueKey('search_source_dropdown'),
+                      label: _scope == 'all'
+                          ? 'All Sources'
+                          : catalog.sources
+                                  .where((s) => s.id == _scope)
+                                  .map((s) => s.name)
+                                  .firstOrNull ??
+                              'All Sources',
+                      leading: _scope == 'all'
+                          ? Icon(
+                              Icons.public_rounded,
+                              size: 16,
+                              color: colors.textMuted,
+                            )
+                          : SourceLogo(sourceId: _scope, size: 16),
+                      isAllSources: _scope == 'all',
+                      onTap: () => _openSourcePicker(catalog),
+                    ),
+                  ],
                 ),
               ),
-              const SizedBox(height: 14),
+              const SizedBox(height: 12),
               Expanded(
                 child: showSearch
                     ? (_scope == 'all'
@@ -431,6 +424,23 @@ class _SearchScreenState extends State<SearchScreen> {
             ],
           ),
         ),
+      ),
+    );
+  }
+
+  Future<void> _openSourcePicker(_SearchCatalog catalog) async {
+    _focus.unfocus();
+    await showKomaSheetModal<void>(
+      context: context,
+      builder: (_) => _SourcePickerSheet(
+        selectedScope: _scope,
+        sources: catalog.sources,
+        filterCounts: _mihonCounts.value,
+        onSelect: (scope) {
+          if (scope == _scope) return;
+          setState(() => _scope = scope);
+          _bumpSearch();
+        },
       ),
     );
   }
@@ -484,7 +494,7 @@ class _SearchScreenState extends State<SearchScreen> {
           key: ValueKey('rail-${source.id}'),
           source: source,
           query: _debouncedQuery,
-          mihonFilters: _mihonFilters,
+          mihonFilters: const {},
           onOpenSource: () {
             setState(() {
               _scope = source.id;

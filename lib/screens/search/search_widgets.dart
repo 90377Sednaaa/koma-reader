@@ -100,27 +100,3 @@ class _EmptySearch extends StatelessWidget {
   }
 }
 
-class _ScopeChip extends StatelessWidget {
-  const _ScopeChip({
-    required this.label,
-    required this.selected,
-    required this.onTap,
-    this.leading,
-  });
-
-  final String label;
-  final bool selected;
-  final VoidCallback onTap;
-  final Widget? leading;
-
-  @override
-  Widget build(BuildContext context) {
-    return KomaGlassPill(
-      label: label,
-      selected: selected,
-      onTap: onTap,
-      leading: leading,
-    );
-  }
-}
-

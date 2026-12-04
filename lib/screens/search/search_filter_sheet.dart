@@ -1,6 +1,11 @@
 part of 'search_screen.dart';
 
-/// Adaptive per-source filter sheet for installed community extensions.
+/// Specific-source filter bottom sheet.
+///
+/// Filtering is strictly per-extension (never across "All Sources"). If the
+/// user opens Filters while on `All Sources` (or Local), the sheet first lets
+/// them pick a specific extension, then renders that extension's filters
+/// directly on the sheet canvas with zero nested card containers.
 class _FilterSheet extends StatefulWidget {
   const _FilterSheet({
     required this.scope,
@@ -40,35 +45,38 @@ class _FilterSheetState extends State<_FilterSheet> {
   VoidCallback? _cancelTransitionHook;
   bool _initialLoadScheduled = false;
 
-  late String _scope = widget.scope;
+  /// Currently selected extension id, or null when the user must pick a
+  /// specific source first (e.g. opened from `All Sources`).
+  String? _selectedSourceId;
+  bool _pickingSource = false;
 
-  late final Set<String> _collapsedSources = {
-    if (_scope == 'all')
-      for (final s in widget.mihonSources) s.id,
-  };
-
-  int get _activeTotal {
-    var total = 0;
-    for (final count in _mihonActiveCounts.values) {
-      total += count;
+  MihonSourceAdapter? get _activeSource {
+    final id = _selectedSourceId;
+    if (id == null) return null;
+    for (final s in widget.mihonSources) {
+      if (s.id == id) return s;
     }
-    return total;
+    return null;
   }
 
-  List<MihonSourceAdapter> get _mihonInScope {
-    if (_scope.startsWith('mihon_')) {
-      return [
-        for (final source in widget.mihonSources)
-          if (source.id == _scope) source,
-      ];
-    }
-    return _scope == 'all' ? widget.mihonSources : const [];
+  int get _activeSourceFilterCount {
+    final id = _selectedSourceId;
+    if (id == null) return 0;
+    return _mihonActiveCounts[id] ?? 0;
   }
 
   @override
   void initState() {
     super.initState();
     _mihonActiveCounts.addAll(widget.mihonCounts.value);
+    if (widget.scope.startsWith('mihon_') &&
+        widget.mihonSources.any((s) => s.id == widget.scope)) {
+      _selectedSourceId = widget.scope;
+      _pickingSource = false;
+    } else {
+      _selectedSourceId = null;
+      _pickingSource = true;
+    }
   }
 
   @override
@@ -85,27 +93,19 @@ class _FilterSheetState extends State<_FilterSheet> {
     _initialLoadScheduled = true;
     _cancelTransitionHook = whenSheetTransitionSettled(context, () {
       if (!mounted) return;
-      for (final source in _mihonInScope) {
-        if (!_collapsedSources.contains(source.id)) {
-          _queueMihonFilters(source);
-        }
+      final source = _activeSource;
+      if (source != null) {
+        _queueMihonFilters(source);
       }
     });
   }
 
-  void _selectScope(String scope) {
-    if (scope == _scope) return;
+  void _selectSource(MihonSourceAdapter source) {
     setState(() {
-      _scope = scope;
-      if (scope != 'all') {
-        _collapsedSources.remove(scope);
-      }
+      _selectedSourceId = source.id;
+      _pickingSource = false;
     });
-    for (final source in _mihonInScope) {
-      if (!_collapsedSources.contains(source.id)) {
-        _queueMihonFilters(source);
-      }
-    }
+    _queueMihonFilters(source);
   }
 
   Future<void> _mihonFilterChain = Future<void>.value();
@@ -122,8 +122,10 @@ class _FilterSheetState extends State<_FilterSheet> {
     });
   }
 
-  Future<void> _loadMihonFilters(MihonSourceAdapter source,
-      {bool force = false}) async {
+  Future<void> _loadMihonFilters(
+    MihonSourceAdapter source, {
+    bool force = false,
+  }) async {
     if (_mihonLoadedFilters.containsKey(source.id) && !force) return;
     if (_mihonLoading.contains(source.id)) return;
     if (mounted) {
@@ -170,106 +172,149 @@ class _FilterSheetState extends State<_FilterSheet> {
     }
   }
 
-  void _toggleSourceCard(String id) {
+  void _clearActiveSource() {
+    final source = _activeSource;
+    if (source == null) return;
     setState(() {
-      if (_collapsedSources.contains(id)) {
-        _collapsedSources.remove(id);
-        for (final s in _mihonInScope) {
-          if (s.id == id) {
-            _queueMihonFilters(s);
-            break;
-          }
-        }
-      } else {
-        _collapsedSources.add(id);
-      }
-    });
-  }
-
-  void _clearAll() {
-    setState(() {
-      _mihonDraft.clear();
-      _mihonActiveCounts.clear();
-      for (final source in widget.mihonSources) {
-        final rawDefaults = _mihonRawDefaults[source.id];
-        if (rawDefaults != null) {
-          _mihonLoadedFilters[source.id] = [
-            for (final j in rawDefaults) MihonFilter.fromJson(j),
-          ];
-          _mihonFilterVersions[source.id] =
-              (_mihonFilterVersions[source.id] ?? 0) + 1;
-        }
+      _mihonDraft.remove(source.id);
+      _mihonActiveCounts.remove(source.id);
+      final rawDefaults = _mihonRawDefaults[source.id];
+      if (rawDefaults != null) {
+        _mihonLoadedFilters[source.id] = [
+          for (final j in rawDefaults) MihonFilter.fromJson(j),
+        ];
+        _mihonFilterVersions[source.id] =
+            (_mihonFilterVersions[source.id] ?? 0) + 1;
       }
     });
     _revision.value++;
   }
 
-  Widget _buildMihonSection(MihonSourceAdapter source) {
+  Widget _buildSourceChooser(BuildContext context) {
     final colors = context.komaColors;
-    final expanded = !_collapsedSources.contains(source.id);
+    final dividerColor =
+        context.komaHairline(Colors.white.withValues(alpha: 0.07));
+
+    if (widget.mihonSources.isEmpty) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
+        child: Text(
+          'Install an extension in Profile > Extensions to filter remote catalogs.',
+          style: context.komaText.bodySmall.copyWith(color: colors.textMuted),
+        ),
+      );
+    }
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 2, 20, 12),
+          child: Text(
+            'Pick a specific source to filter its catalog.',
+            style: context.komaText.bodySmall.copyWith(
+              color: colors.textMuted,
+            ),
+          ),
+        ),
+        Divider(height: 1, thickness: 1, color: dividerColor),
+        Flexible(
+          child: ListView.separated(
+            shrinkWrap: true,
+            padding: EdgeInsets.only(
+              bottom: MediaQuery.paddingOf(context).bottom + 16,
+            ),
+            itemCount: widget.mihonSources.length,
+            separatorBuilder: (_, _) => Divider(
+              height: 1,
+              thickness: 1,
+              indent: 64,
+              endIndent: 20,
+              color: dividerColor,
+            ),
+            itemBuilder: (context, index) {
+              final source = widget.mihonSources[index];
+              final activeCount = _mihonActiveCounts[source.id] ?? 0;
+              return _SourcePickerRow(
+                title: source.name,
+                subtitle: activeCount > 0
+                    ? '$activeCount ${activeCount == 1 ? 'filter' : 'filters'} active'
+                    : null,
+                leading: SourceLogo(
+                  sourceId: source.id,
+                  size: 34,
+                  borderRadius: 10,
+                ),
+                selected: _selectedSourceId == source.id,
+                onTap: () => _selectSource(source),
+              );
+            },
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildFilterBody(BuildContext context, MihonSourceAdapter source) {
+    final colors = context.komaColors;
     final loading = _mihonLoading.contains(source.id);
     final error = _mihonErrors[source.id];
     final filters = _mihonLoadedFilters[source.id];
     final version = _mihonFilterVersions[source.id] ?? 0;
 
-    return _SectionCard(
-      sourceId: source.id,
-      title: source.name,
-      subtitle: 'Extension filters',
-      expanded: expanded,
-      activeCount: _mihonActiveCounts[source.id] ?? 0,
-      countRevision: _revision,
-      countOf: () => _mihonActiveCounts[source.id] ?? 0,
-      onToggle: _scope == 'all' ? () => _toggleSourceCard(source.id) : null,
-      childBuilder: (context) {
-        if (loading) {
-          return Padding(
-            padding: const EdgeInsets.symmetric(vertical: 18),
-            child: Center(
-              child: SizedBox(
-                width: 24,
-                height: 24,
-                child: CircularProgressIndicator(
-                  strokeWidth: 2.2,
-                  color: colors.primary,
-                ),
-              ),
+    if (loading) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 40),
+        child: Center(
+          child: SizedBox(
+            width: 24,
+            height: 24,
+            child: CircularProgressIndicator(
+              strokeWidth: 2.2,
+              color: colors.primary,
             ),
-          );
-        }
-        if (error != null) {
-          return Padding(
-            padding: const EdgeInsets.symmetric(vertical: 12),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Could not load filters: $error',
-                  style: context.komaText.bodySmall
-                      .copyWith(color: colors.textMuted),
-                ),
-                const SizedBox(height: 8),
-                TextButton(
-                  onPressed: () => _queueMihonFilters(source, force: true),
-                  child: const Text('Retry'),
-                ),
-              ],
-            ),
-          );
-        }
-        if (filters == null || filters.isEmpty) {
-          return Padding(
-            padding: const EdgeInsets.symmetric(vertical: 8),
-            child: Text(
-              '${source.name} does not expose search filters.',
+          ),
+        ),
+      );
+    }
+    if (error != null) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Could not load filters: $error',
               style:
                   context.komaText.bodySmall.copyWith(color: colors.textMuted),
             ),
-          );
-        }
-        return MihonFilterList(
+            const SizedBox(height: 10),
+            TextButton(
+              onPressed: () => _queueMihonFilters(source, force: true),
+              child: const Text('Retry'),
+            ),
+          ],
+        ),
+      );
+    }
+    if (filters == null || filters.isEmpty) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
+        child: Text(
+          '${source.name} does not expose search filters.',
+          style: context.komaText.bodySmall.copyWith(color: colors.textMuted),
+        ),
+      );
+    }
+    return Flexible(
+      child: RepaintBoundary(
+        child: MihonFilterList(
           key: ValueKey('mihon-filters-${source.id}-$version'),
           filters: filters,
+          scrollable: true,
+          padding: const EdgeInsets.fromLTRB(20, 14, 20, 20),
           onChanged: () {
             final serialized = [for (final f in filters) f.toJson()];
             final defaults = _mihonRawDefaults[source.id];
@@ -284,115 +329,150 @@ class _FilterSheetState extends State<_FilterSheet> {
             }
             _revision.value++;
           },
-        );
-      },
+        ),
+      ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
     final colors = context.komaColors;
-    final mihonSources = _mihonInScope;
+    final source = _activeSource;
+    final showChooser = _pickingSource || source == null;
+    final dividerColor =
+        context.komaHairline(Colors.white.withValues(alpha: 0.08));
 
     return KomaGlassSheet(
-      title: 'Filters',
+      title: showChooser ? 'Filter by source' : 'Filters',
       maxHeight: MediaQuery.sizeOf(context).height * 0.85,
-      trailingAction: ValueListenableBuilder<int>(
-        valueListenable: _revision,
-        builder: (_, _, _) => _activeTotal > 0
-            ? TextButton(
-                onPressed: _clearAll,
-                child: Text(
-                  'Clear all',
-                  style: context.komaText.label.copyWith(
-                    color: colors.primary,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              )
-            : const SizedBox.shrink(),
-      ),
-      footer: Padding(
-        padding: const EdgeInsets.fromLTRB(20, 10, 20, 14),
-        child: SizedBox(
-          width: double.infinity,
-          child: PressableScale(
-            onTap: () {
-              widget.onApply(
-                _scope,
-                Map<String, List<Map<String, dynamic>>>.from(_mihonDraft),
-                Map<String, int>.from(_mihonActiveCounts),
-              );
-              Navigator.of(context).pop();
-            },
-            child: Container(
-              height: 48,
-              alignment: Alignment.center,
-              decoration: BoxDecoration(
-                color: colors.primary,
-                borderRadius: BorderRadius.circular(14),
-              ),
-              child: Text(
-                'Apply',
-                style: context.komaText.button.copyWith(
-                  color: colors.onPrimary,
-                ),
-              ),
+      trailingAction: showChooser
+          ? null
+          : ValueListenableBuilder<int>(
+              valueListenable: _revision,
+              builder: (_, _, _) => _activeSourceFilterCount > 0
+                  ? TextButton(
+                      onPressed: _clearActiveSource,
+                      child: Text(
+                        'Reset',
+                        style: context.komaText.label.copyWith(
+                          color: colors.primary,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    )
+                  : const SizedBox.shrink(),
             ),
-          ),
-        ),
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (widget.mihonSources.isNotEmpty) ...[
-            SingleChildScrollView(
-              key: const ValueKey('search_filter_scope_row'),
-              scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
-              child: Row(
-                children: [
-                  _ScopeChip(
-                    label: 'All',
-                    leading: const Icon(Icons.public_rounded, size: 15),
-                    selected: _scope == 'all',
-                    onTap: () => _selectScope('all'),
-                  ),
-                  for (final s in widget.mihonSources) ...[
-                    const SizedBox(width: 8),
-                    _ScopeChip(
-                      label: s.name,
-                      leading: SourceLogo(sourceId: s.id, size: 15),
-                      selected: _scope == s.id,
-                      onTap: () => _selectScope(s.id),
+      footer: showChooser
+          ? null
+          : Padding(
+              padding: const EdgeInsets.fromLTRB(20, 10, 20, 14),
+              child: SizedBox(
+                width: double.infinity,
+                child: PressableScale(
+                  onTap: () {
+                    widget.onApply(
+                      source.id,
+                      Map<String, List<Map<String, dynamic>>>.from(_mihonDraft),
+                      Map<String, int>.from(_mihonActiveCounts),
+                    );
+                    Navigator.of(context).pop();
+                  },
+                  child: Container(
+                    height: 48,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: colors.primary,
+                      borderRadius: BorderRadius.circular(14),
                     ),
-                  ],
-                ],
-              ),
-            ),
-          ],
-          Flexible(
-            child: mihonSources.isEmpty
-                ? Padding(
-                    padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
                     child: Text(
-                      'Install an extension in Profile > Extensions to filter remote catalogs.',
-                      style: context.komaText.bodySmall
-                          .copyWith(color: colors.textMuted),
+                      'Apply',
+                      style: context.komaText.button.copyWith(
+                        color: colors.onPrimary,
+                      ),
                     ),
-                  )
-                : ListView.separated(
-                    shrinkWrap: true,
-                    padding: const EdgeInsets.fromLTRB(20, 4, 20, 16),
-                    itemCount: mihonSources.length,
-                    separatorBuilder: (_, _) => const SizedBox(height: 12),
-                    itemBuilder: (_, index) =>
-                        _buildMihonSection(mihonSources[index]),
                   ),
-          ),
-        ],
-      ),
+                ),
+              ),
+            ),
+      child: showChooser
+          ? _buildSourceChooser(context)
+          : Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                // Flat source bar directly on the sheet canvas — no nested card.
+                Material(
+                  type: MaterialType.transparency,
+                  child: InkWell(
+                    onTap: widget.mihonSources.length > 1
+                        ? () => setState(() => _pickingSource = true)
+                        : null,
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
+                      child: Row(
+                        children: [
+                          SourceLogo(
+                            sourceId: source.id,
+                            size: 28,
+                            borderRadius: 8,
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              source.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: context.komaText.body.copyWith(
+                                fontWeight: FontWeight.w700,
+                                color: colors.textPrimary,
+                              ),
+                            ),
+                          ),
+                          ValueListenableBuilder<int>(
+                            valueListenable: _revision,
+                            builder: (_, _, _) {
+                              final count = _activeSourceFilterCount;
+                              if (count <= 0) return const SizedBox.shrink();
+                              return Padding(
+                                padding: const EdgeInsets.only(right: 6),
+                                child: Text(
+                                  '$count active',
+                                  style: context.komaText.meta.copyWith(
+                                    color: colors.primary,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
+                          if (widget.mihonSources.length > 1)
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  'Change',
+                                  style: context.komaText.meta.copyWith(
+                                    color: colors.textMuted,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                                const SizedBox(width: 2),
+                                Icon(
+                                  Icons.keyboard_arrow_down_rounded,
+                                  size: 18,
+                                  color: colors.textMuted,
+                                ),
+                              ],
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+                Divider(height: 1, thickness: 1, color: dividerColor),
+                _buildFilterBody(context, source),
+              ],
+            ),
     );
   }
 }

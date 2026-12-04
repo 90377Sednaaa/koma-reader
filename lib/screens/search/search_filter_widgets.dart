@@ -1,153 +1,221 @@
 part of 'search_screen.dart';
 
-
-/// A source's filter block.
-///
-/// The header is a control: it folds the body away and shows how many
-/// filters of that source are set, so the sheet reads as an overview
-/// instead of a wall of chips.
-class _SectionCard extends StatelessWidget {
-  const _SectionCard({
-    required this.sourceId,
-    required this.title,
-    required this.subtitle,
-    required this.childBuilder,
-    this.expanded = true,
-    this.activeCount = 0,
-    this.countRevision,
-    this.countOf,
-    this.onToggle,
+/// Clean bottom sheet for picking the active search scope (`All Sources` or a
+/// specific installed source). Flat full-width rows on the sheet canvas — no
+/// nested cards or chip walls.
+class _SourcePickerSheet extends StatelessWidget {
+  const _SourcePickerSheet({
+    required this.selectedScope,
+    required this.sources,
+    required this.filterCounts,
+    required this.onSelect,
   });
-  final String sourceId;
-  final String title;
-  final String subtitle;
-  final WidgetBuilder childBuilder;
 
-  /// Whether the filter body is showing.
-  final bool expanded;
-
-  /// How many filters of this source are set, at build time.
-  final int activeCount;
-
-  /// Live count subscription.
-  ///
-  /// Chip groups edit the sheet's model without a sheet-wide `setState` (that
-  /// rebuild was the jank), so the header listens to the sheet's revision
-  /// notifier and recomputes its own label instead.
-  final ValueListenable<int>? countRevision;
-  final int Function()? countOf;
-
-  /// Folds the body away (null keeps the card fixed open).
-  final VoidCallback? onToggle;
-
-  Widget _countLabel(BuildContext context, int count) {
-    if (count <= 0) return const SizedBox.shrink();
-    return Padding(
-      padding: const EdgeInsets.only(right: 8),
-      child: Text(
-        '$count active',
-        style: KomaText.meta.copyWith(
-          fontWeight: FontWeight.w700,
-          color: context.komaColors.primary,
-        ),
-      ),
-    );
-  }
+  final String selectedScope;
+  final List<ChapterSource> sources;
+  final Map<String, int> filterCounts;
+  final ValueChanged<String> onSelect;
 
   @override
   Widget build(BuildContext context) {
     final colors = context.komaColors;
-    final header = Row(
-      children: [
-        Container(
-          width: 36,
-          height: 36,
-          decoration: BoxDecoration(
-            color: colors.surfaceHigh,
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(
-              color: context.komaHairline(Colors.white.withValues(alpha: 0.08)),
-            ),
-          ),
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(9),
-            child: SourceLogo(
-              sourceId: sourceId,
-              size: 36,
-              borderRadius: 9,
-            ),
-          ),
+    final dividerColor =
+        context.komaHairline(Colors.white.withValues(alpha: 0.07));
+
+    return KomaGlassSheet(
+      title: 'Search source',
+      maxHeight: MediaQuery.sizeOf(context).height * 0.72,
+      child: ListView.separated(
+        shrinkWrap: true,
+        padding: EdgeInsets.only(
+          bottom: MediaQuery.paddingOf(context).bottom + 16,
         ),
-        const SizedBox(width: 10),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                title,
-                style: context.komaText.bodySmallStrong.copyWith(
-                  fontWeight: FontWeight.w800,
+        itemCount: sources.length + 1,
+        separatorBuilder: (_, _) => Divider(
+          height: 1,
+          thickness: 1,
+          indent: 64,
+          endIndent: 20,
+          color: dividerColor,
+        ),
+        itemBuilder: (context, index) {
+          if (index == 0) {
+            return _SourcePickerRow(
+              title: 'All Sources',
+              subtitle: 'Search across every enabled source',
+              leading: Container(
+                width: 34,
+                height: 34,
+                decoration: BoxDecoration(
+                  color: colors.surfaceHigh,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Icon(
+                  Icons.public_rounded,
+                  size: 18,
+                  color: selectedScope == 'all'
+                      ? colors.primary
+                      : colors.textMuted,
                 ),
               ),
-              const SizedBox(height: 1),
-              Text(subtitle, style: context.komaText.meta),
+              selected: selectedScope == 'all',
+              onTap: () {
+                onSelect('all');
+                Navigator.of(context).pop();
+              },
+            );
+          }
+          final source = sources[index - 1];
+          final activeFilters = filterCounts[source.id] ?? 0;
+          return _SourcePickerRow(
+            title: source.name,
+            subtitle: activeFilters > 0
+                ? '$activeFilters ${activeFilters == 1 ? 'filter' : 'filters'} active'
+                : null,
+            leading: SourceLogo(
+              sourceId: source.id,
+              size: 34,
+              borderRadius: 10,
+            ),
+            selected: selectedScope == source.id,
+            onTap: () {
+              onSelect(source.id);
+              Navigator.of(context).pop();
+            },
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _SourcePickerRow extends StatelessWidget {
+  const _SourcePickerRow({
+    required this.title,
+    required this.leading,
+    required this.selected,
+    required this.onTap,
+    this.subtitle,
+  });
+
+  final String title;
+  final String? subtitle;
+  final Widget leading;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.komaColors;
+    return Material(
+      type: MaterialType.transparency,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+          child: Row(
+            children: [
+              leading,
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: context.komaText.body.copyWith(
+                        fontWeight:
+                            selected ? FontWeight.w700 : FontWeight.w500,
+                        color: colors.textPrimary,
+                      ),
+                    ),
+                    if (subtitle != null) ...[
+                      const SizedBox(height: 1),
+                      Text(
+                        subtitle!,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: context.komaText.meta.copyWith(
+                          color: colors.textMuted,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              if (selected)
+                Icon(
+                  Icons.check_rounded,
+                  size: 19,
+                  color: colors.primary,
+                ),
             ],
           ),
         ),
-        if (countRevision != null && countOf != null)
-          ValueListenableBuilder<int>(
-            valueListenable: countRevision!,
-            builder: (context, _, _) => _countLabel(context, countOf!()),
-          )
-        else
-          _countLabel(context, activeCount),
-        if (onToggle != null)
-          AnimatedRotation(
-            turns: expanded ? 0.5 : 0,
-            duration: const Duration(milliseconds: 200),
-            curve: Curves.easeOutCubic,
-            child: Icon(
-              Icons.keyboard_arrow_down_rounded,
-              size: 20,
-              color: colors.textMuted,
-            ),
-          ),
-      ],
-    );
-
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: colors.surface,
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(
-          color: context.komaHairline(Colors.white.withValues(alpha: 0.06)),
-        ),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (onToggle == null)
-            header
-          else
-            Material(
-              type: MaterialType.transparency,
-              child: InkWell(
-                onTap: onToggle,
-                borderRadius: BorderRadius.circular(10),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 2),
-                  child: header,
+    );
+  }
+}
+
+/// Compact dropdown trigger pill shown below the search bar.
+class _SourceDropdownTrigger extends StatelessWidget {
+  const _SourceDropdownTrigger({
+    super.key,
+    required this.label,
+    required this.leading,
+    required this.isAllSources,
+    required this.onTap,
+  });
+
+  final String label;
+  final Widget leading;
+  final bool isAllSources;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.komaColors;
+    return PressableScale(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        decoration: BoxDecoration(
+          color: colors.surface,
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(
+            color: isAllSources
+                ? context.komaHairline(Colors.white.withValues(alpha: 0.08))
+                : colors.primary.withValues(alpha: 0.35),
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            leading,
+            const SizedBox(width: 8),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 190),
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: context.komaText.bodySmallStrong.copyWith(
+                  color: colors.textPrimary,
+                  fontWeight: FontWeight.w600,
                 ),
               ),
             ),
-          if (expanded) ...[
-            const SizedBox(height: 14),
-            Container(height: 1, color: colors.textMuted.withValues(alpha: 0.08)),
-            const SizedBox(height: 14),
-            RepaintBoundary(child: childBuilder(context)),
+            const SizedBox(width: 4),
+            Icon(
+              Icons.keyboard_arrow_down_rounded,
+              size: 18,
+              color: colors.textMuted,
+            ),
           ],
-        ],
+        ),
       ),
     );
   }
