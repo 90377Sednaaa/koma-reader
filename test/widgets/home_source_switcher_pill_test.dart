@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:koma/models/chapter.dart';
 import 'package:koma/providers/catalog_provider.dart';
+import 'package:koma/screens/extensions/extensions_screen.dart';
 import 'package:koma/services/chapter_source.dart';
 import 'package:koma/services/mihon/mihon_source_adapter.dart';
 import 'package:koma/theme/app_theme.dart';
@@ -118,5 +119,39 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(catalog.primarySourceId, 'mihon_999');
+  });
+
+  testWidgets('the source sheet offers a Manage Extensions shortcut',
+      (tester) async {
+    final wc = _StubSource('source_alpha', 'SourceAlpha');
+    final catalog = CatalogProvider(chapterSources: [wc]);
+    await catalog.loadPrimarySource();
+
+    await tester.pumpWidget(
+      ChangeNotifierProvider<CatalogProvider>.value(
+        value: catalog,
+        child: MaterialApp(
+          theme: AppTheme.pureDark,
+          home: const Scaffold(
+            body: Center(child: HomeSourceSwitcherPill()),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.byKey(const ValueKey('home_source_switcher_pill')));
+    await tester.pumpAndSettle();
+
+    // Present even with zero extensions installed: that is the whole point of
+    // the shortcut, since the empty state is when it is most needed.
+    expect(find.text('Manage Extensions'), findsOneWidget);
+
+    await tester.tap(find.text('Manage Extensions'));
+    // Bounded pumps instead of pumpAndSettle: the pushed screen starts a
+    // repository fetch and a tab animation, so settling is not guaranteed.
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+
+    expect(find.byType(ExtensionsScreen), findsOneWidget);
   });
 }

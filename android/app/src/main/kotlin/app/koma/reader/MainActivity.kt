@@ -25,11 +25,17 @@ class MainActivity : FlutterActivity() {
     private var mihonHandler: MihonMethodChannelHandler? = null
     private var volumeKeyChannel: MethodChannel? = null
     private var updaterChannel: MethodChannel? = null
+    private var deepLinkChannel: MethodChannel? = null
+
+    /// A `tachiyomi://add-repo` link that arrived before Dart was ready to
+    /// consume it. Drained by `consumeInitialAddRepo`.
+    private var pendingRepoUrl: String? = null
     @Volatile
     private var interceptVolumeKeys: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        pendingRepoUrl = extractAddRepoUrl(intent)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             window.attributes.layoutInDisplayCutoutMode =
                 WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
@@ -95,8 +101,7 @@ class MainActivity : FlutterActivity() {
         updaterChannel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             "koma/app_updater",
-        ).apply {
-            setMethodCallHandler { call, result ->
+        ).apply {            setMethodCallHandler { call, result ->
                 when (call.method) {
                     "getSupportedAbis" -> {
                         result.success(Build.SUPPORTED_ABIS.toList())
@@ -118,6 +123,56 @@ class MainActivity : FlutterActivity() {
                 }
             }
         }
+
+        deepLinkChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "koma/deep_links",
+        ).apply {
+            setMethodCallHandler { call, result ->
+                when (call.method) {
+                    // Hands over the link that cold-started the app, exactly
+                    // once: a second call answers null so a rebuilt Flutter
+                    // shell cannot re-open the dialog.
+                    "consumeInitialAddRepo" -> {
+                        val pending = pendingRepoUrl
+                        pendingRepoUrl = null
+                        result.success(pending)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val url = extractAddRepoUrl(intent) ?: return
+        val channel = deepLinkChannel
+        if (channel != null) {
+            channel.invokeMethod("onAddRepo", url)
+        } else {
+            // Engine not attached yet (warm start while the activity was
+            // recreated); hold it until Dart asks.
+            pendingRepoUrl = url
+        }
+    }
+
+    /// The `url` query parameter of a `tachiyomi://add-repo` /
+    /// `mihon://add-repo` VIEW intent, or null for anything else.
+    ///
+    /// Only an absolute http(s) address is accepted: the link is untrusted
+    /// input from any app or web page, and the Dart side must never be handed
+    /// a `javascript:` or `intent:` payload to parse.
+    private fun extractAddRepoUrl(intent: Intent?): String? {
+        val data = intent?.data ?: return null
+        if (intent.action != Intent.ACTION_VIEW) return null
+        if (data.scheme != "tachiyomi" && data.scheme != "mihon") return null
+        if (data.host != "add-repo") return null
+        val url = data.getQueryParameter("url")?.trim()
+        if (url.isNullOrEmpty()) return null
+        if (!url.startsWith("https://") && !url.startsWith("http://")) return null
+        return url
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -142,6 +197,8 @@ class MainActivity : FlutterActivity() {
         volumeKeyChannel = null
         updaterChannel?.setMethodCallHandler(null)
         updaterChannel = null
+        deepLinkChannel?.setMethodCallHandler(null)
+        deepLinkChannel = null
         mihonChannel?.setMethodCallHandler(null)
         mihonHandler?.dispose()
         mihonHandler = null

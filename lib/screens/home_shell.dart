@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../providers/tracker_provider.dart';
+import '../services/deep_link_service.dart';
 import '../services/metadata/manga_metadata_service.dart';
 import '../theme/app_theme.dart';
 import '../theme/koma_motion.dart';
@@ -81,6 +82,13 @@ class _HomeShellState extends State<HomeShell> with RestorationMixin {
   @override
   void initState() {
     super.initState();
+    // Drain a `tachiyomi://add-repo` link only after the first frame, so the
+    // root navigator exists and can host the confirmation dialog. init() is
+    // idempotent, so a rebuilt shell never re-opens a handled link.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      unawaited(DeepLinkService.instance.init());
+    });
     // Stagger non-critical background warmups (metadata disk cache + AniList
     // startup pull) by 800ms so cached Home covers and initial feed revalidation
     // own the first second uncontested.

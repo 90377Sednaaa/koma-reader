@@ -26,7 +26,18 @@ class ExtensionsScreen extends StatefulWidget {
   /// so widget tests never touch a real platform dialog.
   final Future<String?> Function()? pickApkPath;
 
-  const ExtensionsScreen({super.key, this.service, this.pickApkPath});
+  /// Tab to open on: 0 = Installed, 1 = Discover.
+  ///
+  /// A deep link lands on Discover, because that is where a just-added
+  /// repository's extensions appear.
+  final int initialTab;
+
+  const ExtensionsScreen({
+    super.key,
+    this.service,
+    this.pickApkPath,
+    this.initialTab = 0,
+  });
 
   @override
   State<ExtensionsScreen> createState() => _ExtensionsScreenState();
@@ -107,7 +118,11 @@ class _ExtensionsScreenState extends State<ExtensionsScreen> with SingleTickerPr
   void initState() {
     super.initState();
     _service = widget.service ?? MihonExtensionService.instance;
-    _tabController = TabController(length: 2, vsync: this);
+    _tabController = TabController(
+      length: 2,
+      vsync: this,
+      initialIndex: widget.initialTab.clamp(0, 1).toInt(),
+    );
     _service.addListener(_onServiceChanged);
     _searchFocusNode.addListener(_onFocusChanged);
     // Cold boot skips local-APK icon decoding; load icons lazily when this
@@ -292,7 +307,16 @@ class _ExtensionsScreenState extends State<ExtensionsScreen> with SingleTickerPr
                             onPressed: () async {
                               final url = controller.text.trim();
                               if (url.isEmpty) return;
-                              await _service.addRepository(url);
+                              // addRepository validates and normalizes; a
+                              // rejected URL must say so instead of clearing
+                              // the field as if it had worked.
+                              final added = await _service.addRepository(url);
+                              if (!added) {
+                                _showInstallOutcome(
+                                  'Not a valid repository URL, or already added.',
+                                );
+                                return;
+                              }
                               controller.clear();
                               changed = true;
                               setSheetState(() {});

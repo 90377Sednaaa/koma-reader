@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
 
+import 'app_keys.dart';
 import 'providers/bookmark_provider.dart';
 import 'providers/catalog_provider.dart';
 import 'providers/theme_provider.dart';
@@ -198,8 +199,6 @@ class DownloadStack {
   final DownloadStore store;
   final DownloadService service;
 }
-
-final GlobalKey<NavigatorState> rootNavigatorKey = GlobalKey<NavigatorState>();
 
 /// Downloads live under the app documents directory. Resolved through one
 /// shared function so the download service and the key migration can never

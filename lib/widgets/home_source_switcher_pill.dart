@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../providers/catalog_provider.dart';
+import '../screens/extensions/extensions_screen.dart';
 import '../services/chapter_source.dart';
 import '../theme/app_theme.dart';
 import '../theme/koma_motion.dart';
@@ -196,6 +197,11 @@ class _SourceQuickSheet extends StatelessWidget {
                 ),
               ],
             ],
+            // Always present, even with no extensions installed: this is the
+            // shortcut that makes extensions reachable in two taps instead of
+            // being buried in Profile.
+            const SizedBox(height: 18),
+            const _ManageExtensionsTile(),
           ],
         ),
       ),
@@ -214,8 +220,68 @@ class _SourceQuickSheet extends StatelessWidget {
       );
 }
 
-class _SourceRow extends StatelessWidget {
-  const _SourceRow({
+/// Bottom action in the source sheet: jumps straight to the extension
+/// manager instead of routing the reader through Profile.
+///
+/// Monochrome by design - the No-Neon rule keeps utility icons on
+/// `textMuted`/`surfaceHigh`, never in a colored well.
+class _ManageExtensionsTile extends StatelessWidget {
+  const _ManageExtensionsTile();
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.komaColors;
+    return Material(
+      color: colors.surfaceHigh.withValues(alpha: 0.35),
+      borderRadius: BorderRadius.circular(14),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(14),
+        onTap: () {
+          HapticFeedback.selectionClick();
+          final navigator = Navigator.of(context);
+          // Pop the sheet first so the pushed screen is not dismissed with
+          // it when the sheet route goes away.
+          navigator.pop();
+          navigator.push(
+            MaterialPageRoute<void>(
+              builder: (_) => const ExtensionsScreen(initialTab: 1),
+            ),
+          );
+        },
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+          child: Row(
+            children: [
+              Icon(
+                Icons.extension_rounded,
+                size: 20,
+                color: colors.textMuted,
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  'Manage Extensions',
+                  style: TextStyle(
+                    color: colors.textPrimary,
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ),
+              Icon(
+                Icons.chevron_right_rounded,
+                size: 20,
+                color: colors.textMuted.withValues(alpha: 0.6),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SourceRow extends StatelessWidget {  const _SourceRow({
     required this.source,
     required this.active,
     required this.onTap,

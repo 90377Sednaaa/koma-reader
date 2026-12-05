@@ -14,6 +14,7 @@ import 'mihon_extension_model.dart';
 import 'mihon_memo_store.dart';
 import 'mihon_preferences.dart';
 import 'mihon_repo_client.dart';
+import 'mihon_repo_url.dart';
 
 /// A typed Mihon channel failure: the native host replied an error for a
 /// source call (the source threw, or its guard window elapsed). Carries the
@@ -483,12 +484,21 @@ class MihonExtensionService extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> addRepository(String url) async {
-    final trimmed = url.trim();
-    if (trimmed.isEmpty || _repos.contains(trimmed)) return;
-    _repos.add(trimmed);
+  /// Adds [url] to the configured repositories.
+  ///
+  /// Returns false when [url] is not an absolute http(s) address, or when the
+  /// same repository is already configured. Validation lives here rather than
+  /// in the callers so the manual entry field in `ExtensionsScreen` and the
+  /// `tachiyomi://add-repo` deep link accept exactly the same URLs - the
+  /// convenient path must not be stricter than the typed one.
+  Future<bool> addRepository(String url) async {
+    final normalized = normalizeRepoUrl(url);
+    if (normalized == null) return false;
+    if (_repos.contains(normalized)) return false;
+    _repos.add(normalized);
     await _prefs.setRepositories(_repos);
     notifyListeners();
+    return true;
   }
 
   Future<void> removeRepository(String url) async {
