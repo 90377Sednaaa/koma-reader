@@ -55,3 +55,23 @@ If running `flutter test` on a machine with `HTTP_PROXY` / `HTTPS_PROXY` exporte
 
 - Always keep `version:` in `pubspec.yaml` and `_version` / `_buildNumber` in `lib/services/app_version_service.dart` strictly in sync (`profile_about_test.dart` enforces this).
 - Release builds in CI (`.github/workflows/release.yml`) pass `-PrequireReleaseSigning=true` and fail closed if signing secrets are missing.
+
+### Releases are two-phase
+
+`release.yml` publishes a **draft**. A draft is invisible to `/releases/latest`
+and to the `/releases` list, so no user is offered it. Before clicking
+"Publish release":
+
+1. Download the `koma-v<version>-arm64-v8a.apk` asset from the draft.
+2. Install it **over an existing CI-signed install** — not over a local debug
+   build, which Android rejects as a signature mismatch.
+3. Confirm the library survives and any `KomaDatabase` migration ran
+   (`_dbVersion` in `lib/services/koma_database.dart`).
+
+Only then publish. Publishing is the moment every install can see the release
+on its next check (throttled to once per 12h by
+`AppUpdateService.checkForUpdatesIfDue`), so it cannot be undone by deleting
+the release afterwards.
+
+Step 2 is the one that matters: it is the only place the upgrade path over a
+real library is exercised, and it is where data loss would actually show up.

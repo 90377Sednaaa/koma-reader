@@ -169,6 +169,15 @@ jobs:
           body_path: release_notes.md
           generate_release_notes: false
           prerelease: ${{ contains(github.ref_name, '-') }}
+          # The release gate. A draft is invisible to /releases/latest and to
+          # the /releases list, so no install is offered this build until a
+          # human clicks "Publish release". That window is the only place to
+          # rehearse the upgrade: download this APK and install it OVER an
+          # existing CI-signed install, then confirm the library and its
+          # migrations survived. Without the gate, publishing was
+          # irreversible - the moment the release existed, every install was
+          # offered it on its next check.
+          draft: true
           files: |
             release_assets/*.apk
             release_assets/SHA256SUMS.txt
