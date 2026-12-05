@@ -5,6 +5,7 @@ import '../backup/backup_sources.dart' show mihonKeyPrefixForSourceId;
 import '../chapter_source.dart';
 import 'chapter_ordering.dart';
 import 'mihon_extension_service.dart';
+import 'mihon_page_list_cache.dart';
 
 /// Adapts any dynamic Tachiyomi / Mihon extension source into Koma's
 /// standard [ChapterSource] interface.
@@ -15,9 +16,11 @@ class MihonSourceAdapter extends ChapterSource {
     required this.baseUrl,
     this.lang = 'en',
     MihonExtensionService? service,
+    MihonPageListCache? pageCache,
     Map<String, String>? initialHeaders,
     this.headersRetryDelay = const Duration(seconds: 10),
   })  : _service = service ?? MihonExtensionService.instance,
+        _pageCache = pageCache ?? MihonPageListCache.instance,
         _keyPrefix = _generateKeyPrefix(sourceId),
         _headers = initialHeaders ?? (baseUrl.isNotEmpty ? {'Referer': _ensureTrailingSlash(baseUrl)} : const {});
 
@@ -27,6 +30,7 @@ class MihonSourceAdapter extends ChapterSource {
   String lang;
   final MihonExtensionService _service;
   MihonExtensionService get service => _service;
+  final MihonPageListCache _pageCache;
   final String _keyPrefix;
   Map<String, String> _headers;
   bool _headersFetched = false;
@@ -386,6 +390,9 @@ class MihonSourceAdapter extends ChapterSource {
 
   @override
   Future<List<String>> pages(Chapter chapter) async {
+    final cached = await _cachedPages(chapter);
+    if (cached != null) return cached;
+
     try {
       final rawList = await _service.getPages(
         sourceId,
@@ -399,6 +406,7 @@ class MihonSourceAdapter extends ChapterSource {
           urls.add(img);
         }
       }
+      await _rememberPages(chapter, urls);
       return urls;
     } catch (e) {
       // A typed channel failure carries the native reason ("pages timed
@@ -406,6 +414,34 @@ class MihonSourceAdapter extends ChapterSource {
       // anything else stays a silent empty list, as before.
       if (e is MihonSourceCallException) rethrow;
       return const [];
+    }
+  }
+
+  /// The cached page list for [chapter], or null when there is no usable
+  /// entry.
+  ///
+  /// Cache faults are swallowed on purpose: a corrupt store must degrade to
+  /// "ask the extension", never to "the reader shows nothing".
+  Future<List<String>?> _cachedPages(Chapter chapter) async {
+    try {
+      await _pageCache.load();
+      return _pageCache.read(sourceId, chapter.id);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Records a successfully resolved page list so the next open of this
+  /// chapter skips the native call entirely.
+  ///
+  /// An empty list is never written - that is what a failed fetch returns,
+  /// and caching it would make the failure stick for the whole TTL.
+  Future<void> _rememberPages(Chapter chapter, List<String> urls) async {
+    if (urls.isEmpty) return;
+    try {
+      await _pageCache.write(sourceId, chapter.id, urls);
+    } catch (_) {
+      // Best-effort: a failed write only costs the next open.
     }
   }
 

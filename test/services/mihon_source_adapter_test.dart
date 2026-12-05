@@ -4,7 +4,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:koma/models/chapter.dart';
 import 'package:koma/services/chapter_source.dart';
 import 'package:koma/services/mihon/mihon_extension_service.dart';
+import 'package:koma/services/mihon/mihon_page_list_cache.dart';
 import 'package:koma/services/mihon/mihon_source_adapter.dart';
+
+import '../helpers/memory_koma_database.dart';
 
 final List<Map<String, dynamic>> _defaultChapters = [
   {
@@ -51,6 +54,7 @@ class _MockMihonService extends MihonExtensionService {
   int popularCalls = 0;
   int latestCalls = 0;
   int headerCalls = 0;
+  int pagesCalls = 0;
 
   /// Makes the first `getImageHeaders` reply empty, reproducing the cold-start
   /// race the adapter has to retry.
@@ -140,6 +144,7 @@ class _MockMihonService extends MihonExtensionService {
     String url, {
     String? memo,
   }) async {
+    pagesCalls++;
     lastPagesMemo = memo;
     final failure = pagesError;
     if (failure != null) throw failure;
@@ -208,6 +213,9 @@ void main() {
         baseUrl: 'https://asuracomic.net',
         lang: 'en',
         service: mockService,
+        // A private cache per test: the shared instance would otherwise
+        // carry one case's page lists into the next.
+        pageCache: MihonPageListCache(db: MemoryKomaDatabase()),
       );
     });
 
@@ -514,6 +522,45 @@ void main() {
       await adapter.pages(chapter);
 
       expect(mockService.lastPagesMemo, '{"chapter":"state"}');
+    });
+
+    test('a second open of the same chapter skips the native call', () async {
+      const chapter = Chapter(
+        id: '/manga/solo-leveling/ch-1',
+        number: 1.0,
+        title: 'Chapter 1',
+      );
+
+      final first = await adapter.pages(chapter);
+      final second = await adapter.pages(chapter);
+
+      expect(first, isNotEmpty);
+      expect(second, first);
+      expect(mockService.pagesCalls, 1,
+          reason: 'the page list is cached per chapter, so reopening is free');
+    });
+
+    test('a failed page fetch is not cached, so a retry reaches the source',
+        () async {
+      mockService.pagesError =
+          const MihonSourceCallException('Source blocked by Cloudflare');
+      const chapter = Chapter(
+        id: '/manga/solo-leveling/ch-1',
+        number: 1.0,
+        title: 'Chapter 1',
+      );
+
+      await expectLater(
+        adapter.pages(chapter),
+        throwsA(isA<MihonSourceCallException>()),
+      );
+
+      mockService.pagesError = null;
+      final urls = await adapter.pages(chapter);
+
+      expect(urls, isNotEmpty);
+      expect(mockService.pagesCalls, 2,
+          reason: 'a thrown fetch must not poison the cache for the whole ttl');
     });
 
     test('details forward the entry memo to the service', () async {
