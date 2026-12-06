@@ -158,6 +158,9 @@ class MihonExtensionService extends ChangeNotifier {
     'getDetails': Duration(seconds: 30),
     'getChapters': Duration(seconds: 30),
     'getPages': Duration(seconds: 30),
+    'resolvePageUrl': Duration(seconds: 25),
+    'fetchImageToFile': Duration(seconds: 40),
+    'cancelImageFetches': Duration(seconds: 10),
     'getFilters': Duration(seconds: 30),
     'getImageHeaders': Duration(seconds: 30),
     'clearCache': Duration(seconds: 20),
@@ -188,6 +191,9 @@ class MihonExtensionService extends ChangeNotifier {
 
   @visibleForTesting
   static bool debugMockAndroid = false;
+
+  /// True on Android devices or when [debugMockAndroid] is enabled in tests.
+  static bool get isNativeAndroidHost => Platform.isAndroid || debugMockAndroid;
 
   final MethodChannel _channel;
   final Dio _dio;
@@ -1352,10 +1358,15 @@ class MihonExtensionService extends ChangeNotifier {
   /// the stored chapter memo as the fallback. Page rows carry no memo to
   /// record - the memo that resolves pages was recorded when the chapter
   /// list was fetched.
+  ///
+  /// When [lazy] is `true`, the native host returns immediately without
+  /// eagerly calling `HttpSource.getImageUrl` for pages whose `imageUrl` is
+  /// null; callers resolve individual pages on demand via [resolvePageUrl].
   Future<List<Map<String, dynamic>>> getPages(
     String sourceId,
     String url, {
     String? memo,
+    bool lazy = false,
   }) async {
     try {
       await _memoStore.load();
@@ -1366,6 +1377,7 @@ class MihonExtensionService extends ChangeNotifier {
         'sourceId': sourceId,
         'url': url,
         'memo': effectiveMemo,
+        if (lazy) 'lazy': true,
       }).timeout(_timeoutFor('getPages'));
       return result != null
           ? result.map((p) => Map<String, dynamic>.from(p as Map)).toList()
@@ -1384,6 +1396,89 @@ class MihonExtensionService extends ChangeNotifier {
       );
       return [];
     }
+  }
+
+  /// Lazily resolves a single deferred page's direct image URL via
+  /// `HttpSource.getImageUrl` (cached in native LRU for retries/scrubs).
+  Future<String?> resolvePageUrl({
+    required String sourceId,
+    required int index,
+    required String url,
+    String? imageUrl,
+  }) async {
+    if (!kIsWeb && !Platform.isAndroid && !debugMockAndroid) return imageUrl;
+    try {
+      final resolved = await _channel
+          .invokeMethod<String>('resolvePageUrl', {
+        'sourceId': sourceId,
+        'index': index,
+        'url': url,
+        'imageUrl': ?imageUrl,
+      }).timeout(_timeoutFor('resolvePageUrl'));
+      final trimmed = resolved?.trim();
+      return (trimmed != null && trimmed.isNotEmpty) ? trimmed : null;
+    } on PlatformException catch (e) {
+      throw MihonSourceCallException(
+        cleanExtensionError(e.message ?? e.code) ?? 'Page URL resolution failed',
+      );
+    } catch (e, stack) {
+      CrashLogService.instance.recordError(
+        e,
+        stack,
+        tag: 'MihonExtensionService',
+        context: 'resolvePageUrl($sourceId, index: $index)',
+      );
+      return null;
+    }
+  }
+
+  /// Streams an image URL through the extension's native OkHttp client
+  /// (HTTP/2, DoH, Cloudflare cookies, and custom image interceptors) into a
+  /// deduplicated disk cache file and returns its absolute file path.
+  Future<String?> fetchImageToFile({
+    required String sourceId,
+    required String url,
+    String pool = 'reader',
+    bool forceRefresh = false,
+    String? tag,
+  }) async {
+    if (!kIsWeb && !Platform.isAndroid && !debugMockAndroid) return null;
+    try {
+      final path = await _channel
+          .invokeMethod<String>('fetchImageToFile', {
+        'sourceId': sourceId,
+        'url': url,
+        'pool': pool,
+        if (forceRefresh) 'forceRefresh': true,
+        'tag': ?tag,
+      }).timeout(_timeoutFor('fetchImageToFile'));
+      final trimmed = path?.trim();
+      return (trimmed != null && trimmed.isNotEmpty) ? trimmed : null;
+    } on PlatformException catch (e) {
+      throw MihonSourceCallException(
+        cleanExtensionError(e.message ?? e.code) ?? 'Image download failed',
+      );
+    } catch (e, stack) {
+      CrashLogService.instance.recordError(
+        e,
+        stack,
+        tag: 'MihonExtensionService',
+        context: 'fetchImageToFile($sourceId, pool: $pool)',
+      );
+      rethrow;
+    }
+  }
+
+  /// Cancels in-flight native OkHttp image fetches matching [tag] (or all
+  /// tagged fetches when [tag] is omitted). Best-effort; never throws.
+  Future<void> cancelImageFetches({String? tag}) async {
+    if (!kIsWeb && !Platform.isAndroid && !debugMockAndroid) return;
+    try {
+      await _channel
+          .invokeMethod<bool>('cancelImageFetches', {
+        'tag': ?tag,
+      }).timeout(_timeoutFor('cancelImageFetches'));
+    } catch (_) {}
   }
 
   /// The persistent store's memo for [kind]/[url] - the fallback when the

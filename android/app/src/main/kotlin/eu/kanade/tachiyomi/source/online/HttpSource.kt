@@ -247,6 +247,18 @@ abstract class HttpSource : CatalogueSource {
         return Request.Builder().url(page.imageUrl ?: page.url).headers(headers).build()
     }
 
+    /**
+     * Public host bridge executing [imageRequest] through this source's own
+     * [client] (preserving custom OkHttp interceptors, image descramblers,
+     * DoH, Cloudflare clearance, and HTTP/2 pooling).
+     */
+    open suspend fun getImage(page: Page): Response {
+        return client.newCall(imageRequest(page)).awaitSuccess()
+    }
+
+    /** Public host bridge for building a source-authenticated image [Request]. */
+    fun buildImageRequest(page: Page): Request = imageRequest(page)
+
     // --- URL helpers ---
 
     open fun getMangaUrl(manga: SManga): String = mangaDetailsRequest(manga).url.toString()

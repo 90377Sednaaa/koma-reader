@@ -168,7 +168,7 @@ void main() {
   });
 
   group('ReaderPageLoading', () {
-    testWidgets('unknown progress shows morphing loader with no Loading page text',
+    testWidgets('unknown progress shows expressive spinner with no Loading page text',
         (tester) async {
       await tester.pumpWidget(const MaterialApp(
         home: Scaffold(body: ReaderPageLoading()),
@@ -177,18 +177,24 @@ void main() {
       expect(find.textContaining('Loading page'), findsNothing);
       expect(find.byType(LinearProgressIndicator), findsNothing);
       expect(find.byType(CircularProgressIndicator), findsNothing);
-      expect(find.byType(KomaMorphingLoader), findsOneWidget);
+      expect(find.byType(KomaMorphingLoader), findsNothing);
+      final spinner = tester.widget<KomaCircularProgressIndicator>(
+          find.byType(KomaCircularProgressIndicator));
+      expect(spinner.value, isNull);
     });
 
-    testWidgets('known progress renders only morphing loader without a top bar',
+    testWidgets('known progress forwards value to expressive spinner without a top bar',
         (tester) async {
       await tester.pumpWidget(const MaterialApp(
         home: Scaffold(body: ReaderPageLoading(progress: 0.42)),
       ));
 
       expect(find.textContaining('Loading page'), findsNothing);
-      expect(find.byType(KomaMorphingLoader), findsOneWidget);
+      expect(find.byType(KomaMorphingLoader), findsNothing);
       expect(find.byType(LinearProgressIndicator), findsNothing);
+      final spinner = tester.widget<KomaCircularProgressIndicator>(
+          find.byType(KomaCircularProgressIndicator));
+      expect(spinner.value, 0.42);
     });
   });
 
@@ -244,4 +250,34 @@ void main() {
     expect(built, isA<ReaderPageLoading>());
     expect((built as ReaderPageLoading).progress, 0.25);
   });
+
+  testWidgets('ReaderScreen chapter loading canvas renders expressive spinner without mascot or morphing loader',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final bookmarks = BookmarkProvider(
+      uid: 'u',
+      store: _FakeFirestore(),
+      localProgress: LocalProgressStore(),
+    );
+    final pendingSource = _PendingChaptersSource();
+    await tester.pumpWidget(ChangeNotifierProvider<BookmarkProvider>.value(
+      value: bookmarks,
+      child: MaterialApp(
+        home: ReaderScreen(source: pendingSource, entry: _entry),
+      ),
+    ));
+    await tester.pump();
+
+    expect(find.byKey(const ValueKey('reader_chapter_loading_canvas')),
+        findsOneWidget);
+    expect(find.byType(KomaCircularProgressIndicator), findsOneWidget);
+    expect(find.byType(KomaMorphingLoader), findsNothing);
+    expect(find.byType(Image), findsNothing);
+  });
+}
+
+class _PendingChaptersSource extends _PageSource {
+  @override
+  Future<List<Chapter>> chapters(SourceEntry entry) =>
+      Completer<List<Chapter>>().future;
 }

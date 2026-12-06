@@ -13,6 +13,7 @@ import '../../widgets/app_top_bar.dart';
 import '../../widgets/koma_vector_logo.dart';
 import '../../widgets/shell_metrics.dart';
 import '../extensions/extensions_screen.dart';
+import '../integrations/integrations_screen.dart';
 import '../stats/stats_screen.dart';
 import '../unfold/unfold_ambient_glow.dart';
 import '../unfold/unfold_archive_screen.dart';
@@ -59,13 +60,11 @@ class ProfileScreen extends StatelessWidget {
     return '$count chapter${count == 1 ? '' : 's'} queued';
   }
 
-  Widget? _downloadQueueTrailing(
-    BuildContext context,
-    DownloadService downloads,
-  ) {
-    final count = downloads.totalPendingCount;
-    if (count == 0) return null;
-    final isPaused = downloads.isPaused;
+  Widget _downloadQueueBadge(
+    BuildContext context, {
+    required int count,
+    required bool isPaused,
+  }) {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
       decoration: BoxDecoration(
@@ -105,17 +104,26 @@ class ProfileScreen extends StatelessWidget {
     final categoryCount = context.select<BookmarkProvider, int>(
       (b) => b.categoryNames.length,
     );
-    final tracker = Provider.of<TrackerProvider?>(context);
-    final aniListAccount =
-        (tracker != null && tracker.isConnected) ? tracker.account : null;
-    final headerTitle =
-        aniListAccount != null && aniListAccount.username.trim().isNotEmpty
-            ? aniListAccount.username.trim()
-            : null;
-    final headerSubtitle =
-        aniListAccount != null ? 'Connected to AniList' : 'Local library';
-    final aniListAvatarUrl = aniListAccount?.avatarUrl.trim() ?? '';
-    final downloads = Provider.of<DownloadService?>(context);
+    final trackerSummary = context.select<
+        TrackerProvider?,
+        ({bool connected, String? username, String avatarUrl})>((tracker) {
+      final account =
+          (tracker != null && tracker.isConnected) ? tracker.account : null;
+      final name = account?.username.trim() ?? '';
+      return (
+        connected: account != null,
+        username: name.isNotEmpty ? name : null,
+        avatarUrl: account?.avatarUrl.trim() ?? '',
+      );
+    });
+    final headerTitle = trackerSummary.username;
+    final headerSubtitle = trackerSummary.connected
+        ? 'Connected to AniList'
+        : 'Local library';
+    final aniListAvatarUrl = trackerSummary.avatarUrl;
+    final hasDownloads = context.select<DownloadService?, bool>(
+      (d) => d != null,
+    );
 
     return Scaffold(
       backgroundColor: context.komaColors.background,
@@ -125,7 +133,7 @@ class ProfileScreen extends StatelessWidget {
         // inflates MediaQuery's bottom inset to the bar's full height.
         padding: EdgeInsets.fromLTRB(
           20,
-          embedded ? MediaQuery.paddingOf(context).top + 12 : 0,
+          embedded ? MediaQuery.paddingOf(context).top + 16 : 0,
           20,
           MediaQuery.paddingOf(context).bottom + kShellBottomClearance,
         ),
@@ -133,21 +141,44 @@ class ProfileScreen extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             if (embedded)
-              const SizedBox(height: 8)
+              const SizedBox(height: 16)
             else
               const SafeArea(
                 bottom: false,
                 child: AppTopBar(title: 'Profile'),
               ),
             const SizedBox(height: 6),
-            _CompactProfileHeader(
+            _ProfileBanner(
               avatarUrl: aniListAvatarUrl,
               title: headerTitle,
               subtitle: headerSubtitle,
-              savedCount: savedCount,
-              inProgressCount: inProgressCount,
+              onTap: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => const IntegrationsScreen(),
+                ),
+              ),
             ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 22),
+            Row(
+              children: [
+                Expanded(
+                  child: _StatTile(
+                    icon: Icons.bookmark_rounded,
+                    value: '$savedCount',
+                    label: 'Saved',
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: _StatTile(
+                    icon: Icons.local_fire_department_rounded,
+                    value: '$inProgressCount',
+                    label: 'In progress',
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
             const _KomaUnfoldProfileCard(),
             const SizedBox(height: 14),
             // Quick daily toggle
@@ -195,19 +226,46 @@ class ProfileScreen extends StatelessWidget {
                     ),
                   ),
                 ),
-                if (downloads != null) ...[
+                if (hasDownloads) ...[
                   const ProfileListDivider(),
-                  ProfileListTile(
-                    dense: true,
-                    icon: Icons.downloading_rounded,
-                    title: 'Download queue',
-                    subtitle: _downloadQueueSummary(downloads),
-                    trailing: _downloadQueueTrailing(context, downloads),
-                    onTap: () => Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => const DownloadQueueScreen(),
-                      ),
-                    ),
+                  Builder(
+                    builder: (context) {
+                      final queueSlice = context.select<
+                          DownloadService?,
+                          ({String summary, int count, bool paused})>((d) {
+                        if (d == null) {
+                          return (
+                            summary: 'No active downloads',
+                            count: 0,
+                            paused: false,
+                          );
+                        }
+                        return (
+                          summary: _downloadQueueSummary(d),
+                          count: d.totalPendingCount,
+                          paused: d.isPaused,
+                        );
+                      });
+                      final trailing = queueSlice.count == 0
+                          ? null
+                          : _downloadQueueBadge(
+                              context,
+                              count: queueSlice.count,
+                              isPaused: queueSlice.paused,
+                            );
+                      return ProfileListTile(
+                        dense: true,
+                        icon: Icons.downloading_rounded,
+                        title: 'Download queue',
+                        subtitle: queueSlice.summary,
+                        trailing: trailing,
+                        onTap: () => Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => const DownloadQueueScreen(),
+                          ),
+                        ),
+                      );
+                    },
                   ),
                 ],
                 const ProfileListDivider(),
@@ -240,16 +298,24 @@ class ProfileScreen extends StatelessWidget {
                   ),
                 ),
                 const ProfileListDivider(),
-                ProfileListTile(
-                  dense: true,
-                  icon: Icons.storage_rounded,
-                  title: 'Data & storage',
-                  subtitle: _dataStorageSummary(downloads),
-                  onTap: () => Navigator.of(context).push(
-                    MaterialPageRoute<void>(
-                      builder: (_) => const DataStorageScreen(),
-                    ),
-                  ),
+                Builder(
+                  builder: (context) {
+                    final storageSummary =
+                        context.select<DownloadService?, String>(
+                      (d) => _dataStorageSummary(d),
+                    );
+                    return ProfileListTile(
+                      dense: true,
+                      icon: Icons.storage_rounded,
+                      title: 'Data & storage',
+                      subtitle: storageSummary,
+                      onTap: () => Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => const DataStorageScreen(),
+                        ),
+                      ),
+                    );
+                  },
                 ),
               ],
             ),
@@ -289,67 +355,118 @@ class ProfileScreen extends StatelessWidget {
   }
 }
 
-/// Compact horizontal identity + library-count strip that keeps Koma's
-/// personal feel while leaving room for the hub rows on a single viewport.
-class _CompactProfileHeader extends StatelessWidget {
-  const _CompactProfileHeader({
+/// Centered two-state profile banner matching Koma's classic identity header:
+/// bare Koma SVG mark (no wordmark) by default, or AniList avatar & username
+/// when linked. Tapping opens [IntegrationsScreen].
+class _ProfileBanner extends StatelessWidget {
+  const _ProfileBanner({
     required this.avatarUrl,
     required this.title,
     required this.subtitle,
-    required this.savedCount,
-    required this.inProgressCount,
+    required this.onTap,
   });
 
   final String avatarUrl;
   final String? title;
   final String subtitle;
-  final int savedCount;
-  final int inProgressCount;
+  final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
     final colors = context.komaColors;
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.center,
-        children: [
-          _ProfileIdentityMark(avatarUrl: avatarUrl),
-          const SizedBox(width: 14),
-          Expanded(
+    return Center(
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(20),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          key: const ValueKey('profile_identity_banner'),
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(20),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
             child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
+                _ProfileIdentityMark(avatarUrl: avatarUrl),
                 if (title != null) ...[
+                  const SizedBox(height: 14),
                   Text(
                     title!,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: context.komaText.title,
+                    style: context.komaText.headline,
                   ),
-                  const SizedBox(height: 2),
-                ],
-                Text(
-                  subtitle,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: title != null
-                      ? context.komaText.meta
-                      : context.komaText.title,
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  '$savedCount Saved  •  $inProgressCount In progress',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: context.komaText.meta.copyWith(
-                    color: colors.textMuted,
-                    fontFeatures: const [FontFeature.tabularFigures()],
-                  ),
+                  const SizedBox(height: 3),
+                ] else
+                  const SizedBox(height: 10),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      subtitle,
+                      style: context.komaText.meta,
+                    ),
+                    const SizedBox(width: 2),
+                    Icon(
+                      Icons.chevron_right_rounded,
+                      size: 14,
+                      color: colors.textMuted,
+                    ),
+                  ],
                 ),
               ],
             ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _StatTile extends StatelessWidget {
+  const _StatTile({
+    required this.icon,
+    required this.value,
+    required this.label,
+  });
+
+  final IconData icon;
+  final String value;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.komaColors;
+    return Container(
+      padding: const EdgeInsets.symmetric(vertical: 16),
+      decoration: BoxDecoration(
+        color: colors.surface,
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: Column(
+        children: [
+          Container(
+            width: 38,
+            height: 38,
+            decoration: BoxDecoration(
+              color: colors.surfaceHigh,
+              shape: BoxShape.circle,
+            ),
+            child: Icon(icon, size: 18, color: colors.textPrimary),
+          ),
+          const SizedBox(height: 9),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              value,
+              style: context.komaText.headline,
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            label,
+            style: context.komaText.meta.copyWith(fontWeight: FontWeight.w600),
           ),
         ],
       ),
@@ -365,11 +482,11 @@ class _ProfileIdentityMark extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.komaColors;
-    const size = 48.0;
+    const size = 82.0;
 
     if (avatarUrl.isEmpty) {
       return const KomaVectorLogo(
-        width: 46,
+        width: 82,
         showWordmark: false,
       );
     }
@@ -380,7 +497,7 @@ class _ProfileIdentityMark extends StatelessWidget {
           color: colors.surfaceHigh,
           alignment: Alignment.center,
           child: const KomaVectorLogo(
-            width: 30,
+            width: 48,
             showWordmark: false,
           ),
         );
@@ -392,7 +509,7 @@ class _ProfileIdentityMark extends StatelessWidget {
         shape: BoxShape.circle,
         border: Border.all(
           color: colors.primary.withValues(alpha: 0.45),
-          width: 1.5,
+          width: 2,
         ),
       ),
       child: ClipOval(

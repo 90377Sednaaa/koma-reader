@@ -104,6 +104,8 @@ void main() {
     );
     await tester.pump();
 
+    await tester.ensureVisible(find.text('Settings'));
+    await tester.pump();
     await tester.tap(find.text('Settings'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 350));

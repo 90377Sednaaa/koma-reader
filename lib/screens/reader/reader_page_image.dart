@@ -5,12 +5,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 
 import '../../models/reader_scale_type.dart';
+import '../../services/mihon/mihon_native_image_provider.dart';
 import '../../theme/app_theme.dart';
+import '../../widgets/koma_expressive_progress.dart';
 import 'reader_image_decode.dart';
 import 'stacked_page_provider.dart';
 import 'tall_strip_splitter.dart';
-import '../../widgets/koma_expressive_progress.dart';
-import '../../widgets/koma_morphing_loader.dart';
 
 /// Fixed on-canvas tones shared by the reader's page renderer. The reader
 /// stays a pinned-dark environment in every theme - pages sit on a black
@@ -46,9 +46,9 @@ double? readerLoadProgress(int loaded, int? total) {
   return value.clamp(0.0, 1.0);
 }
 
-/// Morphing loading affordance for the paged reader.
+/// Expressive circular loading affordance for the paged reader.
 ///
-/// Uses [KomaMorphingLoader] centered on the dark page placeholder.
+/// Uses [KomaCircularProgressIndicator] centered on the dark page placeholder.
 class ReaderPageLoading extends StatelessWidget {
   const ReaderPageLoading({
     super.key,
@@ -66,9 +66,12 @@ class ReaderPageLoading extends StatelessWidget {
       key: const ValueKey('reader_page_loading'),
       color: readerPagePlaceholder,
       child: Center(
-        child: KomaMorphingLoader(
+        child: KomaCircularProgressIndicator(
+          value: progress?.clamp(0.0, 1.0),
           size: 38,
+          strokeWidth: 3.4,
           color: accent,
+          trackColor: Colors.white.withValues(alpha: 0.14),
         ),
       ),
     );
@@ -87,11 +90,14 @@ class ReaderPageImage extends StatelessWidget {
     required this.urls,
     this.headers,
     this.cacheManager,
+    this.nativeSourceId,
+    this.fetchTag,
     this.generation = 0,
     this.fit = BoxFit.contain,
     this.scaleType = ReaderScaleType.fitScreen,
     this.splitTallStrips = false,
     this.onPageError,
+    this.onPageSettled,
     required this.retryButtonKey,
     this.retryContainerKey,
   });
@@ -106,6 +112,14 @@ class ReaderPageImage extends StatelessWidget {
 
   final Map<String, String>? headers;
   final BaseCacheManager? cacheManager;
+
+  /// When non-null on Android, routes image downloads through the extension's
+  /// native OkHttp disk-file proxy ([MihonNativeImageProvider]).
+  final String? nativeSourceId;
+
+  /// Optional cancellation tag forwarded to the native OkHttp proxy.
+  final String? fetchTag;
+
   final int generation;
   final BoxFit fit;
   final ReaderScaleType scaleType;
@@ -116,11 +130,18 @@ class ReaderPageImage extends StatelessWidget {
   /// catcher reads that state at tap time to route the retry).
   final VoidCallback? onPageError;
 
+  /// Called once the page image either finishes decoding or fails, allowing
+  /// Chunk-1 prefetch priority to release background slots.
+  final VoidCallback? onPageSettled;
+
   final Key retryButtonKey;
   final GlobalKey? retryContainerKey;
 
   @override
   Widget build(BuildContext context) {
+    if (urls.isEmpty || (urls.length == 1 && urls.first.isEmpty)) {
+      return const _PagePlaceholder();
+    }
     final memCacheWidth = readerDecodeWidth(context, scaleType: scaleType);
     if (urls.length > 1) {
       return Image(
@@ -134,11 +155,15 @@ class ReaderPageImage extends StatelessWidget {
         fit: fit,
         filterQuality: FilterQuality.high,
         frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
-          if (frame != null) return child;
+          if (frame != null) {
+            onPageSettled?.call();
+            return child;
+          }
           return const _PagePlaceholder();
         },
         errorBuilder: (context, error, stack) {
           onPageError?.call();
+          onPageSettled?.call();
           return SizedBox(
             width: double.infinity,
             height: 300,
@@ -150,30 +175,76 @@ class ReaderPageImage extends StatelessWidget {
         },
       );
     }
-    final url = urls.isEmpty ? '' : urls.first;
-    final imageWidget = CachedNetworkImage(
-      key: ValueKey('$url#$generation'),
-      imageUrl: url,
-      cacheKey: generation == 0 ? null : '$url#retry$generation',
-      httpHeaders: headers,
-      cacheManager: cacheManager,
-      memCacheWidth: memCacheWidth,
-      fit: fit,
-      filterQuality: FilterQuality.high,
-      progressIndicatorBuilder: (_, _, progress) =>
-          _PagePlaceholder(progress: progress.progress),
-      errorWidget: (_, _, _) {
-        onPageError?.call();
-        return SizedBox(
-          width: double.infinity,
-          height: 300,
-          child: ReaderPageRetryView(
-            buttonKey: retryButtonKey,
-            containerKey: retryContainerKey,
-          ),
-        );
-      },
-    );
+    final url = urls.first;
+    final Widget imageWidget;
+    if (canUseNativeMihonImageFetch(nativeSourceId, url)) {
+      imageWidget = Image(
+        key: ValueKey('$url#$generation'),
+        image: MihonNativeImageProvider(
+          sourceId: nativeSourceId!,
+          url: url,
+          pool: 'reader',
+          generation: generation,
+          maxWidth: memCacheWidth,
+          fetchTag: fetchTag,
+          cacheManager: cacheManager,
+        ),
+        fit: fit,
+        filterQuality: FilterQuality.high,
+        frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
+          if (frame != null) {
+            onPageSettled?.call();
+            return child;
+          }
+          return const _PagePlaceholder();
+        },
+        errorBuilder: (context, error, stack) {
+          onPageError?.call();
+          onPageSettled?.call();
+          return SizedBox(
+            width: double.infinity,
+            height: 300,
+            child: ReaderPageRetryView(
+              buttonKey: retryButtonKey,
+              containerKey: retryContainerKey,
+            ),
+          );
+        },
+      );
+    } else {
+      imageWidget = CachedNetworkImage(
+        key: ValueKey('$url#$generation'),
+        imageUrl: url,
+        cacheKey: generation == 0 ? null : '$url#retry$generation',
+        httpHeaders: headers,
+        cacheManager: cacheManager,
+        memCacheWidth: memCacheWidth,
+        fit: fit,
+        filterQuality: FilterQuality.high,
+        imageBuilder: (_, imageProvider) {
+          onPageSettled?.call();
+          return Image(
+            image: imageProvider,
+            fit: fit,
+            filterQuality: FilterQuality.high,
+          );
+        },
+        progressIndicatorBuilder: (_, _, progress) =>
+            _PagePlaceholder(progress: progress.progress),
+        errorWidget: (_, _, _) {
+          onPageError?.call();
+          onPageSettled?.call();
+          return SizedBox(
+            width: double.infinity,
+            height: 300,
+            child: ReaderPageRetryView(
+              buttonKey: retryButtonKey,
+              containerKey: retryContainerKey,
+            ),
+          );
+        },
+      );
+    }
     if (!splitTallStrips || url.isEmpty) {
       return imageWidget;
     }
@@ -181,22 +252,24 @@ class ReaderPageImage extends StatelessWidget {
       url: url,
       cacheManager: cacheManager,
       headers: headers,
+      nativeSourceId: nativeSourceId,
+      fetchTag: fetchTag,
       fallback: imageWidget,
     );
   }
 }
 
 /// The in-flight loader shown while a page image downloads.
-///
-/// A morphing shape rather than a spinning arc: the page canvas is a static,
-/// high-contrast surface, and a single morphing silhouette reads as "working"
-/// without the rotating stroke competing with the page-turn animation.
 class _PageSpinner extends StatelessWidget {
   const _PageSpinner();
 
   @override
   Widget build(BuildContext context) {
-    return const KomaMorphingLoader(size: 28);
+    return KomaCircularProgressIndicator(
+      size: 28,
+      strokeWidth: 2.8,
+      color: context.komaColors.primary,
+    );
   }
 }
 

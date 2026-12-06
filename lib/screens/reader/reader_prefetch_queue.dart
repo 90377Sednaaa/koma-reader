@@ -34,6 +34,8 @@ class ReaderPrefetchQueue {
   int _anchorIndex = 0;
   int _generation = 0;
   bool _disposed = false;
+  bool _activePageLoading = false;
+  int? _activeLoadingPageIndex;
 
   /// All URLs that have been started or completed by this queue.
   Set<String> get startedUrls => Set.unmodifiable(_startedOrDone);
@@ -49,6 +51,34 @@ class ReaderPrefetchQueue {
 
   /// Current number of waiting requests in the priority queue.
   int get pendingCount => _pending.length;
+
+  /// Whether Chunk-1 priority is currently holding background prefetch slots
+  /// while the visible anchor page finishes loading.
+  bool get isActivePageLoading => _activePageLoading;
+
+  /// Chunk-1 priority gate mirroring Mihon's `loadByRollingChunked(index, 1, 5)`.
+  ///
+  /// While [loading] is `true`, background prefetch slots pause so the visible
+  /// anchor page gets full bandwidth and decoder priority. Calling with
+  /// `loading: false` immediately drains the pending window (`+1`, `+2..+5`,
+  /// `-1`).
+  void setActivePageLoading(bool loading, {int? pageIndex}) {
+    if (_disposed) return;
+    if (loading) {
+      _activePageLoading = true;
+      _activeLoadingPageIndex = pageIndex;
+      return;
+    }
+    if (pageIndex != null &&
+        _activeLoadingPageIndex != null &&
+        _activeLoadingPageIndex != pageIndex) {
+      return;
+    }
+    if (!_activePageLoading) return;
+    _activePageLoading = false;
+    _activeLoadingPageIndex = null;
+    _pump();
+  }
 
   /// Replaces the pending queue around [anchorIndex] with [requests],
   /// prioritized by proximity to [anchorIndex] (forward pages preferred on ties).
@@ -123,7 +153,7 @@ class ReaderPrefetchQueue {
   }
 
   void _pump() {
-    if (_disposed) return;
+    if (_disposed || _activePageLoading) return;
     final gen = _generation;
     while (_activeCount < maxConcurrency && _pending.isNotEmpty) {
       final next = _pending.removeAt(0);

@@ -7,6 +7,32 @@ import 'chapter_ordering.dart';
 import 'mihon_extension_service.dart';
 import 'mihon_page_list_cache.dart';
 
+/// One page entry returned by [MihonSourceAdapter.pagesLazy].
+///
+/// Extensions that resolve image URLs lazily leave [imageUrl] `null` in
+/// `getPages(lazy: true)`; the reader displays a loading placeholder and calls
+/// [MihonSourceAdapter.resolvePageUrl] on demand for the active page and its
+/// prefetch window.
+class MihonPageRef {
+  const MihonPageRef({
+    required this.index,
+    required this.pageUrl,
+    this.imageUrl,
+  });
+
+  final int index;
+  final String pageUrl;
+  final String? imageUrl;
+
+  bool get isResolved => imageUrl != null && imageUrl!.isNotEmpty;
+
+  MihonPageRef copyWith({String? imageUrl}) => MihonPageRef(
+        index: index,
+        pageUrl: pageUrl,
+        imageUrl: imageUrl ?? this.imageUrl,
+      );
+}
+
 /// Adapts any dynamic Tachiyomi / Mihon extension source into Koma's
 /// standard [ChapterSource] interface.
 class MihonSourceAdapter extends ChapterSource {
@@ -39,6 +65,7 @@ class MihonSourceAdapter extends ChapterSource {
   DateTime? _headersRetryAfter;
   bool _supportsLatest = true;
   final Map<String, Future<List<String>>> _inflightPages = {};
+  final Map<String, Future<List<MihonPageRef>>> _inflightLazyPages = {};
 
   /// Updates mutable metadata when an extension is upgraded or re-synced
   /// without discarding cached headers or Cloudflare solve state.
@@ -436,6 +463,93 @@ class MihonSourceAdapter extends ChapterSource {
       if (e is MihonSourceCallException) rethrow;
       return const [];
     }
+  }
+
+  /// Fetches a chapter's page slots with `lazy: true` so extensions that
+  /// require per-page `getImageUrl` calls return the chapter skeleton
+  /// immediately instead of blocking up to 20s upfront.
+  ///
+  /// Only writes to [MihonPageListCache] once every page has a resolved direct
+  /// [MihonPageRef.imageUrl]; unresolved HTML `pageUrl`s are never persisted.
+  Future<List<MihonPageRef>> pagesLazy(Chapter chapter) async {
+    final cached = await _cachedPages(chapter);
+    if (cached != null) {
+      return [
+        for (var i = 0; i < cached.length; i++)
+          MihonPageRef(index: i, pageUrl: '', imageUrl: cached[i]),
+      ];
+    }
+
+    final pending = _inflightLazyPages[chapter.id];
+    if (pending != null) return pending;
+
+    final future = _fetchLazyPages(chapter).whenComplete(() {
+      _inflightLazyPages.remove(chapter.id);
+    });
+    _inflightLazyPages[chapter.id] = future;
+    return future;
+  }
+
+  Future<List<MihonPageRef>> _fetchLazyPages(Chapter chapter) async {
+    try {
+      final rawList = await _service.getPages(
+        sourceId,
+        chapter.id,
+        memo: chapter.memo,
+        lazy: true,
+      );
+      final refs = <MihonPageRef>[];
+      for (var i = 0; i < rawList.length; i++) {
+        final p = rawList[i];
+        final rawIdx = p['index'];
+        final index = rawIdx is num ? rawIdx.toInt() : i;
+        final pageUrl = p['url']?.toString().trim() ?? '';
+        final rawImg = p['imageUrl']?.toString().trim();
+        final imageUrl =
+            (rawImg != null && rawImg.isNotEmpty) ? rawImg : null;
+        if (imageUrl == null && pageUrl.isEmpty) continue;
+        refs.add(MihonPageRef(
+          index: index,
+          pageUrl: pageUrl,
+          imageUrl: imageUrl,
+        ));
+      }
+      if (refs.isNotEmpty && refs.every((r) => r.isResolved)) {
+        await _rememberPages(
+          chapter,
+          [for (final r in refs) r.imageUrl!],
+        );
+      }
+      return refs;
+    } catch (e) {
+      if (e is MihonSourceCallException) rethrow;
+      return const [];
+    }
+  }
+
+  /// Resolves a single deferred page's direct image URL via native
+  /// `HttpSource.getImageUrl`.
+  Future<String?> resolvePageUrl(MihonPageRef ref) async {
+    if (ref.isResolved) return ref.imageUrl;
+    return _service.resolvePageUrl(
+      sourceId: sourceId,
+      index: ref.index,
+      url: ref.pageUrl,
+      imageUrl: ref.imageUrl,
+    );
+  }
+
+  /// Persists a lazily-resolved chapter page list into [MihonPageListCache]
+  /// once every page slot in [refs] has a resolved [MihonPageRef.imageUrl].
+  Future<void> cacheResolvedPagesIfComplete(
+    Chapter chapter,
+    List<MihonPageRef> refs,
+  ) async {
+    if (refs.isEmpty || !refs.every((r) => r.isResolved)) return;
+    await _rememberPages(
+      chapter,
+      [for (final r in refs) r.imageUrl!],
+    );
   }
 
   /// The cached page list for [chapter], or null when there is no usable

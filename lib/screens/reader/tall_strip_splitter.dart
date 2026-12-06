@@ -1,10 +1,15 @@
 import 'dart:collection';
+import 'dart:io';
 import 'dart:isolate';
-import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:image/image.dart' as img;
+
+import '../../services/download_cache_manager.dart';
+import '../../services/mihon/mihon_extension_service.dart';
+import '../../services/mihon/mihon_native_image_provider.dart';
 
 /// Height threshold above which a vertical webtoon strip is sliced into
 /// GPU-safe tiles (Android GPUs typically cap texture height at 4096–8192px).
@@ -12,6 +17,38 @@ const int kTallStripMaxHeight = 4096;
 
 /// Target pixel height of each sliced vertical tile.
 const int kTallStripTileHeight = 2048;
+
+const MethodChannel _kImageRegionChannel = MethodChannel('koma/image_region');
+
+/// Uses Android's native `BitmapRegionDecoder` via `koma/image_region` to slice
+/// a local image file taller than [maxHeight] into cached disk tile paths.
+///
+/// Returns `null` when the image fits within [maxHeight], on non-Android hosts,
+/// or if the native decoder cannot handle the file format (callers fall back to
+/// [splitTallStripBytesAsync]).
+Future<List<String>?> sliceTallImageNative(
+  String path, {
+  int maxHeight = kTallStripMaxHeight,
+  int tileHeight = kTallStripTileHeight,
+  MethodChannel? channel,
+}) async {
+  if (path.isEmpty || maxHeight <= 0 || tileHeight <= 0) return null;
+  if (!MihonExtensionService.isNativeAndroidHost) {
+    return null;
+  }
+  try {
+    final result = await (channel ?? _kImageRegionChannel)
+        .invokeListMethod<String>('sliceTallImage', <String, dynamic>{
+      'path': path,
+      'maxHeight': maxHeight,
+      'tileHeight': tileHeight,
+    });
+    if (result == null || result.isEmpty) return null;
+    return result;
+  } catch (_) {
+    return null;
+  }
+}
 
 /// Inspects [bytes] on a worker isolate and slices the image into seamless
 /// vertical tiles when its height exceeds [maxHeight].
@@ -75,9 +112,14 @@ class TallStripCache {
   static const int _maxEntries = 16;
   static final LinkedHashMap<String, List<Uint8List>?> _cache =
       LinkedHashMap<String, List<Uint8List>?>();
+  static final LinkedHashMap<String, List<String>?> _fileCache =
+      LinkedHashMap<String, List<String>?>();
 
   static bool contains(String key) => _cache.containsKey(key);
   static List<Uint8List>? peek(String key) => _cache[key];
+
+  static bool containsFiles(String key) => _fileCache.containsKey(key);
+  static List<String>? peekFiles(String key) => _fileCache[key];
 
   static void put(String key, List<Uint8List>? tiles) {
     _cache.remove(key);
@@ -87,12 +129,28 @@ class TallStripCache {
     }
   }
 
-  static void clear() => _cache.clear();
+  static void putFiles(String key, List<String>? tilePaths) {
+    _fileCache.remove(key);
+    _fileCache[key] = tilePaths;
+    while (_fileCache.length > _maxEntries) {
+      _fileCache.remove(_fileCache.keys.first);
+    }
+  }
+
+  static void clear() {
+    _cache.clear();
+    _fileCache.clear();
+  }
 }
 
 /// Renders [fallback] for standard images, and automatically upgrades to a
 /// seamless vertical column of GPU-safe tiles when the cached image file
 /// exceeds [kTallStripMaxHeight] pixels tall.
+///
+/// On Android, prefers the native `BitmapRegionDecoder` disk-file path
+/// ([sliceTallImageNative]) to avoid decoding the whole strip into Dart RAM;
+/// falls back to the pure-Dart [splitTallStripBytesAsync] worker isolate on
+/// non-Android hosts or when native slicing is unavailable.
 class TallStripAwareImage extends StatefulWidget {
   const TallStripAwareImage({
     super.key,
@@ -100,12 +158,16 @@ class TallStripAwareImage extends StatefulWidget {
     required this.cacheManager,
     required this.headers,
     required this.fallback,
+    this.nativeSourceId,
+    this.fetchTag,
   });
 
   final String url;
   final BaseCacheManager? cacheManager;
   final Map<String, String>? headers;
   final Widget fallback;
+  final String? nativeSourceId;
+  final String? fetchTag;
 
   @override
   State<TallStripAwareImage> createState() => _TallStripAwareImageState();
@@ -113,6 +175,7 @@ class TallStripAwareImage extends StatefulWidget {
 
 class _TallStripAwareImageState extends State<TallStripAwareImage> {
   List<Uint8List>? _tiles;
+  List<String>? _tileFiles;
   bool _probing = false;
 
   @override
@@ -124,8 +187,10 @@ class _TallStripAwareImageState extends State<TallStripAwareImage> {
   @override
   void didUpdateWidget(covariant TallStripAwareImage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.url != widget.url) {
+    if (oldWidget.url != widget.url ||
+        oldWidget.nativeSourceId != widget.nativeSourceId) {
       _tiles = null;
+      _tileFiles = null;
       _probing = false;
       _syncFromCacheOrProbe();
     }
@@ -133,6 +198,16 @@ class _TallStripAwareImageState extends State<TallStripAwareImage> {
 
   void _syncFromCacheOrProbe() {
     if (widget.url.isEmpty) return;
+    if (TallStripCache.containsFiles(widget.url)) {
+      final cachedPaths = TallStripCache.peekFiles(widget.url);
+      if (cachedPaths == null ||
+          cachedPaths.every((p) => File(p).existsSync())) {
+        _tileFiles = cachedPaths;
+        return;
+      }
+      // Tile file evicted from cacheDir; re-probe cleanly.
+      TallStripCache.putFiles(widget.url, null);
+    }
     if (TallStripCache.contains(widget.url)) {
       _tiles = TallStripCache.peek(widget.url);
       return;
@@ -140,12 +215,57 @@ class _TallStripAwareImageState extends State<TallStripAwareImage> {
     _probeAsync();
   }
 
+  Future<String?> _resolveLocalFilePath() async {
+    final manager = widget.cacheManager ?? DownloadAwareCacheManager.instance;
+    if (manager is DownloadAwareCacheManager) {
+      final offline = manager.localFileForUrl(widget.url);
+      if (offline != null && await offline.exists()) {
+        return offline.path;
+      }
+    }
+    if (canUseNativeMihonImageFetch(widget.nativeSourceId, widget.url)) {
+      try {
+        final nativePath = await MihonExtensionService.instance.fetchImageToFile(
+          sourceId: widget.nativeSourceId!,
+          url: widget.url,
+          pool: 'reader',
+          tag: widget.fetchTag,
+        );
+        if (nativePath != null && nativePath.isNotEmpty) {
+          return nativePath;
+        }
+      } catch (_) {
+        // Best-effort; fall through to Flutter cache manager lookup.
+      }
+    }
+    if (widget.cacheManager != null) {
+      final fileInfo = await widget.cacheManager!.getFileFromCache(widget.url);
+      if (fileInfo != null) {
+        return fileInfo.file.path;
+      }
+    }
+    return null;
+  }
+
   Future<void> _probeAsync() async {
     if (_probing || widget.url.isEmpty) return;
-    final manager = widget.cacheManager;
-    if (manager == null) return;
     _probing = true;
     try {
+      final useNative = MihonExtensionService.isNativeAndroidHost;
+      if (useNative) {
+        final localPath = await _resolveLocalFilePath();
+        if (!mounted || localPath == null) return;
+        final nativeTiles = await sliceTallImageNative(localPath);
+        if (!mounted) return;
+        TallStripCache.putFiles(widget.url, nativeTiles);
+        if (nativeTiles != null && nativeTiles.isNotEmpty) {
+          setState(() => _tileFiles = nativeTiles);
+        }
+        return;
+      }
+
+      final manager = widget.cacheManager;
+      if (manager == null) return;
       final fileInfo = await manager.getFileFromCache(widget.url);
       if (!mounted || fileInfo == null) return;
       final bytes = await fileInfo.file.readAsBytes();
@@ -164,6 +284,23 @@ class _TallStripAwareImageState extends State<TallStripAwareImage> {
 
   @override
   Widget build(BuildContext context) {
+    final tileFiles = _tileFiles;
+    if (tileFiles != null && tileFiles.isNotEmpty) {
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (var i = 0; i < tileFiles.length; i++)
+            Image.file(
+              File(tileFiles[i]),
+              key: ValueKey('${widget.url}#filetile$i'),
+              fit: BoxFit.fitWidth,
+              width: double.infinity,
+              gaplessPlayback: true,
+              filterQuality: FilterQuality.high,
+            ),
+        ],
+      );
+    }
     final tiles = _tiles;
     if (tiles == null || tiles.isEmpty) {
       return widget.fallback;

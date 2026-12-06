@@ -40,6 +40,7 @@ class MangaPageCanvas extends StatefulWidget {
     this.onEdgeDragStart,
     this.onEdgeDragUpdate,
     this.onEdgeDragEnd,
+    this.onImageSettled,
   });
 
   final ImageProvider imageProvider;
@@ -63,6 +64,10 @@ class MangaPageCanvas extends StatefulWidget {
   final VoidCallback? onEdgeDragStart;
   final ValueChanged<double>? onEdgeDragUpdate;
   final ValueChanged<double>? onEdgeDragEnd;
+
+  /// Called once [imageProvider] finishes loading or reports an error so
+  /// Chunk-1 prefetch priority can release background slots.
+  final VoidCallback? onImageSettled;
 
   @override
   State<MangaPageCanvas> createState() => _MangaPageCanvasState();
@@ -237,9 +242,14 @@ class _MangaPageCanvasState extends State<MangaPageCanvas>
         }
         if (mounted) {
           _syncGeometryAndSpread();
+          widget.onImageSettled?.call();
         }
       },
-      onError: (_, _) {},
+      onError: (_, _) {
+        if (mounted) {
+          widget.onImageSettled?.call();
+        }
+      },
     );
     stream.addListener(_imageStreamListener!);
   }

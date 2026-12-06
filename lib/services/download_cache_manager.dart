@@ -49,17 +49,25 @@ class DownloadAwareCacheManager implements BaseCacheManager {
   static const _fs = LocalFileSystem();
 
   FileInfo? _localInfo(String url) {
+    final ioFile = localFileForUrl(url);
+    if (ioFile == null) return null;
+    // FileInfo's File type is the `file` package's interface, not
+    // dart:io's - wrap the local path so consumers stay type-consistent.
+    final pkg_file.File wrapped = _fs.file(ioFile.path);
+    return FileInfo(wrapped, FileSource.Cache,
+        DateTime.now().add(_farFuture), url);
+  }
+
+  /// Synchronously resolves [url] to a downloaded local file on disk, or null
+  /// when the URL is not part of an offline download.
+  File? localFileForUrl(String url) {
     final dir = root;
     if (dir == null) return null;
     final relative = store.pathForUrl(url);
     if (relative == null) return null;
     final ioFile = File('${dir.path}/$relative');
     if (!ioFile.existsSync()) return null;
-    // FileInfo's File type is the `file` package's interface, not
-    // dart:io's - wrap the local path so consumers stay type-consistent.
-    final pkg_file.File wrapped = _fs.file(ioFile.path);
-    return FileInfo(wrapped, FileSource.Cache,
-        DateTime.now().add(_farFuture), url);
+    return ioFile;
   }
 
   @override

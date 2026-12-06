@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 
 import '../services/koma_image_caches.dart';
+import '../services/mihon/mihon_native_image_provider.dart';
 import '../theme/app_theme.dart';
 import 'skeleton.dart';
 
@@ -24,6 +25,7 @@ class CoverImage extends StatelessWidget {
     this.memCacheWidth,
     this.cacheManager,
     this.httpHeaders,
+    this.nativeSourceId,
   });
 
   final String url;
@@ -43,6 +45,11 @@ class CoverImage extends StatelessWidget {
   /// Optional custom HTTP headers for fetching the cover.
   final Map<String, String>? httpHeaders;
 
+  /// Optional Mihon extension source id. When provided on Android and no custom
+  /// [cacheManager] is injected, routes cover fetches through the native OkHttp
+  /// cover pool (`150 MB` LRU) so extension headers/cookies apply natively.
+  final String? nativeSourceId;
+
   @override
   Widget build(BuildContext context) {
     final colors = context.komaColors;
@@ -54,23 +61,13 @@ class CoverImage extends StatelessWidget {
             ? (width! * dpr).round().clamp(100, 600)
             : 400);
 
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(borderRadius),
-      child: CachedNetworkImage(
-        imageUrl: url,
-        cacheManager: cacheManager ?? KomaImageCaches.covers,
-        httpHeaders: headers,
-        width: width,
-        height: height,
-        fit: fit,
-        memCacheWidth: targetMemWidth,
-        fadeInDuration: const Duration(milliseconds: 260),
-        placeholder: (_, _) => ShimmerBox(
+    Widget buildPlaceholder() => ShimmerBox(
           width: width,
           height: height,
           borderRadius: 0,
-        ),
-        errorWidget: (_, _, _) => Container(
+        );
+
+    Widget buildError() => Container(
           width: width,
           height: height,
           color: colors.surfaceHigh,
@@ -80,8 +77,46 @@ class CoverImage extends StatelessWidget {
             color: colors.textMuted.withValues(alpha: 0.6),
             size: 28,
           ),
+        );
+
+    final Widget image;
+    if (cacheManager == null &&
+        canUseNativeMihonImageFetch(nativeSourceId, url)) {
+      image = Image(
+        image: MihonNativeImageProvider(
+          sourceId: nativeSourceId!,
+          url: url,
+          pool: 'cover',
+          maxWidth: targetMemWidth,
         ),
-      ),
+        width: width,
+        height: height,
+        fit: fit,
+        gaplessPlayback: true,
+        frameBuilder: (_, child, frame, wasSynchronouslyLoaded) {
+          if (wasSynchronouslyLoaded || frame != null) return child;
+          return buildPlaceholder();
+        },
+        errorBuilder: (_, _, _) => buildError(),
+      );
+    } else {
+      image = CachedNetworkImage(
+        imageUrl: url,
+        cacheManager: cacheManager ?? KomaImageCaches.covers,
+        httpHeaders: headers,
+        width: width,
+        height: height,
+        fit: fit,
+        memCacheWidth: targetMemWidth,
+        fadeInDuration: const Duration(milliseconds: 260),
+        placeholder: (_, _) => buildPlaceholder(),
+        errorWidget: (_, _, _) => buildError(),
+      );
+    }
+
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(borderRadius),
+      child: image,
     );
   }
 }

@@ -27,6 +27,8 @@ class MainActivity : FlutterActivity() {
     private var updaterChannel: MethodChannel? = null
     private var deepLinkChannel: MethodChannel? = null
     private var securityChannel: MethodChannel? = null
+    private var imageRegionChannel: MethodChannel? = null
+    private var imageRegionHandler: NativeImageRegionChannel? = null
 
     /// A `tachiyomi://add-repo` link that arrived before Dart was ready to
     /// consume it. Drained by `consumeInitialAddRepo`.
@@ -110,7 +112,8 @@ class MainActivity : FlutterActivity() {
         updaterChannel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             "koma/app_updater",
-        ).apply {            setMethodCallHandler { call, result ->
+        ).apply {
+            setMethodCallHandler { call, result ->
                 when (call.method) {
                     "getSupportedAbis" -> {
                         result.success(Build.SUPPORTED_ABIS.toList())
@@ -174,6 +177,13 @@ class MainActivity : FlutterActivity() {
                 }
             }
         }
+        imageRegionHandler = NativeImageRegionChannel(applicationContext)
+        imageRegionChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "koma/image_region",
+        ).apply {
+            setMethodCallHandler(imageRegionHandler)
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -236,6 +246,10 @@ class MainActivity : FlutterActivity() {
         deepLinkChannel = null
         securityChannel?.setMethodCallHandler(null)
         securityChannel = null
+        imageRegionChannel?.setMethodCallHandler(null)
+        imageRegionChannel = null
+        imageRegionHandler?.dispose()
+        imageRegionHandler = null
         mihonChannel?.setMethodCallHandler(null)
         mihonHandler?.dispose()
         mihonHandler = null

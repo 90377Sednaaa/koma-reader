@@ -146,6 +146,7 @@ class _MockMihonService extends MihonExtensionService {
     String sourceId,
     String url, {
     String? memo,
+    bool lazy = false,
   }) async {
     pagesCalls++;
     lastPagesMemo = memo;

@@ -1,0 +1,128 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:koma/models/manga.dart';
+import 'package:koma/models/unified_manga_metadata.dart';
+import 'package:koma/screens/detail/detail_screen.dart';
+import 'package:koma/services/chapter_source.dart';
+
+SourceEntry _hit(String title, {String key = 'k1'}) => SourceEntry(
+      sourceId: 'mihon_1',
+      key: key,
+      title: title,
+      coverUrl: '',
+    );
+
+void main() {
+  group('Part A: matchSuggestionSearchHit', () {
+    test('matches Tier 1 exact titles with trailing scanlation tags', () {
+      const manga = Manga(id: 1, title: 'Omniscient Reader', coverUrl: '');
+      final match = matchSuggestionSearchHit(
+        [
+          _hit('Something Else', key: 'a'),
+          _hit('Omniscient Reader (Official)', key: 'b'),
+        ],
+        manga: manga,
+      );
+      expect(match?.key, 'b');
+    });
+
+    test('matches Tier 2 subtitle-stripped titles', () {
+      const manga = Manga(
+        id: 2,
+        title: "Frieren: Beyond Journey's End",
+        coverUrl: '',
+      );
+      final match = matchSuggestionSearchHit(
+        [_hit('Frieren', key: 'frieren')],
+        manga: manga,
+      );
+      expect(match?.key, 'frieren');
+    });
+
+    test('matches Tier 2 high-confidence fuzzy variation', () {
+      const manga = Manga(
+        id: 3,
+        title: 'The Greatest Estate Developer',
+        coverUrl: '',
+      );
+      final closeMatch = matchSuggestionSearchHit(
+        [_hit('The Greatest Estate Developers', key: 'ged2')],
+        manga: manga,
+      );
+      expect(closeMatch?.key, 'ged2');
+    });
+
+    test('rejects sequels and spin-offs so base title never false-matches them', () {
+      const soloLeveling = Manga(id: 10, title: 'Solo Leveling', coverUrl: '');
+      expect(
+        matchSuggestionSearchHit(
+          [_hit('Solo Leveling: Ragnarok', key: 'rag')],
+          manga: soloLeveling,
+        ),
+        isNull,
+      );
+
+      const chainsaw = Manga(id: 11, title: 'Chainsaw Man', coverUrl: '');
+      expect(
+        matchSuggestionSearchHit(
+          [_hit('Chainsaw Man Part 2', key: 'p2')],
+          manga: chainsaw,
+        ),
+        isNull,
+      );
+
+      const hero = Manga(id: 12, title: 'My Hero Academia', coverUrl: '');
+      expect(
+        matchSuggestionSearchHit(
+          [_hit('My Hero Academia: Side Story', key: 'side')],
+          manga: hero,
+        ),
+        isNull,
+      );
+    });
+
+    test('uses metadata synonyms when primary title differs on extension', () {
+      const manga = Manga(id: 20, title: 'Sousou no Frieren', coverUrl: '');
+      const meta = UnifiedMangaMetadata(
+        id: 118586,
+        coverUrl: '',
+        titleEnglish: "Frieren: Beyond Journey's End",
+        titleRomaji: 'Sousou no Frieren',
+        titleUserPreferred: 'Sousou no Frieren',
+        synonyms: ['Frieren at the Funeral'],
+      );
+      final match = matchSuggestionSearchHit(
+        [_hit('Frieren at the Funeral', key: 'syn')],
+        manga: manga,
+        metadata: meta,
+      );
+      expect(match?.key, 'syn');
+    });
+  });
+
+  group('Part A: selectSuggestionFallbackSynonyms', () {
+    test('prioritizes Latin synonyms, skips short acronyms, and caps at 2', () {
+      final picked = selectSuggestionFallbackSynonyms(
+        const [
+          'JJK',
+          '呪術廻戦',
+          'Sorcery Fight',
+          'AOT',
+          'Magic Battle',
+          'Third Latin Title',
+        ],
+        alreadySearchedNorms: const {'jujutsukaisen'},
+        maxSynonyms: 2,
+      );
+      expect(picked, ['Sorcery Fight', 'Magic Battle']);
+    });
+
+    test('falls back to non-Latin synonyms when fewer than maxSynonyms Latin entries exist', () {
+      final picked = selectSuggestionFallbackSynonyms(
+        const ['呪術廻戦', 'Sorcery Fight'],
+        alreadySearchedNorms: const {},
+        maxSynonyms: 2,
+      );
+      expect(picked, ['Sorcery Fight', '呪術廻戦']);
+    });
+  });
+}

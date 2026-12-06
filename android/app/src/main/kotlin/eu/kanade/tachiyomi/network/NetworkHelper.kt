@@ -77,6 +77,13 @@ class NetworkHelper {
     val defaultUserAgent =
         "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
+    /**
+     * Compatibility alias for older Keiyoushi/Tachiyomi extensions that access
+     * `network.cloudflareClient` directly instead of `network.client`.
+     */
+    val cloudflareClient: OkHttpClient
+        get() = client
+
     val client: OkHttpClient by lazy {
         if (httpCache == null) {
             httpCache = appContext?.let { app ->

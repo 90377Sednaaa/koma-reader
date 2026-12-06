@@ -128,7 +128,11 @@ class ReaderChapterLoadingBanner extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          KomaMorphingLoader(size: 16, color: context.komaColors.primary),
+          KomaCircularProgressIndicator(
+            size: 18,
+            strokeWidth: 2.2,
+            color: context.komaColors.primary,
+          ),
           const SizedBox(width: 10),
           Text(
             slow

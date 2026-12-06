@@ -40,6 +40,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
+import okhttp3.Request
 
 class MihonMethodChannelHandler(
     private val context: Context,
@@ -78,7 +79,9 @@ class MihonMethodChannelHandler(
             ): Boolean = size > 64 && eldest?.value?.isLocked != true
         }
     )
-    private val searchSemaphore = Semaphore(3)
+    private val searchSemaphore = Semaphore(5)
+    private val imageCache by lazy { NativeImageCache(context.cacheDir) }
+    private val resolvedPageUrlCache = boundedLru<String, String>(512)
 
     /** Serialized `getFilters` payloads, keyed by source id. The serialized
      *  form is immutable JSON, so caching it cannot leak mutated filter state
@@ -403,29 +406,134 @@ class MihonMethodChannelHandler(
                         // getImageUrl's default body is a blocking call that
                         // cannot observe cancellation, so only the one
                         // in-flight request may outlive the window.
+                        val lazyPages = call.argument<Boolean>("lazy") ?: false
                         val httpSource = source as? HttpSource
                         if (httpSource != null) {
-                            val deferredPages = pages.filter { it.imageUrl == null }
-                            if (deferredPages.isNotEmpty()) {
-                                val pageSem = Semaphore(3)
-                                withTimeoutOrNull(20_000L) {
-                                    coroutineScope {
-                                        deferredPages.map { page ->
-                                            async {
-                                                pageSem.withPermit {
-                                                    if (!isActive) return@withPermit
-                                                    page.imageUrl = runCatching {
-                                                        httpSource.getImageUrl(page)
-                                                    }.getOrNull()
+                            if (lazyPages) {
+                                for (page in pages) {
+                                    if (page.imageUrl == null && page.url.isNotBlank()) {
+                                        resolvedPageUrlCache["$sourceId:${page.url}"]?.let { cachedUrl ->
+                                            page.imageUrl = cachedUrl
+                                        }
+                                    }
+                                }
+                            } else {
+                                val deferredPages = pages.filter { it.imageUrl == null }
+                                if (deferredPages.isNotEmpty()) {
+                                    val pageSem = Semaphore(3)
+                                    withTimeoutOrNull(20_000L) {
+                                        coroutineScope {
+                                            deferredPages.map { page ->
+                                                async {
+                                                    pageSem.withPermit {
+                                                        if (!isActive) return@withPermit
+                                                        val resolved = runCatching {
+                                                            httpSource.getImageUrl(page)
+                                                        }.getOrNull()
+                                                        if (!resolved.isNullOrBlank()) {
+                                                            page.imageUrl = resolved
+                                                            if (page.url.isNotBlank()) {
+                                                                resolvedPageUrlCache["$sourceId:${page.url}"] = resolved
+                                                            }
+                                                        }
+                                                    }
                                                 }
-                                            }
-                                        }.awaitAll()
+                                            }.awaitAll()
+                                        }
                                     }
                                 }
                             }
                         }
-                        val list = pages.map { serializePage(it) }
+                        val list = pages.map { serializePage(it, preserveNullImageUrl = lazyPages) }
                         safeReply.success(list)
+                    }
+
+                    "resolvePageUrl" -> {
+                        val sourceId = getSourceId(call)
+                        val pageIndex = call.argument<Int>("index") ?: 0
+                        val pageUrl = call.argument<String>("url") ?: ""
+                        val existingImageUrl = call.argument<String>("imageUrl")
+                        if (!existingImageUrl.isNullOrBlank()) {
+                            safeReply.success(existingImageUrl)
+                            return@launch
+                        }
+                        if (sourceId == null || pageUrl.isBlank()) {
+                            safeReply.error("INVALID_ARGS", "sourceId and url are required")
+                            return@launch
+                        }
+                        val cacheKey = "$sourceId:$pageUrl"
+                        resolvedPageUrlCache[cacheKey]?.let { cached ->
+                            safeReply.success(cached)
+                            return@launch
+                        }
+                        val httpSource = manager.getSource(sourceId) as? HttpSource
+                        if (httpSource == null) {
+                            safeReply.error("NO_SOURCE", "Source $sourceId not loaded")
+                            return@launch
+                        }
+                        val resolved = try {
+                            withTimeoutOrNull(15_000L) {
+                                httpSource.getImageUrl(Page(pageIndex, pageUrl, null))
+                            }
+                        } catch (e: Throwable) {
+                            safeReply.error("SOURCE_ERROR", describeError(e))
+                            return@launch
+                        }
+                        if (resolved.isNullOrBlank()) {
+                            safeReply.error("TIMEOUT", "page url resolution timed out")
+                            return@launch
+                        }
+                        resolvedPageUrlCache[cacheKey] = resolved
+                        safeReply.success(resolved)
+                    }
+
+                    "fetchImageToFile" -> {
+                        val sourceId = getSourceId(call)
+                        val url = call.argument<String>("url")
+                        val pool = call.argument<String>("pool") ?: "reader"
+                        val forceRefresh = call.argument<Boolean>("forceRefresh") ?: false
+                        val fetchTag = call.argument<String>("tag")
+                        if (url.isNullOrBlank()) {
+                            safeReply.error("INVALID_ARGS", "url is required")
+                            return@launch
+                        }
+                        NetworkHelper.INSTANCE.attachContext(context)
+                        val httpSource = sourceId?.let { manager.getSource(it) as? HttpSource }
+                        val client = httpSource?.client ?: NetworkHelper.INSTANCE.client
+                        val request = try {
+                            httpSource?.buildImageRequest(Page(0, "", url))
+                                ?: Request.Builder().url(url).build()
+                        } catch (e: Throwable) {
+                            safeReply.error("INVALID_URL", describeError(e))
+                            return@launch
+                        }
+                        val file = try {
+                            withTimeoutOrNull(30_000L) {
+                                imageCache.fetchToFile(
+                                    sourceId = sourceId,
+                                    url = url,
+                                    pool = pool,
+                                    client = client,
+                                    request = request,
+                                    forceRefresh = forceRefresh,
+                                    tag = fetchTag,
+                                )
+                            }
+                        } catch (e: Throwable) {
+                            safeReply.error("SOURCE_ERROR", describeError(e))
+                            return@launch
+                        }
+                        if (file == null) {
+                            safeReply.error("TIMEOUT", "image fetch timed out after 30s")
+                            return@launch
+                        }
+                        safeReply.success(file.absolutePath)
+                    }
+
+                    "cancelImageFetches" -> {
+                        val fetchTag = call.argument<String>("tag")
+                        imageCache.cancelFetches(fetchTag)
+                        safeReply.success(true)
                     }
 
                     "getFilters" -> {
@@ -558,6 +666,8 @@ class MihonMethodChannelHandler(
                         // memoized payload. Callers that want to keep logins
                         // and Cloudflare clearances pass `clearCookies: false`.
                         NetworkHelper.INSTANCE.clearHttpCache()
+                        imageCache.clearAll()
+                        resolvedPageUrlCache.clear()
                         memoCache.clear()
                         updateCache.clear()
                         filtersCache.clear()
@@ -624,7 +734,10 @@ class MihonMethodChannelHandler(
 
                     "getHttpCacheSize" -> {
                         NetworkHelper.INSTANCE.attachContext(context)
-                        safeReply.success(NetworkHelper.INSTANCE.httpCacheSizeBytes())
+                        val totalBytes =
+                            NetworkHelper.INSTANCE.httpCacheSizeBytes() +
+                                imageCache.totalCacheBytes()
+                        safeReply.success(totalBytes)
                     }
 
                     "getDohProvider" -> {
@@ -1034,15 +1147,18 @@ class MihonMethodChannelHandler(
         )
     }
 
-    /** `imageUrl ?: page.url` is the LAST resort only: the getPages handler
-     *  resolves deferred image urls through [HttpSource.getImageUrl] first,
-     *  so a null imageUrl reaching here means resolution failed or was timed
-     *  out - the HTML page url is the documented fallback of last resort. */
-    private fun serializePage(page: Page): Map<String, Any?> {
+    /** `imageUrl ?: page.url` is the LAST resort when eager resolution was
+     *  requested; when [preserveNullImageUrl] is true (`lazy: true`), a null
+     *  `imageUrl` is preserved so Dart can resolve it on demand via
+     *  `resolvePageUrl`. */
+    private fun serializePage(
+        page: Page,
+        preserveNullImageUrl: Boolean = false,
+    ): Map<String, Any?> {
         return mapOf(
             "index" to page.index,
             "url" to page.url,
-            "imageUrl" to (page.imageUrl ?: page.url)
+            "imageUrl" to if (preserveNullImageUrl) page.imageUrl else (page.imageUrl ?: page.url)
         )
     }
 
@@ -1052,6 +1168,7 @@ class MihonMethodChannelHandler(
      * reply callbacks so a torn-down engine can never receive a stale reply.
      */
     fun dispose() {
+        imageCache.cancelFetches()
         scope.cancel()
         mainHandler.removeCallbacksAndMessages(null)
     }

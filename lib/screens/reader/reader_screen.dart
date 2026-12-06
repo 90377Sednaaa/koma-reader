@@ -43,11 +43,12 @@ import '../../services/volume_key_channel.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/koma_motion.dart';
 import '../../theme/koma_typography.dart';
-import '../../widgets/koma_morphing_loader.dart';
+import '../../widgets/koma_expressive_progress.dart';
 import '../../widgets/marquee_text.dart';
 import '../../widgets/reader_mode_icon.dart';
 import '../../services/mihon/cloudflare_clearance.dart';
 import '../../services/mihon/mihon_extension_service.dart';
+import '../../services/mihon/mihon_native_image_provider.dart';
 import '../../services/mihon/mihon_source_adapter.dart';
 import '../detail/series_webview_screen.dart';
 import 'edge_slots.dart';
@@ -58,7 +59,6 @@ import 'manga_paged_viewer.dart';
 import 'mihon_slider.dart';
 import 'reader_hud_pill.dart';
 import 'reader_image_decode.dart';
-import 'reader_manga_loader.dart';
 import 'reader_page_image.dart';
 import 'reader_prefetch_queue.dart';
 import 'reader_settings_sheet.dart';
@@ -387,6 +387,16 @@ class ReaderScreenState extends State<ReaderScreen>
   /// logical page, holding that page's image chunks.
   final Map<int, List<List<String>>> _neighborUrls = {};
 
+  /// Deferred lazy Mihon page references keyed by chapter index when
+  /// `getPages(lazy: true)` returned pages whose `imageUrl` must be resolved
+  /// on demand via `resolvePageUrl`.
+  final Map<int, List<MihonPageRef>> _deferredPageRefs = {};
+  final Set<(int, int)> _resolvingDeferredPages = {};
+  final Set<(int, int)> _deferredPageErrors = {};
+  final Set<(int, int)> _settledPages = {};
+  Timer? _activePageGateTimer;
+  String? _activeFetchTag;
+
   /// In-flight page-list requests keyed by chapter index - joins duplicate
   /// calls instead of re-hitting a (possibly throttled) source.
   final Map<int, Future<List<List<String>>>> _chapterPageLoads = {};
@@ -684,6 +694,11 @@ class ReaderScreenState extends State<ReaderScreen>
     WidgetsBinding.instance.removeObserver(this);
     _readStopwatch.stop();
     _prefetchQueue.dispose();
+    _activePageGateTimer?.cancel();
+    if (_nativeMihonSourceId != null && _activeFetchTag != null) {
+      unawaited(MihonExtensionService.instance
+          .cancelImageFetches(tag: _activeFetchTag));
+    }
     _overlayVisibleNotifier.dispose();
     unawaited(_volumeKeySub?.cancel());
     unawaited(VolumeKeyChannel.instance.setInterceptEnabled(false));
@@ -1540,6 +1555,10 @@ class ReaderScreenState extends State<ReaderScreen>
           }
           _neighborUrls.clear();
           _chapterPageLoads.clear();
+          _deferredPageRefs.clear();
+          _resolvingDeferredPages.clear();
+          _deferredPageErrors.clear();
+          _settledPages.clear();
           if (_pageChunks.isNotEmpty &&
               _chapterIndex >= 0 &&
               _chapterIndex < filtered.length) {
@@ -1664,7 +1683,25 @@ class ReaderScreenState extends State<ReaderScreen>
     return _chapterPageLoads.putIfAbsent(index, () async {
       try {
         final chapter = _chapters![index];
-        final pages = await _source.pageImages(chapter);
+        final List<List<String>> pages;
+        if (_source is MihonSourceAdapter) {
+          final refs = await _source.pagesLazy(chapter);
+          if (refs.any((r) => !r.isResolved)) {
+            _deferredPageRefs[index] = List<MihonPageRef>.of(refs);
+            pages = [
+              for (final r in refs)
+                r.isResolved ? <String>[r.imageUrl!] : <String>[],
+            ];
+          } else {
+            _deferredPageRefs.remove(index);
+            pages = [
+              for (final r in refs)
+                if (r.isResolved) <String>[r.imageUrl!],
+            ];
+          }
+        } else {
+          pages = await _source.pageImages(chapter);
+        }
         // Session-local only: the shared prewarm cache is written by Detail,
         // never by the reader. A reader writing back would leak a page list
         // into every later reader session (and every later test) for the same
@@ -1683,6 +1720,167 @@ class ReaderScreenState extends State<ReaderScreen>
         rethrow;
       }
     });
+  }
+
+  /// Mihon source id eligible for the native Android OkHttp disk-file image
+  /// proxy. Suppressed when a test injects an explicit [widget.pageCacheManager].
+  String? get _nativeMihonSourceId {
+    if (widget.pageCacheManager != null) return null;
+    final source = _source;
+    return source is MihonSourceAdapter ? source.sourceId : null;
+  }
+
+  String? _fetchTagForChapter(int chapterIndex) {
+    final chapters = _chapters;
+    if (chapters == null ||
+        chapterIndex < 0 ||
+        chapterIndex >= chapters.length) {
+      return null;
+    }
+    return '${_source.id}:${chapters[chapterIndex].id}';
+  }
+
+  void _updateActiveFetchTag(int chapterIndex) {
+    final nextTag = _fetchTagForChapter(chapterIndex);
+    final prevTag = _activeFetchTag;
+    _activeFetchTag = nextTag;
+    if (_nativeMihonSourceId != null && prevTag != null && prevTag != nextTag) {
+      unawaited(MihonExtensionService.instance.cancelImageFetches(tag: prevTag));
+    }
+  }
+
+  /// Arms Chunk-1 prefetch priority for `(chapterIndex, pageIndex)` so
+  /// background prefetch slots yield until the visible anchor page finishes
+  /// decoding or fails (with a 4s safety valve against stalled streams).
+  void _armActivePageGate(int chapterIndex, int pageIndex) {
+    _activePageGateTimer?.cancel();
+    if (_pages.isEmpty || _settledPages.contains((chapterIndex, pageIndex))) {
+      _prefetchQueue.setActivePageLoading(false);
+      return;
+    }
+    _prefetchQueue.setActivePageLoading(true, pageIndex: pageIndex);
+    _activePageGateTimer = Timer(const Duration(seconds: 4), () {
+      if (!mounted) return;
+      _prefetchQueue.setActivePageLoading(false, pageIndex: pageIndex);
+    });
+  }
+
+  void _onPageImageSettled(int chapterIndex, int pageIndex) {
+    _settledPages.add((chapterIndex, pageIndex));
+    if (chapterIndex == _chapterIndex && pageIndex == _pageIndex) {
+      _activePageGateTimer?.cancel();
+      _prefetchQueue.setActivePageLoading(false, pageIndex: pageIndex);
+    }
+  }
+
+  /// Resolves a lazily-deferred Mihon page URL on demand and updates chapter
+  /// state + [MihonPageListCache] once every page in the chapter resolves.
+  Future<void> _ensurePageResolved(int chapterIndex, int pageIndex) async {
+    final source = _source;
+    if (source is! MihonSourceAdapter) return;
+    final refs = _deferredPageRefs[chapterIndex];
+    if (refs == null || pageIndex < 0 || pageIndex >= refs.length) return;
+    final currentRef = refs[pageIndex];
+    if (currentRef.isResolved) return;
+    final key = (chapterIndex, pageIndex);
+    if (!_resolvingDeferredPages.add(key)) return;
+    _deferredPageErrors.remove(key);
+
+    try {
+      final resolved = await source.resolvePageUrl(currentRef);
+      if (!mounted) return;
+      if (resolved == null || resolved.isEmpty) {
+        _deferredPageErrors.add(key);
+        if (chapterIndex == _chapterIndex) {
+          _recordPageError(pageIndex);
+          _onPageImageSettled(chapterIndex, pageIndex);
+          setState(() {});
+        }
+        return;
+      }
+
+      final liveRefs = _deferredPageRefs[chapterIndex];
+      if (liveRefs != null && pageIndex < liveRefs.length) {
+        liveRefs[pageIndex] = liveRefs[pageIndex].copyWith(imageUrl: resolved);
+      }
+
+      final neighbor = _neighborUrls[chapterIndex];
+      if (neighbor != null && pageIndex < neighbor.length) {
+        final updatedNeighbor = List<List<String>>.from(neighbor);
+        updatedNeighbor[pageIndex] = <String>[resolved];
+        _neighborUrls[chapterIndex] = updatedNeighbor;
+      }
+
+      if (chapterIndex == _chapterIndex &&
+          pageIndex < _pages.length &&
+          pageIndex < _pageChunks.length) {
+        setState(() {
+          final updatedPages = List<String>.from(_pages);
+          updatedPages[pageIndex] = resolved;
+          _pages = updatedPages;
+          final updatedChunks = List<List<String>>.from(_pageChunks);
+          updatedChunks[pageIndex] = <String>[resolved];
+          _pageChunks = updatedChunks;
+          _pageErrors.remove(pageIndex);
+        });
+        if (pageIndex != _pageIndex) {
+          _prefetchQueue.schedule(
+            anchorIndex: _pageIndex,
+            requests: [PrefetchRequest(pageIndex: pageIndex, url: resolved)],
+          );
+        }
+      }
+
+      if (liveRefs != null &&
+          liveRefs.every((r) => r.isResolved) &&
+          _chapters != null &&
+          chapterIndex >= 0 &&
+          chapterIndex < _chapters!.length) {
+        _deferredPageRefs.remove(chapterIndex);
+        unawaited(source.cacheResolvedPagesIfComplete(
+          _chapters![chapterIndex],
+          liveRefs,
+        ));
+      }
+    } catch (_) {
+      if (!mounted) return;
+      _deferredPageErrors.add(key);
+      if (chapterIndex == _chapterIndex) {
+        _recordPageError(pageIndex);
+        _onPageImageSettled(chapterIndex, pageIndex);
+        setState(() {});
+      }
+    } finally {
+      _resolvingDeferredPages.remove(key);
+    }
+  }
+
+  /// Resolves the anchor page first (Chunk 1), then any deferred URLs in the
+  /// nearby reading window so they enter [_prefetchQueue] seamlessly.
+  void _resolveDeferredWindow({
+    required int chapterIndex,
+    required int anchor,
+    required List<int> windowIndices,
+  }) {
+    final refs = _deferredPageRefs[chapterIndex];
+    if (refs == null) return;
+    if (anchor >= 0 && anchor < refs.length && !refs[anchor].isResolved) {
+      unawaited(_ensurePageResolved(chapterIndex, anchor).whenComplete(() {
+        if (!mounted) return;
+        for (final i in windowIndices) {
+          final cur = _deferredPageRefs[chapterIndex];
+          if (cur != null && i >= 0 && i < cur.length && !cur[i].isResolved) {
+            unawaited(_ensurePageResolved(chapterIndex, i));
+          }
+        }
+      }));
+      return;
+    }
+    for (final i in windowIndices) {
+      if (i >= 0 && i < refs.length && !refs[i].isResolved) {
+        unawaited(_ensurePageResolved(chapterIndex, i));
+      }
+    }
   }
 
   /// The manager every page image request goes through: an explicitly
@@ -1714,8 +1912,15 @@ class ReaderScreenState extends State<ReaderScreen>
   /// page; the eviction itself is best-effort (the new key alone already
   /// forces a re-download).
   Future<void> _retryPage(int page) async {
+    if (page < 0 || page >= _pages.length) return;
     final currentUrl = _pages[page];
-    if (currentUrl.isEmpty) return;
+    if (currentUrl.isEmpty) {
+      _deferredPageErrors.remove((_chapterIndex, page));
+      _pageErrors.remove(page);
+      setState(() {});
+      await _ensurePageResolved(_chapterIndex, page);
+      return;
+    }
     final nextGen = (_pageRetryGen[page] ?? 0) + 1;
     final nextUrl = _source.fallbackPageUrl(currentUrl, nextGen);
     try {
@@ -2038,10 +2243,42 @@ class ReaderScreenState extends State<ReaderScreen>
       );
     }
     // Record the new chapter position immediately.
+    _updateActiveFetchTag(_chapterIndex);
+    _armActivePageGate(_chapterIndex, _pageIndex);
     unawaited(_saveProgress(force: true));
     _prefetchAheadImages();
     _checkSmartNextChapterBuffering();
     unawaited(_preloadNeighbors(_chapterIndex));
+  }
+
+  ImageProvider _singleUrlImageProvider(
+    String url, {
+    required int? decodeWidth,
+    String? cacheKey,
+    int generation = 0,
+    int? chapterIndex,
+  }) {
+    final nativeId = _nativeMihonSourceId;
+    if (canUseNativeMihonImageFetch(nativeId, url)) {
+      return MihonNativeImageProvider(
+        sourceId: nativeId!,
+        url: url,
+        pool: 'reader',
+        generation: generation,
+        maxWidth: decodeWidth,
+        fetchTag: _fetchTagForChapter(chapterIndex ?? _chapterIndex),
+        cacheManager: _pageManager,
+      );
+    }
+    return wrapReaderImageProvider(
+      CachedNetworkImageProvider(
+        url,
+        headers: _source.imageHeaders,
+        cacheKey: cacheKey,
+        cacheManager: _pageManager,
+      ),
+      maxWidth: decodeWidth,
+    );
   }
 
   Future<void> _precacheSingleUrl(String url) async {
@@ -2049,13 +2286,10 @@ class ReaderScreenState extends State<ReaderScreen>
     _prefetchedImageUrls.add(url);
     final decodeWidth = readerDecodeWidth(context, scaleType: _scaleType);
     await precacheImage(
-      wrapReaderImageProvider(
-        CachedNetworkImageProvider(
-          url,
-          headers: _source.imageHeaders,
-          cacheManager: _pageManager,
-        ),
-        maxWidth: decodeWidth,
+      _singleUrlImageProvider(
+        url,
+        decodeWidth: decodeWidth,
+        chapterIndex: _chapterIndex,
       ),
       context,
       onError: (_, _) {},
@@ -2066,23 +2300,21 @@ class ReaderScreenState extends State<ReaderScreen>
   /// prefetches and neighbour warm-ups all send identical CDN headers.
   /// The set-guard runs BEFORE any await so repeated notifications cannot
   /// start duplicate work.
-  Future<void> _precacheWithHeaders(List<String> urls) async {
+  Future<void> _precacheWithHeaders(
+    List<String> urls, {
+    int? chapterIndex,
+  }) async {
     if (!mounted || urls.isEmpty) return;
     final decodeWidth = readerDecodeWidth(context, scaleType: _scaleType);
     final pending = <Future<void>>[];
     for (final url in urls) {
-      if (!_prefetchedImageUrls.add(url)) continue;
+      if (url.isEmpty || !_prefetchedImageUrls.add(url)) continue;
       _prefetchQueue.markStarted(url);
       pending.add(precacheImage(
-        wrapReaderImageProvider(
-          CachedNetworkImageProvider(
-            url,
-            headers: _source.imageHeaders,
-            // Same manager and bounded decode width the gallery & vertical
-            // strip read through, so warmed pages hit the exact ImageCache key.
-            cacheManager: _pageManager,
-          ),
-          maxWidth: decodeWidth,
+        _singleUrlImageProvider(
+          url,
+          decodeWidth: decodeWidth,
+          chapterIndex: chapterIndex ?? _chapterIndex,
         ),
         context,
         onError: (_, _) {},
@@ -2102,12 +2334,21 @@ class ReaderScreenState extends State<ReaderScreen>
       currentIndex: current + 1,
       length: _pages.length,
     );
+    final window = <int>[
+      ...targets,
+      if (current - 1 >= 0) current - 1,
+    ];
+    _resolveDeferredWindow(
+      chapterIndex: _chapterIndex,
+      anchor: current,
+      windowIndices: window,
+    );
     _prefetchQueue.schedule(
       anchorIndex: current,
       requests: [
-        for (final i in targets)
+        for (final i in window)
           for (final url in _chunksOf(i))
-            PrefetchRequest(pageIndex: i, url: url),
+            if (url.isNotEmpty) PrefetchRequest(pageIndex: i, url: url),
       ],
     );
   }
@@ -2124,12 +2365,17 @@ class ReaderScreenState extends State<ReaderScreen>
       currentIndex: current - 1,
       length: _pages.length,
     );
+    _resolveDeferredWindow(
+      chapterIndex: _chapterIndex,
+      anchor: current,
+      windowIndices: targets,
+    );
     _prefetchQueue.schedule(
       anchorIndex: current,
       requests: [
         for (final i in targets)
           for (final url in _chunksOf(i))
-            PrefetchRequest(pageIndex: i, url: url),
+            if (url.isNotEmpty) PrefetchRequest(pageIndex: i, url: url),
       ],
     );
   }
@@ -2419,14 +2665,12 @@ class ReaderScreenState extends State<ReaderScreen>
       );
     }
     final cacheKey = isCurrent ? _pageCacheKey(item.pageIndex) : null;
-    return wrapReaderImageProvider(
-      CachedNetworkImageProvider(
-        chunks.first,
-        headers: _source.imageHeaders,
-        cacheKey: cacheKey,
-        cacheManager: _pageManager,
-      ),
-      maxWidth: decodeWidth,
+    return _singleUrlImageProvider(
+      chunks.first,
+      decodeWidth: decodeWidth,
+      cacheKey: cacheKey,
+      generation: gen,
+      chapterIndex: item.chapterIndex,
     );
   }
 
@@ -2525,6 +2769,8 @@ class ReaderScreenState extends State<ReaderScreen>
           _nextChapterPrefetched = false;
           _pageIndex = newPage;
           _pageNotifier.value = newPage;
+          _updateActiveFetchTag(_chapterIndex);
+          _armActivePageGate(_chapterIndex, _pageIndex);
           _syncPagedZoomLock();
           // Defer heavy rebuilds, neighbor preloading, image prefetching, and
           // progress persistence until the PageView settle animation finishes
@@ -2568,6 +2814,7 @@ class ReaderScreenState extends State<ReaderScreen>
         _pagedZoomAnim?.stop();
         _pageIndex = newPage;
         _pageNotifier.value = newPage;
+        _armActivePageGate(_chapterIndex, _pageIndex);
         _syncPagedZoomLock();
         // Keep the outgoing page's zoom matrix intact within the ±3 page window
         // so returning to a zoomed page preserves the user's zoom.
@@ -3355,6 +3602,7 @@ class ReaderScreenState extends State<ReaderScreen>
     }
     _pageNotifier.value = target;
     setState(() => _pageIndex = target);
+    _armActivePageGate(_chapterIndex, target);
     _prefetchAheadImages();
   }
 
@@ -3516,16 +3764,25 @@ class ReaderScreenState extends State<ReaderScreen>
       );
     }
     if (_chapters == null || (_loadingPages && _pages.isEmpty)) {
-      // Explicit black canvas with specialized mascot loader
-      return const ReaderMangaLoader();
+      return ColoredBox(
+        key: const ValueKey('reader_chapter_loading_canvas'),
+        color: Colors.black,
+        child: Center(
+          child: KomaCircularProgressIndicator(
+            size: 44,
+            strokeWidth: 4.0,
+            color: context.komaColors.primary,
+          ),
+        ),
+      );
     }
     if (_loadingPages) {
       return ColoredBox(
         color: Colors.black,
         child: Center(
-          child: KomaMorphingLoader(
+          child: KomaCircularProgressIndicator(
             size: 44,
-            contained: true,
+            strokeWidth: 4.0,
             color: context.komaColors.primary,
           ),
         ),
@@ -3627,15 +3884,23 @@ class ReaderScreenState extends State<ReaderScreen>
           }
 
           if (_chunksFor(item.chapterIndex, item.pageIndex).isEmpty) {
-            return ColoredBox(
-              color: readerPagePlaceholder,
-              child: Center(
-                child: KomaMorphingLoader(
-                  size: 28,
-                  color: context.komaColors.primary,
-                ),
-              ),
-            );
+            if (_deferredPageErrors
+                .contains((item.chapterIndex, item.pageIndex))) {
+              if (item.chapterIndex == _chapterIndex) {
+                _recordPageError(item.pageIndex);
+              }
+              return ReaderPageRetryView(
+                buttonKey: ValueKey(
+                    'reader_page_retry_${item.pageIndex}-${_pageRetryGen[item.pageIndex] ?? 0}'),
+                containerKey: item.chapterIndex == _chapterIndex
+                    ? _retryContainerKeyFor(item.pageIndex)
+                    : null,
+              );
+            }
+            if (_deferredPageRefs.containsKey(item.chapterIndex)) {
+              unawaited(_ensurePageResolved(item.chapterIndex, item.pageIndex));
+            }
+            return const ReaderPageLoading();
           }
 
           final pageController =
@@ -3653,6 +3918,8 @@ class ReaderScreenState extends State<ReaderScreen>
             onEdgeDragStart: _onZoomedEdgeDragStart,
             onEdgeDragUpdate: _onZoomedEdgeDragUpdate,
             onEdgeDragEnd: _onZoomedEdgeDragEnd,
+            onImageSettled: () =>
+                _onPageImageSettled(item.chapterIndex, item.pageIndex),
             onDoubleTapDragStarted: () {
               _pagedZoomAnim?.stop();
               _suppressCanvasTapUntil =
@@ -3799,31 +4066,64 @@ class ReaderScreenState extends State<ReaderScreen>
                     padding: EdgeInsets.only(bottom: _verticalPageGap),
                     child: SizedBox(
                       width: width,
-                      child: ReaderPageImage(
-                        urls: _chunksFor(item.chapterIndex, item.pageIndex),
-                        headers: _source.imageHeaders,
-                        cacheManager: _pageManager,
-                        scaleType: _scaleType,
-                        splitTallStrips: true,
-                        fit: switch (_scaleType) {
-                          ReaderScaleType.fitScreen => BoxFit.contain,
-                          ReaderScaleType.fitWidth => BoxFit.fitWidth,
-                          ReaderScaleType.fitHeight => BoxFit.fitHeight,
-                          ReaderScaleType.originalSize => BoxFit.none,
-                        },
-                        generation: item.chapterIndex == _chapterIndex
-                            ? (_pageRetryGen[item.pageIndex] ?? 0)
-                            : 0,
-                        onPageError: () {
-                          if (item.chapterIndex == _chapterIndex) {
-                            _recordPageError(item.pageIndex);
+                      child: Builder(
+                        builder: (_) {
+                          final chunks =
+                              _chunksFor(item.chapterIndex, item.pageIndex);
+                          if (chunks.isEmpty &&
+                              _deferredPageErrors.contains(
+                                  (item.chapterIndex, item.pageIndex))) {
+                            if (item.chapterIndex == _chapterIndex) {
+                              _recordPageError(item.pageIndex);
+                            }
+                            return SizedBox(
+                              width: double.infinity,
+                              height: 300,
+                              child: ReaderPageRetryView(
+                                buttonKey: ValueKey(
+                                    'reader_page_retry_${item.pageIndex}-${_pageRetryGen[item.pageIndex] ?? 0}'),
+                                containerKey: item.chapterIndex == _chapterIndex
+                                    ? _retryContainerKeyFor(item.pageIndex)
+                                    : null,
+                              ),
+                            );
                           }
+                          if (chunks.isEmpty &&
+                              _deferredPageRefs.containsKey(item.chapterIndex)) {
+                            unawaited(_ensurePageResolved(
+                                item.chapterIndex, item.pageIndex));
+                          }
+                          return ReaderPageImage(
+                            urls: chunks,
+                            headers: _source.imageHeaders,
+                            cacheManager: _pageManager,
+                            nativeSourceId: _nativeMihonSourceId,
+                            fetchTag: _fetchTagForChapter(item.chapterIndex),
+                            scaleType: _scaleType,
+                            splitTallStrips: true,
+                            fit: switch (_scaleType) {
+                              ReaderScaleType.fitScreen => BoxFit.contain,
+                              ReaderScaleType.fitWidth => BoxFit.fitWidth,
+                              ReaderScaleType.fitHeight => BoxFit.fitHeight,
+                              ReaderScaleType.originalSize => BoxFit.none,
+                            },
+                            generation: item.chapterIndex == _chapterIndex
+                                ? (_pageRetryGen[item.pageIndex] ?? 0)
+                                : 0,
+                            onPageError: () {
+                              if (item.chapterIndex == _chapterIndex) {
+                                _recordPageError(item.pageIndex);
+                              }
+                            },
+                            onPageSettled: () => _onPageImageSettled(
+                                item.chapterIndex, item.pageIndex),
+                            retryButtonKey: ValueKey(
+                                'reader_page_retry_${item.pageIndex}-${_pageRetryGen[item.pageIndex] ?? 0}'),
+                            retryContainerKey: item.chapterIndex == _chapterIndex
+                                ? _retryContainerKeyFor(item.pageIndex)
+                                : null,
+                          );
                         },
-                        retryButtonKey: ValueKey(
-                            'reader_page_retry_${item.pageIndex}-${_pageRetryGen[item.pageIndex] ?? 0}'),
-                        retryContainerKey: item.chapterIndex == _chapterIndex
-                            ? _retryContainerKeyFor(item.pageIndex)
-                            : null,
                       ),
                     ),
                   ),

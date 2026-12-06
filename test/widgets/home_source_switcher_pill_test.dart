@@ -69,18 +69,18 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('home_source_switcher_pill')));
     await tester.pumpAndSettle();
 
-    expect(find.text('KOMA ORIGINAL SOURCES'), findsOneWidget);
+    expect(find.text('KOMA ORIGINAL SOURCES'), findsNothing);
     expect(find.text('Switch source'), findsOneWidget);
     expect(find.text('SourceBeta'), findsOneWidget);
-    expect(find.text('Cooling down'), findsOneWidget);
-    expect(find.text('Ready'), findsNWidgets(2));
+    expect(find.text('Ready'), findsNothing);
+    expect(find.text('Cooling down'), findsNothing);
 
     await tester.tap(find.text('SourceBeta'));
     await tester.pumpAndSettle();
 
     expect(catalog.primarySourceId, 'source_beta');
     expect(find.text('SourceBeta'), findsOneWidget);
-    expect(find.text('KOMA ORIGINAL SOURCES'), findsNothing);
+    expect(find.text('Switch source'), findsNothing);
   });
 
   testWidgets(
@@ -111,7 +111,7 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('home_source_switcher_pill')));
     await tester.pumpAndSettle();
 
-    expect(find.text('KOMA ORIGINAL SOURCES'), findsOneWidget);
+    expect(find.text('KOMA ORIGINAL SOURCES'), findsNothing);
     expect(find.text('COMMUNITY EXTENSIONS'), findsOneWidget);
     expect(find.text('Asura Scans'), findsOneWidget);
 

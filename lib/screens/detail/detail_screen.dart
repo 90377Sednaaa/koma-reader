@@ -21,6 +21,7 @@ import '../../models/unified_manga_metadata.dart';
 import '../../services/metadata/manga_metadata_service.dart';
 import '../../services/metadata/suggestions_service.dart';
 import '../../services/title_normalizer.dart';
+import '../../tracker/matching/title_matcher.dart';
 
 import '../../providers/bookmark_provider.dart';
 import '../../providers/catalog_provider.dart';
@@ -83,15 +84,88 @@ final RegExp _kTrailingTagPattern = RegExp(
   caseSensitive: false,
 );
 
-/// Matches the best search hit for an AniList/MAL [manga] using both exact
-/// normalized titles and scanlator-tag-stripped variants across English,
-/// Romaji, and [metadata] synonyms.
+final RegExp _kSubtitleSplitPattern = RegExp(r'\s*(?::|—|–|\s-\s)\s*');
+final RegExp _kLatinWordPattern = RegExp(r'[A-Za-z]{3,}');
+final RegExp _kAllCapsAcronymPattern = RegExp(r'^[A-Z0-9]{2,4}$');
+const Set<String> _kSequelMarkers = {
+  '2',
+  '3',
+  '4',
+  'ii',
+  'iii',
+  'iv',
+  'ragnarok',
+  'gaiden',
+  'prequel',
+  'sequel',
+  'spinoff',
+  'side',
+  'anthology',
+  'next',
+  'part',
+  'season',
+  'remake',
+  'reboot',
+};
+
+String? _stripSubtitlePrefix(String raw) {
+  final idx = raw.indexOf(_kSubtitleSplitPattern);
+  if (idx <= 0) return null;
+  final prefix = raw.substring(0, idx).trim();
+  // Avoid mangling short prefixes like "Re:Zero" -> "Re".
+  if (prefix.length < 5) return null;
+  return prefix;
+}
+
+Set<String> _sequelTokensOf(Iterable<String> titles) {
+  final tokens = <String>{};
+  for (final t in titles) {
+    for (final part in normalizeMangaTitle(t).split(' ')) {
+      if (_kSequelMarkers.contains(part)) tokens.add(part);
+    }
+  }
+  return tokens;
+}
+
+/// Selects up to [maxSynonyms] high-signal synonyms to query on extensions,
+/// prioritizing readable Latin titles over short acronyms and non-Latin titles.
+@visibleForTesting
+List<String> selectSuggestionFallbackSynonyms(
+  Iterable<String> synonyms, {
+  required Set<String> alreadySearchedNorms,
+  int maxSynonyms = 2,
+}) {
+  final latin = <String>[];
+  final other = <String>[];
+  final seen = Set<String>.of(alreadySearchedNorms);
+
+  for (final raw in synonyms) {
+    final trimmed = raw.trim();
+    if (trimmed.length < 4) continue;
+    if (_kAllCapsAcronymPattern.hasMatch(trimmed)) continue;
+    final norm = normalizeTitleForMatch(trimmed);
+    if (norm.isEmpty || !seen.add(norm)) continue;
+    if (_kLatinWordPattern.hasMatch(trimmed)) {
+      latin.add(trimmed);
+    } else {
+      other.add(trimmed);
+    }
+  }
+  return [...latin, ...other].take(maxSynonyms).toList();
+}
+
+/// Matches the best search hit for an AniList/MAL [manga] using:
+/// 1. Tier 1: Exact normalized title, leading-article/accent-folded exact match,
+///    and scanlator-tag-stripped variants across English, Romaji, and synonyms.
+/// 2. Tier 2: Subtitle-stripped & fuzzy [TitleCluster] scoring (`>= 0.84`),
+///    guarded against false-matching sequels/spin-offs onto a base title.
 @visibleForTesting
 SourceEntry? matchSuggestionSearchHit(
   List<SourceEntry> hits, {
   required Manga manga,
   UnifiedMangaMetadata? metadata,
 }) {
+  if (hits.isEmpty) return null;
   final candidates = <String>[
     manga.displayTitle,
     manga.title,
@@ -109,7 +183,9 @@ SourceEntry? matchSuggestionSearchHit(
   final wantedNorms = <String>{
     for (final t in candidates) normalizeTitleForMatch(t),
   }..removeWhere((t) => t.isEmpty);
+  final candidateCluster = TitleCluster(candidates);
 
+  // Tier 1: Exact normalized match (preserves search result order).
   for (final hit in hits) {
     final stripped = hit.title.replaceAll(_kTrailingTagPattern, '').trim();
     final hitNorm = CatalogProvider.normalizeTitle(hit.title);
@@ -122,8 +198,46 @@ SourceEntry? matchSuggestionSearchHit(
         (strippedMatch.isNotEmpty && wantedNorms.contains(strippedMatch))) {
       return hit;
     }
+    final hitExactCluster = TitleCluster([
+      hit.title,
+      if (stripped.isNotEmpty) stripped,
+    ]);
+    if (candidateCluster.normalizedMatches(hitExactCluster)) {
+      return hit;
+    }
   }
-  return null;
+
+  // Tier 2: Subtitle-stripped exact / high-confidence fuzzy match with sequel guard.
+  final candidateWithPrefixes = <String>[
+    ...candidates,
+    for (final t in candidates) ?_stripSubtitlePrefix(t),
+  ];
+  final fuzzyCluster = TitleCluster(candidateWithPrefixes);
+  final allowedSequels = _sequelTokensOf(candidates);
+
+  SourceEntry? bestHit;
+  var bestScore = 0.0;
+  for (final hit in hits) {
+    final stripped = hit.title.replaceAll(_kTrailingTagPattern, '').trim();
+    final hitSequels = _sequelTokensOf([hit.title, stripped]);
+    final introducesUnknownSequel =
+        hitSequels.any((token) => !allowedSequels.contains(token));
+    if (introducesUnknownSequel) continue;
+
+    final hitPrefix = _stripSubtitlePrefix(stripped);
+    final hitCluster = TitleCluster([
+      hit.title,
+      if (stripped.isNotEmpty) stripped,
+      ?hitPrefix,
+    ]);
+
+    final score = fuzzyCluster.fuzzyScoreAgainst(hitCluster);
+    if (score >= 0.84 && score > bestScore) {
+      bestScore = score;
+      bestHit = hit;
+    }
+  }
+  return bestHit;
 }
 
 /// Full title page: metadata, synopsis and the chapter browser.
@@ -1074,23 +1188,39 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
           }
         }
         if (match == null && _metadata != null) {
-          String? bestSynonym;
-          for (final syn in _metadata!.synonyms) {
-            final trimmed = syn.trim();
-            if (trimmed.length < 3) continue;
-            final norm = normalizeTitleForMatch(trimmed);
-            if (norm.isNotEmpty && !searchedNorms.contains(norm)) {
-              bestSynonym = trimmed;
-              break;
-            }
-          }
-          if (bestSynonym != null) {
-            final synonymHits = await s.search(bestSynonym);
+          final fallbackSynonyms = selectSuggestionFallbackSynonyms(
+            _metadata!.synonyms,
+            alreadySearchedNorms: searchedNorms,
+            maxSynonyms: 2,
+          );
+          for (final syn in fallbackSynonyms) {
+            searchedNorms.add(normalizeTitleForMatch(syn));
+            final synonymHits = await s.search(syn);
             match = matchSuggestionSearchHit(
               synonymHits,
               manga: manga,
               metadata: _metadata,
             );
+            if (match != null) break;
+          }
+        }
+        if (match == null) {
+          final display = manga.displayTitle.trim();
+          final hasSubtitleOrLong =
+              _stripSubtitlePrefix(display) != null ||
+                  display.split(RegExp(r'\s+')).length >= 4;
+          if (hasSubtitleOrLong) {
+            final shortQuery =
+                _stripSubtitlePrefix(display) ?? shortSearchQuery(display);
+            if (shortQuery != null &&
+                searchedNorms.add(normalizeTitleForMatch(shortQuery))) {
+              final shortHits = await s.search(shortQuery);
+              match = matchSuggestionSearchHit(
+                shortHits,
+                manga: manga,
+                metadata: _metadata,
+              );
+            }
           }
         }
         if (match == null && isPreferred) {

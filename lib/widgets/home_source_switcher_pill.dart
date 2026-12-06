@@ -13,28 +13,10 @@ import 'glass/koma_glass_sheet.dart';
 import 'pressable.dart';
 import 'source_logo.dart';
 
-/// Status ink. Deliberately three values, not four: a Cloudflare solve and a
-/// plain failure are both "not usable right now, still trying".
-const Color _kReadyInk = Color(0xFF3DDC97);
-const Color _kBusyInk = Color(0xFFF2B457);
-const Color _kDownInk = Color(0xFFFF6B6B);
-
-({String label, Color ink}) _healthCopy(SourceHealth health) =>
-    switch (health) {
-      SourceHealth.healthy => (label: 'Ready', ink: _kReadyInk),
-      SourceHealth.solvingCloudflare => (
-          label: 'Solving challenge',
-          ink: _kBusyInk
-        ),
-      SourceHealth.degraded => (label: 'Degraded', ink: _kBusyInk),
-      SourceHealth.cooldown => (label: 'Cooling down', ink: _kDownInk),
-    };
-
 /// The Home header's source switcher.
 ///
-/// One tap opens the quick sheet; the dot is live scraper health, so a source
-/// that is cooling down after connection failures says so before the reader
-/// taps into a blank feed.
+/// One tap opens the quick sheet to switch between Local source and installed
+/// community extensions.
 class HomeSourceSwitcherPill extends StatelessWidget {
   const HomeSourceSwitcherPill({super.key});
 
@@ -44,7 +26,6 @@ class HomeSourceSwitcherPill extends StatelessWidget {
     final source = catalog.primarySource;
     final colors = context.komaColors;
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final health = _healthCopy(source.health);
     final syncing = catalog.refreshingInBackground;
     final langTag =
         source is MihonSourceAdapter ? source.langAcronym : null;
@@ -55,7 +36,7 @@ class HomeSourceSwitcherPill extends StatelessWidget {
         key: const ValueKey('home_source_switcher_pill'),
         onTap: () => showKomaSourceQuickSheet(context),
         semanticLabel:
-            'Switch source. ${source.name}${langTag != null ? ' ($langTag)' : ''}. ${health.label}.',
+            'Switch source. ${source.name}${langTag != null ? ' ($langTag)' : ''}.',
         child: Container(
           height: 34,
           padding: const EdgeInsets.only(left: 7, right: 9),
@@ -98,9 +79,7 @@ class HomeSourceSwitcherPill extends StatelessWidget {
                   ),
                 ),
               ],
-              const SizedBox(width: 7),
-              _HealthDot(ink: health.ink, hollow: syncing),
-              const SizedBox(width: 1),
+              const SizedBox(width: 4),
               Icon(
                 Icons.keyboard_arrow_down_rounded,
                 size: 15,
@@ -149,28 +128,15 @@ class _SourceQuickSheet extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
+              crossAxisAlignment: CrossAxisAlignment.center,
               children: [
                 Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'KOMA ORIGINAL SOURCES',
-                        style: context.komaText.eyebrow.copyWith(
-                          letterSpacing: 1.6,
-                          color: colors.textMuted.withValues(alpha: 0.72),
-                        ),
-                      ),
-                      const SizedBox(height: 7),
-                      Text(
-                        'Switch source',
-                        style: context.komaText.title.copyWith(
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: -0.3,
-                        ),
-                      ),
-                    ],
+                  child: Text(
+                    'Switch source',
+                    style: context.komaText.title.copyWith(
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: -0.3,
+                    ),
                   ),
                 ),
                 _SheetCloseButton(onTap: () => Navigator.of(context).pop()),
@@ -273,13 +239,26 @@ class _ManageExtensionsTile extends StatelessWidget {
           );
         },
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 9),
           child: Row(
             children: [
-              Icon(
-                hasExtensions ? Icons.extension_rounded : Icons.add_rounded,
-                size: 20,
-                color: colors.textMuted,
+              Container(
+                width: 34,
+                height: 34,
+                decoration: BoxDecoration(
+                  color: colors.surfaceHigh.withValues(alpha: 0.5),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: context.komaHairline(
+                      Colors.white.withValues(alpha: 0.06),
+                    ),
+                  ),
+                ),
+                child: Icon(
+                  hasExtensions ? Icons.extension_rounded : Icons.add_rounded,
+                  size: 19,
+                  color: colors.textMuted,
+                ),
               ),
               const SizedBox(width: 12),
               Expanded(
@@ -287,16 +266,15 @@ class _ManageExtensionsTile extends StatelessWidget {
                   hasExtensions
                       ? 'Manage Extensions'
                       : 'Add Community Extension',
-                  style: TextStyle(
-                    color: colors.textPrimary,
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w500,
+                  style: context.komaText.body.copyWith(
+                    fontWeight: FontWeight.w600,
                   ),
                 ),
               ),
+              const SizedBox(width: 8),
               Icon(
                 Icons.chevron_right_rounded,
-                size: 20,
+                size: 18,
                 color: colors.textMuted.withValues(alpha: 0.6),
               ),
             ],
@@ -307,7 +285,8 @@ class _ManageExtensionsTile extends StatelessWidget {
   }
 }
 
-class _SourceRow extends StatelessWidget {  const _SourceRow({
+class _SourceRow extends StatelessWidget {
+  const _SourceRow({
     required this.source,
     required this.active,
     required this.onTap,
@@ -320,15 +299,15 @@ class _SourceRow extends StatelessWidget {  const _SourceRow({
   @override
   Widget build(BuildContext context) {
     final colors = context.komaColors;
-    final health = _healthCopy(source.health);
-    final langTag =
-        source is MihonSourceAdapter ? (source as MihonSourceAdapter).langAcronym : null;
+    final langTag = source is MihonSourceAdapter
+        ? (source as MihonSourceAdapter).langAcronym
+        : null;
 
     return PressableScale(
       onTap: onTap,
       pressedScale: 0.99,
       semanticLabel:
-          '${source.name}${langTag != null ? ' ($langTag)' : ''}. ${health.label}.'
+          '${source.name}${langTag != null ? ' ($langTag)' : ''}.'
           '${active ? ' Current source.' : ''}',
       child: AnimatedContainer(
         duration: KomaDurations.short4,
@@ -350,42 +329,22 @@ class _SourceRow extends StatelessWidget {  const _SourceRow({
             _LogoTile(sourceId: source.id, size: 34, radius: 10, logo: 22),
             const SizedBox(width: 12),
             Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+              child: Row(
                 children: [
-                  Row(
-                    children: [
-                      Flexible(
-                        child: Text(
-                          source.name,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: context.komaText.body.copyWith(
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
+                  Flexible(
+                    child: Text(
+                      source.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: context.komaText.body.copyWith(
+                        fontWeight: FontWeight.w600,
                       ),
-                      if (langTag != null) ...[
-                        const SizedBox(width: 6),
-                        _LangAcronymTag(code: langTag),
-                      ],
-                    ],
+                    ),
                   ),
-                  const SizedBox(height: 3),
-                  Row(
-                    children: [
-                      _HealthDot(ink: health.ink, size: 5),
-                      const SizedBox(width: 6),
-                      Text(
-                        health.label,
-                        style: context.komaText.meta.copyWith(
-                          color: source.health == SourceHealth.healthy
-                              ? colors.textMuted.withValues(alpha: 0.85)
-                              : health.ink.withValues(alpha: 0.92),
-                        ),
-                      ),
-                    ],
-                  ),
+                  if (langTag != null) ...[
+                    const SizedBox(width: 6),
+                    _LangAcronymTag(code: langTag),
+                  ],
                 ],
               ),
             ),
@@ -511,44 +470,6 @@ class _LangAcronymTag extends StatelessWidget {
           color: colors.textMuted,
           height: 1.15,
         ),
-      ),
-    );
-  }
-}
-
-/// A 6px status dot with a soft halo. Static on purpose: a header that
-/// animates forever is noise, and an indeterminate spinner would keep
-/// `pumpAndSettle` from ever settling in tests.
-class _HealthDot extends StatelessWidget {
-  const _HealthDot({
-    required this.ink,
-    this.size = 6,
-    this.hollow = false,
-  });
-
-  final Color ink;
-  final double size;
-  final bool hollow;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      width: size,
-      height: size,
-      decoration: BoxDecoration(
-        color: hollow ? Colors.transparent : ink,
-        shape: BoxShape.circle,
-        border: hollow
-            ? Border.all(color: ink.withValues(alpha: 0.75), width: 1.2)
-            : null,
-        boxShadow: [
-          if (!hollow)
-            BoxShadow(
-              color: ink.withValues(alpha: 0.38),
-              blurRadius: 6,
-              spreadRadius: 0.5,
-            ),
-        ],
       ),
     );
   }
