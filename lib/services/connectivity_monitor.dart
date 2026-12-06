@@ -29,8 +29,17 @@ class ConnectivityMonitor {
 
   /// Starts listening. Safe to call repeatedly.
   void start() {
-    _sub ??= (_override ?? Connectivity().onConnectivityChanged)
+    if (_sub != null) return;
+    _sub = (_override ?? Connectivity().onConnectivityChanged)
         .listen(_onResults);
+    if (_override == null) {
+      unawaited(
+        Connectivity()
+            .checkConnectivity()
+            .then(_onResults)
+            .catchError((Object _) {}),
+      );
+    }
   }
 
   void _onResults(List<ConnectivityResult> results) {

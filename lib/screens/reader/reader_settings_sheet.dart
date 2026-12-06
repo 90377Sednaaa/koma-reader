@@ -1,4 +1,8 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
 import '../../models/reader_background_color.dart';
 import '../../models/reader_color_filter.dart';
 import '../../models/reader_mode.dart';
@@ -9,6 +13,7 @@ import '../../theme/app_theme.dart';
 import '../../theme/koma_typography.dart';
 import '../../widgets/glass/glass.dart';
 import '../../widgets/reader_mode_icon.dart';
+import 'reader_tap_zone_overlay.dart';
 
 /// Modal bottom sheet widget providing Mihon-inspired customizability
 /// for reading mode, scale/fit, canvas background, HUD, and gestures.
@@ -17,6 +22,7 @@ class ReaderSettingsSheet extends StatefulWidget {
     super.key,
     required this.currentMode,
     required this.hasModeOverride,
+    this.defaultMode,
     required this.currentScaleType,
     required this.currentBackgroundColor,
     required this.dim,
@@ -61,6 +67,7 @@ class ReaderSettingsSheet extends StatefulWidget {
 
   final ReaderMode currentMode;
   final bool hasModeOverride;
+  final ReaderMode? defaultMode;
   final ReaderScaleType currentScaleType;
   final ReaderBackgroundColor currentBackgroundColor;
   final double dim;
@@ -110,6 +117,8 @@ class ReaderSettingsSheet extends StatefulWidget {
 class _ReaderSettingsSheetState extends State<ReaderSettingsSheet>
     with SingleTickerProviderStateMixin {
   static const int _tabCount = 3;
+  static const double _maxDim = 0.75;
+  static const EdgeInsets _tabPadding = EdgeInsets.fromLTRB(20, 16, 20, 28);
 
   int _activeTab = 0;
 
@@ -139,6 +148,14 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet>
   late ReaderTapZoneLayout _tapZoneLayout;
   late ReaderColorFilter _colorFilter;
 
+  // Mihon-style full-screen tap-zone preview overlay mounted on the root
+  // Overlay so it stays visible above the modal bottom sheet while remaining
+  // completely non-blocking (IgnorePointer).
+  OverlayEntry? _tapZoneOverlayEntry;
+  bool _tapZoneOverlayVisible = false;
+  Timer? _tapZoneFadeTimer;
+  Timer? _tapZoneRemoveTimer;
+
   @override
   void initState() {
     super.initState();
@@ -153,8 +170,8 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet>
     _hasOverride = widget.hasModeOverride;
     _scaleType = widget.currentScaleType;
     _bgColor = widget.currentBackgroundColor;
-    _dim = widget.dim;
-    _warmth = widget.warmth;
+    _dim = widget.dim.clamp(0.0, _maxDim);
+    _warmth = widget.warmth.clamp(0.0, 1.0);
     _showPageNumber = widget.showPageNumber;
     _showBattery = widget.showBattery;
     _showClock = widget.showClock;
@@ -174,8 +191,53 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet>
 
   @override
   void dispose() {
+    _removeTapZoneOverlay();
     _tabController.dispose();
     super.dispose();
+  }
+
+  void _showTapZonePreview() {
+    if (!mounted) return;
+    final overlay = Overlay.maybeOf(context, rootOverlay: true);
+    if (overlay == null) return;
+
+    _tapZoneFadeTimer?.cancel();
+    _tapZoneRemoveTimer?.cancel();
+    _tapZoneOverlayVisible = true;
+
+    if (_tapZoneOverlayEntry == null) {
+      _tapZoneOverlayEntry = OverlayEntry(
+        builder: (_) => ReaderTapZoneOverlay(
+          layout: _tapPaging ? _tapZoneLayout : ReaderTapZoneLayout.disabled,
+          isRtl: _mode == ReaderMode.rtl,
+          invertTaps: _invertTaps,
+          visible: _tapZoneOverlayVisible,
+          isVerticalMode: _mode == ReaderMode.vertical,
+        ),
+      );
+      overlay.insert(_tapZoneOverlayEntry!);
+    } else {
+      _tapZoneOverlayEntry!.markNeedsBuild();
+    }
+
+    _tapZoneFadeTimer = Timer(const Duration(milliseconds: 1600), () {
+      if (!mounted || _tapZoneOverlayEntry == null) return;
+      _tapZoneOverlayVisible = false;
+      _tapZoneOverlayEntry!.markNeedsBuild();
+      _tapZoneRemoveTimer = Timer(const Duration(milliseconds: 340), () {
+        _removeTapZoneOverlay();
+      });
+    });
+  }
+
+  void _removeTapZoneOverlay() {
+    _tapZoneFadeTimer?.cancel();
+    _tapZoneFadeTimer = null;
+    _tapZoneRemoveTimer?.cancel();
+    _tapZoneRemoveTimer = null;
+    _tapZoneOverlayVisible = false;
+    _tapZoneOverlayEntry?.remove();
+    _tapZoneOverlayEntry = null;
   }
 
   /// Taps on the TabBar animate the controller.
@@ -209,8 +271,10 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet>
     if (widget.currentBackgroundColor != oldWidget.currentBackgroundColor) {
       _bgColor = widget.currentBackgroundColor;
     }
-    if (widget.dim != oldWidget.dim) _dim = widget.dim;
-    if (widget.warmth != oldWidget.warmth) _warmth = widget.warmth;
+    if (widget.dim != oldWidget.dim) _dim = widget.dim.clamp(0.0, _maxDim);
+    if (widget.warmth != oldWidget.warmth) {
+      _warmth = widget.warmth.clamp(0.0, 1.0);
+    }
     if (widget.showPageNumber != oldWidget.showPageNumber) {
       _showPageNumber = widget.showPageNumber;
     }
@@ -261,20 +325,19 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet>
   @override
   Widget build(BuildContext context) {
     final colors = context.komaColors;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
 
     return KomaGlassSheet(
       title: 'Reader settings',
-      maxHeight: MediaQuery.sizeOf(context).height * 0.85,
+      maxHeight: MediaQuery.sizeOf(context).height * 0.80,
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           TabBar.secondary(
             controller: _tabController,
-            dividerColor: isDark
-                ? Colors.white.withValues(alpha: 0.08)
-                : Colors.black.withValues(alpha: 0.06),
+            dividerColor: context.komaHairline(
+              Colors.white.withValues(alpha: 0.08),
+            ),
             indicatorColor: colors.primary,
             indicatorWeight: 2.5,
             labelColor: colors.primary,
@@ -297,15 +360,15 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet>
               controller: _tabController,
               children: [
                 SingleChildScrollView(
-                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 24),
+                  padding: _tabPadding,
                   child: _buildModeTab(colors),
                 ),
                 SingleChildScrollView(
-                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 24),
+                  padding: _tabPadding,
                   child: _buildDisplayTab(colors),
                 ),
                 SingleChildScrollView(
-                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 24),
+                  padding: _tabPadding,
                   child: _buildNavigationTab(colors),
                 ),
               ],
@@ -316,290 +379,328 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet>
     );
   }
 
-  Widget _buildSectionHeader(String title, KomaColors colors) {
+  Color get _cardBorder => context.komaHairline(
+        Colors.white.withValues(alpha: 0.08),
+      );
+
+  Widget _buildDivider() => Divider(
+        height: 1,
+        thickness: 0.6,
+        indent: 16,
+        endIndent: 16,
+        color: _cardBorder,
+      );
+
+  Widget _buildCard(KomaColors colors, {required Widget child}) {
+    return Material(
+      color: colors.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(color: _cardBorder),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: child,
+    );
+  }
+
+  Widget _buildSectionHeader(
+    String title,
+    KomaColors colors, {
+    Widget? trailing,
+  }) {
     return Padding(
-      padding: const EdgeInsets.only(left: 4, bottom: 8, top: 4),
-      child: Text(
-        title,
-        style: context.komaText.eyebrow,
+      padding: const EdgeInsets.only(left: 2, bottom: 10),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              title,
+              style: context.komaText.eyebrow,
+            ),
+          ),
+          ?trailing,
+        ],
       ),
     );
   }
 
+  Widget _buildChoiceChip({
+    Key? key,
+    required String label,
+    required bool selected,
+    required KomaColors colors,
+    required VoidCallback onTap,
+  }) {
+    return Material(
+      color: selected
+          ? colors.primary.withValues(alpha: 0.16)
+          : colors.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: BorderSide(
+          color: selected ? colors.primary : _cardBorder,
+          width: selected ? 1.5 : 1.0,
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        key: key,
+        borderRadius: BorderRadius.circular(12),
+        onTap: onTap,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 44),
+          child: Center(
+            widthFactor: 1,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+              child: Text(
+                label,
+                maxLines: 1,
+                softWrap: false,
+                style: context.komaText.bodySmallStrong.copyWith(
+                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                  color: selected ? colors.primary : colors.textPrimary,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSwitchTile({
+    Key? key,
+    IconData? icon,
+    required String title,
+    required String subtitle,
+    required bool value,
+    required KomaColors colors,
+    required ValueChanged<bool> onChanged,
+  }) {
+    return SwitchListTile(
+      key: key,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
+      secondary: icon != null
+          ? Icon(icon, size: 20, color: colors.textMuted)
+          : null,
+      title: Text(title, style: context.komaText.bodyStrong),
+      subtitle: Text(
+        subtitle,
+        style: context.komaText.meta.copyWith(color: colors.textMuted),
+      ),
+      value: value,
+      onChanged: onChanged,
+    );
+  }
+
   Widget _buildModeTab(KomaColors colors) {
+    final modes = ReaderMode.values;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _buildSectionHeader('READING DIRECTION', colors),
-        Material(
-          color: colors.surface,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
-            side: BorderSide(color: Colors.white.withValues(alpha: 0.06)),
-          ),
-          clipBehavior: Clip.antiAlias,
+        _buildCard(
+          colors,
           child: Column(
             children: [
-              for (final mode in ReaderMode.values)
+              for (var i = 0; i < modes.length; i++) ...[
+                if (i > 0) _buildDivider(),
                 InkWell(
                   onTap: () {
-                    setState(() => _mode = mode);
+                    final mode = modes[i];
+                    HapticFeedback.selectionClick();
+                    setState(() {
+                      _mode = mode;
+                      _hasOverride = true;
+                    });
                     widget.onModeChanged(mode);
                   },
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                    child: Row(
-                      children: [
-                        ReaderModeIcon(
-                          mode: mode,
-                          size: 22,
-                          color: mode == _mode ? colors.primary : colors.textMuted,
-                        ),
-                        const SizedBox(width: 14),
-                        Expanded(
-                          child: Text(
-                            mode.label,
-                            style: context.komaText.bodyStrong.copyWith(
-                              fontWeight: mode == _mode ? FontWeight.w700 : FontWeight.w500,
-                              color: mode == _mode ? colors.primary : colors.textPrimary,
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(minHeight: 48),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 12,
+                      ),
+                      child: Row(
+                        children: [
+                          ReaderModeIcon(
+                            mode: modes[i],
+                            size: 22,
+                            color: modes[i] == _mode
+                                ? colors.primary
+                                : colors.textMuted,
+                          ),
+                          const SizedBox(width: 14),
+                          Expanded(
+                            child: Text(
+                              modes[i].label,
+                              style: context.komaText.bodyStrong.copyWith(
+                                fontWeight: modes[i] == _mode
+                                    ? FontWeight.w700
+                                    : FontWeight.w500,
+                                color: modes[i] == _mode
+                                    ? colors.primary
+                                    : colors.textPrimary,
+                              ),
                             ),
                           ),
-                        ),
-                        if (mode == _mode)
-                          Icon(Icons.check_rounded, size: 20, color: colors.primary),
-                      ],
+                          if (modes[i] == _mode)
+                            Icon(
+                              Icons.check_rounded,
+                              size: 20,
+                              color: colors.primary,
+                            ),
+                        ],
+                      ),
                     ),
                   ),
                 ),
+              ],
             ],
           ),
         ),
         if (_hasOverride) ...[
           const SizedBox(height: 10),
-          Material(
-            color: colors.surface,
-            borderRadius: BorderRadius.circular(16),
+          _buildCard(
+            colors,
             child: InkWell(
-              borderRadius: BorderRadius.circular(16),
               onTap: () {
-                setState(() => _hasOverride = false);
+                HapticFeedback.selectionClick();
+                setState(() {
+                  _hasOverride = false;
+                  if (widget.defaultMode != null) {
+                    _mode = widget.defaultMode!;
+                  }
+                });
                 widget.onResetMode();
               },
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
-                child: Row(
-                  children: [
-                    Icon(Icons.restart_alt_rounded, size: 21, color: colors.textMuted),
-                    const SizedBox(width: 14),
-                    Text(
-                      'Reset to default',
-                      style: context.komaText.bodyStrong,
-                    ),
-                  ],
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 48),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 12,
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.restart_alt_rounded,
+                        size: 21,
+                        color: colors.textMuted,
+                      ),
+                      const SizedBox(width: 14),
+                      Text(
+                        'Reset to default',
+                        style: context.komaText.bodyStrong,
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),
           ),
         ],
-        const SizedBox(height: 18),
+        const SizedBox(height: 20),
         _buildSectionHeader('PAGE FIT / SCALE', colors),
         Wrap(
           spacing: 8,
           runSpacing: 8,
           children: [
             for (final scale in ReaderScaleType.values)
-              Material(
-                color: _scaleType == scale
-                    ? colors.primary.withValues(alpha: 0.16)
-                    : colors.surface,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
-                  side: BorderSide(
-                    color: _scaleType == scale
-                        ? colors.primary
-                        : Colors.white.withValues(alpha: 0.08),
-                    width: _scaleType == scale ? 1.5 : 1.0,
-                  ),
-                ),
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(12),
-                  onTap: () {
-                    setState(() => _scaleType = scale);
-                    widget.onScaleTypeChanged(scale);
-                  },
-                  child: Container(
-                    constraints: const BoxConstraints(minHeight: 44),
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
-                    child: Text(
-                      scale.label,
-                      style: context.komaText.bodySmallStrong.copyWith(
-                        fontWeight: _scaleType == scale ? FontWeight.w700 : FontWeight.w500,
-                        color: _scaleType == scale ? colors.primary : colors.textPrimary,
-                      ),
-                    ),
-                  ),
-                ),
+              _buildChoiceChip(
+                label: scale.label,
+                selected: _scaleType == scale,
+                colors: colors,
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  setState(() => _scaleType = scale);
+                  widget.onScaleTypeChanged(scale);
+                },
               ),
           ],
         ),
-        const SizedBox(height: 18),
+        const SizedBox(height: 20),
         _buildSectionHeader('DOUBLE-TAP ZOOM', colors),
-        Container(
-          decoration: BoxDecoration(
-            color: colors.surface,
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: Colors.white.withValues(alpha: 0.06)),
-          ),
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-          child: Row(
-            children: [
-              Icon(Icons.zoom_in_rounded, size: 20, color: colors.textMuted),
-              const SizedBox(width: 12),
-              SizedBox(
-                width: 58,
-                child: Text(
-                  'Zoom',
-                  style: context.komaText.bodySmallStrong,
-                ),
-              ),
-              Expanded(
-                child: Slider(
-                  key: const ValueKey('reader_double_tap_zoom_slider'),
-                  value: _doubleTapZoom,
-                  min: 1.25,
-                  max: 3.0,
-                  divisions: 7,
-                  onChanged: (v) {
-                    final snapped = (v * 4).round() / 4;
-                    setState(() => _doubleTapZoom = snapped);
-                    widget.onDoubleTapZoomChanged?.call(snapped);
-                  },
-                ),
-              ),
-              SizedBox(
-                width: 42,
-                child: Text(
-                  '${_formatZoom(_doubleTapZoom)}×',
-                  textAlign: TextAlign.end,
-                  style: context.komaText.label.copyWith(
-                    fontWeight: FontWeight.w700,
-                    color: colors.textMuted,
-                  ),
-                ),
-              ),
-            ],
+        _buildCard(
+          colors,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+            child: _buildSliderRow(
+              sliderKey: const ValueKey('reader_double_tap_zoom_slider'),
+              icon: Icons.zoom_in_rounded,
+              label: 'Zoom',
+              value: _doubleTapZoom,
+              min: 1.25,
+              max: 3.0,
+              divisions: 7,
+              valueLabel: '${_formatZoom(_doubleTapZoom)}×',
+              colors: colors,
+              onChanged: (v) {
+                final snapped = (v * 4).round() / 4;
+                setState(() => _doubleTapZoom = snapped);
+                widget.onDoubleTapZoomChanged?.call(snapped);
+              },
+            ),
           ),
         ),
-        const SizedBox(height: 18),
+        const SizedBox(height: 20),
         _buildSectionHeader('VERTICAL PAGE GAP', colors),
-        Container(
-          decoration: BoxDecoration(
-            color: colors.surface,
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: Colors.white.withValues(alpha: 0.06)),
-          ),
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-          child: Row(
-            children: [
-              Icon(Icons.view_day_outlined, size: 20, color: colors.textMuted),
-              const SizedBox(width: 12),
-              SizedBox(
-                width: 58,
-                child: Text(
-                  'Gap',
-                  style: context.komaText.bodySmallStrong,
-                ),
-              ),
-              Expanded(
-                child: Slider(
-                  key: const ValueKey('reader_vertical_gap_slider'),
-                  value: _verticalPageGap,
-                  min: 0.0,
-                  max: 32.0,
-                  divisions: 8,
-                  onChanged: (v) {
-                    final snapped = (v / 4).round() * 4.0;
-                    setState(() => _verticalPageGap = snapped);
-                    widget.onVerticalPageGapChanged?.call(snapped);
-                  },
-                ),
-              ),
-              SizedBox(
-                width: 42,
-                child: Text(
-                  _verticalPageGap <= 0 ? 'None' : '${_verticalPageGap.round()}px',
-                  textAlign: TextAlign.end,
-                  style: context.komaText.label.copyWith(
-                    fontWeight: FontWeight.w700,
-                    color: colors.textMuted,
-                  ),
-                ),
-              ),
-            ],
+        _buildCard(
+          colors,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+            child: _buildSliderRow(
+              sliderKey: const ValueKey('reader_vertical_gap_slider'),
+              icon: Icons.view_day_outlined,
+              label: 'Gap',
+              value: _verticalPageGap,
+              min: 0.0,
+              max: 32.0,
+              divisions: 8,
+              valueLabel: _verticalPageGap <= 0
+                  ? 'None'
+                  : '${_verticalPageGap.round()}px',
+              colors: colors,
+              onChanged: (v) {
+                final snapped = (v / 4).round() * 4.0;
+                setState(() => _verticalPageGap = snapped);
+                widget.onVerticalPageGapChanged?.call(snapped);
+              },
+            ),
           ),
         ),
-        const SizedBox(height: 18),
+        const SizedBox(height: 20),
         _buildSectionHeader('DOUBLE-PAGE SPREADS', colors),
         Wrap(
           spacing: 8,
           runSpacing: 8,
           children: [
             for (final spread in ReaderSpreadMode.values)
-              Material(
-                color: _spreadMode == spread
-                    ? colors.primary.withValues(alpha: 0.16)
-                    : colors.surface,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
-                  side: BorderSide(
-                    color: _spreadMode == spread
-                        ? colors.primary
-                        : Colors.white.withValues(alpha: 0.08),
-                    width: _spreadMode == spread ? 1.5 : 1.0,
-                  ),
-                ),
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(12),
-                  onTap: () {
-                    setState(() => _spreadMode = spread);
-                    widget.onSpreadModeChanged?.call(spread);
-                  },
-                  child: Container(
-                    constraints: const BoxConstraints(minHeight: 44),
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
-                    child: Text(
-                      spread.label,
-                      style: context.komaText.bodySmallStrong.copyWith(
-                        fontWeight: _spreadMode == spread ? FontWeight.w700 : FontWeight.w500,
-                        color: _spreadMode == spread ? colors.primary : colors.textPrimary,
-                      ),
-                    ),
-                  ),
-                ),
+              _buildChoiceChip(
+                label: spread.label,
+                selected: _spreadMode == spread,
+                colors: colors,
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  setState(() => _spreadMode = spread);
+                  widget.onSpreadModeChanged?.call(spread);
+                },
               ),
           ],
         ),
-        const SizedBox(height: 18),
+        const SizedBox(height: 20),
         _buildSectionHeader('PAGE TRIMMING', colors),
-        Material(
-          color: colors.surface,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
-            side: BorderSide(color: Colors.white.withValues(alpha: 0.06)),
-          ),
-          clipBehavior: Clip.antiAlias,
-          child: SwitchListTile(
+        _buildCard(
+          colors,
+          child: _buildSwitchTile(
             key: const ValueKey('reader_crop_borders_switch'),
-            secondary: Icon(Icons.crop_rounded, size: 20, color: colors.textMuted),
-            title: Text(
-              'Crop page borders',
-              style: context.komaText.bodySmallStrong,
-            ),
-            subtitle: Text(
-              'Trim uniform white or black scan margins',
-              style: context.komaText.label.copyWith(color: colors.textMuted),
-            ),
+            icon: Icons.crop_rounded,
+            title: 'Crop page borders',
+            subtitle: 'Trim uniform white or black scan margins',
             value: _cropBorders,
+            colors: colors,
             onChanged: (v) {
               setState(() => _cropBorders = v);
               widget.onCropBordersChanged?.call(v);
@@ -619,6 +720,7 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet>
   }
 
   Widget _buildDisplayTab(KomaColors colors) {
+    final backgrounds = ReaderBackgroundColor.values;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -627,140 +729,85 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet>
           scrollDirection: Axis.horizontal,
           child: Row(
             children: [
-              for (final bg in ReaderBackgroundColor.values)
-                Padding(
-                  padding: const EdgeInsets.only(right: 12),
-                  child: Material(
-                    color: colors.surface,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(16),
-                      side: BorderSide(
-                        color: _bgColor == bg
-                            ? colors.primary
-                            : Colors.white.withValues(alpha: 0.08),
-                        width: _bgColor == bg ? 1.5 : 1.0,
-                      ),
-                    ),
-                    child: InkWell(
-                      borderRadius: BorderRadius.circular(16),
-                      onTap: () {
-                        setState(() => _bgColor = bg);
-                        widget.onBackgroundColorChanged(bg);
-                      },
-                      child: Container(
-                        constraints: const BoxConstraints(minWidth: 72, minHeight: 68),
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Container(
-                              width: 28,
-                              height: 28,
-                              decoration: BoxDecoration(
-                                color: bg.color,
-                                shape: BoxShape.circle,
-                                border: Border.all(
-                                  color: Colors.white.withValues(alpha: 0.25),
-                                  width: 1.0,
-                                ),
-                              ),
-                              child: _bgColor == bg
-                                  ? Icon(
-                                      Icons.check_rounded,
-                                      size: 16,
-                                      color: bg == ReaderBackgroundColor.white
-                                          ? Colors.black
-                                          : Colors.white,
-                                    )
-                                  : null,
-                            ),
-                            const SizedBox(height: 6),
-                            Text(
-                              bg.label,
-                              style: context.komaText.meta.copyWith(
-                                fontWeight: _bgColor == bg ? FontWeight.w700 : FontWeight.w500,
-                                color: _bgColor == bg ? colors.primary : colors.textPrimary,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
+              for (var i = 0; i < backgrounds.length; i++) ...[
+                if (i > 0) const SizedBox(width: 10),
+                _buildBackgroundSwatch(backgrounds[i], colors),
+              ],
             ],
           ),
         ),
-        const SizedBox(height: 18),
+        const SizedBox(height: 20),
         _buildSectionHeader('LIGHTING & COMFORT', colors),
-        Container(
-          decoration: BoxDecoration(
-            color: colors.surface,
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: Colors.white.withValues(alpha: 0.06)),
-          ),
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-          child: Column(
-            children: [
-              _buildSliderRow(
-                icon: Icons.dark_mode_outlined,
-                label: 'Dim',
-                value: _dim,
-                colors: colors,
-                onChanged: (v) {
-                  setState(() => _dim = v);
-                  widget.onDimChanged(v);
-                },
-              ),
-              const Divider(height: 12, thickness: 0.5, color: Colors.white12),
-              _buildSliderRow(
-                icon: Icons.wb_incandescent_outlined,
-                label: 'Warmth',
-                value: _warmth,
-                colors: colors,
-                onChanged: (v) {
-                  setState(() => _warmth = v);
-                  widget.onWarmthChanged(v);
-                },
-              ),
-            ],
+        _buildCard(
+          colors,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+            child: Column(
+              children: [
+                _buildSliderRow(
+                  icon: Icons.dark_mode_outlined,
+                  label: 'Dim',
+                  value: _dim,
+                  min: 0.0,
+                  max: _maxDim,
+                  valueLabel: '${(_dim * 100).round()}%',
+                  colors: colors,
+                  onChanged: (v) {
+                    setState(() => _dim = v);
+                    widget.onDimChanged(v);
+                  },
+                ),
+                Divider(height: 8, thickness: 0.6, color: _cardBorder),
+                _buildSliderRow(
+                  icon: Icons.wb_incandescent_outlined,
+                  label: 'Warmth',
+                  value: _warmth,
+                  min: 0.0,
+                  max: 1.0,
+                  valueLabel: '${(_warmth * 100).round()}%',
+                  colors: colors,
+                  onChanged: (v) {
+                    setState(() => _warmth = v);
+                    widget.onWarmthChanged(v);
+                  },
+                ),
+              ],
+            ),
           ),
         ),
-        const SizedBox(height: 18),
+        const SizedBox(height: 20),
         _buildSectionHeader('READING HUD', colors),
-        Material(
-          color: colors.surface,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
-            side: BorderSide(color: Colors.white.withValues(alpha: 0.06)),
-          ),
-          clipBehavior: Clip.antiAlias,
+        _buildCard(
+          colors,
           child: Column(
             children: [
-              SwitchListTile(
-                title: Text('Page numbers', style: context.komaText.bodyStrong),
-                subtitle: Text('Displays current page indicator at bottom center', style: context.komaText.meta),
+              _buildSwitchTile(
+                title: 'Page numbers',
+                subtitle: 'Displays current page indicator at bottom center',
                 value: _showPageNumber,
+                colors: colors,
                 onChanged: (v) {
                   setState(() => _showPageNumber = v);
                   widget.onShowPageNumberChanged(v);
                 },
               ),
-              const Divider(height: 1, thickness: 0.5, color: Colors.white12),
-              SwitchListTile(
-                title: Text('Battery status', style: context.komaText.bodyStrong),
-                subtitle: Text('Displays device battery percentage in HUD', style: context.komaText.meta),
+              _buildDivider(),
+              _buildSwitchTile(
+                title: 'Battery status',
+                subtitle: 'Displays device battery percentage in HUD',
                 value: _showBattery,
+                colors: colors,
                 onChanged: (v) {
                   setState(() => _showBattery = v);
                   widget.onShowBatteryChanged(v);
                 },
               ),
-              const Divider(height: 1, thickness: 0.5, color: Colors.white12),
-              SwitchListTile(
-                title: Text('Current time', style: context.komaText.bodyStrong),
-                subtitle: Text('Displays live clock in HUD', style: context.komaText.meta),
+              _buildDivider(),
+              _buildSwitchTile(
+                title: 'Current time',
+                subtitle: 'Displays live clock in HUD',
                 value: _showClock,
+                colors: colors,
                 onChanged: (v) {
                   setState(() => _showClock = v);
                   widget.onShowClockChanged(v);
@@ -769,50 +816,23 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet>
             ],
           ),
         ),
-        const SizedBox(height: 18),
+        const SizedBox(height: 20),
         _buildSectionHeader('COLOR FILTER', colors),
         Wrap(
           spacing: 8,
           runSpacing: 8,
           children: [
             for (final filter in ReaderColorFilter.values)
-              Material(
-                color: _colorFilter == filter
-                    ? colors.primary.withValues(alpha: 0.16)
-                    : colors.surface,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
-                  side: BorderSide(
-                    color: _colorFilter == filter
-                        ? colors.primary
-                        : Colors.white.withValues(alpha: 0.08),
-                    width: _colorFilter == filter ? 1.5 : 1.0,
-                  ),
-                ),
-                child: InkWell(
-                  key: ValueKey('reader_color_filter_${filter.name}'),
-                  borderRadius: BorderRadius.circular(12),
-                  onTap: () {
-                    setState(() => _colorFilter = filter);
-                    widget.onColorFilterChanged?.call(filter);
-                  },
-                  child: Container(
-                    constraints: const BoxConstraints(minHeight: 44),
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 16, vertical: 11),
-                    child: Text(
-                      filter.label,
-                      style: context.komaText.bodySmallStrong.copyWith(
-                        fontWeight: _colorFilter == filter
-                            ? FontWeight.w700
-                            : FontWeight.w500,
-                        color: _colorFilter == filter
-                            ? colors.primary
-                            : colors.textPrimary,
-                      ),
-                    ),
-                  ),
-                ),
+              _buildChoiceChip(
+                key: ValueKey('reader_color_filter_${filter.name}'),
+                label: filter.label,
+                selected: _colorFilter == filter,
+                colors: colors,
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  setState(() => _colorFilter = filter);
+                  widget.onColorFilterChanged?.call(filter);
+                },
               ),
           ],
         ),
@@ -820,150 +840,239 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet>
     );
   }
 
-  Widget _buildNavigationTab(KomaColors colors) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        _buildSectionHeader('TOUCH NAVIGATION', colors),
-        Material(
-          color: colors.surface,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
-            side: BorderSide(color: Colors.white.withValues(alpha: 0.06)),
-          ),
-          clipBehavior: Clip.antiAlias,
+  Widget _buildBackgroundSwatch(ReaderBackgroundColor bg, KomaColors colors) {
+    final selected = _bgColor == bg;
+    return Material(
+      color: colors.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: BorderSide(
+          color: selected ? colors.primary : _cardBorder,
+          width: selected ? 1.5 : 1.0,
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(14),
+        onTap: () {
+          HapticFeedback.selectionClick();
+          setState(() => _bgColor = bg);
+          widget.onBackgroundColorChanged(bg);
+        },
+        child: Container(
+          constraints: const BoxConstraints(minWidth: 78, minHeight: 72),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
           child: Column(
+            mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              SwitchListTile(
-                title: Text('Tap edges to turn pages', style: context.komaText.bodyStrong),
-                subtitle: Text('Paged modes only. Center toggles the controls.', style: context.komaText.meta),
-                value: _tapPaging,
-                onChanged: (v) {
-                  setState(() => _tapPaging = v);
-                  widget.onTapPagingChanged(v);
-                },
+              Container(
+                width: 28,
+                height: 28,
+                decoration: BoxDecoration(
+                  color: bg.color,
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                    color: bg == ReaderBackgroundColor.white
+                        ? Colors.black.withValues(alpha: 0.22)
+                        : Colors.white.withValues(alpha: 0.25),
+                    width: 1.0,
+                  ),
+                ),
+                child: selected
+                    ? Icon(
+                        Icons.check_rounded,
+                        size: 16,
+                        color: bg == ReaderBackgroundColor.white
+                            ? Colors.black
+                            : Colors.white,
+                      )
+                    : null,
               ),
-              const Divider(height: 1, thickness: 0.5, color: Colors.white12),
-              SwitchListTile(
-                title: Text('Invert tap zones', style: context.komaText.bodyStrong),
-                subtitle: Text('Flips left and right advance edges', style: context.komaText.meta),
-                value: _invertTaps,
-                onChanged: (v) {
-                  setState(() => _invertTaps = v);
-                  widget.onInvertTapsChanged(v);
-                },
+              const SizedBox(height: 6),
+              Text(
+                bg.label,
+                style: context.komaText.meta.copyWith(
+                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                  color: selected ? colors.primary : colors.textPrimary,
+                ),
               ),
             ],
           ),
         ),
-        const SizedBox(height: 18),
-        _buildSectionHeader('TAP ZONE LAYOUT', colors),
+      ),
+    );
+  }
+
+  Widget _buildNavigationTab(KomaColors colors) {
+    final effectiveLayout =
+        _tapPaging ? _tapZoneLayout : ReaderTapZoneLayout.disabled;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _buildSectionHeader('TOUCH NAVIGATION', colors),
+        _buildCard(
+          colors,
+          child: Column(
+            children: [
+              _buildSwitchTile(
+                title: 'Tap edges to turn pages',
+                subtitle: 'Paged modes only. Center toggles the controls.',
+                value: _tapPaging,
+                colors: colors,
+                onChanged: (v) {
+                  setState(() {
+                    _tapPaging = v;
+                    if (v && _tapZoneLayout == ReaderTapZoneLayout.disabled) {
+                      _tapZoneLayout = ReaderTapZoneLayout.rightAndLeft;
+                    }
+                  });
+                  widget.onTapPagingChanged(v);
+                  if (v &&
+                      widget.tapZoneLayout == ReaderTapZoneLayout.disabled) {
+                    widget.onTapZoneLayoutChanged
+                        ?.call(ReaderTapZoneLayout.rightAndLeft);
+                  }
+                  if (v) _showTapZonePreview();
+                },
+              ),
+              if (_tapPaging) ...[
+                _buildDivider(),
+                _buildSwitchTile(
+                  title: 'Invert tap zones',
+                  subtitle: 'Flips previous and next tap zones',
+                  value: _invertTaps,
+                  colors: colors,
+                  onChanged: (v) {
+                    setState(() => _invertTaps = v);
+                    widget.onInvertTapsChanged(v);
+                    _showTapZonePreview();
+                  },
+                ),
+              ],
+            ],
+          ),
+        ),
+        const SizedBox(height: 20),
+        _buildSectionHeader(
+          'TAP ZONE LAYOUT',
+          colors,
+          trailing: InkWell(
+            key: const ValueKey('reader_tap_zone_preview_btn'),
+            borderRadius: BorderRadius.circular(8),
+            onTap: () {
+              HapticFeedback.selectionClick();
+              _showTapZonePreview();
+            },
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.grid_view_rounded,
+                    size: 14,
+                    color: colors.primary,
+                  ),
+                  const SizedBox(width: 4),
+                  Text(
+                    'Preview',
+                    style: context.komaText.meta.copyWith(
+                      color: colors.primary,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
         Wrap(
           spacing: 8,
           runSpacing: 8,
           children: [
             for (final layout in ReaderTapZoneLayout.values)
-              Material(
-                color: _tapZoneLayout == layout
-                    ? colors.primary.withValues(alpha: 0.16)
-                    : colors.surface,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
-                  side: BorderSide(
-                    color: _tapZoneLayout == layout
-                        ? colors.primary
-                        : Colors.white.withValues(alpha: 0.08),
-                    width: _tapZoneLayout == layout ? 1.5 : 1.0,
-                  ),
-                ),
-                child: InkWell(
-                  key: ValueKey('reader_tap_zone_${layout.name}'),
-                  borderRadius: BorderRadius.circular(12),
-                  onTap: () {
-                    setState(() => _tapZoneLayout = layout);
-                    widget.onTapZoneLayoutChanged?.call(layout);
-                  },
-                  child: Container(
-                    constraints: const BoxConstraints(minHeight: 44),
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 16, vertical: 11),
-                    child: Text(
-                      layout.label,
-                      style: context.komaText.bodySmallStrong.copyWith(
-                        fontWeight: _tapZoneLayout == layout
-                            ? FontWeight.w700
-                            : FontWeight.w500,
-                        color: _tapZoneLayout == layout
-                            ? colors.primary
-                            : colors.textPrimary,
-                      ),
-                    ),
-                  ),
-                ),
+              _buildChoiceChip(
+                key: ValueKey('reader_tap_zone_${layout.name}'),
+                label: layout.label,
+                selected: effectiveLayout == layout,
+                colors: colors,
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  final enableTapPaging =
+                      layout != ReaderTapZoneLayout.disabled;
+                  final pagingChanged = _tapPaging != enableTapPaging;
+                  setState(() {
+                    _tapZoneLayout = layout;
+                    _tapPaging = enableTapPaging;
+                  });
+                  if (pagingChanged) {
+                    widget.onTapPagingChanged(enableTapPaging);
+                  }
+                  widget.onTapZoneLayoutChanged?.call(layout);
+                  _showTapZonePreview();
+                },
               ),
           ],
         ),
-        const SizedBox(height: 18),
+        const SizedBox(height: 20),
         _buildSectionHeader('HARDWARE BUTTONS', colors),
-        Material(
-          color: colors.surface,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
-            side: BorderSide(color: Colors.white.withValues(alpha: 0.06)),
-          ),
-          clipBehavior: Clip.antiAlias,
+        _buildCard(
+          colors,
           child: Column(
             children: [
-              SwitchListTile(
-                title: Text('Volume keys turn pages', style: context.komaText.bodyStrong),
-                subtitle: Text('Volume down advances pages or scrolls.', style: context.komaText.meta),
+              _buildSwitchTile(
+                title: 'Volume keys turn pages',
+                subtitle: 'Volume down advances pages or scrolls.',
                 value: _volumePaging,
+                colors: colors,
                 onChanged: (v) {
                   setState(() => _volumePaging = v);
                   widget.onVolumePagingChanged(v);
                 },
               ),
-              const Divider(height: 1, thickness: 0.5, color: Colors.white12),
-              SwitchListTile(
-                title: Text('Invert volume keys', style: context.komaText.bodyStrong),
-                subtitle: Text('Flips volume up/down turning direction', style: context.komaText.meta),
-                value: _invertVolume,
-                onChanged: (v) {
-                  setState(() => _invertVolume = v);
-                  widget.onInvertVolumeChanged(v);
-                },
-              ),
+              if (_volumePaging) ...[
+                _buildDivider(),
+                _buildSwitchTile(
+                  title: 'Invert volume keys',
+                  subtitle: 'Flips volume up/down turning direction',
+                  value: _invertVolume,
+                  colors: colors,
+                  onChanged: (v) {
+                    setState(() => _invertVolume = v);
+                    widget.onInvertVolumeChanged(v);
+                  },
+                ),
+              ],
             ],
           ),
         ),
-        const SizedBox(height: 18),
+        const SizedBox(height: 20),
         _buildSectionHeader('OFFLINE READING', colors),
-        Material(
-          color: colors.surface,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
-            side: BorderSide(color: Colors.white.withValues(alpha: 0.06)),
-          ),
-          clipBehavior: Clip.antiAlias,
+        _buildCard(
+          colors,
           child: Column(
             children: [
-              SwitchListTile(
+              _buildSwitchTile(
                 key: const ValueKey('reader_auto_download_next_switch'),
-                title: Text('Auto-download next chapter', style: context.komaText.bodyStrong),
-                subtitle: Text('Saves the next chapter locally while you read', style: context.komaText.meta),
+                title: 'Auto-download next chapter',
+                subtitle: 'Saves the next chapter locally while you read',
                 value: _autoDownloadNext,
+                colors: colors,
                 onChanged: (v) {
                   setState(() => _autoDownloadNext = v);
                   widget.onAutoDownloadNextChanged?.call(v);
                 },
               ),
               if (_autoDownloadNext) ...[
-                const Divider(height: 1, thickness: 0.5, color: Colors.white12),
-                SwitchListTile(
+                _buildDivider(),
+                _buildSwitchTile(
                   key: const ValueKey('reader_auto_download_wifi_switch'),
-                  title: Text('Wi-Fi only', style: context.komaText.bodyStrong),
-                  subtitle: Text('Pause auto-downloads on mobile data', style: context.komaText.meta),
+                  title: 'Wi-Fi only',
+                  subtitle: 'Pause auto-downloads on mobile data',
                   value: _autoDownloadWifiOnly,
+                  colors: colors,
                   onChanged: (v) {
                     setState(() => _autoDownloadWifiOnly = v);
                     widget.onAutoDownloadWifiOnlyChanged?.call(v);
@@ -978,9 +1087,14 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet>
   }
 
   Widget _buildSliderRow({
+    Key? sliderKey,
     required IconData icon,
     required String label,
     required double value,
+    required double min,
+    required double max,
+    int? divisions,
+    required String valueLabel,
     required KomaColors colors,
     required ValueChanged<double> onChanged,
   }) {
@@ -989,7 +1103,7 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet>
         Icon(icon, size: 20, color: colors.textMuted),
         const SizedBox(width: 12),
         SizedBox(
-          width: 68,
+          width: 62,
           child: Text(
             label,
             maxLines: 1,
@@ -1000,15 +1114,26 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet>
         ),
         Expanded(
           child: Slider(
-            value: value,
+            key: sliderKey,
+            value: value.clamp(min, max),
+            min: min,
+            max: max,
+            divisions: divisions,
             onChanged: onChanged,
           ),
         ),
-        Text(
-          '${(value * 100).round()}%',
-          style: context.komaText.label.copyWith(
-            fontWeight: FontWeight.w700,
-            color: colors.textMuted,
+        SizedBox(
+          width: 44,
+          child: Text(
+            valueLabel,
+            textAlign: TextAlign.end,
+            maxLines: 1,
+            softWrap: false,
+            style: context.komaText.label.copyWith(
+              fontWeight: FontWeight.w700,
+              color: colors.textMuted,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
           ),
         ),
       ],
@@ -1021,6 +1146,7 @@ Future<void> showReaderSettingsSheet({
   required BuildContext context,
   required ReaderMode currentMode,
   required bool hasModeOverride,
+  ReaderMode? defaultMode,
   required ReaderScaleType scaleType,
   required ReaderBackgroundColor backgroundColor,
   required double dim,
@@ -1067,6 +1193,7 @@ Future<void> showReaderSettingsSheet({
     builder: (sheetContext) => ReaderSettingsSheet(
       currentMode: currentMode,
       hasModeOverride: hasModeOverride,
+      defaultMode: defaultMode,
       currentScaleType: scaleType,
       currentBackgroundColor: backgroundColor,
       dim: dim,

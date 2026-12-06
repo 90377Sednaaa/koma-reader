@@ -32,6 +32,7 @@ import '../../services/chapter_source.dart';
 import '../../services/chapter_view_preferences.dart';
 import '../../services/connectivity_monitor.dart';
 import '../../services/download_cache_manager.dart';
+import '../../services/download_cleanup_prefs.dart';
 import '../../services/download_service.dart';
 import '../../services/download_store.dart';
 import '../../services/koma_image_caches.dart';
@@ -153,6 +154,8 @@ class ReaderScreenState extends State<ReaderScreen>
   bool _downloadedOnly = false;
   String? _initialTargetChapterId;
   String? _error;
+  String? _errorTitle;
+  bool _errorIsOffline = false;
 
   int _chapterIndex = 0;
   int _baseChapterIndex = 0;
@@ -676,6 +679,7 @@ class ReaderScreenState extends State<ReaderScreen>
 
   @override
   void dispose() {
+    DownloadCleanupPrefs.instance.clearActiveChapter(owner: this);
     WidgetsBinding.instance.removeObserver(this);
     _readStopwatch.stop();
     _prefetchQueue.dispose();
@@ -724,12 +728,20 @@ class ReaderScreenState extends State<ReaderScreen>
 
   // ------------------------------------------------------------------- modes
 
+  ReaderMode _globalDefaultMode = ReaderMode.ltr;
+  bool _isSettingsSheetOpen = false;
+
   Future<void> _loadSavedMode() async {
     try {
       await _readerPrefs.load();
       ReaderMode? resolved = _readerPrefs.modeFor(_bookmarkKey);
       _hasModeOverride = resolved != null;
-      resolved ??= await _loadGlobalDefaultMode();
+      final globalDefault = await _loadGlobalDefaultMode();
+      _globalDefaultMode = globalDefault ??
+          (widget.entry?.format == 'manhwa'
+              ? ReaderMode.vertical
+              : ReaderMode.ltr);
+      resolved ??= globalDefault;
       if (resolved == null && widget.entry?.format == 'manhwa') {
         resolved = ReaderMode.vertical;
       }
@@ -858,7 +870,7 @@ class ReaderScreenState extends State<ReaderScreen>
       final colorFilter = _readerPrefs.colorFilter;
       if (!mounted) return;
       setState(() {
-        _dim = ((prefs.getInt(_dimPrefKey) ?? 0).clamp(0, 100)) / 100;
+        _dim = ((prefs.getInt(_dimPrefKey) ?? 0).clamp(0, 75)) / 100;
         _warmth = ((prefs.getInt(_warmthPrefKey) ?? 0).clamp(0, 100)) / 100;
         _volumePaging = prefs.getBool(_volumePagingPrefKey) ?? false;
         _tapPaging = prefs.getBool(_tapPagingPrefKey) ?? false;
@@ -974,118 +986,128 @@ class ReaderScreenState extends State<ReaderScreen>
   /// The single reader settings sheet: Mode, Display, and Navigation tabs.
   /// Opened from the bottom dock's settings button; picks apply live
   /// and the sheet stays open.
-  void _showReaderSheet() {
-    showReaderSettingsSheet(
-      context: context,
-      currentMode: _mode,
-      scaleType: _scaleType,
-      hasModeOverride: _hasModeOverride,
-      onModeSelected: (mode) => _setMode(mode),
-      onResetMode: () => _resetModeToDefault(),
-      onScaleSelected: (scale) async {
-        _pagedZoomAnim?.stop();
-        _pagedControllers[(_chapterIndex, _pageIndex)]?.reset();
-        _syncPagedZoomLock();
-        setState(() => _scaleType = scale);
-        await _readerPrefs.setScaleType(scale);
-      },
-      backgroundColor: _backgroundColor,
-      onBackgroundColorChanged: (bg) async {
-        setState(() => _backgroundColor = bg);
-        await _readerPrefs.setBackgroundColor(bg);
-      },
-      dim: _dim,
-      onDimChanged: (v) {
-        setState(() => _dim = v);
-        _persistDisplayPrefs();
-      },
-      warmth: _warmth,
-      onWarmthChanged: (v) {
-        setState(() => _warmth = v);
-        _persistDisplayPrefs();
-      },
-      showPageNumber: _showPageNumber,
-      onShowPageNumberChanged: (v) async {
-        setState(() => _showPageNumber = v);
-        await _readerPrefs.setShowPageNumber(v);
-      },
-      showBattery: _showBattery,
-      onShowBatteryChanged: (v) async {
-        setState(() => _showBattery = v);
-        await _readerPrefs.setShowBattery(v);
-      },
-      showClock: _showClock,
-      onShowClockChanged: (v) async {
-        setState(() => _showClock = v);
-        await _readerPrefs.setShowClock(v);
-      },
-      tapPaging: _tapPaging,
-      onTapPagingChanged: (v) {
-        setState(() => _tapPaging = v);
-        _persistDisplayPrefs();
-      },
-      tapZoneLayout: _tapZoneLayout,
-      onTapZoneLayoutChanged: (v) async {
-        setState(() => _tapZoneLayout = v);
-        await _readerPrefs.setTapZoneLayout(v);
-      },
-      colorFilter: _colorFilter,
-      onColorFilterChanged: (v) async {
-        setState(() => _colorFilter = v);
-        await _readerPrefs.setColorFilter(v);
-      },
-      invertTaps: _invertTaps,
-      onInvertTapsChanged: (v) async {
-        setState(() => _invertTaps = v);
-        await _readerPrefs.setInvertTaps(v);
-      },
-      volumePaging: _volumePaging,
-      onVolumePagingChanged: (v) {
-        setState(() => _volumePaging = v);
-        _persistDisplayPrefs();
-        unawaited(VolumeKeyChannel.instance.setInterceptEnabled(v));
-      },
-      invertVolume: _invertVolume,
-      onInvertVolumeChanged: (v) async {
-        setState(() => _invertVolume = v);
-        await _readerPrefs.setInvertVolume(v);
-      },
-      doubleTapZoom: _doubleTapZoomFactor,
-      onDoubleTapZoomChanged: (v) {
-        setState(() => _doubleTapZoomFactor =
-            v.clamp(_minDoubleTapZoom, _maxDoubleTapZoom));
-        _persistDisplayPrefs();
-      },
-      verticalPageGap: _verticalPageGap,
-      onVerticalPageGapChanged: (v) {
-        setState(() {
-          _verticalPageGap = v.clamp(0.0, 32.0);
-          _verticalPageHeights.clear();
-        });
-        _persistDisplayPrefs();
-      },
-      cropBorders: _cropBorders,
-      onCropBordersChanged: (v) async {
-        setState(() => _cropBorders = v);
-        await _readerPrefs.setCropBorders(v);
-      },
-      spreadMode: _spreadMode,
-      onSpreadModeChanged: (v) async {
-        setState(() => _spreadMode = v);
-        await _readerPrefs.setSpreadMode(v);
-      },
-      autoDownloadNext: _autoDownloadNext,
-      autoDownloadWifiOnly: _autoDownloadWifiOnly,
-      onAutoDownloadNextChanged: (v) async {
-        setState(() => _autoDownloadNext = v);
-        await _readerPrefs.setAutoDownloadNext(v);
-        if (v) unawaited(_maybeAutoDownloadNextChapter(_chapterIndex));
-      },
-      onAutoDownloadWifiOnlyChanged: (v) async {
-        setState(() => _autoDownloadWifiOnly = v);
-        await _readerPrefs.setAutoDownloadWifiOnly(v);
-      },
-    );
+  Future<void> _showReaderSheet() async {
+    _isSettingsSheetOpen = true;
+    _overlayTimer?.cancel();
+    try {
+      await showReaderSettingsSheet(
+        context: context,
+        currentMode: _mode,
+        defaultMode: _globalDefaultMode,
+        scaleType: _scaleType,
+        hasModeOverride: _hasModeOverride,
+        onModeSelected: (mode) => _setMode(mode),
+        onResetMode: () => _resetModeToDefault(),
+        onScaleSelected: (scale) async {
+          _pagedZoomAnim?.stop();
+          _pagedControllers[(_chapterIndex, _pageIndex)]?.reset();
+          _syncPagedZoomLock();
+          setState(() => _scaleType = scale);
+          await _readerPrefs.setScaleType(scale);
+        },
+        backgroundColor: _backgroundColor,
+        onBackgroundColorChanged: (bg) async {
+          setState(() => _backgroundColor = bg);
+          await _readerPrefs.setBackgroundColor(bg);
+        },
+        dim: _dim,
+        onDimChanged: (v) {
+          setState(() => _dim = v.clamp(0.0, 0.75));
+          _persistDisplayPrefs();
+        },
+        warmth: _warmth,
+        onWarmthChanged: (v) {
+          setState(() => _warmth = v);
+          _persistDisplayPrefs();
+        },
+        showPageNumber: _showPageNumber,
+        onShowPageNumberChanged: (v) async {
+          setState(() => _showPageNumber = v);
+          await _readerPrefs.setShowPageNumber(v);
+        },
+        showBattery: _showBattery,
+        onShowBatteryChanged: (v) async {
+          setState(() => _showBattery = v);
+          await _readerPrefs.setShowBattery(v);
+        },
+        showClock: _showClock,
+        onShowClockChanged: (v) async {
+          setState(() => _showClock = v);
+          await _readerPrefs.setShowClock(v);
+        },
+        tapPaging: _tapPaging,
+        onTapPagingChanged: (v) {
+          setState(() => _tapPaging = v);
+          _persistDisplayPrefs();
+        },
+        tapZoneLayout: _tapZoneLayout,
+        onTapZoneLayoutChanged: (v) async {
+          setState(() => _tapZoneLayout = v);
+          await _readerPrefs.setTapZoneLayout(v);
+        },
+        colorFilter: _colorFilter,
+        onColorFilterChanged: (v) async {
+          setState(() => _colorFilter = v);
+          await _readerPrefs.setColorFilter(v);
+        },
+        invertTaps: _invertTaps,
+        onInvertTapsChanged: (v) async {
+          setState(() => _invertTaps = v);
+          await _readerPrefs.setInvertTaps(v);
+        },
+        volumePaging: _volumePaging,
+        onVolumePagingChanged: (v) {
+          setState(() => _volumePaging = v);
+          _persistDisplayPrefs();
+          unawaited(VolumeKeyChannel.instance.setInterceptEnabled(v));
+        },
+        invertVolume: _invertVolume,
+        onInvertVolumeChanged: (v) async {
+          setState(() => _invertVolume = v);
+          await _readerPrefs.setInvertVolume(v);
+        },
+        doubleTapZoom: _doubleTapZoomFactor,
+        onDoubleTapZoomChanged: (v) {
+          setState(() => _doubleTapZoomFactor =
+              v.clamp(_minDoubleTapZoom, _maxDoubleTapZoom));
+          _persistDisplayPrefs();
+        },
+        verticalPageGap: _verticalPageGap,
+        onVerticalPageGapChanged: (v) {
+          setState(() {
+            _verticalPageGap = v.clamp(0.0, 32.0);
+            _verticalPageHeights.clear();
+          });
+          _persistDisplayPrefs();
+        },
+        cropBorders: _cropBorders,
+        onCropBordersChanged: (v) async {
+          setState(() => _cropBorders = v);
+          await _readerPrefs.setCropBorders(v);
+        },
+        spreadMode: _spreadMode,
+        onSpreadModeChanged: (v) async {
+          setState(() => _spreadMode = v);
+          await _readerPrefs.setSpreadMode(v);
+        },
+        autoDownloadNext: _autoDownloadNext,
+        autoDownloadWifiOnly: _autoDownloadWifiOnly,
+        onAutoDownloadNextChanged: (v) async {
+          setState(() => _autoDownloadNext = v);
+          await _readerPrefs.setAutoDownloadNext(v);
+          if (v) unawaited(_maybeAutoDownloadNextChapter(_chapterIndex));
+        },
+        onAutoDownloadWifiOnlyChanged: (v) async {
+          setState(() => _autoDownloadWifiOnly = v);
+          await _readerPrefs.setAutoDownloadWifiOnly(v);
+        },
+      );
+    } finally {
+      _isSettingsSheetOpen = false;
+      if (mounted && _overlayVisible) {
+        _showOverlay();
+      }
+    }
   }
 
   /// Lands the vertical list on logical page [logical]'s real-page slot,
@@ -1242,6 +1264,8 @@ class ReaderScreenState extends State<ReaderScreen>
     if (_chapters == null) {
       setState(() {
         _error = null;
+        _errorTitle = null;
+        _errorIsOffline = false;
         _pages = const [];
         _pageError = null;
         _pageErrorTitle = null;
@@ -1292,6 +1316,8 @@ class ReaderScreenState extends State<ReaderScreen>
           _chapters = filtered;
           _loadedOffline = false;
           _error = null;
+          _errorTitle = null;
+          _errorIsOffline = false;
           if (openId != null) {
             final remapped = filtered.indexWhere((c) => c.id == openId);
             if (remapped >= 0) {
@@ -1330,6 +1356,8 @@ class ReaderScreenState extends State<ReaderScreen>
           _chapters = offlineChapters;
           _loadedOffline = true;
           _error = null;
+          _errorTitle = null;
+          _errorIsOffline = false;
         });
       } else if (offlineRaw.isNotEmpty) {
         if (!mounted) return;
@@ -1337,11 +1365,30 @@ class ReaderScreenState extends State<ReaderScreen>
           _chapters = const [];
           _loadedOffline = true;
           _error = _emptyFilterMessage();
+          _errorTitle = null;
+          _errorIsOffline = false;
         });
         return;
       } else if (_chapters == null || _chapters!.isEmpty) {
+        final knownOffline =
+            _source.id == 'local' ? false : _knownOfflineSync();
+        final offline = knownOffline == true;
+        final rawMessage = e.toString().replaceFirst('Exception: ', '');
         if (!mounted) return;
-        setState(() => _error = e.toString().replaceFirst('Exception: ', ''));
+        setState(() {
+          _errorIsOffline = offline;
+          _errorTitle = offline ? 'No chapter downloaded' : null;
+          _error = offline
+              ? "You're offline. Download chapters to read this title offline."
+              : rawMessage;
+        });
+        final looksLikeHttpResponse = rawMessage.contains('403') ||
+            rawMessage.toLowerCase().contains('cloudflare');
+        if (knownOffline == null &&
+            _source.id != 'local' &&
+            !looksLikeHttpResponse) {
+          unawaited(_refineChaptersOfflineErrorIfNeeded());
+        }
         return;
       }
     }
@@ -1349,7 +1396,11 @@ class ReaderScreenState extends State<ReaderScreen>
     if (!mounted) return;
     if (_chapters == null || _chapters!.isEmpty) {
       if (sourceReturnedChapters) {
-        setState(() => _error = _emptyFilterMessage());
+        setState(() {
+          _error = _emptyFilterMessage();
+          _errorTitle = null;
+          _errorIsOffline = false;
+        });
         return;
       }
       final downloadStore = _resolveDownloadStore();
@@ -1362,10 +1413,28 @@ class ReaderScreenState extends State<ReaderScreen>
           _chapters = offlineChapters;
           _loadedOffline = true;
         });
+      } else if (offlineRaw.isNotEmpty) {
+        setState(() {
+          _error = _emptyFilterMessage();
+          _errorTitle = null;
+          _errorIsOffline = false;
+        });
+        return;
       } else {
-        setState(() => _error = offlineRaw.isNotEmpty
-            ? _emptyFilterMessage()
-            : 'No English chapters available for this title.');
+        final knownOffline =
+            _source.id == 'local' ? false : _knownOfflineSync();
+        final offline = knownOffline == true;
+        if (!mounted) return;
+        setState(() {
+          _errorIsOffline = offline;
+          _errorTitle = offline ? 'No chapter downloaded' : null;
+          _error = offline
+              ? "You're offline. Download chapters to read this title offline."
+              : 'No English chapters available for this title.';
+        });
+        if (knownOffline == null && _source.id != 'local') {
+          unawaited(_refineChaptersOfflineErrorIfNeeded());
+        }
         return;
       }
     }
@@ -1415,6 +1484,8 @@ class ReaderScreenState extends State<ReaderScreen>
           _chapters = filtered;
           _loadedOffline = false;
           _error = null;
+          _errorTitle = null;
+          _errorIsOffline = false;
           if (openId != null) {
             final remapped = filtered.indexWhere((c) => c.id == openId);
             if (remapped >= 0) {
@@ -1735,6 +1806,25 @@ class ReaderScreenState extends State<ReaderScreen>
       });
     }
 
+    // Short-circuit immediately when known offline and the target chapter is
+    // not downloaded, avoiding doomed network calls or stale remote URLs.
+    final preCheckStore = _resolveDownloadStore();
+    final preCheckDownloaded =
+        preCheckStore?.isDownloaded(_bookmarkKey, openedId) ?? false;
+    if (_source.id != 'local' &&
+        !preCheckDownloaded &&
+        _knownOfflineSync() == true) {
+      final copy = _offlineChapterCopy(chapters[safeIndex]);
+      setState(() {
+        _loadingPages = false;
+        _endChapterLoad();
+        _pageErrorIsOffline = true;
+        _pageErrorTitle = copy.title;
+        _pageError = copy.message;
+      });
+      return;
+    }
+
     // Warm data beats the network and duplicate taps share one request:
     // everything funnels through the in-flight map. Kicking the fetch off
     // before waiting for the pager is deliberate -- only APPLYING the pages
@@ -1809,6 +1899,16 @@ class ReaderScreenState extends State<ReaderScreen>
     return null;
   }
 
+  Future<void> _refineChaptersOfflineErrorIfNeeded() async {
+    final online = await isOnlineNow();
+    if (online || !mounted || _error == null) return;
+    setState(() {
+      _errorIsOffline = true;
+      _errorTitle = 'No chapter downloaded';
+      _error = "You're offline. Download chapters to read this title offline.";
+    });
+  }
+
   Future<void> _refineOfflineErrorIfNeeded(
     int generation,
     Chapter chapter,
@@ -1835,8 +1935,9 @@ class ReaderScreenState extends State<ReaderScreen>
       );
     }
     return (
-      title: "You're offline",
-      message: 'Reconnect to the internet to load ${chapter.label}.',
+      title: 'No chapter downloaded',
+      message:
+          "You're offline. Reconnect to the internet or download ${chapter.label} to read offline.",
     );
   }
 
@@ -1879,6 +1980,19 @@ class ReaderScreenState extends State<ReaderScreen>
       // Chapter switch via swipe/sheet - land on the first page (or the
       // last one when stepping backwards).
       _scheduleStartJump();
+    }
+    // Record the active chapter BEFORE saving progress so auto-delete after
+    // reading defers unlinking files while this chapter is still on screen
+    // (even for 1-page chapters that complete immediately on open).
+    final activeChapters = _chapters;
+    if (activeChapters != null &&
+        _chapterIndex >= 0 &&
+        _chapterIndex < activeChapters.length) {
+      DownloadCleanupPrefs.instance.setActiveChapter(
+        owner: this,
+        key: _bookmarkKey,
+        chapterId: activeChapters[_chapterIndex].id,
+      );
     }
     // Record the new chapter position immediately.
     unawaited(_saveProgress(force: true));
@@ -2379,6 +2493,16 @@ class ReaderScreenState extends State<ReaderScreen>
             _prefetchAheadImages();
             _checkSmartNextChapterBuffering();
             unawaited(_preloadNeighbors(_chapterIndex));
+            final activeChapters = _chapters;
+            if (activeChapters != null &&
+                _chapterIndex >= 0 &&
+                _chapterIndex < activeChapters.length) {
+              DownloadCleanupPrefs.instance.setActiveChapter(
+                owner: this,
+                key: _bookmarkKey,
+                chapterId: activeChapters[_chapterIndex].id,
+              );
+            }
             unawaited(() async {
               if (crossedForward) {
                 await _saveProgress(
@@ -2932,12 +3056,19 @@ class ReaderScreenState extends State<ReaderScreen>
   void _showOverlay() {
     _overlayVisibleNotifier.value = true;
     _overlayTimer?.cancel();
-    if (!_isScrubbingSlider) {
+    if (!_isScrubbingSlider && !_isSettingsSheetOpen) {
       _overlayTimer = Timer(const Duration(seconds: 3), () {
-        if (mounted && !_isScrubbingSlider) {
+        if (mounted && !_isScrubbingSlider && !_isSettingsSheetOpen) {
           _overlayVisibleNotifier.value = false;
         }
       });
+    }
+  }
+
+  void _hideOverlay() {
+    _overlayTimer?.cancel();
+    if (_overlayVisibleNotifier.value) {
+      _overlayVisibleNotifier.value = false;
     }
   }
 
@@ -3057,7 +3188,8 @@ class ReaderScreenState extends State<ReaderScreen>
         return;
       }
       final link = _seriesLinkKey.currentContext?.findRenderObject();
-      if (!_pageErrorIsOffline &&
+      if (!_errorIsOffline &&
+          !_pageErrorIsOffline &&
           _seriesPageOpener != null &&
           link is RenderBox &&
           link.hasSize &&
@@ -3122,7 +3254,9 @@ class ReaderScreenState extends State<ReaderScreen>
       );
       if (action != TapZoneAction.menu) {
         final forward = action == TapZoneAction.next;
-        _showOverlay();
+        // Turning pages via tap zones keeps reading distraction-free: dismiss
+        // the HUD if it was visible instead of flashing it open on every tap.
+        _hideOverlay();
         if (_isDisplayedSlotPage &&
             (_pagedControllers[(_chapterIndex, _pageIndex)]
                     ?.stepSpreadHalf(forward ? 1 : -1) ??
@@ -3314,8 +3448,9 @@ class ReaderScreenState extends State<ReaderScreen>
   Widget _buildBody() {
     if (_error != null) {
       return _ReaderError(
+        title: _errorTitle,
         message: _error!,
-        onOpenSeriesPage: _seriesPageOpener,
+        onOpenSeriesPage: _errorIsOffline ? null : _seriesPageOpener,
         seriesLinkKey: _seriesLinkKey,
         onBack: _handlePop,
         backButtonKey: _errorBackKey,
@@ -3701,12 +3836,18 @@ class ReaderScreenState extends State<ReaderScreen>
                           ValueListenableBuilder<int>(
                             valueListenable: _pageNotifier,
                             builder: (context, pIndex, _) {
+                              final hasValidChapter = chapters.isNotEmpty &&
+                                  _chapterIndex >= 0 &&
+                                  _chapterIndex < chapters.length;
+                              final chapterLabel = hasValidChapter
+                                  ? chapters[_chapterIndex].label
+                                  : '';
                               final subtitle = _mode == ReaderMode.vertical
-                                  ? '${chapters.isNotEmpty ? chapters[_chapterIndex].label : ''} • '
+                                  ? '$chapterLabel • '
                                       'Scroll • ${_pages.length} pages'
                                   : '${_pages.isEmpty ? '' : '${pIndex + 1} / ${_pages.length}'}'
-                                      '${chapters.isNotEmpty && _pages.isNotEmpty ? ' • ' : ''}'
-                                      '${chapters.isNotEmpty ? chapters[_chapterIndex].label : ''}';
+                                      '${hasValidChapter && _pages.isNotEmpty ? ' • ' : ''}'
+                                      '$chapterLabel';
                               return Text(
                                 subtitle,
                                 maxLines: 1,

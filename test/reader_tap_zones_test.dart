@@ -95,18 +95,21 @@ double _counterOpacity(WidgetTester tester) => tester.widget<AnimatedOpacity>(
     ).opacity;
 
 void main() {
-  testWidgets('tap zones page forward/backward when enabled', (tester) async {
+  testWidgets('tap zones page forward/backward when enabled without flashing chrome',
+      (tester) async {
     await _pump(tester, {'reader_tap_paging': true});
 
-    // Right third -> next page (LTR reading).
+    // Right third -> next page (LTR reading), and hides chrome for distraction-free reading.
     await tester.tapAt(const Offset(670, 800));
     await tester.pump(const Duration(milliseconds: 350));
     expect(find.text('2/3'), findsOneWidget);
+    expect(_counterOpacity(tester), 1);
 
-    // Left third -> previous page.
+    // Left third -> previous page, chrome stays hidden.
     await tester.tapAt(const Offset(130, 800));
     await tester.pump(const Duration(milliseconds: 350));
     expect(find.text('1/3'), findsOneWidget);
+    expect(_counterOpacity(tester), 1);
   });
 
   testWidgets('center third toggles the chrome, position untouched',

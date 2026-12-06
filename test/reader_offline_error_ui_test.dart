@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
@@ -190,7 +191,7 @@ void main() {
   );
 
   testWidgets(
-    'offline undownloaded chapter with zero downloads shows You\'re offline copy and hides Open series page',
+    'offline undownloaded chapter with zero downloads shows No chapter downloaded and hides Open series page',
     (tester) async {
       onlineCheckOverride = () async => false;
 
@@ -226,8 +227,65 @@ void main() {
         await tester.pump(const Duration(milliseconds: 100));
       }
 
-      expect(find.text("You're offline"), findsOneWidget);
-      expect(find.textContaining('Reconnect to the internet'), findsOneWidget);
+      expect(find.text('No chapter downloaded'), findsOneWidget);
+      expect(find.textContaining("You're offline"), findsOneWidget);
+      expect(find.text('Open series page'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'known-offline monitor short-circuits directly to No chapter downloaded without calling source.pages',
+    (tester) async {
+      onlineCheckOverride = () async => false;
+      final controller = StreamController<List<ConnectivityResult>>();
+      final monitor = ConnectivityMonitor(streamOverride: controller.stream)
+        ..start();
+      controller.add([ConnectivityResult.none]);
+      await Future<void>.microtask(() {});
+      addTearDown(() async {
+        await monitor.dispose();
+        await controller.close();
+      });
+
+      var pagesCalled = 0;
+      final source = _TestPagesSource(
+        chapterList: [_ch1],
+        onPages: (_) async {
+          pagesCalled++;
+          throw StateError('should not fetch pages while known offline');
+        },
+      );
+      final bookmarks = BookmarkProvider(
+        uid: 'u',
+        store: _FakeFirestore(),
+        localProgress: LocalProgressStore(),
+      );
+      addTearDown(bookmarks.dispose);
+
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            Provider<ConnectivityMonitor>.value(value: monitor),
+            ChangeNotifierProvider<BookmarkProvider>.value(value: bookmarks),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.pureDark,
+            home: ReaderScreen(
+              source: source,
+              entry: _entry,
+              initialChapters: [_ch1],
+              initialChapterIndex: 0,
+            ),
+          ),
+        ),
+      );
+
+      for (var i = 0; i < 6; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+
+      expect(pagesCalled, 0);
+      expect(find.text('No chapter downloaded'), findsOneWidget);
       expect(find.text('Open series page'), findsNothing);
     },
   );

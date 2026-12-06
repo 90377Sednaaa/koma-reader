@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:koma/models/reader_background_color.dart';
 import 'package:koma/models/reader_mode.dart';
 import 'package:koma/models/reader_scale_type.dart';
+import 'package:koma/models/reader_tap_zone_layout.dart';
 import 'package:koma/screens/reader/reader_settings_sheet.dart';
 import 'package:koma/theme/app_theme.dart';
 
@@ -10,6 +11,7 @@ void main() {
   Widget buildTestSheet({
     ReaderMode mode = ReaderMode.ltr,
     bool hasModeOverride = false,
+    ReaderMode? defaultMode,
     ReaderScaleType scaleType = ReaderScaleType.fitScreen,
     ReaderBackgroundColor bgColor = ReaderBackgroundColor.black,
     double dim = 0.0,
@@ -21,6 +23,7 @@ void main() {
     bool invertTaps = false,
     bool volumePaging = false,
     bool invertVolume = false,
+    ReaderTapZoneLayout tapZoneLayout = ReaderTapZoneLayout.rightAndLeft,
     ValueChanged<ReaderMode>? onModeChanged,
     VoidCallback? onResetMode,
     ValueChanged<ReaderScaleType>? onScaleTypeChanged,
@@ -34,6 +37,7 @@ void main() {
     ValueChanged<bool>? onInvertTapsChanged,
     ValueChanged<bool>? onVolumePagingChanged,
     ValueChanged<bool>? onInvertVolumeChanged,
+    ValueChanged<ReaderTapZoneLayout>? onTapZoneLayoutChanged,
   }) {
     return MaterialApp(
       theme: AppTheme.pureDark,
@@ -41,6 +45,7 @@ void main() {
         body: ReaderSettingsSheet(
           currentMode: mode,
           hasModeOverride: hasModeOverride,
+          defaultMode: defaultMode,
           currentScaleType: scaleType,
           currentBackgroundColor: bgColor,
           dim: dim,
@@ -52,6 +57,7 @@ void main() {
           invertTaps: invertTaps,
           volumePaging: volumePaging,
           invertVolume: invertVolume,
+          tapZoneLayout: tapZoneLayout,
           onModeChanged: onModeChanged ?? (_) {},
           onResetMode: onResetMode ?? () {},
           onScaleTypeChanged: onScaleTypeChanged ?? (_) {},
@@ -65,6 +71,7 @@ void main() {
           onInvertTapsChanged: onInvertTapsChanged ?? (_) {},
           onVolumePagingChanged: onVolumePagingChanged ?? (_) {},
           onInvertVolumeChanged: onInvertVolumeChanged ?? (_) {},
+          onTapZoneLayoutChanged: onTapZoneLayoutChanged,
         ),
       ),
     );
@@ -198,5 +205,96 @@ void main() {
       isTrue,
       reason: 'Modal drag rebuild must not flip the toggle back to false',
     );
+  });
+
+  testWidgets(
+      'changing tap zone layout shows Mihon-style overlay, syncs tapPaging, and fades cleanly',
+      (tester) async {
+    bool? lastTapPaging;
+    ReaderTapZoneLayout? lastLayout;
+
+    await tester.pumpWidget(
+      buildTestSheet(
+        tapPaging: false,
+        onTapPagingChanged: (v) => lastTapPaging = v,
+        onTapZoneLayoutChanged: (l) => lastLayout = l,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Navigation'));
+    await tester.pumpAndSettle();
+
+    // Selecting L-shaped auto-enables tapPaging and flashes the overlay.
+    await tester.tap(find.byKey(const ValueKey('reader_tap_zone_lShaped')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+
+    expect(lastLayout, ReaderTapZoneLayout.lShaped);
+    expect(lastTapPaging, isTrue);
+    expect(find.byKey(const ValueKey('reader_tap_zone_overlay')), findsOneWidget);
+    expect(find.text('L-shaped'), findsWidgets);
+
+    // Toggling Invert tap zones updates the live overlay badge.
+    await tester.tap(find.widgetWithText(SwitchListTile, 'Invert tap zones'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.text('L-shaped • Inverted'), findsOneWidget);
+
+    // Selecting Disabled turns tapPaging back off.
+    await tester.tap(find.byKey(const ValueKey('reader_tap_zone_disabled')));
+    await tester.pump();
+    expect(lastTapPaging, isFalse);
+    expect(find.text('Tap zones disabled'), findsOneWidget);
+
+    // After hold + fade duration, the overlay removes itself cleanly.
+    await tester.pump(const Duration(milliseconds: 2100));
+    expect(find.byKey(const ValueKey('reader_tap_zone_overlay')), findsNothing);
+  });
+
+  testWidgets(
+      'mode selection reveals Reset to default immediately and restores defaultMode',
+      (tester) async {
+    var resetCalled = false;
+
+    await tester.pumpWidget(
+      buildTestSheet(
+        mode: ReaderMode.ltr,
+        defaultMode: ReaderMode.ltr,
+        hasModeOverride: false,
+        onResetMode: () => resetCalled = true,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Reset to default'), findsNothing);
+
+    await tester.tap(find.text('Right to left'));
+    await tester.pumpAndSettle();
+    expect(find.text('Reset to default'), findsOneWidget);
+
+    await tester.tap(find.text('Reset to default'));
+    await tester.pumpAndSettle();
+    expect(resetCalled, isTrue);
+    expect(find.text('Reset to default'), findsNothing);
+  });
+
+  testWidgets('Invert volume keys appears only when Volume keys turn pages is on',
+      (tester) async {
+    await tester.pumpWidget(buildTestSheet(volumePaging: false));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Navigation'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Invert volume keys'), findsNothing);
+
+    final volSwitch =
+        find.widgetWithText(SwitchListTile, 'Volume keys turn pages');
+    await tester.ensureVisible(volSwitch);
+    await tester.tap(volSwitch);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Invert volume keys'), findsOneWidget);
   });
 }
