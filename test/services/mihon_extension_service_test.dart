@@ -1123,7 +1123,7 @@ void main() {
 
     tearDown(() => fake.dispose());
 
-    test('the Dart backstop map covers all 19 channel methods', () {
+    test('the Dart backstop map covers all 22 channel methods', () {
       expect(
         MihonExtensionService.channelTimeouts,
         const {
@@ -1141,6 +1141,9 @@ void main() {
           'clearCache': Duration(seconds: 20),
           'flushCookies': Duration(seconds: 20),
           'clearCookies': Duration(seconds: 20),
+          'getHttpCacheSize': Duration(seconds: 15),
+          'getDohProvider': Duration(seconds: 15),
+          'setDohProvider': Duration(seconds: 15),
           'getSourcePreferences': Duration(seconds: 20),
           'setSourcePreference': Duration(seconds: 20),
           'solveCloudflare': Duration(seconds: 35),
@@ -1160,7 +1163,7 @@ void main() {
           .map((m) => m.group(1)!)
           .toSet();
 
-      expect(callSites, hasLength(19),
+      expect(callSites, hasLength(22),
           reason: 'the contract regex must keep finding every call site');
       expect(
         callSites.difference(MihonExtensionService.channelTimeouts.keys.toSet()),

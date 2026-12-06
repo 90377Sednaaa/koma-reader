@@ -138,6 +138,9 @@ class _MockMihonService extends MihonExtensionService {
     return chapterPayload;
   }
 
+  /// Optional gate to suspend `getPages` for single-flight tests.
+  Completer<void>? pagesGate;
+
   @override
   Future<List<Map<String, dynamic>>> getPages(
     String sourceId,
@@ -146,6 +149,8 @@ class _MockMihonService extends MihonExtensionService {
   }) async {
     pagesCalls++;
     lastPagesMemo = memo;
+    final gate = pagesGate;
+    if (gate != null) await gate.future;
     final failure = pagesError;
     if (failure != null) throw failure;
     return [
@@ -538,6 +543,28 @@ void main() {
       expect(second, first);
       expect(mockService.pagesCalls, 1,
           reason: 'the page list is cached per chapter, so reopening is free');
+    });
+
+    test('concurrent opens of the same chapter share one native call',
+        () async {
+      mockService.pagesGate = Completer<void>();
+      const chapter = Chapter(
+        id: '/manga/solo-leveling/ch-1',
+        number: 1.0,
+        title: 'Chapter 1',
+      );
+
+      final firstFuture = adapter.pages(chapter);
+      final secondFuture = adapter.pages(chapter);
+      await Future<void>.delayed(Duration.zero);
+
+      mockService.pagesGate!.complete();
+      final results = await Future.wait([firstFuture, secondFuture]);
+
+      expect(results[0], isNotEmpty);
+      expect(results[1], results[0]);
+      expect(mockService.pagesCalls, 1,
+          reason: 'prewarm and reader opening together must not run getPages twice');
     });
 
     test('a failed page fetch is not cached, so a retry reaches the source',

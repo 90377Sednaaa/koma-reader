@@ -121,7 +121,8 @@ void main() {
     expect(catalog.primarySourceId, 'mihon_999');
   });
 
-  testWidgets('the source sheet offers a Manage Extensions shortcut',
+  testWidgets(
+      'the source sheet offers an Add Community Extension shortcut when no extensions are installed',
       (tester) async {
     final wc = _StubSource('source_alpha', 'SourceAlpha');
     final catalog = CatalogProvider(chapterSources: [wc]);
@@ -144,14 +145,107 @@ void main() {
 
     // Present even with zero extensions installed: that is the whole point of
     // the shortcut, since the empty state is when it is most needed.
-    expect(find.text('Manage Extensions'), findsOneWidget);
+    expect(find.text('COMMUNITY EXTENSIONS'), findsOneWidget);
+    expect(find.text('Add Community Extension'), findsOneWidget);
 
-    await tester.tap(find.text('Manage Extensions'));
+    await tester.tap(find.text('Add Community Extension'));
     // Bounded pumps instead of pumpAndSettle: the pushed screen starts a
     // repository fetch and a tab animation, so settling is not guaranteed.
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
 
     expect(find.byType(ExtensionsScreen), findsOneWidget);
+    final screen = tester.widget<ExtensionsScreen>(
+      find.byType(ExtensionsScreen),
+    );
+    expect(screen.initialTab, 1,
+        reason: 'with zero extensions installed, land directly on Discover');
+  });
+
+  testWidgets(
+      'Manage Extensions opens Installed tab when extensions are already present',
+      (tester) async {
+    final wc = _StubSource('source_alpha', 'SourceAlpha');
+    final ext = MihonSourceAdapter(
+      sourceId: '999',
+      sourceName: 'Asura Scans',
+      baseUrl: 'https://asura.example',
+    );
+    final catalog = CatalogProvider(chapterSources: [wc]);
+    await catalog.loadPrimarySource();
+    await catalog.registerExtensionSources([ext]);
+
+    await tester.pumpWidget(
+      ChangeNotifierProvider<CatalogProvider>.value(
+        value: catalog,
+        child: MaterialApp(
+          theme: AppTheme.pureDark,
+          home: const Scaffold(
+            body: Center(child: HomeSourceSwitcherPill()),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.byKey(const ValueKey('home_source_switcher_pill')));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Manage Extensions'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+
+    final screen = tester.widget<ExtensionsScreen>(
+      find.byType(ExtensionsScreen),
+    );
+    expect(screen.initialTab, 0,
+        reason: 'with extensions installed, land on Installed to manage them');
+  });
+
+  testWidgets(
+      'multi-language extensions display uppercase language acronyms in the sheet and pill',
+      (tester) async {
+    final wc = _StubSource('source_alpha', 'SourceAlpha');
+    final extEn = MihonSourceAdapter(
+      sourceId: '101',
+      sourceName: 'MangaDex',
+      baseUrl: 'https://mangadex.example',
+      lang: 'en',
+    );
+    final extId = MihonSourceAdapter(
+      sourceId: '102',
+      sourceName: 'MangaDex',
+      baseUrl: 'https://mangadex.example',
+      lang: 'id',
+    );
+    final catalog = CatalogProvider(chapterSources: [wc]);
+    await catalog.loadPrimarySource();
+    await catalog.registerExtensionSources([extEn, extId]);
+
+    await tester.pumpWidget(
+      ChangeNotifierProvider<CatalogProvider>.value(
+        value: catalog,
+        child: MaterialApp(
+          theme: AppTheme.pureDark,
+          home: const Scaffold(
+            body: Center(child: HomeSourceSwitcherPill()),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.byKey(const ValueKey('home_source_switcher_pill')));
+    await tester.pumpAndSettle();
+
+    expect(find.text('MangaDex'), findsNWidgets(2));
+    expect(find.text('EN'), findsOneWidget);
+    expect(find.text('ID'), findsOneWidget);
+
+    await tester.tap(find.text('ID'));
+    await tester.pumpAndSettle();
+
+    expect(catalog.primarySourceId, 'mihon_102');
+    // The active header pill also displays the chosen language acronym.
+    expect(find.text('MangaDex'), findsOneWidget);
+    expect(find.text('ID'), findsOneWidget);
   });
 }

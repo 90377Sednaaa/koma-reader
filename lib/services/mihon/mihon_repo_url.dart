@@ -6,23 +6,23 @@
 /// exactly the same set of URLs. Validating in only one of them is how a
 /// paste-friendly path ends up stricter than the typed one.
 ///
-/// A trailing slash is dropped so `.../index.pb` and `.../index.pb/` are one
-/// repository rather than two rows that both try to load.
+/// Scheme and host are canonicalized to lowercase (preserving path/query case),
+/// and trailing path slashes are dropped so `.../index.pb` and `.../index.pb/`
+/// are one repository rather than two rows that both try to load.
 String? normalizeRepoUrl(String raw) {
   final trimmed = raw.trim();
-  if (trimmed.isEmpty) return null;
+  if (trimmed.isEmpty || trimmed.contains(RegExp(r'\s'))) return null;
   final uri = Uri.tryParse(trimmed);
   if (uri == null) return null;
   // Deep links and pasted text both routinely carry a `javascript:` or
   // `intent:` payload; only a real web address can be fetched.
   if (uri.scheme != 'http' && uri.scheme != 'https') return null;
   if (uri.host.isEmpty) return null;
-  var normalized = trimmed;
-  while (normalized.length > uri.scheme.length + 3 &&
-      normalized.endsWith('/')) {
-    normalized = normalized.substring(0, normalized.length - 1);
+  var path = uri.path;
+  while (path.endsWith('/')) {
+    path = path.substring(0, path.length - 1);
   }
-  return normalized;
+  return uri.replace(path: path).toString();
 }
 
 /// Whether [url] points at a named index file rather than a directory.

@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// How many memo entries the persistent cold layer keeps. Mirrors the scale
@@ -60,7 +59,7 @@ class MihonMemoStore {
   /// while the disk read is in flight win over disk (merge-under-memory),
   /// so an early record can never be clobbered by the load. Never throws.
   Future<void> load() {
-    if (_loaded) return SynchronousFuture<void>(null);
+    if (_loaded) return Future<void>.value();
     return _loading ??= _load().whenComplete(() => _loading = null);
   }
 

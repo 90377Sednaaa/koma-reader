@@ -74,12 +74,15 @@ class MihonPageListCache {
 
   Future<void>? _loading;
   bool _loaded = false;
+  Future<void>? _persistInFlight;
+  bool _persistDirty = false;
+  bool _clearedDuringPersist = false;
 
   /// Loads the persisted map. Idempotent and single-flight; entries written
   /// while the read is in flight win over disk (merge-under-memory), so an
   /// early write can never be clobbered by the load. Never throws.
   Future<void> load() {
-    if (_loaded) return SynchronousFuture<void>(null);
+    if (_loaded) return Future<void>.value();
     return _loading ??= _load().whenComplete(() => _loading = null);
   }
 
@@ -87,7 +90,17 @@ class MihonPageListCache {
     if (_loaded) return;
     try {
       final raw = await _db.readString(storageKey);
-      _decode(raw).forEach((key, entry) => _entries.putIfAbsent(key, () => entry));
+      final disk = _decode(raw);
+      if (disk.isNotEmpty) {
+        // Place valid disk entries first, then overlay any in-memory entries
+        // written before load completed so they both win and remain MRU.
+        final inMemory = Map<String, _PageListEntry>.of(_entries);
+        _entries
+          ..clear()
+          ..addEntries(disk.entries.where((e) => !_isExpired(e.value)))
+          ..addAll(inMemory);
+        _trimToLimit();
+      }
     } catch (_) {
       // A failed disk read leaves the in-memory layer in charge; the
       // session still works, it just starts cold.
@@ -127,14 +140,27 @@ class MihonPageListCache {
   ) async {
     if (urls.isEmpty) return;
     final key = mihonPageListKey(sourceId, chapterUrl);
-    _entries.remove(key);
-    _entries[key] = _PageListEntry(
+    final entry = _PageListEntry(
       timestampMs: _clock().millisecondsSinceEpoch,
       urls: List<String>.of(urls),
     );
-    while (_entries.length > maxEntries) {
-      _entries.remove(_entries.keys.first);
+    // Update memory immediately so synchronous reads hit even while an initial
+    // load is still in flight, then wait for load() before persisting so disk
+    // entries are merged rather than overwritten with a single row.
+    _entries.remove(key);
+    _entries[key] = entry;
+    _trimToLimit();
+    if (!_loaded) {
+      await load();
     }
+    await _persist();
+  }
+
+  /// Removes a single chapter's cached page list from memory and disk.
+  Future<void> invalidate(String sourceId, String chapterUrl) async {
+    if (!_loaded) await load();
+    final key = mihonPageListKey(sourceId, chapterUrl);
+    if (_entries.remove(key) == null) return;
     await _persist();
   }
 
@@ -142,10 +168,26 @@ class MihonPageListCache {
   Future<void> clear() async {
     await load();
     _entries.clear();
+    _persistDirty = false;
+    _clearedDuringPersist = true;
+    final inFlight = _persistInFlight;
+    if (inFlight != null) {
+      await inFlight;
+    }
+    // A write that arrived while draining the previous persist owns disk now.
+    if (_entries.isNotEmpty) return;
     try {
       await _db.remove(storageKey);
     } catch (_) {
       // Persistence is best-effort; memory governs this session.
+    }
+  }
+
+  void _trimToLimit() {
+    if (_entries.length <= maxEntries) return;
+    _entries.removeWhere((_, entry) => _isExpired(entry));
+    while (_entries.length > maxEntries) {
+      _entries.remove(_entries.keys.first);
     }
   }
 
@@ -154,12 +196,28 @@ class MihonPageListCache {
     return _clock().difference(written) > ttl;
   }
 
-  Future<void> _persist() async {
+  Future<void> _persist() {
+    _clearedDuringPersist = false;
+    _persistDirty = true;
+    final inFlight = _persistInFlight;
+    if (inFlight != null) return inFlight;
+    final future = _drainPersist();
+    _persistInFlight = future;
+    return future;
+  }
+
+  Future<void> _drainPersist() async {
     try {
-      await _db.writeString(storageKey, jsonEncode(_encode()));
+      while (_persistDirty) {
+        _persistDirty = false;
+        if (_clearedDuringPersist) break;
+        await _db.writeString(storageKey, jsonEncode(_encode()));
+      }
     } catch (_) {
       // Persistence is best-effort; the in-memory map still serves this
       // session.
+    } finally {
+      _persistInFlight = null;
     }
   }
 

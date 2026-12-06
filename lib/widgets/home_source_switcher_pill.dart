@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 import '../providers/catalog_provider.dart';
 import '../screens/extensions/extensions_screen.dart';
 import '../services/chapter_source.dart';
+import '../services/mihon/mihon_source_adapter.dart';
 import '../theme/app_theme.dart';
 import '../theme/koma_motion.dart';
 import '../theme/koma_typography.dart';
@@ -45,6 +46,8 @@ class HomeSourceSwitcherPill extends StatelessWidget {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final health = _healthCopy(source.health);
     final syncing = catalog.refreshingInBackground;
+    final langTag =
+        source is MihonSourceAdapter ? source.langAcronym : null;
 
     return Align(
       alignment: Alignment.centerLeft,
@@ -52,7 +55,7 @@ class HomeSourceSwitcherPill extends StatelessWidget {
         key: const ValueKey('home_source_switcher_pill'),
         onTap: () => showKomaSourceQuickSheet(context),
         semanticLabel:
-            'Switch source. ${source.name}. ${health.label}.',
+            'Switch source. ${source.name}${langTag != null ? ' ($langTag)' : ''}. ${health.label}.',
         child: Container(
           height: 34,
           padding: const EdgeInsets.only(left: 7, right: 9),
@@ -81,6 +84,10 @@ class HomeSourceSwitcherPill extends StatelessWidget {
                   ),
                 ),
               ),
+              if (langTag != null) ...[
+                const SizedBox(width: 5),
+                _LangAcronymTag(code: langTag),
+              ],
               if (syncing) ...[
                 const SizedBox(width: 6),
                 Text(
@@ -130,7 +137,8 @@ class _SourceQuickSheet extends StatelessWidget {
     final catalog = context.watch<CatalogProvider>();
     final colors = context.komaColors;
     final komaSources = catalog.komaSources;
-    final extensions = catalog.extensionSources;
+    final extensions = catalog.visibleExtensionSources;
+    final hasAnyInstalledExtensions = catalog.extensionSources.isNotEmpty;
 
     return SafeArea(
       top: false,
@@ -177,16 +185,16 @@ class _SourceQuickSheet extends StatelessWidget {
                 onTap: () => _selectSource(context, catalog, komaSources[i].id),
               ),
             ],
-            if (extensions.isNotEmpty) ...[
-              const SizedBox(height: 18),
-              Text(
-                'COMMUNITY EXTENSIONS',
-                style: context.komaText.eyebrow.copyWith(
-                  letterSpacing: 1.6,
-                  color: colors.textMuted.withValues(alpha: 0.72),
-                ),
+            const SizedBox(height: 18),
+            Text(
+              'COMMUNITY EXTENSIONS',
+              style: context.komaText.eyebrow.copyWith(
+                letterSpacing: 1.6,
+                color: colors.textMuted.withValues(alpha: 0.72),
               ),
-              const SizedBox(height: 10),
+            ),
+            const SizedBox(height: 10),
+            if (extensions.isNotEmpty) ...[
               for (var i = 0; i < extensions.length; i++) ...[
                 if (i > 0) _rowDivider(context),
                 _SourceRow(
@@ -196,12 +204,22 @@ class _SourceQuickSheet extends StatelessWidget {
                       _selectSource(context, catalog, extensions[i].id),
                 ),
               ],
+              const SizedBox(height: 14),
+            ] else if (hasAnyInstalledExtensions) ...[
+              Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: Text(
+                  'Installed extensions are hidden by Enabled languages.',
+                  style: context.komaText.bodySmall.copyWith(
+                    color: colors.textMuted,
+                  ),
+                ),
+              ),
             ],
-            // Always present, even with no extensions installed: this is the
-            // shortcut that makes extensions reachable in two taps instead of
-            // being buried in Profile.
-            const SizedBox(height: 18),
-            const _ManageExtensionsTile(),
+            // Always present, even with no extensions installed: offers a fast
+            // "Add Community Extension" shortcut on first launch and "Manage
+            // Extensions" once community sources exist.
+            _ManageExtensionsTile(hasExtensions: hasAnyInstalledExtensions),
           ],
         ),
       ),
@@ -226,7 +244,9 @@ class _SourceQuickSheet extends StatelessWidget {
 /// Monochrome by design - the No-Neon rule keeps utility icons on
 /// `textMuted`/`surfaceHigh`, never in a colored well.
 class _ManageExtensionsTile extends StatelessWidget {
-  const _ManageExtensionsTile();
+  const _ManageExtensionsTile({required this.hasExtensions});
+
+  final bool hasExtensions;
 
   @override
   Widget build(BuildContext context) {
@@ -244,7 +264,11 @@ class _ManageExtensionsTile extends StatelessWidget {
           navigator.pop();
           navigator.push(
             MaterialPageRoute<void>(
-              builder: (_) => const ExtensionsScreen(initialTab: 1),
+              // With no extensions installed, land on Discover to browse; once
+              // extensions exist, land on Installed so management is immediate.
+              builder: (_) => ExtensionsScreen(
+                initialTab: hasExtensions ? 0 : 1,
+              ),
             ),
           );
         },
@@ -253,14 +277,16 @@ class _ManageExtensionsTile extends StatelessWidget {
           child: Row(
             children: [
               Icon(
-                Icons.extension_rounded,
+                hasExtensions ? Icons.extension_rounded : Icons.add_rounded,
                 size: 20,
                 color: colors.textMuted,
               ),
               const SizedBox(width: 12),
               Expanded(
                 child: Text(
-                  'Manage Extensions',
+                  hasExtensions
+                      ? 'Manage Extensions'
+                      : 'Add Community Extension',
                   style: TextStyle(
                     color: colors.textPrimary,
                     fontSize: 13.5,
@@ -295,11 +321,14 @@ class _SourceRow extends StatelessWidget {  const _SourceRow({
   Widget build(BuildContext context) {
     final colors = context.komaColors;
     final health = _healthCopy(source.health);
+    final langTag =
+        source is MihonSourceAdapter ? (source as MihonSourceAdapter).langAcronym : null;
 
     return PressableScale(
       onTap: onTap,
       pressedScale: 0.99,
-      semanticLabel: '${source.name}. ${health.label}.'
+      semanticLabel:
+          '${source.name}${langTag != null ? ' ($langTag)' : ''}. ${health.label}.'
           '${active ? ' Current source.' : ''}',
       child: AnimatedContainer(
         duration: KomaDurations.short4,
@@ -324,13 +353,23 @@ class _SourceRow extends StatelessWidget {  const _SourceRow({
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    source.name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: context.komaText.body.copyWith(
-                      fontWeight: FontWeight.w600,
-                    ),
+                  Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          source.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: context.komaText.body.copyWith(
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      if (langTag != null) ...[
+                        const SizedBox(width: 6),
+                        _LangAcronymTag(code: langTag),
+                      ],
+                    ],
                   ),
                   const SizedBox(height: 3),
                   Row(
@@ -439,6 +478,38 @@ class _LogoTile extends StatelessWidget {
           sourceId: sourceId,
           size: logo,
           borderRadius: 4,
+        ),
+      ),
+    );
+  }
+}
+
+/// Neutral monochrome language acronym pill (e.g. `EN`, `ID`, `PT-BR`).
+class _LangAcronymTag extends StatelessWidget {
+  const _LangAcronymTag({required this.code});
+
+  final String code;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.komaColors;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+      decoration: BoxDecoration(
+        color: colors.surfaceHigh.withValues(alpha: 0.7),
+        borderRadius: BorderRadius.circular(5),
+        border: Border.all(
+          color: context.komaHairline(Colors.white.withValues(alpha: 0.08)),
+        ),
+      ),
+      child: Text(
+        code,
+        style: TextStyle(
+          fontSize: 10,
+          fontWeight: FontWeight.w700,
+          letterSpacing: 0.4,
+          color: colors.textMuted,
+          height: 1.15,
         ),
       ),
     );

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -74,6 +76,9 @@ class DeepLinkService {
   final MihonExtensionService? _extensionsOverride;
 
   bool _initialised = false;
+  final List<String> _pendingUrls = [];
+  String? _activeKey;
+  bool _draining = false;
 
   MihonExtensionService get _extensions =>
       _extensionsOverride ?? MihonExtensionService.instance;
@@ -106,11 +111,45 @@ class DeepLinkService {
   }
 
   /// Validates [raw], confirms with the user, and adds the repository.
+  ///
+  /// Serialized through a queue so rapid or overlapping deep links never stack
+  /// confirmation dialogs on top of one another.
   Future<void> handleAddRepoUrl(String raw) async {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return;
+    final key = normalizeRepoUrl(trimmed) ?? trimmed;
+    final alreadyPending = _activeKey == key ||
+        _pendingUrls.any((queued) => (normalizeRepoUrl(queued) ?? queued) == key);
+    if (!alreadyPending) {
+      _pendingUrls.add(trimmed);
+    }
+    if (_draining) return;
+    _draining = true;
+    try {
+      while (_pendingUrls.isNotEmpty) {
+        final next = _pendingUrls.removeAt(0);
+        _activeKey = normalizeRepoUrl(next) ?? next;
+        try {
+          await _processAddRepoUrl(next);
+        } finally {
+          _activeKey = null;
+        }
+      }
+    } finally {
+      _draining = false;
+    }
+  }
+
+  Future<void> _processAddRepoUrl(String raw) async {
+    // Wait for persisted repositories to load before duplicate detection or
+    // writing back; otherwise a cold-start link when Local is the primary
+    // source could see an empty list and overwrite saved repositories.
+    await _extensions.initialize();
+
     final context = rootNavigatorKey.currentContext;
     // No UI host yet (very early cold start): dropping the link is better
     // than crashing. The user can still add the repository by hand.
-    if (context == null) return;
+    if (context == null || !context.mounted) return;
 
     final decision = decideRepoLink(
       raw: raw,
@@ -138,52 +177,54 @@ class DeepLinkService {
     final confirmed = await showKomaGlassDialog<bool>(
       context: context,
       title: 'Add extension repository?',
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            host,
-            style: TextStyle(
-              color: colors.textPrimary,
-              fontSize: 14,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-          const SizedBox(height: 4),
-          Text(
-            url,
-            style: TextStyle(color: colors.textMuted, fontSize: 12),
-          ),
-          const SizedBox(height: 12),
-          Text(
-            'Repositories supply executable extension APKs that run inside '
-            'Koma. Only add one you trust.',
-            style: TextStyle(color: colors.textMuted, fontSize: 13.5),
-          ),
-          if (!looksLikeRepoIndex(url)) ...[
-            const SizedBox(height: 10),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
             Text(
-              'This link does not name an index file (.pb or .json), so it may '
-              'not be a repository at all.',
+              host,
               style: TextStyle(
-                color: colors.textMuted.withValues(alpha: 0.85),
-                fontSize: 12,
+                color: colors.textPrimary,
+                fontSize: 14,
+                fontWeight: FontWeight.w600,
               ),
             ),
+            const SizedBox(height: 4),
+            Text(
+              url,
+              style: TextStyle(color: colors.textMuted, fontSize: 12),
+            ),
+            const SizedBox(height: 12),
+            Text(
+              'Repositories supply executable extension APKs that run inside '
+              'Koma. Only add one you trust.',
+              style: TextStyle(color: colors.textMuted, fontSize: 13.5),
+            ),
+            if (!looksLikeRepoIndex(url)) ...[
+              const SizedBox(height: 10),
+              Text(
+                'This link does not name an index file (.pb or .json), so it may '
+                'not be a repository at all.',
+                style: TextStyle(
+                  color: colors.textMuted.withValues(alpha: 0.85),
+                  fontSize: 12,
+                ),
+              ),
+            ],
           ],
-        ],
+        ),
       ),
       actions: [
         TextButton(
-          onPressed: () => Navigator.of(context).pop(false),
+          onPressed: () => Navigator.of(context, rootNavigator: true).pop(false),
           child: Text(
             'Cancel',
             style: TextStyle(color: colors.textMuted),
           ),
         ),
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(true),
+        FilledButton(
+          onPressed: () => Navigator.of(context, rootNavigator: true).pop(true),
           child: const Text('Add'),
         ),
       ],
@@ -199,15 +240,24 @@ class DeepLinkService {
     }
     // Discover is where the new repository's extensions appear, so land the
     // reader on the tab that shows the result of what they just confirmed.
-    await Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => const ExtensionsScreen(initialTab: 1),
+    // Unawaited so subsequent deep links arriving while ExtensionsScreen is
+    // open are not blocked behind popping the route.
+    unawaited(
+      Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => ExtensionsScreen(
+            initialTab: 1,
+            service: _extensionsOverride,
+          ),
+        ),
       ),
     );
   }
 
   void _showMessage(BuildContext context, String message) {
-    ScaffoldMessenger.of(context)
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    if (messenger == null) return;
+    messenger
       ..hideCurrentSnackBar()
       ..showSnackBar(
         SnackBar(

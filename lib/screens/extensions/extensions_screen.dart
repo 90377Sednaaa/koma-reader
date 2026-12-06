@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 
 import '../../services/mihon/mihon_extension_model.dart';
 import '../../services/mihon/mihon_extension_service.dart';
+import '../../services/mihon/mihon_repo_url.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/koma_typography.dart';
 import '../../widgets/app_top_bar.dart';
@@ -260,6 +261,7 @@ class _ExtensionsScreenState extends State<ExtensionsScreen> with SingleTickerPr
   Future<void> _showManageReposSheet() async {
     final controller = TextEditingController();
     var changed = false;
+    String? inputError;
     try {
       await showKomaSheetModal<void>(
         context: context,
@@ -285,6 +287,11 @@ class _ExtensionsScreenState extends State<ExtensionsScreen> with SingleTickerPr
                             child: TextField(
                               controller: controller,
                               style: TextStyle(color: colors.textPrimary, fontSize: 13.5),
+                              onChanged: (_) {
+                                if (inputError != null) {
+                                  setSheetState(() => inputError = null);
+                                }
+                              },
                               decoration: InputDecoration(
                                 hintText: 'https://.../raw/repo/index.pb',
                                 hintStyle: TextStyle(color: colors.textMuted, fontSize: 13),
@@ -307,16 +314,24 @@ class _ExtensionsScreenState extends State<ExtensionsScreen> with SingleTickerPr
                             onPressed: () async {
                               final url = controller.text.trim();
                               if (url.isEmpty) return;
-                              // addRepository validates and normalizes; a
-                              // rejected URL must say so instead of clearing
-                              // the field as if it had worked.
-                              final added = await _service.addRepository(url);
-                              if (!added) {
-                                _showInstallOutcome(
-                                  'Not a valid repository URL, or already added.',
+                              if (normalizeRepoUrl(url) == null) {
+                                setSheetState(
+                                  () => inputError = 'Enter a valid http(s) repository URL.',
                                 );
                                 return;
                               }
+                              // addRepository validates and normalizes; report
+                              // rejection inline inside the sheet so it is not
+                              // hidden behind the modal or keyboard.
+                              final added = await _service.addRepository(url);
+                              if (!ctx.mounted) return;
+                              if (!added) {
+                                setSheetState(
+                                  () => inputError = 'That repository is already added.',
+                                );
+                                return;
+                              }
+                              inputError = null;
                               controller.clear();
                               changed = true;
                               setSheetState(() {});
@@ -325,6 +340,17 @@ class _ExtensionsScreenState extends State<ExtensionsScreen> with SingleTickerPr
                           ),
                         ],
                       ),
+                      if (inputError != null) ...[
+                        const SizedBox(height: 8),
+                        Text(
+                          inputError!,
+                          style: const TextStyle(
+                            color: AppColors.danger,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ],
                       const SizedBox(height: 14),
                       Flexible(
                         child: ListView.separated(
@@ -378,6 +404,7 @@ class _ExtensionsScreenState extends State<ExtensionsScreen> with SingleTickerPr
                                     tooltip: 'Remove repository',
                                     onPressed: () async {
                                       await _service.removeRepository(url);
+                                      if (!ctx.mounted) return;
                                       changed = true;
                                       setSheetState(() {});
                                     },
@@ -419,34 +446,6 @@ class _ExtensionsScreenState extends State<ExtensionsScreen> with SingleTickerPr
               title: 'Extensions',
               plainBack: true,
               actions: [
-                IconButton(
-                  icon: Icon(
-                    _service.globalIncognito
-                        ? Icons.visibility_off_rounded
-                        : Icons.visibility_rounded,
-                    size: 22,
-                    color: _service.globalIncognito ? colors.primary : colors.textMuted,
-                  ),
-                  tooltip: _service.globalIncognito
-                      ? 'Global Incognito Mode: ON'
-                      : 'Global Incognito Mode: OFF',
-                  onPressed: () {
-                    final next = !_service.globalIncognito;
-                    _service.setGlobalIncognito(next);
-                    unawaited(HapticFeedback.selectionClick());
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text(
-                          next
-                              ? 'Incognito mode enabled. Reading history paused.'
-                              : 'Incognito mode disabled.',
-                        ),
-                        behavior: SnackBarBehavior.floating,
-                        duration: const Duration(seconds: 2),
-                      ),
-                    );
-                  },
-                ),
                 IconButton(
                   icon: const Icon(Icons.add_link_rounded, size: 22),
                   tooltip: 'Manage Repositories',

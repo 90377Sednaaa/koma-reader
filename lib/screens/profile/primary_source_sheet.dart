@@ -14,24 +14,31 @@ class _PrimarySourceRow {
   const _PrimarySourceRow.hint()
       : kind = _PrimarySourceRowKind.hint,
         text = null,
-        id = null;
+        id = null,
+        lang = null;
 
   const _PrimarySourceRow.label(this.text)
       : kind = _PrimarySourceRowKind.label,
-        id = null;
+        id = null,
+        lang = null;
 
-  const _PrimarySourceRow.source({required this.id, required String name})
-      : kind = _PrimarySourceRowKind.source,
+  const _PrimarySourceRow.source({
+    required this.id,
+    required String name,
+    this.lang,
+  })  : kind = _PrimarySourceRowKind.source,
         text = name;
 
   const _PrimarySourceRow.spacer()
       : kind = _PrimarySourceRowKind.spacer,
         text = null,
-        id = null;
+        id = null,
+        lang = null;
 
   final _PrimarySourceRowKind kind;
   final String? text;
   final String? id;
+  final String? lang;
 
   double get estimatedHeight => switch (kind) {
         _PrimarySourceRowKind.hint => 30.0,
@@ -59,11 +66,15 @@ class PrimarySourceSheet extends StatelessWidget {
       const _PrimarySourceRow.label('KOMA ORIGINAL SOURCES'),
       for (final source in catalog.komaSources)
         _PrimarySourceRow.source(id: source.id, name: source.name),
-      if (catalog.extensionSources.isNotEmpty) ...[
+      if (catalog.visibleExtensionSources.isNotEmpty) ...[
         const _PrimarySourceRow.spacer(),
         const _PrimarySourceRow.label('COMMUNITY EXTENSIONS'),
-        for (final source in catalog.extensionSources)
-          _PrimarySourceRow.source(id: source.id, name: source.name),
+        for (final source in catalog.visibleExtensionSources)
+          _PrimarySourceRow.source(
+            id: source.id,
+            name: source.name,
+            lang: source.langAcronym,
+          ),
       ],
     ];
 
@@ -96,7 +107,7 @@ class PrimarySourceSheet extends StatelessWidget {
                   _PrimarySourceRowKind.label => _label(context, item.text!),
                   _PrimarySourceRowKind.spacer => const SizedBox(height: 10),
                   _PrimarySourceRowKind.source =>
-                    _tile(context, item.id!, item.text!),
+                    _tile(context, item.id!, item.text!, lang: item.lang),
                 };
               },
             ),
@@ -122,14 +133,54 @@ class PrimarySourceSheet extends StatelessWidget {
         ),
       );
 
-  Widget _tile(BuildContext context, String id, String name) =>
-      RadioListTile<String>(
-        value: id,
-        activeColor: context.komaColors.primary,
-        secondary: SourceLogo(sourceId: id, size: 24, borderRadius: 5),
-        title: Text(
-          name,
-          style: context.komaText.bodyStrong,
-        ),
-      );
+  Widget _tile(
+    BuildContext context,
+    String id,
+    String name, {
+    String? lang,
+  }) {
+    final colors = context.komaColors;
+    return RadioListTile<String>(
+      value: id,
+      activeColor: colors.primary,
+      secondary: SourceLogo(sourceId: id, size: 24, borderRadius: 5),
+      title: Row(
+        children: [
+          Flexible(
+            child: Text(
+              name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: context.komaText.bodyStrong,
+            ),
+          ),
+          if (lang != null) ...[
+            const SizedBox(width: 6),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+              decoration: BoxDecoration(
+                color: colors.surfaceHigh.withValues(alpha: 0.7),
+                borderRadius: BorderRadius.circular(5),
+                border: Border.all(
+                  color: context.komaHairline(
+                    Colors.white.withValues(alpha: 0.08),
+                  ),
+                ),
+              ),
+              child: Text(
+                lang,
+                style: TextStyle(
+                  fontSize: 10,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 0.4,
+                  color: colors.textMuted,
+                  height: 1.15,
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
 }

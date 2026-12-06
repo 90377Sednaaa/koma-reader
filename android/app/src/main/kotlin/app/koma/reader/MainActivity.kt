@@ -26,16 +26,25 @@ class MainActivity : FlutterActivity() {
     private var volumeKeyChannel: MethodChannel? = null
     private var updaterChannel: MethodChannel? = null
     private var deepLinkChannel: MethodChannel? = null
+    private var securityChannel: MethodChannel? = null
 
     /// A `tachiyomi://add-repo` link that arrived before Dart was ready to
     /// consume it. Drained by `consumeInitialAddRepo`.
     private var pendingRepoUrl: String? = null
+
+    /// True only after Dart's `DeepLinkService` has registered its handler and
+    /// drained any cold-start link. Intents arriving during the splash window
+    /// before that point stay in `pendingRepoUrl` instead of firing into an
+    /// unregistered channel.
+    private var deepLinkReady: Boolean = false
     @Volatile
     private var interceptVolumeKeys: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        pendingRepoUrl = extractAddRepoUrl(intent)
+        if (savedInstanceState == null) {
+            pendingRepoUrl = extractAddRepoUrl(intent)
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             window.attributes.layoutInDisplayCutoutMode =
                 WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
@@ -124,6 +133,7 @@ class MainActivity : FlutterActivity() {
             }
         }
 
+        deepLinkReady = false
         deepLinkChannel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             "koma/deep_links",
@@ -134,9 +144,31 @@ class MainActivity : FlutterActivity() {
                     // once: a second call answers null so a rebuilt Flutter
                     // shell cannot re-open the dialog.
                     "consumeInitialAddRepo" -> {
+                        deepLinkReady = true
                         val pending = pendingRepoUrl
                         pendingRepoUrl = null
                         result.success(pending)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+        }
+        securityChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "koma/security",
+        ).apply {
+            setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "setSecureScreen" -> {
+                        val enabled = call.argument<Boolean>("enabled") ?: false
+                        runOnUiThread {
+                            if (enabled) {
+                                window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                            } else {
+                                window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                            }
+                        }
+                        result.success(true)
                     }
                     else -> result.notImplemented()
                 }
@@ -149,11 +181,11 @@ class MainActivity : FlutterActivity() {
         setIntent(intent)
         val url = extractAddRepoUrl(intent) ?: return
         val channel = deepLinkChannel
-        if (channel != null) {
+        if (channel != null && deepLinkReady) {
             channel.invokeMethod("onAddRepo", url)
         } else {
-            // Engine not attached yet (warm start while the activity was
-            // recreated); hold it until Dart asks.
+            // Engine or Dart handler not ready yet (e.g. during SplashScreen
+            // or activity recreation); hold it until Dart drains it.
             pendingRepoUrl = url
         }
     }
@@ -161,18 +193,20 @@ class MainActivity : FlutterActivity() {
     /// The `url` query parameter of a `tachiyomi://add-repo` /
     /// `mihon://add-repo` VIEW intent, or null for anything else.
     ///
-    /// Only an absolute http(s) address is accepted: the link is untrusted
-    /// input from any app or web page, and the Dart side must never be handed
-    /// a `javascript:` or `intent:` payload to parse.
+    /// Ignores intents replayed when Android relaunches the task from Recents
+    /// (`FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY`).
     private fun extractAddRepoUrl(intent: Intent?): String? {
-        val data = intent?.data ?: return null
+        if (intent == null) return null
         if (intent.action != Intent.ACTION_VIEW) return null
-        if (data.scheme != "tachiyomi" && data.scheme != "mihon") return null
-        if (data.host != "add-repo") return null
-        val url = data.getQueryParameter("url")?.trim()
-        if (url.isNullOrEmpty()) return null
-        if (!url.startsWith("https://") && !url.startsWith("http://")) return null
-        return url
+        if ((intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) {
+            return null
+        }
+        val data = intent.data ?: return null
+        return AddRepoDeepLink.extractUrl(
+            scheme = data.scheme,
+            host = data.host,
+            urlParam = data.getQueryParameter("url"),
+        )
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -197,8 +231,11 @@ class MainActivity : FlutterActivity() {
         volumeKeyChannel = null
         updaterChannel?.setMethodCallHandler(null)
         updaterChannel = null
+        deepLinkReady = false
         deepLinkChannel?.setMethodCallHandler(null)
         deepLinkChannel = null
+        securityChannel?.setMethodCallHandler(null)
+        securityChannel = null
         mihonChannel?.setMethodCallHandler(null)
         mihonHandler?.dispose()
         mihonHandler = null

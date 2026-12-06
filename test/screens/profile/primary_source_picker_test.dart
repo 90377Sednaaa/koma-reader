@@ -96,6 +96,56 @@ void main() {
     expect(find.text('KOMA ORIGINAL SOURCES'), findsOneWidget);
     expect(find.text('COMMUNITY EXTENSIONS'), findsOneWidget);
     expect(find.text('Asura Scans'), findsOneWidget);
+    expect(find.text('EN'), findsOneWidget);
     expect(find.text('Local source'), findsOneWidget);
+  });
+
+  testWidgets(
+      'primary source sheet shows language acronyms to distinguish multi-language sources',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final service = MihonExtensionService(
+      channel: const MethodChannel('test/koma-source-picker-langs'),
+    );
+    final catalog = CatalogProvider();
+    await catalog.registerExtensionSources([
+      MihonSourceAdapter(
+        sourceId: '1',
+        sourceName: 'MangaDex',
+        baseUrl: 'https://mangadex.org',
+        lang: 'en',
+        service: service,
+      ),
+      MihonSourceAdapter(
+        sourceId: '2',
+        sourceName: 'MangaDex',
+        baseUrl: 'https://mangadex.org',
+        lang: 'id',
+        service: service,
+      ),
+      MihonSourceAdapter(
+        sourceId: '3',
+        sourceName: 'MangaDex',
+        baseUrl: 'https://mangadex.org',
+        lang: 'pt-br',
+        service: service,
+      ),
+    ]);
+
+    await tester.pumpWidget(
+      ChangeNotifierProvider<CatalogProvider>.value(
+        value: catalog,
+        child: MaterialApp(
+          theme: AppTheme.pureDark,
+          home: Scaffold(body: PrimarySourceSheet(onSelected: (_) {})),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.text('MangaDex'), findsNWidgets(3));
+    expect(find.text('EN'), findsOneWidget);
+    expect(find.text('ID'), findsOneWidget);
+    expect(find.text('PT-BR'), findsOneWidget);
   });
 }

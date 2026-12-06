@@ -523,6 +523,75 @@ void main() {
     await tester.pumpAndSettle();
     expect(fakeService.installedPaths, isEmpty);
   });
+
+  testWidgets('Manage Repositories sheet reports invalid and duplicate URLs inline',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final fakeService = FakeMihonExtensionService();
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider(create: (_) => CatalogProvider()),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.pureDark,
+          home: ExtensionsScreen(service: fakeService),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('Manage Repositories'));
+    await tester.pumpAndSettle();
+
+    // Invalid URL renders an inline error directly in the sheet.
+    await tester.enterText(find.byType(TextField).last, 'javascript:alert(1)');
+    await tester.tap(find.text('Add'));
+    await tester.pumpAndSettle();
+    expect(find.text('Enter a valid http(s) repository URL.'), findsOneWidget);
+    expect(fakeService.repositories, isEmpty);
+
+    // Editing clears the error; adding a valid URL succeeds and clears input.
+    const repoUrl = 'https://example.com/repo/index.pb';
+    await tester.enterText(find.byType(TextField).last, '$repoUrl/');
+    await tester.pump();
+    expect(find.text('Enter a valid http(s) repository URL.'), findsNothing);
+
+    await tester.tap(find.text('Add'));
+    await tester.pumpAndSettle();
+    expect(fakeService.repositories, [repoUrl]);
+
+    // Adding the same repository again shows the inline duplicate error.
+    await tester.enterText(find.byType(TextField).last, repoUrl);
+    await tester.tap(find.text('Add'));
+    await tester.pumpAndSettle();
+    expect(find.text('That repository is already added.'), findsOneWidget);
+  });
+
+  testWidgets('ExtensionsScreen top bar omits the Global Incognito toggle',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final fakeService = FakeMihonExtensionService();
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider(create: (_) => CatalogProvider()),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.pureDark,
+          home: ExtensionsScreen(service: fakeService),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byIcon(Icons.visibility_rounded), findsNothing);
+    expect(find.byIcon(Icons.visibility_off_rounded), findsNothing);
+    expect(find.byTooltip('Manage Repositories'), findsOneWidget);
+    expect(find.byTooltip('Install .apk from device'), findsOneWidget);
+  });
 }
 
 class _CountingInstallService extends FakeMihonExtensionService {

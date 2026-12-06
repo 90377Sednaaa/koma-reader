@@ -813,33 +813,22 @@ class _Header extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 16, 20, 18),
+    return const Padding(
+      padding: EdgeInsets.fromLTRB(20, 16, 20, 18),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
-              // 30px, not the 22px that matches the wordmark's cap height: the
-              // mark's hairline orbit and sparkle collapse into the glyphs
-              // below ~28px, and a logo that reads as a smudge is worse than
-              // one slightly taller than the text beside it.
-              const KomaMark(height: 30),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  'Koma',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: context.komaText.headline,
-                ),
-              ),
-              const _NotificationsBell(),
+              // 30px so the mark's hairline orbit and sparkle stay crisp.
+              KomaMark(height: 30),
+              Spacer(),
+              _NotificationsBell(),
             ],
           ),
-          const SizedBox(height: 12),
-          const HomeSourceSwitcherPill(),
+          SizedBox(height: 12),
+          HomeSourceSwitcherPill(),
         ],
       ),
     );
@@ -1327,9 +1316,20 @@ class _ErrorPanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return ListView(
+      physics: const AlwaysScrollableScrollPhysics(
+        parent: BouncingScrollPhysics(),
+      ),
+      padding: EdgeInsets.only(
+        bottom: MediaQuery.paddingOf(context).bottom + kShellBottomClearance,
+      ),
       children: [
-        SizedBox(
-          height: MediaQuery.sizeOf(context).height * 0.6,
+        // Keep the brand logo, notifications bell, and source switcher
+        // accessible even when the active source fails to load.
+        const _Header(),
+        ConstrainedBox(
+          constraints: BoxConstraints(
+            minHeight: MediaQuery.sizeOf(context).height * 0.54,
+          ),
           child: Center(
             child: Padding(
               padding: const EdgeInsets.all(32),

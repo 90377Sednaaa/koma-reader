@@ -13,6 +13,7 @@ class MihonPreferencesSnapshot {
     required this.globalIncognito,
     required this.incognitoExtensions,
     required this.disabledSources,
+    required this.enabledLanguages,
     required this.repoSourcesByPkg,
     required this.signaturesByPkg,
   });
@@ -23,6 +24,7 @@ class MihonPreferencesSnapshot {
   final bool globalIncognito;
   final Set<String> incognitoExtensions;
   final Set<String> disabledSources;
+  final Set<String> enabledLanguages;
   final Map<String, List<MihonSourceInfo>> repoSourcesByPkg;
   final Map<String, String> signaturesByPkg;
 }
@@ -39,6 +41,8 @@ class MihonPreferences {
   static const String incognitoExtensionsPrefKey = 'koma_incognito_extensions';
   static const String disabledSourcesPrefKey =
       'koma_disabled_extension_sources';
+  static const String enabledLanguagesPrefKey =
+      'koma_enabled_extension_languages';
   static const String pkgSourcesCachePrefKey = 'mihon_pkg_sources_cache';
   static const String pkgSignaturesCachePrefKey = 'mihon_pkg_signatures';
 
@@ -55,6 +59,7 @@ class MihonPreferences {
     final globalIncognito = prefs.getBool(globalIncognitoPrefKey) ?? false;
     final savedIncognito = prefs.getStringList(incognitoExtensionsPrefKey);
     final savedDisabled = prefs.getStringList(disabledSourcesPrefKey);
+    final savedEnabledLanguages = prefs.getStringList(enabledLanguagesPrefKey);
 
     final repoSourcesByPkg = <String, List<MihonSourceInfo>>{};
     final cachedSourcesJson = prefs.getString(pkgSourcesCachePrefKey);
@@ -100,6 +105,11 @@ class MihonPreferences {
       globalIncognito: globalIncognito,
       incognitoExtensions: savedIncognito?.toSet() ?? <String>{},
       disabledSources: savedDisabled?.toSet() ?? <String>{},
+      enabledLanguages: savedEnabledLanguages
+              ?.map((l) => l.trim().toLowerCase())
+              .where((l) => l.isNotEmpty)
+              .toSet() ??
+          <String>{},
       repoSourcesByPkg: repoSourcesByPkg,
       signaturesByPkg: signaturesByPkg,
     );
@@ -118,6 +128,11 @@ class MihonPreferences {
   Future<void> setDisabledSources(Set<String> sourceIds) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setStringList(disabledSourcesPrefKey, sourceIds.toList());
+  }
+
+  Future<void> setEnabledLanguages(Set<String> languages) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(enabledLanguagesPrefKey, languages.toList());
   }
 
   Future<void> setShowNsfw(bool value) async {

@@ -12,6 +12,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../crash_log_service.dart';
 import 'mihon_extension_model.dart';
 import 'mihon_memo_store.dart';
+import 'mihon_page_list_cache.dart';
 import 'mihon_preferences.dart';
 import 'mihon_repo_client.dart';
 import 'mihon_repo_url.dart';
@@ -162,6 +163,9 @@ class MihonExtensionService extends ChangeNotifier {
     'clearCache': Duration(seconds: 20),
     'flushCookies': Duration(seconds: 20),
     'clearCookies': Duration(seconds: 20),
+    'getHttpCacheSize': Duration(seconds: 15),
+    'getDohProvider': Duration(seconds: 15),
+    'setDohProvider': Duration(seconds: 15),
     'getSourcePreferences': Duration(seconds: 20),
     'setSourcePreference': Duration(seconds: 20),
     // native solve guard 25s -> Dart 35s; cookie read is a simple jar lookup.
@@ -334,6 +338,11 @@ class MihonExtensionService extends ChangeNotifier {
   Set<String> _disabledSources = {};
   Set<String> get disabledSources => Set.unmodifiable(_disabledSources);
 
+  /// User-selected extension languages (lowercase codes like `en`, `id`).
+  /// Empty means all languages are enabled.
+  Set<String> _enabledLanguages = {};
+  Set<String> get enabledLanguages => Set.unmodifiable(_enabledLanguages);
+
   bool _initialized = false;
   bool get isInitialized => _initialized;
   Future<void>? _initFuture;
@@ -344,7 +353,7 @@ class MihonExtensionService extends ChangeNotifier {
   /// future, and `_initialized` is latched only on SUCCESS. A failed attempt
   /// is logged and swallowed, clearing `_initFuture` so the next call retries.
   Future<void> initialize() {
-    if (_initialized) return SynchronousFuture<void>(null);
+    if (_initialized) return Future<void>.value();
     return _initFuture ??= _doInitialize().whenComplete(() {
       _initFuture = null;
     });
@@ -360,13 +369,22 @@ class MihonExtensionService extends ChangeNotifier {
       ]);
       final snap = await snapFuture;
       if (snap.repos != null) {
-        _repos = snap.repos!;
+        final merged = List<String>.of(snap.repos!);
+        for (final repo in _repos) {
+          final norm = normalizeRepoUrl(repo);
+          if (norm == null) continue;
+          if (!merged.any((existing) => normalizeRepoUrl(existing) == norm)) {
+            merged.add(repo);
+          }
+        }
+        _repos = merged;
       }
       _excludedFromGlobalSearch = snap.excludedFromGlobalSearch;
       _showNsfw = snap.showNsfw;
       _globalIncognito = snap.globalIncognito;
       _incognitoExtensions = snap.incognitoExtensions;
       _disabledSources = snap.disabledSources;
+      _enabledLanguages = snap.enabledLanguages;
       _repoSourcesByPkg.addAll(snap.repoSourcesByPkg);
       for (final sources in _repoSourcesByPkg.values) {
         _rememberSourceNames(sources);
@@ -429,6 +447,51 @@ class MihonExtensionService extends ChangeNotifier {
     }
     await _prefs.setDisabledSources(_disabledSources);
     notifyListeners();
+  }
+
+  /// Whether a community source with language code [lang] passes the user's
+  /// enabled-languages filter.
+  ///
+  /// When [enabledLanguages] is empty, every language is allowed (default).
+  /// `all`, `multi`, and blank codes always pass so multi-language meta-sources
+  /// are never hidden unexpectedly.
+  bool isLanguageEnabled(String lang) {
+    if (_enabledLanguages.isEmpty) return true;
+    final clean = lang.trim().toLowerCase();
+    if (clean.isEmpty || clean == 'all' || clean == 'multi') return true;
+    return _enabledLanguages.contains(clean);
+  }
+
+  /// Persists the enabled language codes (empty set = all languages) and
+  /// notifies listeners so `CatalogProvider` re-syncs registered sources.
+  Future<void> setEnabledLanguages(Set<String> languages) async {
+    _enabledLanguages = languages
+        .map((l) => l.trim().toLowerCase())
+        .where((l) => l.isNotEmpty)
+        .toSet();
+    await _prefs.setEnabledLanguages(_enabledLanguages);
+    notifyListeners();
+  }
+
+  /// Distinct non-meta language codes present across installed extensions,
+  /// sorted with `en` first.
+  List<String> installedLanguageCodes() {
+    final codes = <String>{};
+    for (final ext in _installed) {
+      for (final s in ext.sources) {
+        final code = s.lang.trim().toLowerCase();
+        if (code.isNotEmpty && code != 'all' && code != 'multi') {
+          codes.add(code);
+        }
+      }
+    }
+    final list = codes.toList()
+      ..sort((a, b) {
+        if (a == 'en') return -1;
+        if (b == 'en') return 1;
+        return a.compareTo(b);
+      });
+    return list;
   }
 
   String? getPackageForSourceId(String sourceId) {
@@ -494,7 +557,9 @@ class MihonExtensionService extends ChangeNotifier {
   Future<bool> addRepository(String url) async {
     final normalized = normalizeRepoUrl(url);
     if (normalized == null) return false;
-    if (_repos.contains(normalized)) return false;
+    if (_repos.any((repo) => normalizeRepoUrl(repo) == normalized)) {
+      return false;
+    }
     _repos.add(normalized);
     await _prefs.setRepositories(_repos);
     notifyListeners();
@@ -1457,12 +1522,90 @@ class MihonExtensionService extends ChangeNotifier {
     }
   }
 
-  Future<void> clearCache() async {
+  static const String dohProviderPrefKey = 'koma_doh_provider';
+
+  Future<void> clearCache({bool clearCookies = true}) async {
+    try {
+      await MihonPageListCache.instance.clear();
+    } catch (_) {}
     try {
       await _channel
-          .invokeMethod<bool>('clearCache')
+          .invokeMethod<bool>('clearCache', {'clearCookies': clearCookies})
           .timeout(_timeoutFor('clearCache'));
     } catch (_) {}
+  }
+
+  /// Clears HTTP response cache, handler memos, and resolved page lists
+  /// without wiping user logins or solved Cloudflare cookies.
+  Future<void> clearHttpAndPageCache() => clearCache(clearCookies: false);
+
+  /// Clears all extension cookies, Cloudflare clearance UA entries, and
+  /// Android WebView site storage.
+  Future<void> clearAllCookies() async {
+    if (!kIsWeb && !Platform.isAndroid && !debugMockAndroid) return;
+    try {
+      await _channel
+          .invokeMethod<bool>('clearCookies')
+          .timeout(_timeoutFor('clearCookies'));
+    } catch (_) {}
+  }
+
+  /// Approximate bytes stored in the native OkHttp disk cache.
+  Future<int> getHttpCacheSize() async {
+    if (!kIsWeb && !Platform.isAndroid && !debugMockAndroid) return 0;
+    try {
+      final bytes = await _channel
+          .invokeMethod<int>('getHttpCacheSize')
+          .timeout(_timeoutFor('getHttpCacheSize'));
+      return bytes ?? 0;
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  /// Returns the persisted DNS-over-HTTPS provider id (`off`, `cloudflare`,
+  /// `quad9`, `adguard`, `google`).
+  Future<String> getDohProvider() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final stored = prefs.getString(dohProviderPrefKey);
+      if (stored != null && stored.isNotEmpty) return stored;
+    } catch (_) {}
+    if (!kIsWeb && !Platform.isAndroid && !debugMockAndroid) return 'off';
+    try {
+      final native = await _channel
+          .invokeMethod<String>('getDohProvider')
+          .timeout(_timeoutFor('getDohProvider'));
+      return (native != null && native.isNotEmpty) ? native : 'off';
+    } catch (_) {
+      return 'off';
+    }
+  }
+
+  /// Persists and applies a DNS-over-HTTPS provider (`off`, `cloudflare`,
+  /// `quad9`, `adguard`, `google`) immediately on the native `NetworkHelper`.
+  Future<String> setDohProvider(String provider) async {
+    final normalized = provider.trim().toLowerCase();
+    final safe = const {'off', 'cloudflare', 'quad9', 'adguard', 'google'}
+            .contains(normalized)
+        ? normalized
+        : 'off';
+    var applied = safe;
+    if (kIsWeb || Platform.isAndroid || debugMockAndroid) {
+      try {
+        applied = await _channel
+                .invokeMethod<String>('setDohProvider', {'provider': safe})
+                .timeout(_timeoutFor('setDohProvider')) ??
+            safe;
+      } catch (_) {
+        applied = safe;
+      }
+    }
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(dohProviderPrefKey, applied);
+    } catch (_) {}
+    return applied;
   }
 }
 

@@ -38,6 +38,7 @@ class MihonSourceAdapter extends ChapterSource {
   Future<void>? _headersFetchFuture;
   DateTime? _headersRetryAfter;
   bool _supportsLatest = true;
+  final Map<String, Future<List<String>>> _inflightPages = {};
 
   /// Updates mutable metadata when an extension is upgraded or re-synced
   /// without discarding cached headers or Cloudflare solve state.
@@ -70,6 +71,13 @@ class MihonSourceAdapter extends ChapterSource {
 
   @override
   String get name => sourceName;
+
+  /// Short uppercase language code (e.g. `EN`, `ID`, `PT-BR`) shown beside
+  /// source names in pickers so multi-language extensions are distinguishable.
+  String? get langAcronym {
+    final clean = lang.trim();
+    return clean.isEmpty ? null : clean.toUpperCase();
+  }
 
   /// Process update sweeps sequentially per community extension so Cloudflare
   /// and host firewalls do not flag burst chapter requests as DDoS traffic.
@@ -393,6 +401,19 @@ class MihonSourceAdapter extends ChapterSource {
     final cached = await _cachedPages(chapter);
     if (cached != null) return cached;
 
+    final pending = _inflightPages[chapter.id];
+    if (pending != null) return pending;
+
+    final future = _fetchAndCachePages(chapter).whenComplete(() {
+      // Block body on purpose: returning the removed future would make
+      // whenComplete await itself.
+      _inflightPages.remove(chapter.id);
+    });
+    _inflightPages[chapter.id] = future;
+    return future;
+  }
+
+  Future<List<String>> _fetchAndCachePages(Chapter chapter) async {
     try {
       final rawList = await _service.getPages(
         sourceId,
