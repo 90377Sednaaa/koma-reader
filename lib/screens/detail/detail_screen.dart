@@ -721,12 +721,19 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
     _lastScrollOffset = offset;
   }
 
-  Future<void> _loadSimilar(ChapterSource source, SourceEntry entry) async {
+  Future<void> _loadSimilar(
+    ChapterSource source,
+    SourceEntry entry, {
+    int? anilistId,
+  }) async {
     final key = '${source.id}:${entry.key}';
     if (_similarKey == key) {
       return;
     }
     _similarKey = key;
+    final effectiveAnilistId = (anilistId != null && anilistId > 0)
+        ? anilistId
+        : (_metadata != null && _metadata!.id > 0 ? _metadata!.id : null);
     if (source is MihonSourceAdapter) {
       _similarLoading = false;
       _similarEntries = [];
@@ -734,9 +741,7 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
         source,
         entry,
         entry.title,
-        anilistId: _metadata != null && _metadata!.id > 0
-            ? _metadata!.id
-            : null,
+        anilistId: effectiveAnilistId,
       ));
       return;
     }
@@ -755,9 +760,7 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
           source,
           entry,
           entry.title,
-          anilistId: _metadata != null && _metadata!.id > 0
-              ? _metadata!.id
-              : null,
+          anilistId: effectiveAnilistId,
         ));
       }
     } catch (_) {
@@ -767,11 +770,22 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
         source,
         entry,
         entry.title,
-        anilistId: _metadata != null && _metadata!.id > 0
-            ? _metadata!.id
-            : null,
+        anilistId: effectiveAnilistId,
       ));
     }
+  }
+
+  String _suggestionsRequestKey(
+    ChapterSource source,
+    SourceEntry? entry,
+    String title, {
+    int? anilistId,
+  }) {
+    final nsfwFlag = MihonExtensionService.instance.showNsfw ? 1 : 0;
+    if (anilistId != null && anilistId > 0) {
+      return 'al:$anilistId:$nsfwFlag';
+    }
+    return '${source.id}:${entry?.key ?? title.trim()}:$nsfwFlag';
   }
 
   Future<void> _loadSuggestions(
@@ -779,11 +793,31 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
     SourceEntry? entry,
     String title, {
     int? anilistId,
+    bool forceRefresh = false,
   }) async {
     final cleanTitle = title.trim();
     if (cleanTitle.isEmpty && (anilistId == null || anilistId <= 0)) return;
-    final key = '${source.id}:${entry?.key ?? cleanTitle}:${anilistId ?? 0}';
-    if (_suggestionsKey == key) return;
+    final key = _suggestionsRequestKey(
+      source,
+      entry,
+      cleanTitle,
+      anilistId: anilistId,
+    );
+    if (!forceRefresh && _suggestionsKey == key) return;
+    final nsfwFlag = MihonExtensionService.instance.showNsfw ? 1 : 0;
+    // If we already have a non-error bundle for this exact AniList ID and
+    // NSFW setting (e.g. activeEntry resolved after initial anilistId load),
+    // adopt the canonical key without flashing the skeleton again.
+    if (!forceRefresh &&
+        anilistId != null &&
+        anilistId > 0 &&
+        _suggestionsBundle != null &&
+        !_suggestionsBundle!.hasError &&
+        _suggestionsBundle!.anilistId == anilistId &&
+        (_suggestionsKey?.endsWith(':$nsfwFlag') ?? false)) {
+      _suggestionsKey = key;
+      return;
+    }
     _suggestionsKey = key;
     _suggestionsLoading = true;
     if (mounted) setState(() {});
@@ -792,11 +826,15 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
         title: cleanTitle,
         anilistId: anilistId,
         entry: entry,
+        forceRefresh: forceRefresh,
       );
       if (!mounted || _suggestionsKey != key) return;
       setState(() {
         _suggestionsBundle = bundle;
         _suggestionsLoading = false;
+        if (!bundle.hasError && bundle.anilistId > 0) {
+          _suggestionsKey = 'al:${bundle.anilistId}:$nsfwFlag';
+        }
       });
     } catch (_) {
       if (!mounted || _suggestionsKey != key) return;
@@ -881,6 +919,12 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
   }) async {
     if (_chaptersLoading) return;
     _identityKey = null;
+    if (_suggestionsBundle == null || _suggestionsBundle!.hasError) {
+      _suggestionsKey = null;
+    }
+    if (_similarEntries.isEmpty) {
+      _similarKey = null;
+    }
     await _loadChapters(
       manga,
       entry,
@@ -1007,7 +1051,7 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
         return (s, null);
       }
       // Generic fallback: search by displayTitle first, then Romaji fallback
-      // when displayTitle is English and yields no matching hit.
+      // when displayTitle is English, then top clean synonym from metadata.
       try {
         final primaryHits = await s.search(manga!.displayTitle);
         var match = matchSuggestionSearchHit(
@@ -1015,16 +1059,39 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
           manga: manga,
           metadata: _metadata,
         );
-        if (match == null &&
-            manga.title.trim().isNotEmpty &&
-            normalizeTitleForMatch(manga.title) !=
-                normalizeTitleForMatch(manga.displayTitle)) {
-          final romajiHits = await s.search(manga.title);
-          match = matchSuggestionSearchHit(
-            romajiHits,
-            manga: manga,
-            metadata: _metadata,
-          );
+        final searchedNorms = <String>{
+          normalizeTitleForMatch(manga.displayTitle),
+        };
+        if (match == null && manga.title.trim().isNotEmpty) {
+          final romajiNorm = normalizeTitleForMatch(manga.title);
+          if (romajiNorm.isNotEmpty && searchedNorms.add(romajiNorm)) {
+            final romajiHits = await s.search(manga.title);
+            match = matchSuggestionSearchHit(
+              romajiHits,
+              manga: manga,
+              metadata: _metadata,
+            );
+          }
+        }
+        if (match == null && _metadata != null) {
+          String? bestSynonym;
+          for (final syn in _metadata!.synonyms) {
+            final trimmed = syn.trim();
+            if (trimmed.length < 3) continue;
+            final norm = normalizeTitleForMatch(trimmed);
+            if (norm.isNotEmpty && !searchedNorms.contains(norm)) {
+              bestSynonym = trimmed;
+              break;
+            }
+          }
+          if (bestSynonym != null) {
+            final synonymHits = await s.search(bestSynonym);
+            match = matchSuggestionSearchHit(
+              synonymHits,
+              manga: manga,
+              metadata: _metadata,
+            );
+          }
         }
         if (match == null && isPreferred) {
           final err = s.lastError;
@@ -1457,21 +1524,23 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
       if (matched >= 0) targetIndex = matched;
     }
 
-    // When viewing a downloaded title offline, all chapters are shown for
-    // context, but only downloaded chapters can be opened without network.
-    if (_loadedOffline &&
-        readingChapters != null &&
-        targetIndex != null &&
-        targetIndex >= 0 &&
-        targetIndex < readingChapters.length) {
+    // When offline, only downloaded chapters (or LocalSource titles) can be
+    // opened; block undownloaded taps before pushing ReaderScreen.
+    final isOffline = _loadedOffline || _isKnownOffline();
+    if (source.id != 'local' && isOffline) {
       final downloadStore =
           _downloads?.store ?? DownloadAwareCacheManager.instance?.store;
-      final target = readingChapters[targetIndex];
-      if (downloadStore != null &&
-          !downloadStore.isDownloaded(bKey, target.id)) {
+      final hasTarget = readingChapters != null &&
+          targetIndex != null &&
+          targetIndex >= 0 &&
+          targetIndex < readingChapters.length;
+      final targetDownloaded = hasTarget &&
+          downloadStore != null &&
+          downloadStore.isDownloaded(bKey, readingChapters[targetIndex].id);
+      if (!targetDownloaded) {
         showKomaToast(
           context,
-          message: 'Offline — only downloaded chapters can be read',
+          message: 'No chapter downloaded',
           icon: Icons.cloud_off_rounded,
         );
         return;
@@ -1491,6 +1560,14 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
     ));
     if (mounted) {
       unawaited(_refreshChapterRecords(bKey, force: true));
+    }
+  }
+
+  bool _isKnownOffline() {
+    try {
+      return context.read<ConnectivityMonitor?>()?.isOnline == false;
+    } catch (_) {
+      return false;
     }
   }
 
@@ -1580,7 +1657,11 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
     // from a community extension not yet present in orderedSources, dynamically
     // resolve it so the title's originating source is always present.
     final catalog = context.watch<CatalogProvider>();
-    final orderedSources = catalog.orderedSources;
+    // Tapped suggestions (entry == null) respect Enabled Languages so hidden-
+    // language extensions are not hammered or auto-selected; explicit saved
+    // entries keep resolving against all registered sources.
+    final orderedSources =
+        entry == null ? catalog.visibleOrderedSources : catalog.orderedSources;
     final preferredSourceId = detailArgs?.preferredSourceId;
     final List<ChapterSource> sources;
     if (entry != null && !orderedSources.any((s) => s.id == entry.sourceId)) {
@@ -1652,47 +1733,73 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
     }
     final activeEntry = candidateEntry;
 
-    // Similar series is source-native and best-effort. Trigger a load
-    // for the active entry once per key; the cached response satisfies
-    // the next build without extra network.
+    // Similar series is source-native and best-effort. Gate post-frame
+    // scheduling by key so scrolling/selection rebuilds don't queue no-ops.
+    final resolvedAnilistId =
+        (detailArgs?.anilistId != null && detailArgs!.anilistId! > 0)
+            ? detailArgs.anilistId
+            : (_metadata != null && _metadata!.id > 0 ? _metadata!.id : null);
     if (activeEntry != null) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _loadSimilar(activeSource, activeEntry);
-      });
-      if (_similarEntries.isEmpty &&
-          !_similarLoading &&
-          _metadata != null &&
-          _metadata!.id > 0 &&
-          (_suggestionsBundle == null || _suggestionsBundle!.isEmpty) &&
-          !_suggestionsLoading) {
+      final expectedSimilarKey = '${activeSource.id}:${activeEntry.key}';
+      if (_similarKey != expectedSimilarKey) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted && _similarEntries.isEmpty && !_similarLoading) {
-            _loadSuggestions(
+          if (mounted) {
+            _loadSimilar(
               activeSource,
               activeEntry,
-              _metadata!.displayTitle().isNotEmpty
-                  ? _metadata!.displayTitle()
-                  : activeEntry.title,
-              anilistId: _metadata!.id,
+              anilistId: resolvedAnilistId,
             );
           }
         });
       }
-    } else if (manga != null) {
-      final explicitAniListId =
-          (detailArgs?.anilistId != null && detailArgs!.anilistId! > 0)
-              ? detailArgs.anilistId
-              : (_metadata != null && _metadata!.id > 0 ? _metadata!.id : null);
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) {
-          _loadSuggestions(
-            activeSource,
-            null,
-            manga.displayTitle,
-            anilistId: explicitAniListId,
-          );
+      if (_similarEntries.isEmpty &&
+          !_similarLoading &&
+          !_suggestionsLoading) {
+        final suggestionTitle = (_metadata?.displayTitle().isNotEmpty ?? false)
+            ? _metadata!.displayTitle()
+            : activeEntry.title;
+        final expectedSuggestionsKey = _suggestionsRequestKey(
+          activeSource,
+          activeEntry,
+          suggestionTitle,
+          anilistId: resolvedAnilistId,
+        );
+        final needsReload = _suggestionsKey != expectedSuggestionsKey &&
+            (resolvedAnilistId != null ||
+                _suggestionsBundle == null ||
+                _suggestionsBundle!.isEmpty);
+        if (needsReload) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && _similarEntries.isEmpty && !_similarLoading) {
+              _loadSuggestions(
+                activeSource,
+                activeEntry,
+                suggestionTitle,
+                anilistId: resolvedAnilistId,
+              );
+            }
+          });
         }
-      });
+      }
+    } else if (manga != null) {
+      final expectedSuggestionsKey = _suggestionsRequestKey(
+        activeSource,
+        null,
+        manga.displayTitle,
+        anilistId: resolvedAnilistId,
+      );
+      if (_suggestionsKey != expectedSuggestionsKey && !_suggestionsLoading) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) {
+            _loadSuggestions(
+              activeSource,
+              null,
+              manga.displayTitle,
+              anilistId: resolvedAnilistId,
+            );
+          }
+        });
+      }
     } else if (_similarEntries.isNotEmpty || _similarLoading) {
       // No active entry (still resolving) - clear stale similar.
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -2610,11 +2717,6 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
                       _SuggestionsRail(
                         suggestions: _suggestionsBundle!.allMerged,
                         preferredSourceId: activeSource.id,
-                        savedNormalizedTitles: {
-                          for (final b in bookmarks.items.values)
-                            if (normalizeTitleForMatch(b.title).isNotEmpty)
-                              normalizeTitleForMatch(b.title),
-                        },
                       ),
                     ],
                     ]),
@@ -3134,16 +3236,34 @@ class _SuggestionsRail extends StatelessWidget {
   const _SuggestionsRail({
     required this.suggestions,
     required this.preferredSourceId,
-    this.savedNormalizedTitles = const {},
   });
 
   final List<MangaSuggestion> suggestions;
   final String preferredSourceId;
-  final Set<String> savedNormalizedTitles;
+
+  Map<String, Bookmark> _watchBookmarksByTitle(BuildContext context) {
+    try {
+      final items = context.watch<BookmarkProvider>().items.values;
+      final byTitle = <String, Bookmark>{};
+      for (final b in items) {
+        final norm = normalizeTitleForMatch(b.title);
+        if (norm.isEmpty) continue;
+        final existing = byTitle[norm];
+        if (existing == null ||
+            (existing.sourceId.isEmpty && b.sourceId.isNotEmpty)) {
+          byTitle[norm] = b;
+        }
+      }
+      return byTitle;
+    } on ProviderNotFoundException {
+      return const {};
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     final colors = context.komaColors;
+    final savedByTitle = _watchBookmarksByTitle(context);
     return SizedBox(
       height: 256,
       child: ListView.separated(
@@ -3158,7 +3278,8 @@ class _SuggestionsRail extends StatelessWidget {
                   item.relationLabel!.isNotEmpty)
               ? item.relationLabel
               : null;
-          final inLibrary = isSuggestionInLibrary(item, savedNormalizedTitles);
+          final savedBookmark = findBookmarkedSuggestion(item, savedByTitle);
+          final inLibrary = savedBookmark != null;
           return SizedBox(
             width: 132,
             child: PressableScale(
@@ -3166,10 +3287,10 @@ class _SuggestionsRail extends StatelessWidget {
                 MangaMetadataService.instance.seedMetadata(item.metadata);
                 Navigator.of(context).pushNamed(
                   '/detail',
-                  arguments: DetailArgs(
-                    manga: item.toManga(),
+                  arguments: detailArgsForSuggestion(
+                    item,
                     preferredSourceId: preferredSourceId,
-                    anilistId: item.id > 0 ? item.id : null,
+                    savedBookmark: savedBookmark,
                   ),
                 );
               },

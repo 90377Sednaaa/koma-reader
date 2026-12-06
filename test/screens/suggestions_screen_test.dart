@@ -24,6 +24,7 @@ import 'package:koma/services/bookmark_store.dart';
 import 'package:koma/services/local_progress_store.dart';
 import 'package:koma/services/metadata/manga_metadata_service.dart';
 import 'package:koma/services/metadata/suggestions_service.dart';
+import 'package:koma/services/mihon/mihon_extension_service.dart';
 import 'package:koma/services/mihon/mihon_source_adapter.dart';
 import 'package:koma/theme/app_theme.dart';
 import 'package:koma/tracker/anilist/anilist_api.dart';
@@ -71,6 +72,8 @@ class _FakeMihonSource extends MihonSourceAdapter {
   _FakeMihonSource({
     super.sourceId = '12345',
     super.sourceName = 'Test Extension',
+    super.lang = 'en',
+    super.service,
     this.onSearch,
     String? initialLastError,
   })  : _overrideLastError = initialLastError,
@@ -811,5 +814,274 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('Search all sources'), findsOneWidget);
+  });
+
+  testWidgets(
+      'SuggestionsScreen syncs PageView to Related tab when initial async load has only related entries',
+      (tester) async {
+    tester.view.physicalSize = const Size(800, 1400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    SharedPreferences.setMockInitialValues({});
+
+    final mockClient = MockClient((_) async {
+      return http.Response(
+        jsonEncode({
+          'data': {
+            'Media': {
+              'id': 404,
+              'recommendations': {'nodes': []},
+              'relations': {
+                'edges': [
+                  {
+                    'relationType': 'SEQUEL',
+                    'node': {
+                      'id': 405,
+                      'type': 'MANGA',
+                      'format': 'MANGA',
+                      'title': {'english': 'Direct Sequel Title'},
+                      'coverImage': {'large': ''},
+                    },
+                  },
+                ],
+              },
+            },
+          },
+        }),
+        200,
+      );
+    });
+
+    final api = AniListApiClient(client: mockClient, minInterval: Duration.zero);
+    final metadata = MangaMetadataService(apiClient: api);
+    final service = SuggestionsService(metadataService: metadata, apiClient: api);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.pureDark,
+        home: SuggestionsScreen(
+          baseTitle: 'Base Series',
+          anilistId: 404,
+          suggestionsService: service,
+          metadataService: metadata,
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.pump();
+
+    // Both the Related pill AND the PageView content must show the Sequel.
+    expect(find.text('Direct Sequel Title'), findsOneWidget);
+    expect(
+      find.text('No community recommendations listed on AniList.'),
+      findsNothing,
+    );
+  });
+
+  testWidgets(
+      'SuggestionsScreen matches library bookmarks via synonyms and opens saved SourceEntry directly',
+      (tester) async {
+    tester.view.physicalSize = const Size(800, 1400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    SharedPreferences.setMockInitialValues({});
+
+    final bookmarks = BookmarkProvider(
+      uid: 'u',
+      store: _FakeFirestore(),
+      localProgress: LocalProgressStore(),
+    );
+    addTearDown(bookmarks.dispose);
+    await bookmarks.toggleEntry(
+      key: 'mihon_99:/orv-saved',
+      sourceId: 'mihon_99',
+      sourceKey: '/orv-saved',
+      title: "Omniscient Reader's Viewpoint",
+      coverUrl: '',
+    );
+
+    DetailArgs? pushedArgs;
+    final bundle = MangaSuggestionsBundle(
+      anilistId: 105398,
+      recommended: [
+        const MangaSuggestion(
+          metadata: UnifiedMangaMetadata(
+            id: 105778,
+            titleEnglish: 'Omniscient Reader',
+            synonyms: ["Omniscient Reader's Viewpoint"],
+            coverUrl: '',
+          ),
+          kind: SuggestionKind.recommended,
+          rating: 90,
+        ),
+      ],
+      related: const [],
+    );
+
+    await tester.pumpWidget(
+      ChangeNotifierProvider.value(
+        value: bookmarks,
+        child: MaterialApp(
+          theme: AppTheme.pureDark,
+          routes: {
+            '/detail': (ctx) {
+              pushedArgs = ModalRoute.of(ctx)?.settings.arguments as DetailArgs?;
+              return const Scaffold(body: Text('Detail Page'));
+            },
+          },
+          home: SuggestionsScreen(
+            baseTitle: 'Solo Leveling',
+            initialBundle: bundle,
+            preferredSourceId: 'mihon_12345',
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.text('In library'), findsOneWidget);
+
+    await tester.tap(find.text('Omniscient Reader'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+
+    expect(pushedArgs?.entry?.sourceId, 'mihon_99');
+    expect(pushedArgs?.entry?.key, '/orv-saved');
+    expect(pushedArgs?.anilistId, 105778);
+  });
+
+  testWidgets(
+      'DetailScreen falls back to metadata synonym and ignores hidden-language extensions on suggestion open',
+      (tester) async {
+    tester.view.physicalSize = const Size(800, 1800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    SharedPreferences.setMockInitialValues({});
+
+    final extService = MihonExtensionService();
+    await extService.initialize();
+    await extService.setEnabledLanguages({'en'});
+
+    final enQueries = <String>[];
+    final idQueries = <String>[];
+
+    final enSource = _FakeMihonSource(
+      sourceId: '1001',
+      sourceName: 'English Ext',
+      lang: 'en',
+      service: extService,
+      onSearch: (q) async {
+        enQueries.add(q);
+        if (q == "Omniscient Reader's Viewpoint") {
+          return const [
+            SourceEntry(
+              sourceId: 'mihon_1001',
+              key: '/orv',
+              title: "Omniscient Reader's Viewpoint",
+              coverUrl: '',
+            ),
+          ];
+        }
+        return const [];
+      },
+    );
+    final idSource = _FakeMihonSource(
+      sourceId: '1002',
+      sourceName: 'Indonesian Ext',
+      lang: 'id',
+      service: extService,
+      onSearch: (q) async {
+        idQueries.add(q);
+        return const [
+          SourceEntry(
+            sourceId: 'mihon_1002',
+            key: '/orv-id',
+            title: 'Omniscient Reader',
+            coverUrl: '',
+          ),
+        ];
+      },
+    );
+
+    final metadata = MangaMetadataService();
+    metadata.seedMetadata(
+      const UnifiedMangaMetadata(
+        id: 105778,
+        titleEnglish: 'Omniscient Reader',
+        titleRomaji: 'Jeonjijeok Dokja Sijeom',
+        synonyms: ["Omniscient Reader's Viewpoint"],
+        coverUrl: '',
+      ),
+    );
+    MangaMetadataService.instanceForTesting = metadata;
+    addTearDown(MangaMetadataService.resetInstanceForTesting);
+
+    final bookmarks = BookmarkProvider(
+      uid: 'u',
+      store: _FakeFirestore(),
+      localProgress: LocalProgressStore(),
+    );
+    addTearDown(bookmarks.dispose);
+    await bookmarks.ensureLocalProgressLoaded();
+
+    final tracker = TrackerProvider(
+      uid: 'u',
+      repository: _FakeTrackerRepo(),
+      tokenStore: TrackerTokenStore(),
+    );
+    addTearDown(tracker.dispose);
+
+    final catalog = CatalogProvider(chapterSources: [enSource, idSource]);
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider.value(value: bookmarks),
+          ChangeNotifierProvider.value(value: catalog),
+          ChangeNotifierProvider.value(value: tracker),
+          ChangeNotifierProvider(create: (_) => ThemeProvider()),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.pureDark,
+          home: Navigator(
+            onGenerateRoute: (_) => MaterialPageRoute<void>(
+              settings: const RouteSettings(
+                name: '/detail',
+                arguments: DetailArgs(
+                  manga: Manga(
+                    id: 105778,
+                    title: 'Jeonjijeok Dokja Sijeom',
+                    titleEnglish: 'Omniscient Reader',
+                    coverUrl: '',
+                  ),
+                  preferredSourceId: 'mihon_1001',
+                  anilistId: 105778,
+                ),
+              ),
+              builder: (_) => const MangaDetailScreen(),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(
+      enQueries,
+      [
+        'Omniscient Reader',
+        'Jeonjijeok Dokja Sijeom',
+        "Omniscient Reader's Viewpoint",
+      ],
+    );
+    expect(
+      idQueries,
+      isEmpty,
+      reason: 'Hidden-language extension must not be searched on suggestion open',
+    );
+    expect(find.text('Ch. 1'), findsOneWidget);
   });
 }

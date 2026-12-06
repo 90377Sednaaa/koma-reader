@@ -8,6 +8,7 @@ import '../../models/unified_manga_metadata.dart';
 import '../../tracker/anilist/anilist_api.dart';
 import '../chapter_source.dart';
 import '../mihon/mihon_extension_service.dart';
+import '../title_normalizer.dart';
 import 'manga_metadata_service.dart';
 
 /// Category of an AniList-backed suggestion entry.
@@ -163,34 +164,55 @@ class SuggestionsService {
     }
 
     var resolvedId = (anilistId != null && anilistId > 0) ? anilistId : 0;
+    var hadLookupError = false;
     if (resolvedId <= 0 && entry != null) {
-      final cached = _metadata.getCachedForEntry(entry);
+      final cached = forceRefresh ? null : _metadata.getCachedForEntry(entry);
       if (cached != null && cached.id > 0) {
         resolvedId = cached.id;
       } else {
         _metadata.cancelPrefetch();
         try {
-          final meta = await _metadata.resolveMetadata(entry, priority: true);
+          final meta = await _metadata.resolveMetadata(
+            entry,
+            priority: true,
+            rethrowNetworkError: true,
+            bypassFallbackCache: true,
+          );
           if (meta.id > 0) resolvedId = meta.id;
-        } catch (_) {}
+        } catch (_) {
+          hadLookupError = true;
+        }
       }
     }
-    if (resolvedId <= 0 && title.trim().isNotEmpty) {
+    final cleanTitle = title.trim();
+    final shouldFallbackTitleSearch = resolvedId <= 0 &&
+        cleanTitle.isNotEmpty &&
+        (entry == null ||
+            normalizeTitleForMatch(cleanTitle) !=
+                normalizeTitleForMatch(entry.title));
+    if (shouldFallbackTitleSearch) {
       final synthetic = SourceEntry(
         sourceId: entry?.sourceId ?? 'al',
-        key: entry?.key ?? title.trim(),
-        title: title.trim(),
+        key: entry?.key ?? cleanTitle,
+        title: cleanTitle,
         coverUrl: entry?.coverUrl ?? '',
       );
       _metadata.cancelPrefetch();
       try {
-        final meta = await _metadata.resolveMetadata(synthetic, priority: true);
+        final meta = await _metadata.resolveMetadata(
+          synthetic,
+          priority: true,
+          rethrowNetworkError: true,
+          bypassFallbackCache: true,
+        );
         if (meta.id > 0) resolvedId = meta.id;
-      } catch (_) {}
+      } catch (_) {
+        hadLookupError = true;
+      }
     }
 
     if (resolvedId <= 0) {
-      return const MangaSuggestionsBundle.empty();
+      return MangaSuggestionsBundle.empty(hasError: hadLookupError);
     }
 
     final allowAdult = _allowAdult;
@@ -216,7 +238,9 @@ class SuggestionsService {
     try {
       return await future;
     } finally {
-      unawaited(_inFlight.remove(cacheKey));
+      if (identical(_inFlight[cacheKey], future)) {
+        unawaited(_inFlight.remove(cacheKey));
+      }
     }
   }
 
@@ -286,11 +310,12 @@ class SuggestionsService {
       }
     }
 
-    final related = <MangaSuggestion>[];
+    final relatedScored = <(int priority, int order, MangaSuggestion item)>[];
     final seenRel = <int>{mediaId};
     final relObj = mediaJson['relations'];
     if (relObj is Map<String, dynamic>) {
       final edges = relObj['edges'] as List<dynamic>? ?? const [];
+      var order = 0;
       for (final edge in edges) {
         if (edge is! Map<String, dynamic>) continue;
         final media = edge['node'];
@@ -298,17 +323,24 @@ class SuggestionsService {
         if (!_isReadableMangaNode(media, allowAdult: allowAdult)) continue;
         final meta = UnifiedMangaMetadata.fromAniListJson(media);
         if (meta.id <= 0 || !seenRel.add(meta.id)) continue;
-        final relationLabel =
-            formatRelationType(edge['relationType']?.toString() ?? '');
-        related.add(
+        final rawType = edge['relationType']?.toString() ?? '';
+        final relationLabel = formatRelationType(rawType);
+        relatedScored.add((
+          _relationPriority(rawType),
+          order++,
           MangaSuggestion(
             metadata: meta,
             kind: SuggestionKind.related,
             relationLabel: relationLabel,
           ),
-        );
+        ));
       }
     }
+    relatedScored.sort((a, b) {
+      final byPriority = a.$1.compareTo(b.$1);
+      return byPriority != 0 ? byPriority : a.$2.compareTo(b.$2);
+    });
+    final related = [for (final entry in relatedScored) entry.$3];
 
     return MangaSuggestionsBundle(
       anilistId: mediaId,
@@ -316,6 +348,21 @@ class SuggestionsService {
       related: related,
     );
   }
+
+  static int _relationPriority(String raw) => switch (raw.trim().toUpperCase()) {
+        'SEQUEL' => 0,
+        'PREQUEL' => 1,
+        'PARENT' => 2,
+        'SIDE_STORY' => 3,
+        'SPIN_OFF' => 4,
+        'ALTERNATIVE' => 5,
+        'SUMMARY' => 6,
+        'COMPILATION' => 7,
+        'CONTAINS' => 8,
+        'CHARACTER' => 9,
+        'OTHER' => 10,
+        _ => 11,
+      };
 
   static bool _isReadableMangaNode(
     Map<String, dynamic> node, {

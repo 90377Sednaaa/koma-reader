@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../../models/bookmark.dart';
 import '../../models/detail_args.dart';
 import '../../providers/bookmark_provider.dart';
 import '../../services/chapter_source.dart';
@@ -17,25 +18,81 @@ import '../../widgets/koma_motion_widgets.dart';
 import '../../widgets/pressable.dart';
 import '../search/search_screen.dart';
 
-/// Returns true when any localized title on [suggestion] matches an entry in
-/// [savedNormalizedTitles] (normalized via [normalizeTitleForMatch]).
+/// All candidate titles (primary, English, Romaji, userPreferred, synonyms)
+/// normalized via [normalizeTitleForMatch] for matching against the library.
+Iterable<String> _suggestionTitleCandidates(MangaSuggestion suggestion) => [
+      suggestion.title,
+      suggestion.metadata.titleEnglish,
+      suggestion.metadata.titleRomaji,
+      suggestion.metadata.titleUserPreferred,
+      ...suggestion.metadata.synonyms,
+    ];
+
+/// Returns true when any localized title or synonym on [suggestion] matches an
+/// entry in [savedNormalizedTitles] (normalized via [normalizeTitleForMatch]).
 bool isSuggestionInLibrary(
   MangaSuggestion suggestion,
   Set<String> savedNormalizedTitles,
 ) {
   if (savedNormalizedTitles.isEmpty) return false;
-  for (final candidate in [
-    suggestion.title,
-    suggestion.metadata.titleEnglish,
-    suggestion.metadata.titleRomaji,
-    suggestion.metadata.titleUserPreferred,
-  ]) {
+  for (final candidate in _suggestionTitleCandidates(suggestion)) {
     final norm = normalizeTitleForMatch(candidate);
     if (norm.isNotEmpty && savedNormalizedTitles.contains(norm)) {
       return true;
     }
   }
   return false;
+}
+
+/// Finds a saved [Bookmark] matching any localized title or synonym of
+/// [suggestion] in [bookmarksByNormalizedTitle].
+Bookmark? findBookmarkedSuggestion(
+  MangaSuggestion suggestion,
+  Map<String, Bookmark> bookmarksByNormalizedTitle,
+) {
+  if (bookmarksByNormalizedTitle.isEmpty) return null;
+  for (final candidate in _suggestionTitleCandidates(suggestion)) {
+    final norm = normalizeTitleForMatch(candidate);
+    if (norm.isEmpty) continue;
+    final found = bookmarksByNormalizedTitle[norm];
+    if (found != null) return found;
+  }
+  return null;
+}
+
+/// Builds [DetailArgs] for opening a suggested title. When [savedBookmark]
+/// already points to an installed source entry, opens that exact saved entry
+/// directly instead of running a multi-source title search.
+DetailArgs detailArgsForSuggestion(
+  MangaSuggestion suggestion, {
+  String? preferredSourceId,
+  Bookmark? savedBookmark,
+}) {
+  final anilistId = suggestion.id > 0 ? suggestion.id : null;
+  final savedSourceId = savedBookmark?.sourceId ?? '';
+  final savedSourceKey = savedBookmark?.sourceKey ?? '';
+  if (savedBookmark != null &&
+      savedSourceId.isNotEmpty &&
+      savedSourceKey.isNotEmpty) {
+    return DetailArgs(
+      entry: SourceEntry(
+        sourceId: savedSourceId,
+        key: savedSourceKey,
+        title: savedBookmark.title.isNotEmpty
+            ? savedBookmark.title
+            : suggestion.title,
+        coverUrl: savedBookmark.coverUrl.isNotEmpty
+            ? savedBookmark.coverUrl
+            : suggestion.coverUrl,
+      ),
+      anilistId: anilistId,
+    );
+  }
+  return DetailArgs(
+    manga: suggestion.toManga(),
+    preferredSourceId: preferredSourceId,
+    anilistId: anilistId,
+  );
 }
 
 /// Quiet monochrome badge anchored over suggested covers that are already
@@ -168,19 +225,29 @@ class _SuggestionsScreenState extends State<SuggestionsScreen> {
         _activeKind = SuggestionKind.related;
       }
     });
-    if (shouldSwitchToRelated && _pageController.hasClients) {
-      _pageController.jumpToPage(1);
+    final targetPage = _activeKind == SuggestionKind.related ? 1 : 0;
+    void syncPage() {
+      if (!mounted || !_pageController.hasClients) return;
+      if (_pageController.page?.round() != targetPage) {
+        _pageController.jumpToPage(targetPage);
+      }
+    }
+    if (_pageController.hasClients) {
+      syncPage();
+    } else {
+      // PageView is not mounted while `_loading` was true; sync once it mounts.
+      WidgetsBinding.instance.addPostFrameCallback((_) => syncPage());
     }
   }
 
-  void _openSuggestion(MangaSuggestion suggestion) {
+  void _openSuggestion(MangaSuggestion suggestion, Bookmark? savedBookmark) {
     _metadata.seedMetadata(suggestion.metadata);
     Navigator.of(context).pushNamed(
       '/detail',
-      arguments: DetailArgs(
-        manga: suggestion.toManga(),
+      arguments: detailArgsForSuggestion(
+        suggestion,
         preferredSourceId: widget.preferredSourceId,
-        anilistId: suggestion.id > 0 ? suggestion.id : null,
+        savedBookmark: savedBookmark,
       ),
     );
   }
@@ -193,14 +260,21 @@ class _SuggestionsScreenState extends State<SuggestionsScreen> {
     );
   }
 
-  Set<String> _savedNormalizedTitles(BuildContext context) {
+  Map<String, Bookmark> _savedBookmarksByTitle(BuildContext context) {
     try {
       final items = context.watch<BookmarkProvider>().items.values;
-      return {
-        for (final b in items)
-          if (normalizeTitleForMatch(b.title).isNotEmpty)
-            normalizeTitleForMatch(b.title),
-      };
+      final byTitle = <String, Bookmark>{};
+      for (final b in items) {
+        final norm = normalizeTitleForMatch(b.title);
+        if (norm.isEmpty) continue;
+        // Prefer an entry with a real sourceId+sourceKey if duplicates exist.
+        final existing = byTitle[norm];
+        if (existing == null ||
+            (existing.sourceId.isEmpty && b.sourceId.isNotEmpty)) {
+          byTitle[norm] = b;
+        }
+      }
+      return byTitle;
     } on ProviderNotFoundException {
       return const {};
     }
@@ -209,7 +283,7 @@ class _SuggestionsScreenState extends State<SuggestionsScreen> {
   @override
   Widget build(BuildContext context) {
     final colors = context.komaColors;
-    final savedTitles = _savedNormalizedTitles(context);
+    final savedByTitle = _savedBookmarksByTitle(context);
 
     return Scaffold(
       backgroundColor: colors.background,
@@ -289,13 +363,13 @@ class _SuggestionsScreenState extends State<SuggestionsScreen> {
                           context,
                           kind: SuggestionKind.recommended,
                           items: _bundle.recommended,
-                          savedTitles: savedTitles,
+                          savedByTitle: savedByTitle,
                         ),
                         _buildSuggestionTab(
                           context,
                           kind: SuggestionKind.related,
                           items: _bundle.related,
-                          savedTitles: savedTitles,
+                          savedByTitle: savedByTitle,
                         ),
                       ],
                     ),
@@ -311,7 +385,7 @@ class _SuggestionsScreenState extends State<SuggestionsScreen> {
     BuildContext context, {
     required SuggestionKind kind,
     required List<MangaSuggestion> items,
-    required Set<String> savedTitles,
+    required Map<String, Bookmark> savedByTitle,
   }) {
     final colors = context.komaColors;
     if (items.isEmpty) {
@@ -355,10 +429,11 @@ class _SuggestionsScreenState extends State<SuggestionsScreen> {
             itemCount: items.length,
             itemBuilder: (context, index) {
               final item = items[index];
+              final savedBookmark = findBookmarkedSuggestion(item, savedByTitle);
               return _SuggestionGridCard(
                 suggestion: item,
-                inLibrary: isSuggestionInLibrary(item, savedTitles),
-                onTap: () => _openSuggestion(item),
+                inLibrary: savedBookmark != null,
+                onTap: () => _openSuggestion(item, savedBookmark),
               );
             },
           ),

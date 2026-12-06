@@ -12,6 +12,7 @@ import 'package:koma/screens/detail/detail_screen.dart';
 import 'package:koma/services/chapter_source.dart';
 import 'package:koma/services/metadata/manga_metadata_service.dart';
 import 'package:koma/services/metadata/suggestions_service.dart';
+import 'package:koma/services/title_normalizer.dart';
 import 'package:koma/tracker/anilist/anilist_api.dart';
 
 void main() {
@@ -365,5 +366,113 @@ void main() {
       metadata: meta,
     );
     expect(match?.key, '/frieren-tag');
+  });
+
+  test('loadSuggestions reports hasError on metadata lookup network failure without duplicate queries',
+      () async {
+    var apiCalls = 0;
+    final failingClient = MockClient((_) async {
+      apiCalls++;
+      throw const SocketException('Offline');
+    });
+    final api = AniListApiClient(
+      client: failingClient,
+      minInterval: Duration.zero,
+    );
+    final metadata = MangaMetadataService(apiClient: api);
+    final service = SuggestionsService(metadataService: metadata, apiClient: api);
+
+    const entry = SourceEntry(
+      sourceId: 'mihon_1',
+      key: '/solo',
+      title: 'Solo Leveling',
+      coverUrl: '',
+    );
+
+    final result = await service.loadSuggestions(
+      title: 'Solo Leveling',
+      entry: entry,
+    );
+
+    expect(result.isEmpty, isTrue);
+    expect(result.hasError, isTrue);
+    expect(
+      apiCalls,
+      1,
+      reason: 'must not repeat identical title search when entry.title matches',
+    );
+  });
+
+  test('parseMediaSuggestions sorts related entries by narrative relation priority',
+      () {
+    final bundle = SuggestionsService.parseMediaSuggestions(100, {
+      'id': 100,
+      'recommendations': {'nodes': []},
+      'relations': {
+        'edges': [
+          {
+            'relationType': 'OTHER',
+            'node': {
+              'id': 201,
+              'type': 'MANGA',
+              'format': 'MANGA',
+              'title': {'english': 'Other Story'},
+            },
+          },
+          {
+            'relationType': 'SPIN_OFF',
+            'node': {
+              'id': 202,
+              'type': 'MANGA',
+              'format': 'MANGA',
+              'title': {'english': 'Spin-off Story'},
+            },
+          },
+          {
+            'relationType': 'PREQUEL',
+            'node': {
+              'id': 203,
+              'type': 'MANGA',
+              'format': 'MANGA',
+              'title': {'english': 'Prequel Story'},
+            },
+          },
+          {
+            'relationType': 'SEQUEL',
+            'node': {
+              'id': 204,
+              'type': 'MANGA',
+              'format': 'MANGA',
+              'title': {'english': 'Sequel Story'},
+            },
+          },
+        ],
+      },
+    });
+
+    expect(
+      bundle.related.map((e) => e.relationLabel).toList(),
+      ['Sequel', 'Prequel', 'Spin-off', 'Related'],
+    );
+  });
+
+  test('normalizeTitleForMatch preserves non-Latin scripts for cross-source matching',
+      () {
+    expect(normalizeTitleForMatch('葬送のフリーレン'), '葬送のフリーレン');
+    expect(normalizeTitleForMatch('전지적 독자 시점!'), '전지적 독자 시점');
+
+    const manga = Manga(id: 1, title: '葬送のフリーレン', coverUrl: '');
+    final hit = matchSuggestionSearchHit(
+      const [
+        SourceEntry(
+          sourceId: 'ext',
+          key: '/jp-frieren',
+          title: '葬送のフリーレン',
+          coverUrl: '',
+        ),
+      ],
+      manga: manga,
+    );
+    expect(hit?.key, '/jp-frieren');
   });
 }

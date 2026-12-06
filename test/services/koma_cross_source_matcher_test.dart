@@ -99,7 +99,7 @@ void main() {
     const active = SourceEntry(
       sourceId: 'source_alpha',
       key: 'k',
-      title: '日本語',
+      title: '!!! ---',
       coverUrl: '',
     );
     final md = _MirrorFakeSource('source_beta', 'SourceBeta', const [], const []);

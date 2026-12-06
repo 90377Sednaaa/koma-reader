@@ -424,14 +424,10 @@ class MangaMetadataService extends ChangeNotifier {
         _apiOverride == null) {
       return const [];
     }
-    try {
-      return await _api.searchMediaRich(
-        query: foldTypographicPunctuation(query),
-        priority: priority,
-      );
-    } catch (_) {
-      return const [];
-    }
+    return _api.searchMediaRich(
+      query: foldTypographicPunctuation(query),
+      priority: priority,
+    );
   }
 
   Future<UnifiedMangaMetadata?> _defaultResolveRemoteById(
@@ -442,11 +438,7 @@ class MangaMetadataService extends ChangeNotifier {
         _apiOverride == null) {
       return null;
     }
-    try {
-      return await _api.fetchMediaRichById(id: id, priority: priority);
-    } catch (_) {
-      return null;
-    }
+    return _api.fetchMediaRichById(id: id, priority: priority);
   }
 
   /// Resolve metadata for a [SourceEntry] with L1 (memory) and L2 (disk) caching.
@@ -454,6 +446,8 @@ class MangaMetadataService extends ChangeNotifier {
     SourceEntry entry, {
     ChapterSource? source,
     bool priority = true,
+    bool rethrowNetworkError = false,
+    bool bypassFallbackCache = false,
   }) {
     if (!_useAniListMetadata) {
       return Future.value(UnifiedMangaMetadata.fromSourceEntry(entry));
@@ -462,7 +456,7 @@ class MangaMetadataService extends ChangeNotifier {
 
     // 1. Check L1 In-Memory Cache (direct + cross-source verified title hit)
     final direct = getCached(entry.sourceId, entry.key);
-    if (direct != null) {
+    if (direct != null && (!bypassFallbackCache || direct.id > 0)) {
       return Future.value(direct);
     }
     final crossCached = getCachedForEntry(entry);
@@ -471,29 +465,42 @@ class MangaMetadataService extends ChangeNotifier {
       return Future.value(crossCached);
     }
 
-    final pending = _inFlightResolve[cacheKey];
-    if (pending != null) return pending;
+    if (!rethrowNetworkError && !bypassFallbackCache) {
+      final pending = _inFlightResolve[cacheKey];
+      if (pending != null) return pending;
+    }
 
     final future = _resolveMetadataUncached(
       entry,
       cacheKey: cacheKey,
       priority: priority,
+      rethrowNetworkError: rethrowNetworkError,
+      bypassFallbackCache: bypassFallbackCache,
     );
-    _inFlightResolve[cacheKey] = future;
-    return future.whenComplete(() => _inFlightResolve.remove(cacheKey));
+    if (!rethrowNetworkError && !bypassFallbackCache) {
+      _inFlightResolve[cacheKey] = future;
+      return future.whenComplete(() {
+        if (identical(_inFlightResolve[cacheKey], future)) {
+          _inFlightResolve.remove(cacheKey);
+        }
+      });
+    }
+    return future;
   }
 
   Future<UnifiedMangaMetadata> _resolveMetadataUncached(
     SourceEntry entry, {
     required String cacheKey,
     required bool priority,
+    bool rethrowNetworkError = false,
+    bool bypassFallbackCache = false,
   }) async {
     // 2. Check L2 Disk Cache once per session (avoid re-decoding the whole
     // 500-entry JSON blob on the UI isolate on every cache miss).
     if (!_preloaded) {
       await preload();
       final hydrated = getCached(entry.sourceId, entry.key);
-      if (hydrated != null) {
+      if (hydrated != null && (!bypassFallbackCache || hydrated.id > 0)) {
         return hydrated;
       }
       final crossHydrated = getCachedForEntry(entry);
@@ -502,6 +509,8 @@ class MangaMetadataService extends ChangeNotifier {
         return crossHydrated;
       }
     }
+
+    Object? lastNetworkError;
 
     // 3. Resolve via external AniList ID if reported by source (e.g. external source)
     final alIdStr = entry.externalIds['al'];
@@ -516,7 +525,9 @@ class MangaMetadataService extends ChangeNotifier {
             await _cacheMetadata(cacheKey, remote, lookupTitle: entry.title);
             return remote;
           }
-        } catch (_) {}
+        } catch (e) {
+          lastNetworkError = e;
+        }
       }
     }
 
@@ -538,12 +549,20 @@ class MangaMetadataService extends ChangeNotifier {
             return matched;
           }
         }
-      } catch (_) {}
+      } catch (e) {
+        lastNetworkError = e;
+      }
     }
 
-    // 5. Fallback to SourceEntry scraped metadata
+    if (lastNetworkError != null && rethrowNetworkError) {
+      throw lastNetworkError;
+    }
+
+    // 5. Fallback to SourceEntry scraped metadata (do not poison L1 cache with
+    // an id=0 fallback when the lookup failed due to a transient network error).
     final fallback = UnifiedMangaMetadata.fromSourceEntry(entry);
-    if (fallback.authors.isNotEmpty || fallback.description.isNotEmpty) {
+    if (lastNetworkError == null &&
+        (fallback.authors.isNotEmpty || fallback.description.isNotEmpty)) {
       _remember(cacheKey, fallback);
     }
     return fallback;
