@@ -23,6 +23,7 @@ Future<T?> showKomaSheetModal<T>({
   required BuildContext context,
   required WidgetBuilder builder,
   bool isScrollControlled = true,
+  Color? barrierColor,
 }) {
   final screenWidth = MediaQuery.sizeOf(context).width;
   final sheetWidth =
@@ -33,6 +34,7 @@ Future<T?> showKomaSheetModal<T>({
     isScrollControlled: isScrollControlled,
     useSafeArea: true,
     backgroundColor: Colors.transparent,
+    barrierColor: barrierColor,
     constraints: BoxConstraints(
       minWidth: sheetWidth,
       maxWidth: sheetWidth,

@@ -1,4 +1,4 @@
-import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -13,7 +13,6 @@ import '../../theme/app_theme.dart';
 import '../../theme/koma_typography.dart';
 import '../../widgets/glass/glass.dart';
 import '../../widgets/reader_mode_icon.dart';
-import 'reader_tap_zone_overlay.dart';
 
 /// Modal bottom sheet widget providing Mihon-inspired customizability
 /// for reading mode, scale/fit, canvas background, HUD, and gestures.
@@ -62,6 +61,7 @@ class ReaderSettingsSheet extends StatefulWidget {
     this.onAutoDownloadNextChanged,
     this.onAutoDownloadWifiOnlyChanged,
     this.onTapZoneLayoutChanged,
+    this.onPreviewTapZones,
     this.onColorFilterChanged,
   });
 
@@ -108,6 +108,7 @@ class ReaderSettingsSheet extends StatefulWidget {
   final ValueChanged<bool>? onAutoDownloadNextChanged;
   final ValueChanged<bool>? onAutoDownloadWifiOnlyChanged;
   final ValueChanged<ReaderTapZoneLayout>? onTapZoneLayoutChanged;
+  final VoidCallback? onPreviewTapZones;
   final ValueChanged<ReaderColorFilter>? onColorFilterChanged;
 
   @override
@@ -148,14 +149,6 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet>
   late ReaderTapZoneLayout _tapZoneLayout;
   late ReaderColorFilter _colorFilter;
 
-  // Mihon-style full-screen tap-zone preview overlay mounted on the root
-  // Overlay so it stays visible above the modal bottom sheet while remaining
-  // completely non-blocking (IgnorePointer).
-  OverlayEntry? _tapZoneOverlayEntry;
-  bool _tapZoneOverlayVisible = false;
-  Timer? _tapZoneFadeTimer;
-  Timer? _tapZoneRemoveTimer;
-
   @override
   void initState() {
     super.initState();
@@ -191,53 +184,8 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet>
 
   @override
   void dispose() {
-    _removeTapZoneOverlay();
     _tabController.dispose();
     super.dispose();
-  }
-
-  void _showTapZonePreview() {
-    if (!mounted) return;
-    final overlay = Overlay.maybeOf(context, rootOverlay: true);
-    if (overlay == null) return;
-
-    _tapZoneFadeTimer?.cancel();
-    _tapZoneRemoveTimer?.cancel();
-    _tapZoneOverlayVisible = true;
-
-    if (_tapZoneOverlayEntry == null) {
-      _tapZoneOverlayEntry = OverlayEntry(
-        builder: (_) => ReaderTapZoneOverlay(
-          layout: _tapPaging ? _tapZoneLayout : ReaderTapZoneLayout.disabled,
-          isRtl: _mode == ReaderMode.rtl,
-          invertTaps: _invertTaps,
-          visible: _tapZoneOverlayVisible,
-          isVerticalMode: _mode == ReaderMode.vertical,
-        ),
-      );
-      overlay.insert(_tapZoneOverlayEntry!);
-    } else {
-      _tapZoneOverlayEntry!.markNeedsBuild();
-    }
-
-    _tapZoneFadeTimer = Timer(const Duration(milliseconds: 1600), () {
-      if (!mounted || _tapZoneOverlayEntry == null) return;
-      _tapZoneOverlayVisible = false;
-      _tapZoneOverlayEntry!.markNeedsBuild();
-      _tapZoneRemoveTimer = Timer(const Duration(milliseconds: 340), () {
-        _removeTapZoneOverlay();
-      });
-    });
-  }
-
-  void _removeTapZoneOverlay() {
-    _tapZoneFadeTimer?.cancel();
-    _tapZoneFadeTimer = null;
-    _tapZoneRemoveTimer?.cancel();
-    _tapZoneRemoveTimer = null;
-    _tapZoneOverlayVisible = false;
-    _tapZoneOverlayEntry?.remove();
-    _tapZoneOverlayEntry = null;
   }
 
   /// Taps on the TabBar animate the controller.
@@ -326,9 +274,15 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet>
   Widget build(BuildContext context) {
     final colors = context.komaColors;
 
+    final screenHeight = MediaQuery.sizeOf(context).height;
+    final sheetMaxHeight = math.min(
+      screenHeight * 0.80,
+      math.max(screenHeight * 0.64, 480.0),
+    );
+
     return KomaGlassSheet(
       title: 'Reader settings',
-      maxHeight: MediaQuery.sizeOf(context).height * 0.80,
+      maxHeight: sheetMaxHeight,
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -911,82 +865,43 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet>
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _buildSectionHeader('TOUCH NAVIGATION', colors),
-        _buildCard(
-          colors,
-          child: Column(
-            children: [
-              _buildSwitchTile(
-                title: 'Tap edges to turn pages',
-                subtitle: 'Paged modes only. Center toggles the controls.',
-                value: _tapPaging,
-                colors: colors,
-                onChanged: (v) {
-                  setState(() {
-                    _tapPaging = v;
-                    if (v && _tapZoneLayout == ReaderTapZoneLayout.disabled) {
-                      _tapZoneLayout = ReaderTapZoneLayout.rightAndLeft;
-                    }
-                  });
-                  widget.onTapPagingChanged(v);
-                  if (v &&
-                      widget.tapZoneLayout == ReaderTapZoneLayout.disabled) {
-                    widget.onTapZoneLayoutChanged
-                        ?.call(ReaderTapZoneLayout.rightAndLeft);
-                  }
-                  if (v) _showTapZonePreview();
-                },
-              ),
-              if (_tapPaging) ...[
-                _buildDivider(),
-                _buildSwitchTile(
-                  title: 'Invert tap zones',
-                  subtitle: 'Flips previous and next tap zones',
-                  value: _invertTaps,
-                  colors: colors,
-                  onChanged: (v) {
-                    setState(() => _invertTaps = v);
-                    widget.onInvertTapsChanged(v);
-                    _showTapZonePreview();
-                  },
-                ),
-              ],
-            ],
-          ),
-        ),
-        const SizedBox(height: 20),
         _buildSectionHeader(
           'TAP ZONE LAYOUT',
           colors,
-          trailing: InkWell(
-            key: const ValueKey('reader_tap_zone_preview_btn'),
-            borderRadius: BorderRadius.circular(8),
-            onTap: () {
-              HapticFeedback.selectionClick();
-              _showTapZonePreview();
-            },
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    Icons.grid_view_rounded,
-                    size: 14,
-                    color: colors.primary,
-                  ),
-                  const SizedBox(width: 4),
-                  Text(
-                    'Preview',
-                    style: context.komaText.meta.copyWith(
-                      color: colors.primary,
-                      fontWeight: FontWeight.w700,
+          trailing: widget.onPreviewTapZones == null
+              ? null
+              : InkWell(
+                  key: const ValueKey('reader_tap_zone_preview_btn'),
+                  borderRadius: BorderRadius.circular(8),
+                  onTap: () {
+                    HapticFeedback.selectionClick();
+                    widget.onPreviewTapZones?.call();
+                  },
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 2,
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.grid_view_rounded,
+                          size: 14,
+                          color: colors.primary,
+                        ),
+                        const SizedBox(width: 4),
+                        Text(
+                          'Preview',
+                          style: context.komaText.meta.copyWith(
+                            color: colors.primary,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ],
                     ),
                   ),
-                ],
-              ),
-            ),
-          ),
+                ),
         ),
         Wrap(
           spacing: 8,
@@ -1011,11 +926,28 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet>
                     widget.onTapPagingChanged(enableTapPaging);
                   }
                   widget.onTapZoneLayoutChanged?.call(layout);
-                  _showTapZonePreview();
+                  widget.onPreviewTapZones?.call();
                 },
               ),
           ],
         ),
+        if (effectiveLayout != ReaderTapZoneLayout.disabled) ...[
+          const SizedBox(height: 14),
+          _buildCard(
+            colors,
+            child: _buildSwitchTile(
+              title: 'Invert tap zones',
+              subtitle: 'Flips previous and next tap zones',
+              value: _invertTaps,
+              colors: colors,
+              onChanged: (v) {
+                setState(() => _invertTaps = v);
+                widget.onInvertTapsChanged(v);
+                widget.onPreviewTapZones?.call();
+              },
+            ),
+          ),
+        ],
         const SizedBox(height: 20),
         _buildSectionHeader('HARDWARE BUTTONS', colors),
         _buildCard(
@@ -1186,10 +1118,12 @@ Future<void> showReaderSettingsSheet({
   ValueChanged<bool>? onAutoDownloadNextChanged,
   ValueChanged<bool>? onAutoDownloadWifiOnlyChanged,
   ValueChanged<ReaderTapZoneLayout>? onTapZoneLayoutChanged,
+  VoidCallback? onPreviewTapZones,
   ValueChanged<ReaderColorFilter>? onColorFilterChanged,
 }) {
   return showKomaSheetModal<void>(
     context: context,
+    barrierColor: Colors.black.withValues(alpha: 0.22),
     builder: (sheetContext) => ReaderSettingsSheet(
       currentMode: currentMode,
       hasModeOverride: hasModeOverride,
@@ -1233,6 +1167,7 @@ Future<void> showReaderSettingsSheet({
       onAutoDownloadNextChanged: onAutoDownloadNextChanged,
       onAutoDownloadWifiOnlyChanged: onAutoDownloadWifiOnlyChanged,
       onTapZoneLayoutChanged: onTapZoneLayoutChanged,
+      onPreviewTapZones: onPreviewTapZones,
       onColorFilterChanged: onColorFilterChanged,
     ),
   );

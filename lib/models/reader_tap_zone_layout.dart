@@ -81,9 +81,9 @@ TapZoneAction resolveTapZoneAction({
         raw = TapZoneAction.next;
       }
     case ReaderTapZoneLayout.edge:
-      if (y > 0.67 || x < 0.33 || x > 0.67) {
+      if (x < 0.33 || x > 0.67) {
         raw = TapZoneAction.next;
-      } else if (y < 0.33) {
+      } else if (y > 0.67) {
         raw = TapZoneAction.prev;
       } else {
         raw = TapZoneAction.menu;

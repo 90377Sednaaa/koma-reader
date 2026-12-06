@@ -38,6 +38,7 @@ void main() {
     ValueChanged<bool>? onVolumePagingChanged,
     ValueChanged<bool>? onInvertVolumeChanged,
     ValueChanged<ReaderTapZoneLayout>? onTapZoneLayoutChanged,
+    VoidCallback? onPreviewTapZones,
   }) {
     return MaterialApp(
       theme: AppTheme.pureDark,
@@ -72,6 +73,7 @@ void main() {
           onVolumePagingChanged: onVolumePagingChanged ?? (_) {},
           onInvertVolumeChanged: onInvertVolumeChanged ?? (_) {},
           onTapZoneLayoutChanged: onTapZoneLayoutChanged,
+          onPreviewTapZones: onPreviewTapZones,
         ),
       ),
     );
@@ -102,7 +104,8 @@ void main() {
     await tester.tap(find.text('Navigation'));
     await tester.pumpAndSettle();
 
-    expect(find.text('Tap edges to turn pages'), findsOneWidget);
+    expect(find.text('TAP ZONE LAYOUT'), findsOneWidget);
+    expect(find.text('Tap edges to turn pages'), findsNothing);
     expect(find.text('Volume keys turn pages'), findsOneWidget);
   });
 
@@ -120,11 +123,11 @@ void main() {
 
     await tester.fling(find.text('Pitch Black (OLED)'), const Offset(-450, 0), 1000);
     await tester.pumpAndSettle();
-    expect(find.text('Tap edges to turn pages'), findsOneWidget);
+    expect(find.text('TAP ZONE LAYOUT'), findsOneWidget);
 
     // Backwards swipe returns to Display.
     await tester.fling(
-        find.text('Tap edges to turn pages'), const Offset(450, 0), 1000);
+        find.text('TAP ZONE LAYOUT'), const Offset(450, 0), 1000);
     await tester.pumpAndSettle();
     expect(find.text('Page numbers'), findsOneWidget);
   });
@@ -208,16 +211,18 @@ void main() {
   });
 
   testWidgets(
-      'changing tap zone layout shows Mihon-style overlay, syncs tapPaging, and fades cleanly',
+      'selecting tap zone layout auto-syncs tapPaging, toggles Invert visibility, and invokes preview callback',
       (tester) async {
     bool? lastTapPaging;
     ReaderTapZoneLayout? lastLayout;
+    var previewCalls = 0;
 
     await tester.pumpWidget(
       buildTestSheet(
         tapPaging: false,
         onTapPagingChanged: (v) => lastTapPaging = v,
         onTapZoneLayoutChanged: (l) => lastLayout = l,
+        onPreviewTapZones: () => previewCalls++,
       ),
     );
     await tester.pumpAndSettle();
@@ -225,31 +230,30 @@ void main() {
     await tester.tap(find.text('Navigation'));
     await tester.pumpAndSettle();
 
-    // Selecting L-shaped auto-enables tapPaging and flashes the overlay.
-    await tester.tap(find.byKey(const ValueKey('reader_tap_zone_lShaped')));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 200));
+    // Redundant toggle is gone and Invert tap zones stays hidden while disabled.
+    expect(find.text('Tap edges to turn pages'), findsNothing);
+    expect(find.text('Invert tap zones'), findsNothing);
 
-    expect(lastLayout, ReaderTapZoneLayout.lShaped);
+    // Selecting Edge auto-enables tapPaging, reveals Invert tap zones, and previews.
+    await tester.tap(find.byKey(const ValueKey('reader_tap_zone_edge')));
+    await tester.pumpAndSettle();
+
+    expect(lastLayout, ReaderTapZoneLayout.edge);
     expect(lastTapPaging, isTrue);
-    expect(find.byKey(const ValueKey('reader_tap_zone_overlay')), findsOneWidget);
-    expect(find.text('L-shaped'), findsWidgets);
+    expect(previewCalls, 1);
+    expect(find.text('Invert tap zones'), findsOneWidget);
 
-    // Toggling Invert tap zones updates the live overlay badge.
+    // Toggling Invert tap zones triggers another preview.
     await tester.tap(find.widgetWithText(SwitchListTile, 'Invert tap zones'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 100));
-    expect(find.text('L-shaped • Inverted'), findsOneWidget);
+    await tester.pumpAndSettle();
+    expect(previewCalls, 2);
 
-    // Selecting Disabled turns tapPaging back off.
+    // Selecting Disabled turns tapPaging back off and hides Invert tap zones.
     await tester.tap(find.byKey(const ValueKey('reader_tap_zone_disabled')));
-    await tester.pump();
+    await tester.pumpAndSettle();
     expect(lastTapPaging, isFalse);
-    expect(find.text('Tap zones disabled'), findsOneWidget);
-
-    // After hold + fade duration, the overlay removes itself cleanly.
-    await tester.pump(const Duration(milliseconds: 2100));
-    expect(find.byKey(const ValueKey('reader_tap_zone_overlay')), findsNothing);
+    expect(previewCalls, 3);
+    expect(find.text('Invert tap zones'), findsNothing);
   });
 
   testWidgets(

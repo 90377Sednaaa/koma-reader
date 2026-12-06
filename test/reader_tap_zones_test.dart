@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:koma/models/bookmark.dart';
 import 'package:koma/models/chapter.dart';
+import 'package:koma/models/reader_tap_zone_layout.dart';
 import 'package:koma/providers/bookmark_provider.dart';
 import 'package:koma/screens/reader/reader_screen.dart';
 import 'package:koma/services/chapter_source.dart';
@@ -157,5 +158,75 @@ void main() {
     await tester.tapAt(const Offset(130, 800));
     await tester.pump(const Duration(milliseconds: 300));
     expect(_counterOpacity(tester), 1);
+  });
+
+  test('Edge layout matches Mihon: left/right = Next, bottom-center = Prev, top/center = Menu',
+      () {
+    TapZoneAction at(double x, double y, {bool invert = false}) =>
+        resolveTapZoneAction(
+          layout: ReaderTapZoneLayout.edge,
+          normalized: Offset(x, y),
+          isRtl: false,
+          invertTaps: invert,
+        );
+
+    // Left and right full-height columns -> Next
+    expect(at(0.15, 0.15), TapZoneAction.next);
+    expect(at(0.15, 0.50), TapZoneAction.next);
+    expect(at(0.15, 0.85), TapZoneAction.next);
+    expect(at(0.85, 0.15), TapZoneAction.next);
+    expect(at(0.85, 0.50), TapZoneAction.next);
+    expect(at(0.85, 0.85), TapZoneAction.next);
+
+    // Center top two-thirds -> Menu
+    expect(at(0.50, 0.15), TapZoneAction.menu);
+    expect(at(0.50, 0.50), TapZoneAction.menu);
+
+    // Center bottom third -> Prev
+    expect(at(0.50, 0.85), TapZoneAction.prev);
+
+    // Inverted flips Next <-> Prev while keeping Menu
+    expect(at(0.15, 0.50, invert: true), TapZoneAction.prev);
+    expect(at(0.85, 0.50, invert: true), TapZoneAction.prev);
+    expect(at(0.50, 0.85, invert: true), TapZoneAction.next);
+    expect(at(0.50, 0.50, invert: true), TapZoneAction.menu);
+  });
+
+  testWidgets(
+      'tap zone overlay stays visible behind settings sheet and fades out only after sheet closes',
+      (tester) async {
+    await _pump(tester, {});
+
+    // Open Reader Settings sheet from the bottom dock.
+    await tester.tap(find.byKey(const ValueKey('reader_settings_btn')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 600));
+
+    // Switch to Navigation tab and tap Edge.
+    await tester.tap(find.text('Navigation'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.tap(find.byKey(const ValueKey('reader_tap_zone_edge')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+
+    // Overlay is rendered inside ReaderScreen (below the modal sheet) and stays
+    // solid even after 3 seconds while the sheet remains open.
+    expect(find.byKey(const ValueKey('reader_tap_zone_overlay')), findsOneWidget);
+    await tester.pump(const Duration(seconds: 3));
+    final whileOpen = tester.widget<AnimatedOpacity>(
+      find.byKey(const ValueKey('reader_tap_zone_overlay')),
+    );
+    expect(whileOpen.opacity, 1.0);
+
+    // Dismiss the bottom sheet by tapping the barrier near the top.
+    await tester.tapAt(const Offset(400, 120));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+
+    // Still visible right after closing, then fades and unmounts after timer.
+    expect(find.byKey(const ValueKey('reader_tap_zone_overlay')), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 1900));
+    expect(find.byKey(const ValueKey('reader_tap_zone_overlay')), findsNothing);
   });
 }

@@ -62,6 +62,7 @@ import 'reader_manga_loader.dart';
 import 'reader_page_image.dart';
 import 'reader_prefetch_queue.dart';
 import 'reader_settings_sheet.dart';
+import 'reader_tap_zone_overlay.dart';
 import 'stacked_page_provider.dart';
 import '../../widgets/glass/glass.dart';
 import 'reader_page_exporter.dart';
@@ -688,6 +689,8 @@ class ReaderScreenState extends State<ReaderScreen>
     unawaited(VolumeKeyChannel.instance.setInterceptEnabled(false));
     unawaited(_connectivitySub?.cancel());
     _overlayTimer?.cancel();
+    _tapZoneFadeTimer?.cancel();
+    _tapZoneRemoveTimer?.cancel();
     _chapterLoadSlowTimer?.cancel();
     _idleDebounceTimer?.cancel();
     _idleFallbackTimer?.cancel();
@@ -730,6 +733,40 @@ class ReaderScreenState extends State<ReaderScreen>
 
   ReaderMode _globalDefaultMode = ReaderMode.ltr;
   bool _isSettingsSheetOpen = false;
+  bool _tapZoneOverlayMounted = false;
+  bool _tapZoneOverlayVisible = false;
+  Timer? _tapZoneFadeTimer;
+  Timer? _tapZoneRemoveTimer;
+
+  void _showTapZoneOverlay() {
+    _tapZoneFadeTimer?.cancel();
+    _tapZoneFadeTimer = null;
+    _tapZoneRemoveTimer?.cancel();
+    _tapZoneRemoveTimer = null;
+    setState(() {
+      _tapZoneOverlayMounted = true;
+      _tapZoneOverlayVisible = true;
+    });
+    // If triggered while the settings sheet is closed, start fade-out right away;
+    // while the sheet is open, keep the overlay steady until the sheet closes.
+    if (!_isSettingsSheetOpen) {
+      _scheduleTapZoneOverlayFade();
+    }
+  }
+
+  void _scheduleTapZoneOverlayFade() {
+    if (!_tapZoneOverlayMounted) return;
+    _tapZoneFadeTimer?.cancel();
+    _tapZoneRemoveTimer?.cancel();
+    _tapZoneFadeTimer = Timer(const Duration(milliseconds: 1400), () {
+      if (!mounted) return;
+      setState(() => _tapZoneOverlayVisible = false);
+      _tapZoneRemoveTimer = Timer(const Duration(milliseconds: 340), () {
+        if (!mounted) return;
+        setState(() => _tapZoneOverlayMounted = false);
+      });
+    });
+  }
 
   Future<void> _loadSavedMode() async {
     try {
@@ -1045,6 +1082,7 @@ class ReaderScreenState extends State<ReaderScreen>
           setState(() => _tapZoneLayout = v);
           await _readerPrefs.setTapZoneLayout(v);
         },
+        onPreviewTapZones: _showTapZoneOverlay,
         colorFilter: _colorFilter,
         onColorFilterChanged: (v) async {
           setState(() => _colorFilter = v);
@@ -1104,8 +1142,13 @@ class ReaderScreenState extends State<ReaderScreen>
       );
     } finally {
       _isSettingsSheetOpen = false;
-      if (mounted && _overlayVisible) {
-        _showOverlay();
+      if (mounted) {
+        if (_tapZoneOverlayVisible) {
+          _scheduleTapZoneOverlayFade();
+        }
+        if (_overlayVisible) {
+          _showOverlay();
+        }
       }
     }
   }
@@ -3366,6 +3409,22 @@ class ReaderScreenState extends State<ReaderScreen>
                           ),
                       ],
                     ),
+                  ),
+                ),
+              // Mihon-style tap zone layout overlay: renders above the manga
+              // pages and BELOW the reader HUD and settings bottom sheet,
+              // holding steady while the sheet is open and fading out once the
+              // sheet closes.
+              if (_tapZoneOverlayMounted)
+                Positioned.fill(
+                  child: ReaderTapZoneOverlay(
+                    layout: _tapPaging
+                        ? _tapZoneLayout
+                        : ReaderTapZoneLayout.disabled,
+                    isRtl: _mode == ReaderMode.rtl,
+                    invertTaps: _invertTaps,
+                    visible: _tapZoneOverlayVisible,
+                    isVerticalMode: _mode == ReaderMode.vertical,
                   ),
                 ),
             // Chapter-load feedback: the outgoing chapter stays visible and
