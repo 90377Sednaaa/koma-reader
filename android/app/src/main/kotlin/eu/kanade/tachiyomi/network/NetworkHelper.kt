@@ -35,11 +35,37 @@ class NetworkHelper {
     @Volatile
     private var httpCache: Cache? = null
 
+    /** Runtime-switchable DNS-over-HTTPS resolver shared by [client]. */
+    private val dohDns = SwitchableDohDns()
+
     /** Must be called before the [client] is first accessed (see manager init). */
     fun attachContext(context: Context) {
-        appContext = context.applicationContext
+        val app = context.applicationContext
+        appContext = app
         CloudflareSolver.attach(context)
         ClearanceUserAgents.attach(context)
+        try {
+            val prefs = app.getSharedPreferences(NETWORK_PREFS, Context.MODE_PRIVATE)
+            dohDns.setProvider(DohProvider.fromId(prefs.getString(KEY_DOH_PROVIDER, null)))
+        } catch (_: Throwable) {
+            // Best-effort: fall back to system DNS if prefs cannot be opened.
+        }
+    }
+
+    fun getDohProvider(): String = dohDns.provider.id
+
+    fun setDohProvider(providerId: String?): String {
+        val resolved = DohProvider.fromId(providerId)
+        dohDns.setProvider(resolved)
+        try {
+            appContext?.getSharedPreferences(NETWORK_PREFS, Context.MODE_PRIVATE)
+                ?.edit()
+                ?.putString(KEY_DOH_PROVIDER, resolved.id)
+                ?.apply()
+        } catch (_: Throwable) {
+            // Memory governs this session.
+        }
+        return resolved.id
     }
 
     val cookieManager: CookieManager by lazy {
@@ -62,6 +88,7 @@ class NetworkHelper {
             }
         }
         val builder = OkHttpClient.Builder()
+            .dns(dohDns)
             .cookieJar(AndroidCookieJar(cookieManager))
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
@@ -89,7 +116,20 @@ class NetworkHelper {
         }
     }
 
+    /** Total bytes currently occupied by OkHttp's disk cache directory. */
+    fun httpCacheSizeBytes(): Long {
+        val dir = appContext?.let { File(it.cacheDir, "http-cache") } ?: return 0L
+        if (!dir.exists()) return 0L
+        return try {
+            dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+        } catch (_: Throwable) {
+            0L
+        }
+    }
+
     companion object {
+        private const val NETWORK_PREFS = "koma_network_prefs"
+        private const val KEY_DOH_PROVIDER = "doh_provider"
         val INSTANCE: NetworkHelper by lazy { NetworkHelper() }
     }
 }

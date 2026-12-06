@@ -104,7 +104,11 @@ void main() {
     );
     await tester.pump();
 
-    // Verify Primary source tile renders SourceLogo
+    await tester.tap(find.text('Settings'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+
+    // Verify Primary source tile inside Settings renders SourceLogo
     expect(find.byType(SourceLogo), findsWidgets);
   });
 

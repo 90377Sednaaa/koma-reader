@@ -172,6 +172,10 @@ void main() {
     );
     await tester.pump(const Duration(milliseconds: 100));
 
+    await tester.tap(find.text('Data & storage'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+
     expect(find.text('Downloaded manga'), findsOneWidget);
     expect(find.text('1 series • 2 chapters (2.0 MB)'), findsOneWidget);
 

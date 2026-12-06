@@ -105,9 +105,16 @@ void main() {
     );
   }
 
+  Future<void> openDataStorage(WidgetTester tester) async {
+    await tester.tap(find.text('Data & storage'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+  }
+
   testWidgets('Downloaded manga tile reports series, chapter count, and size', (tester) async {
     final service = await serviceWithChapters(3);
     await _pump(tester, service: service);
+    await openDataStorage(tester);
 
     expect(find.text('Offline storage'), findsNothing);
     expect(find.text('Downloaded manga'), findsOneWidget);
@@ -119,6 +126,7 @@ void main() {
       (tester) async {
     final service = await serviceWithChapters(0);
     await _pump(tester, service: service);
+    await openDataStorage(tester);
 
     expect(find.text('Offline storage'), findsNothing);
     expect(find.text('Downloaded manga'), findsOneWidget);
@@ -129,6 +137,7 @@ void main() {
   testWidgets('tapping Downloaded manga opens sheet where clearing all clears downloads', (tester) async {
     final service = await serviceWithChapters(2);
     await _pump(tester, service: service);
+    await openDataStorage(tester);
 
     await tester.ensureVisible(find.text('Downloaded manga'));
     await tester.pump();
@@ -155,6 +164,8 @@ void main() {
   testWidgets('the downloads section is absent without a download service',
       (tester) async {
     await _pump(tester);
+    expect(find.text('Download queue'), findsNothing);
+    await openDataStorage(tester);
     expect(find.text('Offline storage'), findsNothing);
     expect(find.text('Downloaded manga'), findsNothing);
   });

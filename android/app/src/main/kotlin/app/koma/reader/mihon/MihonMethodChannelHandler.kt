@@ -542,20 +542,22 @@ class MihonMethodChannelHandler(
                     }
 
                     "clearCache" -> {
-                        try {
-                            withTimeoutOrNull(10_000L) {
-                                NetworkHelper.INSTANCE.cookieManager.removeAllCookies(null)
+                        val includeCookies = call.argument<Boolean>("clearCookies") ?: true
+                        if (includeCookies) {
+                            try {
+                                withTimeoutOrNull(10_000L) {
+                                    NetworkHelper.INSTANCE.cookieManager.removeAllCookies(null)
+                                    NetworkHelper.INSTANCE.cookieManager.flush()
+                                }
+                            } catch (_: Throwable) {
+                                Log.w(tag, "clearCache cookie wipe failed")
                             }
-                        } catch (_: Throwable) {
-                            Log.w(tag, "clearCache failed")
+                            ClearanceUserAgents.clear()
                         }
-                        // The user asked for EVERYTHING cached to go: the
-                        // HTTP cache (the 10-minute CacheControl responses)
-                        // and every handler-side memoized payload, not just
-                        // cookies. A clear that leaves the filters, memo and
-                        // update caches alive is not a clear.
+                        // Evict OkHttp's response cache and every handler-side
+                        // memoized payload. Callers that want to keep logins
+                        // and Cloudflare clearances pass `clearCookies: false`.
                         NetworkHelper.INSTANCE.clearHttpCache()
-                        ClearanceUserAgents.clear()
                         memoCache.clear()
                         updateCache.clear()
                         filtersCache.clear()
@@ -582,7 +584,13 @@ class MihonMethodChannelHandler(
                                 val cm = NetworkHelper.INSTANCE.cookieManager
                                 if (urls.isEmpty()) {
                                     cm.removeAllCookies(null)
+                                    cm.flush()
                                     ClearanceUserAgents.clear()
+                                    mainHandler.post {
+                                        try {
+                                            android.webkit.WebStorage.getInstance().deleteAllData()
+                                        } catch (_: Throwable) {}
+                                    }
                                 } else {
                                     for (u in urls) {
                                         val host = ClearanceUserAgents.hostOf(u)
@@ -612,6 +620,23 @@ class MihonMethodChannelHandler(
                             Log.w(tag, "clearCookies failed: ${e.message}")
                         }
                         safeReply.success(true)
+                    }
+
+                    "getHttpCacheSize" -> {
+                        NetworkHelper.INSTANCE.attachContext(context)
+                        safeReply.success(NetworkHelper.INSTANCE.httpCacheSizeBytes())
+                    }
+
+                    "getDohProvider" -> {
+                        NetworkHelper.INSTANCE.attachContext(context)
+                        safeReply.success(NetworkHelper.INSTANCE.getDohProvider())
+                    }
+
+                    "setDohProvider" -> {
+                        NetworkHelper.INSTANCE.attachContext(context)
+                        val provider = call.argument<String>("provider")
+                        val applied = NetworkHelper.INSTANCE.setDohProvider(provider)
+                        safeReply.success(applied)
                     }
 
                     "getSourcePreferences" -> {

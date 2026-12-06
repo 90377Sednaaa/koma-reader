@@ -113,7 +113,7 @@ class _SearchScreenState extends State<SearchScreen> {
     if (!_didInitialGlobalSync) {
       _didInitialGlobalSync = true;
       if (_scope == 'all' && _debouncedQuery.isNotEmpty) {
-        _triggerGlobalSearch(catalog.orderedSources);
+        _triggerGlobalSearch(catalog.visibleOrderedSources);
       }
     }
   }
@@ -154,7 +154,7 @@ class _SearchScreenState extends State<SearchScreen> {
     setState(() => _searchVersion++);
     if (mounted) {
       final catalog = Provider.of<CatalogProvider>(context, listen: false);
-      _triggerGlobalSearch(catalog.orderedSources);
+      _triggerGlobalSearch(catalog.visibleOrderedSources);
     }
   }
 
@@ -182,7 +182,7 @@ class _SearchScreenState extends State<SearchScreen> {
       (provider) => _SearchCatalog(
         trending: provider.homeTrending,
         newReleases: provider.homeNewReleases,
-        sources: provider.orderedSources,
+        sources: provider.visibleOrderedSources,
         extensionCount: provider.extensionSources.length,
       ),
     );
@@ -528,7 +528,7 @@ class _SearchScreenState extends State<SearchScreen> {
       context: context,
       builder: (_) => _FilterSheet(
         scope: _scope,
-        mihonSources: catalog.extensionSources,
+        mihonSources: catalog.visibleExtensionSources,
         mihonFilters: _mihonFilters,
         mihonCounts: _mihonCounts,
         onApply: (scope, mihonFilters, mihonActiveCounts) {
@@ -738,7 +738,7 @@ class _SearchScreenState extends State<SearchScreen> {
                           _searchVersion++;
                         });
                         _triggerGlobalSearch(
-                          context.read<CatalogProvider>().orderedSources,
+                          context.read<CatalogProvider>().visibleOrderedSources,
                         );
                       },
                     ),

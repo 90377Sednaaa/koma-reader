@@ -85,9 +85,30 @@ class CatalogProvider extends ChangeNotifier {
   List<ChapterSource> get komaSources =>
       sources.where((s) => s is! MihonSourceAdapter).toList();
 
-  /// Community extensions loaded via MihonExtensionManager.
+  /// Community extensions loaded via MihonExtensionManager (all enabled
+  /// sources, regardless of the user's Enabled Languages browse filter, so
+  /// existing library bookmarks, downloads, and chapter update sweeps keep
+  /// resolving via [sourceFor]).
   List<MihonSourceAdapter> get extensionSources =>
       sources.whereType<MihonSourceAdapter>().toList();
+
+  /// Community extensions visible in source pickers and search after applying
+  /// [MihonExtensionService.isLanguageEnabled]. The active [primarySourceId]
+  /// is always kept visible so the current selection never vanishes from the
+  /// picker.
+  List<MihonSourceAdapter> get visibleExtensionSources => extensionSources
+      .where(
+        (s) => s.id == _primarySourceId || s.service.isLanguageEnabled(s.lang),
+      )
+      .toList();
+
+  /// Notifies listeners that extension visibility filters (such as Enabled
+  /// Languages) changed without altering the registered adapter set.
+  void notifyExtensionFilterChanged() {
+    if (!_disposed) {
+      notifyListeners();
+    }
+  }
 
   Future<void>? _extensionSyncInFlight;
 
@@ -192,6 +213,8 @@ class CatalogProvider extends ChangeNotifier {
 
   int _orderedSourcesCacheRevision = -1;
   List<ChapterSource> _orderedSourcesCache = const [];
+  int _visibleOrderedSourcesCacheRevision = -1;
+  List<ChapterSource> _visibleOrderedSourcesCache = const [];
   int _homeViewRevision = -1;
   List<SourceEntry> _homeTrendingView = const [];
   List<SourceEntry> _homeNewReleasesView = const [];
@@ -214,6 +237,25 @@ class CatalogProvider extends ChangeNotifier {
       _orderedSourcesCacheRevision = _revision;
     }
     return _orderedSourcesCache;
+  }
+
+  /// Like [orderedSources], but hides extension sources whose language is
+  /// filtered out by Enabled Languages (while always preserving
+  /// [primarySource] and non-extension sources).
+  List<ChapterSource> get visibleOrderedSources {
+    if (_visibleOrderedSourcesCacheRevision != _revision) {
+      final primary = primarySource;
+      _visibleOrderedSourcesCache = List.unmodifiable([
+        primary,
+        for (final source in sources)
+          if (source.id != primary.id &&
+              (source is! MihonSourceAdapter ||
+                  source.service.isLanguageEnabled(source.lang)))
+            source,
+      ]);
+      _visibleOrderedSourcesCacheRevision = _revision;
+    }
+    return _visibleOrderedSourcesCache;
   }
 
   bool _disposed = false;

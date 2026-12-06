@@ -9,6 +9,7 @@ import 'package:koma/providers/catalog_provider.dart';
 import 'package:koma/providers/theme_provider.dart';
 import 'package:koma/screens/profile/profile_screen.dart';
 import 'package:koma/screens/profile/reader_settings_screen.dart';
+import 'package:koma/screens/profile/settings_screen.dart';
 import 'package:koma/services/chapter_source.dart';
 import 'package:koma/services/bookmark_store.dart';
 import 'package:koma/services/local_progress_store.dart';
@@ -72,11 +73,19 @@ Future<void> _pump(WidgetTester tester) async {
   await tester.pump(const Duration(milliseconds: 100));
 }
 
+Future<void> _openSettings(WidgetTester tester) async {
+  await tester.tap(find.text('Settings'));
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 350));
+  expect(find.byType(SettingsScreen), findsOneWidget);
+}
+
 void main() {
-  testWidgets('Reader settings tile shows the stored global default',
+  testWidgets('Reader settings tile shows the stored global default inside Settings',
       (tester) async {
     SharedPreferences.setMockInitialValues({'reader_mode': 'vertical'});
     await _pump(tester);
+    await _openSettings(tester);
 
     expect(find.text('Reader settings'), findsOneWidget);
     expect(find.text('Vertical scroll'), findsOneWidget);
@@ -86,6 +95,7 @@ void main() {
       (tester) async {
     SharedPreferences.setMockInitialValues({});
     await _pump(tester);
+    await _openSettings(tester);
 
     await tester.tap(find.text('Reader settings'));
     await tester.pump();
@@ -102,7 +112,7 @@ void main() {
     final prefs = await SharedPreferences.getInstance();
     expect(prefs.getString('reader_mode'), 'vertical');
 
-    // Return to Profile -> subtitle refreshes to Vertical scroll
+    // Return to Settings -> subtitle refreshes to Vertical scroll
     await tester.tap(find.byIcon(Icons.arrow_back_rounded));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 450));
@@ -115,19 +125,24 @@ void main() {
       (tester) async {
     SharedPreferences.setMockInitialValues({});
     await _pump(tester);
+    await _openSettings(tester);
 
     expect(find.text('Reader settings'), findsOneWidget);
     expect(find.text('Left to right'), findsOneWidget);
   });
 
-  testWidgets('Global Incognito toggle appears under Reading and updates service',
+  testWidgets('Global Incognito toggle appears on Profile hub and updates service',
       (tester) async {
     SharedPreferences.setMockInitialValues({});
     await MihonExtensionService.instance.setGlobalIncognito(false);
     addTearDown(() => MihonExtensionService.instance.setGlobalIncognito(false));
     await _pump(tester);
 
+    expect(find.text('KOMA UNFOLD'), findsOneWidget);
     expect(find.text('Incognito mode'), findsOneWidget);
+    expect(find.text('Settings'), findsOneWidget);
+    expect(find.text('Data & storage'), findsOneWidget);
+
     await tester.tap(find.text('Incognito mode'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));

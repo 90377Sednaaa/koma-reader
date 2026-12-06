@@ -1,4 +1,8 @@
+import 'dart:io';
+
+import 'package:flutter/painting.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
+import 'package:path_provider/path_provider.dart';
 
 /// Dedicated disk cache managers separating cover art from reader page images.
 ///
@@ -32,4 +36,51 @@ class KomaImageCaches {
           maxNrOfCacheObjects: 400,
         ),
       );
+
+  /// Approximate on-disk bytes stored in the cover art cache.
+  static Future<int> coverCacheBytes() => _cacheDirectoryBytes(coverCacheKey);
+
+  /// Approximate on-disk bytes stored in the reader page image cache.
+  static Future<int> readerCacheBytes() => _cacheDirectoryBytes(readerCacheKey);
+
+  /// Clears all cached cover images from disk and decoded bitmap memory.
+  static Future<void> clearCovers() async {
+    try {
+      await covers.emptyCache();
+    } catch (_) {}
+    _clearDecodedImageMemory();
+  }
+
+  /// Clears all cached reader page images from disk and decoded bitmap memory.
+  static Future<void> clearReaderPages() async {
+    try {
+      await readerPages.emptyCache();
+    } catch (_) {}
+    _clearDecodedImageMemory();
+  }
+
+  static void _clearDecodedImageMemory() {
+    try {
+      PaintingBinding.instance.imageCache.clear();
+    } catch (_) {}
+  }
+
+  static Future<int> _cacheDirectoryBytes(String key) async {
+    try {
+      final tempDir = await getTemporaryDirectory();
+      final cacheDir = Directory('${tempDir.path}${Platform.pathSeparator}$key');
+      if (!await cacheDir.exists()) return 0;
+      var total = 0;
+      await for (final entity in cacheDir.list(recursive: true, followLinks: false)) {
+        if (entity is File) {
+          try {
+            total += await entity.length();
+          } catch (_) {}
+        }
+      }
+      return total;
+    } catch (_) {
+      return 0;
+    }
+  }
 }

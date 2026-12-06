@@ -25,6 +25,7 @@ import 'services/chapter_source.dart';
 import 'services/connectivity_monitor.dart';
 import 'services/crash_log_service.dart';
 import 'services/download_cache_manager.dart';
+import 'services/download_cleanup_prefs.dart';
 import 'services/download_service.dart';
 import 'services/download_store.dart';
 import 'services/foreground_task_notification_manager.dart';
@@ -35,6 +36,7 @@ import 'services/mihon/mihon_source_adapter.dart';
 import 'services/muted_updates_store.dart';
 import 'services/read_event_store.dart';
 import 'services/reader_prefs_store.dart';
+import 'services/secure_screen_service.dart';
 import 'services/update_known_store.dart';
 import 'services/update_settings_store.dart';
 import 'theme/app_theme.dart';
@@ -68,16 +70,24 @@ Future<void> main() async {
   final catalog = CatalogProvider(mangaPreferences: mangaPrefs);
 
   // Warm installed community extensions via the fast icon-less metadata path
-  // and register enabled adapters on CatalogProvider.
+  // and register all enabled adapters on CatalogProvider (Enabled Languages
+  // filters browse/picker views via `visibleExtensionSources` without hiding
+  // adapters from existing bookmarks, downloads, or chapter updates).
+  var lastEnabledLanguages =
+      Set<String>.of(MihonExtensionService.instance.enabledLanguages);
+
   Future<void> warmExtensions() async {
     try {
       final extService = MihonExtensionService.instance;
       await extService.initialize();
+      lastEnabledLanguages = Set<String>.of(extService.enabledLanguages);
       final installed = extService.installed;
       final adapters = <MihonSourceAdapter>[];
       for (final ext in installed) {
         for (final s in ext.sources) {
-          if (!extService.isSourceEnabled(s.id)) continue;
+          if (!extService.isSourceEnabled(s.id)) {
+            continue;
+          }
           adapters.add(MihonSourceAdapter(
             sourceId: s.id,
             sourceName: s.name,
@@ -97,21 +107,33 @@ Future<void> main() async {
 
   // Reactive listener: automatically keeps catalog synchronized when extensions mutate.
   MihonExtensionService.instance.addListener(() {
-    final installed = MihonExtensionService.instance.installed;
+    final extService = MihonExtensionService.instance;
+    final installed = extService.installed;
     final adapters = <MihonSourceAdapter>[];
     for (final ext in installed) {
       for (final s in ext.sources) {
-        if (!MihonExtensionService.instance.isSourceEnabled(s.id)) continue;
+        if (!extService.isSourceEnabled(s.id)) {
+          continue;
+        }
         adapters.add(MihonSourceAdapter(
           sourceId: s.id,
           sourceName: s.name,
           baseUrl: s.baseUrl,
           lang: s.lang,
-          service: MihonExtensionService.instance,
+          service: extService,
         ));
       }
     }
-    unawaited(catalog.registerExtensionSources(adapters).catchError((Object e) {
+    final currentLangs = extService.enabledLanguages;
+    final langsChanged = !setEquals(lastEnabledLanguages, currentLangs);
+    if (langsChanged) {
+      lastEnabledLanguages = Set<String>.of(currentLangs);
+    }
+    unawaited(catalog.registerExtensionSources(adapters).then((_) {
+      if (langsChanged) {
+        catalog.notifyExtensionFilterChanged();
+      }
+    }).catchError((Object e) {
       debugPrint('Extension source resync failed: $e');
     }));
   });
@@ -166,9 +188,14 @@ Future<void> main() async {
       },
       () async => connectivity.start(),
       AppVersionService.instance.init,
+      DownloadCleanupPrefs.instance.load,
     ],
   );
   unawaited(bootstrap.start());
+
+  // Apply FLAG_SECURE immediately during boot (in parallel with splash vector
+  // precaching) so Frame 0 and Recents are protected when set to Always.
+  unawaited(SecureScreenService.instance.load());
 
   // Pre-compile the inline splash SVGs before runApp() so Frame 0 of
   // SplashScreen renders immediately without blank isolate frames.
@@ -290,16 +317,38 @@ class KomaApp extends StatefulWidget {
 }
 
 class _KomaAppState extends State<KomaApp> with WidgetsBindingObserver {
+  void _deleteDownloadedChapter(String key, String chapterId) {
+    if (!widget.downloads.service.store.isDownloaded(key, chapterId)) {
+      return;
+    }
+    unawaited(widget.downloads.service.deleteChapter(key, chapterId));
+  }
+
   late final BookmarkProvider _bookmarks = BookmarkProvider(
     store: widget.bookmarkStore,
     localProgress: widget.localProgress,
     readEvents: widget.readEvents,
     onBookmarkRemoved: widget.downloads.service.deleteTitle,
+    onChapterCompleted: (key, chapterId, {required bool isPinned}) {
+      final cleanup = DownloadCleanupPrefs.instance;
+      if (!cleanup.shouldDelete(isPinned: isPinned)) {
+        return;
+      }
+      if (!widget.downloads.service.store.isDownloaded(key, chapterId)) {
+        return;
+      }
+      if (cleanup.isActiveChapter(key, chapterId)) {
+        cleanup.deferDelete(key, chapterId);
+        return;
+      }
+      unawaited(widget.downloads.service.deleteChapter(key, chapterId));
+    },
   )..startListening();
 
   @override
   void initState() {
     super.initState();
+    DownloadCleanupPrefs.instance.onDeleteChapter = _deleteDownloadedChapter;
     WidgetsBinding.instance.addObserver(this);
   }
 
@@ -311,6 +360,10 @@ class _KomaAppState extends State<KomaApp> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    if (DownloadCleanupPrefs.instance.onDeleteChapter ==
+        _deleteDownloadedChapter) {
+      DownloadCleanupPrefs.instance.onDeleteChapter = null;
+    }
     WidgetsBinding.instance.removeObserver(this);
     _bookmarks.dispose();
     super.dispose();

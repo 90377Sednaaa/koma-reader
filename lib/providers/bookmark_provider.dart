@@ -31,6 +31,7 @@ class BookmarkProvider extends ChangeNotifier {
     LocalProgressStore? localProgress,
     this.readEvents,
     this.onBookmarkRemoved,
+    this.onChapterCompleted,
     ChapterStore? chapters,
   })  : _store = store ?? BookmarkStore(),
         _localProgress = localProgress ?? LocalProgressStore(),
@@ -43,6 +44,12 @@ class BookmarkProvider extends ChangeNotifier {
   /// Invoked when a saved title is removed so callers can clean up
   /// device-local side data (the download service deletes its chapters).
   final void Function(String key)? onBookmarkRemoved;
+
+  /// Invoked whenever a chapter newly transitions to completed (either via
+  /// reading to the end or marking read), so callers can apply auto-cleanup
+  /// rules such as deleting downloaded chapters after reading.
+  final void Function(String key, String chapterId, {required bool isPinned})?
+      onChapterCompleted;
 
   @override
   void dispose() {
@@ -544,6 +551,7 @@ class BookmarkProvider extends ChangeNotifier {
     required int chapterIndex,
     String? chapterLabel,
     double? chapterNumber,
+    bool wasPinned = false,
   }) {
     if (_progressEvents.isClosed) return;
     // Stats logging rides the same broadcast, best-effort: a chapter
@@ -557,6 +565,7 @@ class BookmarkProvider extends ChangeNotifier {
         chapterId,
       ).catchError((Object _) {}));
     }
+    onChapterCompleted?.call(row.key, chapterId, isPinned: wasPinned);
     _progressEvents.add(BookmarkProgressEvent(
       key: row.key,
       sourceId: row.sourceId,
@@ -864,10 +873,13 @@ class BookmarkProvider extends ChangeNotifier {
         // Identity comes from the row itself; mark-read events carry no real
         // list position (-1) because the source chapter list is not in hand.
         for (final id in freshlyAdded) {
-          _emitChapterCompleted(existing,
-              chapterId: id,
-              chapterIndex: -1,
-              chapterNumber: chapterNumbersById[id]);
+          _emitChapterCompleted(
+            existing,
+            chapterId: id,
+            chapterIndex: -1,
+            chapterNumber: chapterNumbersById[id],
+            wasPinned: existing.pinnedChapterId == id,
+          );
         }
       }
       return existing.copyWith(completedChapterIds: ids.toList());
@@ -946,14 +958,18 @@ class BookmarkProvider extends ChangeNotifier {
     }
     // Reaching the pinned chapter's end consumes the pin: it has served its
     // purpose as a resume anchor and must not pull the reader back.
-    if (chapterCompleted && next.pinnedChapterId == chapterId) {
+    final wasPinned = next.pinnedChapterId == chapterId;
+    if (chapterCompleted && wasPinned) {
       next = next.copyWith(pinnedChapterId: '', pinnedChapterIndex: 0);
     }
     if (newlyCompleted) {
-      _emitChapterCompleted(next,
-          chapterId: chapterId,
-          chapterIndex: chapterIndex,
-          chapterLabel: chapterLabel);
+      _emitChapterCompleted(
+        next,
+        chapterId: chapterId,
+        chapterIndex: chapterIndex,
+        chapterLabel: chapterLabel,
+        wasPinned: wasPinned,
+      );
     }
     await _writeProgress(next);
     await _recordChapterProgress(
@@ -1069,14 +1085,18 @@ class BookmarkProvider extends ChangeNotifier {
       );
     }
     // Same pin-consumption rule as the Firestore tier of [saveProgress].
-    if (chapterCompleted && next.pinnedChapterId == chapterId) {
+    final wasPinned = next.pinnedChapterId == chapterId;
+    if (chapterCompleted && wasPinned) {
       next = next.copyWith(pinnedChapterId: '', pinnedChapterIndex: 0);
     }
     if (newlyCompleted) {
-      _emitChapterCompleted(next,
-          chapterId: chapterId,
-          chapterIndex: chapterIndex,
-          chapterLabel: chapterLabel);
+      _emitChapterCompleted(
+        next,
+        chapterId: chapterId,
+        chapterIndex: chapterIndex,
+        chapterLabel: chapterLabel,
+        wasPinned: wasPinned,
+      );
     }
     _localItems[key] = next;
     notifyListeners();
