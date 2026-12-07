@@ -50,7 +50,11 @@ class KomaDatabase {
   /// v5 adds `memo` to `chapters` so cold reader opens from `ChapterStore` can
   /// resolve page lists for memo-dependent Mihon extensions without blocking on
   /// a chapter-list HTTP scrape first.
-  static const int _dbVersion = 5;
+  ///
+  /// v6 promotes `updates` and `manga_metadata` out of `kv_store` JSON blobs
+  /// into indexed per-key tables so update sweeps and metadata prefetching execute
+  /// O(1) row writes with bounded SQL LRU eviction instead of rewriting full blobs.
+  static const int _dbVersion = 6;
 
   static const String _tableKv = 'kv_store';
 
@@ -68,6 +72,13 @@ class KomaDatabase {
 
   /// Per-chapter downloaded entries, keyed by `(bookmark_key, chapter_id)`.
   static const String tableDownloads = 'downloads';
+
+  /// Per-bookmark chapter update notifications, keyed by `bookmark_key`.
+  static const String tableUpdates = 'updates';
+
+  /// Per-series cached AniList/source metadata, keyed by `cache_key` with
+  /// recency-indexed LRU eviction.
+  static const String tableMangaMetadata = 'manga_metadata';
 
   /// Column list for [tableChapters], in `ChapterRecord` order.
   static const List<String> chapterColumns = [
@@ -118,9 +129,18 @@ class KomaDatabase {
           version: _dbVersion,
           onConfigure: (db) async {
             // WAL allows concurrent reads while writing and reduces fsync stalls.
+            // NORMAL synchronous + busy_timeout + MEMORY temp_store keep
+            // concurrent download/update writes fast and lock-safe under WAL.
             if (_customPath != inMemoryDatabasePath) {
               try {
                 await db.rawQuery('PRAGMA journal_mode = WAL');
+                await db.execute('PRAGMA synchronous = NORMAL');
+                await db.execute('PRAGMA busy_timeout = 5000');
+                await db.execute('PRAGMA temp_store = MEMORY');
+              } catch (_) {}
+            } else {
+              try {
+                await db.execute('PRAGMA busy_timeout = 5000');
               } catch (_) {}
             }
           },
@@ -130,6 +150,8 @@ class KomaDatabase {
             await _createBookmarksTable(db);
             await _createReadingEventsTable(db);
             await _createDownloadsTables(db);
+            await _createUpdatesTable(db);
+            await _createMangaMetadataTable(db);
           },
           onUpgrade: (db, oldVersion, newVersion) async {
             if (oldVersion < 2) {
@@ -148,6 +170,12 @@ class KomaDatabase {
             }
             if (oldVersion < 5) {
               await _addChapterMemoColumnIfMissing(db);
+            }
+            if (oldVersion < 6) {
+              await _createUpdatesTable(db);
+              await _backfillUpdates(db);
+              await _createMangaMetadataTable(db);
+              await _backfillMangaMetadata(db);
             }
           },
         ),
@@ -275,6 +303,218 @@ class KomaDatabase {
       'CREATE INDEX idx_downloads_bookmark '
       'ON $tableDownloads (bookmark_key)',
     );
+  }
+
+  static Future<void> _createUpdatesTable(DatabaseExecutor db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS $tableUpdates (
+        bookmark_key TEXT PRIMARY KEY,
+        title TEXT NOT NULL DEFAULT '',
+        cover_url TEXT NOT NULL DEFAULT '',
+        mal_id INTEGER NOT NULL DEFAULT 0,
+        source_id TEXT NOT NULL DEFAULT '',
+        source_key TEXT NOT NULL DEFAULT '',
+        new_count INTEGER NOT NULL DEFAULT 0,
+        started INTEGER NOT NULL DEFAULT 0,
+        latest_label TEXT NOT NULL DEFAULT '',
+        latest_index INTEGER NOT NULL DEFAULT 0,
+        checked_at_ms INTEGER NOT NULL DEFAULT 0
+      )
+    ''');
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_updates_checked_at '
+      'ON $tableUpdates (checked_at_ms DESC)',
+    );
+  }
+
+  static Future<void> _createMangaMetadataTable(DatabaseExecutor db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS $tableMangaMetadata (
+        cache_key TEXT PRIMARY KEY,
+        payload TEXT NOT NULL,
+        updated_at_ms INTEGER NOT NULL DEFAULT 0
+      )
+    ''');
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_manga_metadata_updated '
+      'ON $tableMangaMetadata (updated_at_ms DESC)',
+    );
+  }
+
+  /// Seeds v6 `updates` rows from legacy `kv_store['persisted_updates']`
+  /// sequentially, then deletes the legacy blob to prevent resurrection.
+  static Future<void> _backfillUpdates(DatabaseExecutor db) async {
+    try {
+      final rows = await db.query(
+        _tableKv,
+        columns: ['payload'],
+        where: 'store_key = ?',
+        whereArgs: const ['persisted_updates'],
+        limit: 1,
+      );
+      if (rows.isEmpty) return;
+      final payload = rows.first['payload'];
+      if (payload is String && payload.isNotEmpty) {
+        final decoded = jsonDecode(payload);
+        if (decoded is Map) {
+          for (final entry in decoded.entries) {
+            final key = entry.key;
+            final value = entry.value;
+            if (key is! String || key.isEmpty || value is! Map) continue;
+            final checkedAtMs = DateTime.tryParse('${value['checkedAt']}')
+                    ?.millisecondsSinceEpoch ??
+                0;
+            await db.insert(
+              tableUpdates,
+              {
+                'bookmark_key': (value['key'] as String?)?.isNotEmpty == true
+                    ? value['key'] as String
+                    : key,
+                'title': '${value['title'] ?? ''}',
+                'cover_url': '${value['coverUrl'] ?? ''}',
+                'mal_id': (value['malId'] as num?)?.toInt() ?? 0,
+                'source_id': '${value['sourceId'] ?? ''}',
+                'source_key': '${value['sourceKey'] ?? ''}',
+                'new_count': (value['newCount'] as num?)?.toInt() ?? 0,
+                'started': value['started'] == true ? 1 : 0,
+                'latest_label': '${value['latestLabel'] ?? ''}',
+                'latest_index': (value['latestIndex'] as num?)?.toInt() ?? 0,
+                'checked_at_ms': checkedAtMs,
+              },
+              conflictAlgorithm: ConflictAlgorithm.ignore,
+            );
+          }
+        }
+      }
+      await db.delete(
+        _tableKv,
+        where: 'store_key = ?',
+        whereArgs: const ['persisted_updates'],
+      );
+    } catch (_) {
+      // An upgrade must never fail the open.
+    }
+  }
+
+  /// Seeds v6 `manga_metadata` rows from legacy
+  /// `kv_store['unified_manga_metadata_cache_v2']`, preserving insertion
+  /// recency via ascending `updated_at_ms`, then deletes the legacy blob.
+  static Future<void> _backfillMangaMetadata(DatabaseExecutor db) async {
+    try {
+      final rows = await db.query(
+        _tableKv,
+        columns: ['payload'],
+        where: 'store_key = ?',
+        whereArgs: const ['unified_manga_metadata_cache_v2'],
+        limit: 1,
+      );
+      if (rows.isEmpty) return;
+      final payload = rows.first['payload'];
+      if (payload is String && payload.isNotEmpty) {
+        final decoded = jsonDecode(payload);
+        if (decoded is Map) {
+          final entries = decoded.entries.toList();
+          // Keep at most the newest 500 entries matching the cache cap.
+          final start = entries.length > 500 ? entries.length - 500 : 0;
+          final baseMs =
+              DateTime.now().millisecondsSinceEpoch - (entries.length - start);
+          for (var i = start; i < entries.length; i++) {
+            final key = entries[i].key;
+            final value = entries[i].value;
+            if (key is! String || key.isEmpty || value is! Map) continue;
+            await db.insert(
+              tableMangaMetadata,
+              {
+                'cache_key': key,
+                'payload': jsonEncode(value),
+                'updated_at_ms': baseMs + (i - start),
+              },
+              conflictAlgorithm: ConflictAlgorithm.ignore,
+            );
+          }
+        }
+      }
+      await db.delete(
+        _tableKv,
+        where: 'store_key = ?',
+        whereArgs: const ['unified_manga_metadata_cache_v2'],
+      );
+    } catch (_) {
+      // An upgrade must never fail the open.
+    }
+  }
+
+  /// Prunes stale `updates` rows not belonging to [activeBookmarkKeys] and
+  /// stale `chapters` rows not belonging to [activeBookmarkKeys] or
+  /// [preservedProgressKeys] (demoted local-progress titles).
+  ///
+  /// Returns `(updatesDeleted, chaptersDeleted)`.
+  Future<({int updatesDeleted, int chaptersDeleted})> cleanupOrphanRows({
+    required Set<String> activeBookmarkKeys,
+    Set<String> preservedProgressKeys = const {},
+  }) async {
+    final db = await _ensureOpen();
+    if (db == null) return (updatesDeleted: 0, chaptersDeleted: 0);
+
+    var updatesDeleted = 0;
+    var chaptersDeleted = 0;
+    try {
+      final keepChapters = <String>{
+        ...activeBookmarkKeys,
+        ...preservedProgressKeys,
+      };
+      await db.transaction((txn) async {
+        final updateRows = await txn.query(
+          tableUpdates,
+          columns: const ['bookmark_key'],
+        );
+        final staleUpdates = <String>[
+          for (final row in updateRows)
+            if (row['bookmark_key'] is String &&
+                !activeBookmarkKeys.contains(row['bookmark_key'] as String))
+              row['bookmark_key'] as String,
+        ];
+        for (var i = 0; i < staleUpdates.length; i += 500) {
+          final chunk =
+              staleUpdates.sublist(i, (i + 500).clamp(0, staleUpdates.length));
+          final placeholders = List.filled(chunk.length, '?').join(', ');
+          updatesDeleted += await txn.delete(
+            tableUpdates,
+            where: 'bookmark_key IN ($placeholders)',
+            whereArgs: chunk,
+          );
+        }
+
+        final chapterKeys = await txn.rawQuery(
+          'SELECT DISTINCT bookmark_key FROM $tableChapters',
+        );
+        final staleChapterKeys = <String>[
+          for (final row in chapterKeys)
+            if (row['bookmark_key'] is String &&
+                !keepChapters.contains(row['bookmark_key'] as String))
+              row['bookmark_key'] as String,
+        ];
+        for (var i = 0; i < staleChapterKeys.length; i += 500) {
+          final chunk = staleChapterKeys.sublist(
+            i,
+            (i + 500).clamp(0, staleChapterKeys.length),
+          );
+          final placeholders = List.filled(chunk.length, '?').join(', ');
+          chaptersDeleted += await txn.delete(
+            tableChapters,
+            where: 'bookmark_key IN ($placeholders)',
+            whereArgs: chunk,
+          );
+        }
+      });
+    } catch (e, st) {
+      CrashLogService.instance.recordSoftError(
+        e,
+        stack: st,
+        context: 'KomaDatabase.cleanupOrphanRows',
+      );
+    }
+    return (updatesDeleted: updatesDeleted, chaptersDeleted: chaptersDeleted);
   }
 
   /// Seeds v4 `reading_events` rows from legacy `kv_store['reading_events']`

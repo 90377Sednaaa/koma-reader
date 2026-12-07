@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite/sqflite.dart';
 
 import '../../models/unified_manga_metadata.dart';
 import '../../services/chapter_source.dart';
@@ -18,10 +19,12 @@ class MangaMetadataService extends ChangeNotifier {
     Future<List<UnifiedMangaMetadata>> Function(String query)? resolveRemote,
     Future<UnifiedMangaMetadata?> Function(int id)? resolveRemoteById,
     SharedPreferences? prefs,
+    KomaDatabase? database,
     @visibleForTesting AniListApiClient? apiClient,
   })  : _resolveRemoteOverride = resolveRemote,
         _resolveRemoteByIdOverride = resolveRemoteById,
         _prefsOverride = prefs,
+        _dbOverride = database,
         _apiOverride = apiClient;
 
   static MangaMetadataService? _instance;
@@ -88,7 +91,13 @@ class MangaMetadataService extends ChangeNotifier {
   final Future<UnifiedMangaMetadata?> Function(int id)?
       _resolveRemoteByIdOverride;
   final SharedPreferences? _prefsOverride;
+  final KomaDatabase? _dbOverride;
   final AniListApiClient? _apiOverride;
+
+  bool get _useDatabase => _dbOverride != null || _prefsOverride == null;
+  KomaDatabase get _db => _dbOverride ?? KomaDatabase.instance;
+
+  static const int _maxDiskEntries = 500;
 
   SharedPreferences? _prefs;
   bool _preloaded = false;
@@ -217,7 +226,8 @@ class MangaMetadataService extends ChangeNotifier {
     await _cacheMetadata(cacheKey, meta, lookupTitle: enriched.title);
   }
 
-  /// Pre-warms the in-memory cache from SharedPreferences at startup.
+  /// Pre-warms the in-memory cache from SQLite (`manga_metadata` table, v6)
+  /// or `SharedPreferences` fallback at startup.
   Future<void> preload() async {
     try {
       final prefs = await _ensurePrefs();
@@ -225,9 +235,72 @@ class MangaMetadataService extends ChangeNotifier {
       if (prefs.containsKey(_legacyStorageKey)) {
         await prefs.remove(_legacyStorageKey);
       }
-      final raw = _prefsOverride != null
-          ? prefs.getString(_storageKey)
-          : await KomaDatabase.instance.readString(_storageKey, legacyPrefs: prefs);
+
+      var hydratedAny = false;
+      if (_useDatabase) {
+        final db = await _db.open();
+        if (db != null) {
+          final rows = await db.query(
+            KomaDatabase.tableMangaMetadata,
+            columns: const ['cache_key', 'payload'],
+            orderBy: 'updated_at_ms ASC',
+          );
+          if (rows.isNotEmpty) {
+            for (final row in rows) {
+              final key = row['cache_key'];
+              final payload = row['payload'];
+              if (key is! String || payload is! String || payload.isEmpty) {
+                continue;
+              }
+              try {
+                final decoded = jsonDecode(payload);
+                if (decoded is Map) {
+                  _remember(
+                    key,
+                    UnifiedMangaMetadata.fromJson(
+                      Map<String, dynamic>.from(decoded),
+                    ),
+                  );
+                  hydratedAny = true;
+                }
+              } catch (_) {}
+            }
+          } else {
+            // One-time fallback migration if legacy SharedPreferences still
+            // holds a pre-SQLite metadata cache blob.
+            final legacyRaw = prefs.getString(_storageKey);
+            if (legacyRaw != null && legacyRaw.isNotEmpty) {
+              final decoded = jsonDecode(legacyRaw);
+              if (decoded is Map) {
+                final seed = <String, UnifiedMangaMetadata>{};
+                for (final entry in decoded.entries) {
+                  if (entry.key is String && entry.value is Map) {
+                    final meta = UnifiedMangaMetadata.fromJson(
+                      Map<String, dynamic>.from(entry.value as Map),
+                    );
+                    _remember(entry.key as String, meta);
+                    seed[entry.key as String] = meta;
+                    hydratedAny = true;
+                  }
+                }
+                if (seed.isNotEmpty) {
+                  await _writeTableBatch(db, seed);
+                }
+              }
+              try {
+                await prefs.remove(_storageKey);
+              } catch (_) {}
+            }
+          }
+          if (hydratedAny) {
+            notifyListeners();
+          }
+          _preloaded = true;
+          return;
+        }
+      }
+
+      final raw = prefs.getString(_storageKey);
       if (raw != null && raw.isNotEmpty) {
         final Map<String, dynamic> store = jsonDecode(raw);
         for (final entry in store.entries) {
@@ -236,12 +309,48 @@ class MangaMetadataService extends ChangeNotifier {
               Map<String, dynamic>.from(entry.value as Map),
             );
             _remember(entry.key, meta);
+            hydratedAny = true;
           }
         }
-        notifyListeners();
+        if (hydratedAny) {
+          notifyListeners();
+        }
       }
       _preloaded = true;
     } catch (_) {}
+  }
+
+  Future<void> _writeTableBatch(
+    Database db,
+    Map<String, UnifiedMangaMetadata> entries,
+  ) async {
+    if (entries.isEmpty) return;
+    await db.transaction((txn) async {
+      var stamp = DateTime.now().millisecondsSinceEpoch;
+      final batch = txn.batch();
+      for (final entry in entries.entries) {
+        batch.insert(
+          KomaDatabase.tableMangaMetadata,
+          {
+            'cache_key': entry.key,
+            'payload': jsonEncode(entry.value.toJson()),
+            'updated_at_ms': stamp++,
+          },
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
+      }
+      await batch.commit(noResult: true);
+      // Bounded SQL LRU eviction: retain only the newest [_maxDiskEntries] rows.
+      await txn.rawDelete(
+        'DELETE FROM ${KomaDatabase.tableMangaMetadata} '
+        'WHERE cache_key NOT IN ('
+        '  SELECT cache_key FROM ${KomaDatabase.tableMangaMetadata} '
+        '  ORDER BY updated_at_ms DESC '
+        '  LIMIT ?'
+        ')',
+        const [_maxDiskEntries],
+      );
+    });
   }
 
   /// Prefetches canonical metadata for uncached feed entries in background.
@@ -698,10 +807,15 @@ class MangaMetadataService extends ChangeNotifier {
     }
     final nextWrite = _diskWriteTail.then((_) async {
       try {
+        if (_useDatabase) {
+          final db = await _db.open();
+          if (db != null) {
+            await _writeTableBatch(db, entries);
+            return;
+          }
+        }
         final prefs = await _ensurePrefs();
-        final raw = _prefsOverride != null
-          ? prefs.getString(_storageKey)
-          : await KomaDatabase.instance.readString(_storageKey, legacyPrefs: prefs);
+        final raw = prefs.getString(_storageKey);
         Map<String, dynamic> store = {};
         if (raw != null && raw.isNotEmpty) {
           store = Map<String, dynamic>.from(jsonDecode(raw) as Map);
@@ -710,22 +824,14 @@ class MangaMetadataService extends ChangeNotifier {
           store[entry.key] = entry.value.toJson();
         }
         // Cap persistent cache at 500 items to bound storage
-        if (store.length > 500) {
-          final keysToRemove = store.keys.take(store.length - 500).toList();
+        if (store.length > _maxDiskEntries) {
+          final keysToRemove =
+              store.keys.take(store.length - _maxDiskEntries).toList();
           for (final k in keysToRemove) {
             store.remove(k);
           }
         }
-        final encoded = jsonEncode(store);
-        if (_prefsOverride != null) {
-          await prefs.setString(_storageKey, encoded);
-        } else {
-          await KomaDatabase.instance.writeString(
-            _storageKey,
-            encoded,
-            fallbackPrefs: prefs,
-          );
-        }
+        await prefs.setString(_storageKey, jsonEncode(store));
       } catch (_) {}
     });
     _diskWriteTail = nextWrite;
