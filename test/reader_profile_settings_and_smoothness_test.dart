@@ -12,6 +12,7 @@ import 'package:koma/providers/bookmark_provider.dart';
 import 'package:koma/screens/profile/reader_settings_screen.dart';
 import 'package:koma/screens/reader/edge_slots.dart';
 import 'package:koma/screens/reader/manga_page_controller.dart';
+import 'package:koma/screens/reader/manga_paged_viewer.dart';
 import 'package:koma/screens/reader/reader_screen.dart';
 import 'package:koma/screens/reader/tall_strip_splitter.dart';
 import 'package:koma/services/bookmark_store.dart';
@@ -297,6 +298,49 @@ void main() {
       expect(layout.rawIndexForPage(0, 1, spreadHalf: 0), 2);
       expect(layout.rawIndexForPage(0, 1, spreadHalf: 1), 3);
       expect(layout.rawIndexForPage(0, 2), 4);
+    });
+
+    test('FastPageScrollPhysics uses Mihon ViewPager quintic ease-out with zero overshoot',
+        () {
+      const curve = MihonViewPagerCurve();
+      // Exact AndroidX ViewPager quintic: f(0.5) = 1 - 0.5^5 = 0.96875
+      expect(curve.transform(0.0), closeTo(0.0, 1e-6));
+      expect(curve.transform(0.5), closeTo(0.96875, 1e-6));
+      expect(curve.transform(1.0), closeTo(1.0, 1e-6));
+
+      const physics = FastPageScrollPhysics(parent: ClampingScrollPhysics());
+      final metrics = FixedScrollMetrics(
+        minScrollExtent: 0.0,
+        maxScrollExtent: 1200.0,
+        pixels: 460.0, // page 1.15 (dragged 60px forward on 400px viewport)
+        viewportDimension: 400.0,
+        axisDirection: AxisDirection.right,
+        devicePixelRatio: 2.0,
+      );
+
+      // Slow release (< 280 dp/s) before halfway snaps smoothly back to page 1 (400px).
+      final snapBack = physics.createBallisticSimulation(metrics, 80.0);
+      expect(snapBack, isA<ViewPagerQuinticSimulation>());
+      final backSim = snapBack! as ViewPagerQuinticSimulation;
+      expect(backSim.end, closeTo(400.0, 1e-6));
+      expect(backSim.x(backSim.durationSeconds), closeTo(400.0, 1e-6));
+      expect(backSim.isDone(backSim.durationSeconds), isTrue);
+
+      // Brisk flick (> 280 dp/s) commits forward to page 2 (800px) with zero overshoot.
+      final flickForward = physics.createBallisticSimulation(metrics, 2600.0);
+      expect(flickForward, isA<ViewPagerQuinticSimulation>());
+      final fwdSim = flickForward! as ViewPagerQuinticSimulation;
+      expect(fwdSim.end, closeTo(800.0, 1e-6));
+      for (var i = 0; i <= 20; i++) {
+        final t = fwdSim.durationSeconds * (i / 20.0);
+        final pos = fwdSim.x(t);
+        expect(pos, greaterThanOrEqualTo(460.0));
+        expect(pos, lessThanOrEqualTo(800.0));
+      }
+      // Faster flick settles faster than a slower flick.
+      final fasterFlick = physics.createBallisticSimulation(metrics, 4500.0)!
+          as ViewPagerQuinticSimulation;
+      expect(fasterFlick.durationSeconds, lessThan(fwdSim.durationSeconds));
     });
   });
 

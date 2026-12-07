@@ -485,8 +485,9 @@ class ReaderScreenState extends State<ReaderScreen>
     _pageTurnToken++;
   }
 
-  /// Duration of an animated tap / volume-key page turn.
-  static const Duration _pageTurnDuration = Duration(milliseconds: 220);
+  /// Duration of an animated tap / volume-key page turn (matched to Mihon's
+  /// `DirectionalViewPager` quintic glide).
+  static const Duration _pageTurnDuration = Duration(milliseconds: 260);
 
   /// Every image url already handed to [precacheImage] - the set-guard that
   /// keeps repeated scroll notifications from starting duplicate work.
@@ -1067,7 +1068,7 @@ class ReaderScreenState extends State<ReaderScreen>
               .animateToPage(
                 nextRaw,
                 duration: _pageTurnDuration,
-                curve: Curves.easeOutQuart,
+                curve: const MihonViewPagerCurve(),
               )
               .catchError((Object _) {})
               .whenComplete(() {
