@@ -30,6 +30,7 @@ import '../../models/reader_tap_zone_layout.dart';
 import '../../providers/bookmark_provider.dart';
 import '../../services/chapter_prewarm_service.dart';
 import '../../services/chapter_source.dart';
+import '../../services/chapter_store.dart';
 import '../../services/chapter_view_preferences.dart';
 import '../../services/connectivity_monitor.dart';
 import '../../services/download_cache_manager.dart';
@@ -93,6 +94,7 @@ class ReaderScreen extends StatefulWidget {
     this.hiddenOrigins,
     this.downloadedOnly,
     this.pageCacheManager,
+    this.chapterStore,
   }) : assert(
           (manga != null) || (source != null && entry != null),
           'Provide either a manga or an explicit source + entry.',
@@ -135,6 +137,10 @@ class ReaderScreen extends StatefulWidget {
   /// same manager). Null uses the package default; tests inject a stub.
   final BaseCacheManager? pageCacheManager;
 
+  /// Optional per-chapter SQLite store used for instant cold opens before the
+  /// background chapter-list refresh finishes. Defaults to [ChapterStore].
+  final ChapterStore? chapterStore;
+
   @override
   State<ReaderScreen> createState() => ReaderScreenState();
 }
@@ -144,6 +150,7 @@ class ReaderScreenState extends State<ReaderScreen>
   static const _modePrefKey = 'reader_mode';
 
   late final ChapterSource _source = widget.source ?? LocalSource();
+  late final ChapterStore _chapterStore = widget.chapterStore ?? ChapterStore();
 
   /// keepPage:false - a stale restored position must never win over our
   /// explicit chapter-start jumps.
@@ -406,6 +413,7 @@ class ReaderScreenState extends State<ReaderScreen>
   /// what makes the snap stutter: the image pipeline (or a Firestore write)
   /// then competes with the page-turn animation for the frame.
   final List<VoidCallback> _idleWork = [];
+  final List<VoidCallback> _criticalIdleWork = [];
   Timer? _idleDebounceTimer;
   Timer? _idleFallbackTimer;
 
@@ -485,9 +493,10 @@ class ReaderScreenState extends State<ReaderScreen>
     _pageTurnToken++;
   }
 
-  /// Duration of an animated tap / volume-key page turn (matched to Mihon's
-  /// `DirectionalViewPager` quintic glide).
-  static const Duration _pageTurnDuration = Duration(milliseconds: 260);
+  /// Duration of an animated tap / volume-key page turn (exact match to
+  /// Mihon's `DirectionalViewPager.smoothScrollTo` zero-velocity branch:
+  /// `(1 + 1) * 100 = 200 ms` with quintic ease-out).
+  static const Duration _pageTurnDuration = Duration(milliseconds: 200);
 
   /// Every image url already handed to [precacheImage] - the set-guard that
   /// keeps repeated scroll notifications from starting duplicate work.
@@ -662,6 +671,16 @@ class ReaderScreenState extends State<ReaderScreen>
   ReaderColorFilter _colorFilter = ReaderColorFilter.none;
   double _controlsTapSensitivity = kDefaultControlsTapSensitivity;
   ReaderDoubleTapZoomSpeed _doubleTapZoomSpeed = ReaderDoubleTapZoomSpeed.fast;
+  bool _pageTransitions = true;
+  bool _alwaysShowChapterTransition = true;
+  bool _previousResamplingEnabled = false;
+  bool _resamplingManaged = false;
+
+  /// True when running under the real production [WidgetsFlutterBinding]
+  /// (as opposed to a headless test binding with a synthetic clock whose
+  /// events would stall in `PointerEventResampler`).
+  static bool shouldEnableTouchResampling(WidgetsBinding binding) =>
+      binding is WidgetsFlutterBinding;
 
   @override
   void initState() {
@@ -685,6 +704,16 @@ class ReaderScreenState extends State<ReaderScreen>
       }
     }
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+    // Align high-frequency touch digitizer samples (120–240Hz) to the display
+    // VSync (especially impactful on 60Hz panels), matching native Android
+    // InputEventReceiver resampling for judder-free drags and clean fling
+    // release velocity into the quintic snap.
+    if (shouldEnableTouchResampling(WidgetsBinding.instance)) {
+      _previousResamplingEnabled = GestureBinding.instance.resamplingEnabled;
+      GestureBinding.instance.resamplingEnabled = true;
+      _resamplingManaged = true;
+    }
+    unawaited(ReaderPageAspectRatioCache.ensureLoaded());
     if (widget.entry?.format == 'manhwa') {
       _mode = ReaderMode.vertical;
     }
@@ -790,6 +819,11 @@ class ReaderScreenState extends State<ReaderScreen>
     }
     _pagedControllers.clear();
     _setWakelock(false);
+    ReaderPageAspectRatioCache.flushPendingPersist();
+    if (_resamplingManaged) {
+      GestureBinding.instance.resamplingEnabled = _previousResamplingEnabled;
+      _resamplingManaged = false;
+    }
     unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
     super.dispose();
   }
@@ -993,6 +1027,9 @@ class ReaderScreenState extends State<ReaderScreen>
       final colorFilter = _readerPrefs.colorFilter;
       final controlsTapSensitivity = _readerPrefs.controlsTapSensitivity;
       final doubleTapZoomSpeed = _readerPrefs.doubleTapZoomSpeed;
+      final pageTransitions = _readerPrefs.pageTransitions;
+      final alwaysShowChapterTransition =
+          _readerPrefs.alwaysShowChapterTransition;
       if (!mounted) return;
       setState(() {
         _dim = ((prefs.getInt(_dimPrefKey) ?? 0).clamp(0, 75)) / 100;
@@ -1020,6 +1057,8 @@ class ReaderScreenState extends State<ReaderScreen>
         _colorFilter = colorFilter;
         _controlsTapSensitivity = controlsTapSensitivity;
         _doubleTapZoomSpeed = doubleTapZoomSpeed;
+        _pageTransitions = pageTransitions;
+        _alwaysShowChapterTransition = alwaysShowChapterTransition;
       });
       unawaited(VolumeKeyChannel.instance.setInterceptEnabled(_volumePaging));
       if (_autoDownloadNext && _chapters != null) {
@@ -1044,12 +1083,10 @@ class ReaderScreenState extends State<ReaderScreen>
   /// from `finishedInfo`/`prevInfo` into the adjacent chapter when at the chain
   /// boundary.
   ///
-  /// Animated rather than cut: Mihon drives tap and volume turns through
-  /// `pager.setCurrentItem(pos, usePageTransitions)`, and an instantaneous
-  /// `jumpToPage` is the difference between a reader that feels like it is
-  /// turning a page and one that teleports. 220 ms `easeOutQuart` matches the
-  /// native ViewPager curve closely enough that a tap turn and a swipe turn
-  /// read as the same gesture.
+  /// Animated when [_pageTransitions] is enabled: Mihon drives tap and volume
+  /// turns through `pager.setCurrentItem(pos, usePageTransitions)` using a
+  /// 200 ms quintic ease-out (`(t - 1)^5 + 1`). When disabled, cuts immediately
+  /// via `jumpToPage`.
   void _stepPagedSlot(int delta) {
     if (!_pageController.hasClients) return;
     final currentRaw = _pagedStepTarget ??
@@ -1062,7 +1099,7 @@ class ReaderScreenState extends State<ReaderScreen>
       final token = ++_pageTurnToken;
       _pagedStepTarget = nextRaw;
       _displayedRawIndex = nextRaw;
-      if (_pageController.position.hasContentDimensions) {
+      if (_pageTransitions && _pageController.position.hasContentDimensions) {
         unawaited(
           _pageController
               .animateToPage(
@@ -1105,11 +1142,15 @@ class ReaderScreenState extends State<ReaderScreen>
       final pos = _verticalController.position;
       final target = (pos.pixels + (isNext ? step : -step))
           .clamp(pos.minScrollExtent, pos.maxScrollExtent);
-      unawaited(_verticalController.animateTo(
-        target,
-        duration: const Duration(milliseconds: 220),
-        curve: Curves.easeOutCubic,
-      ));
+      if (_pageTransitions) {
+        unawaited(_verticalController.animateTo(
+          target,
+          duration: const Duration(milliseconds: 200),
+          curve: Curves.easeOutCubic,
+        ));
+      } else {
+        _verticalController.jumpTo(target);
+      }
       return;
     }
     if (!_pageController.hasClients) return;
@@ -1268,6 +1309,37 @@ class ReaderScreenState extends State<ReaderScreen>
           setState(() => _autoDownloadWifiOnly = v);
           await _readerPrefs.setAutoDownloadWifiOnly(v);
         },
+        pageTransitions: _pageTransitions,
+        onPageTransitionsChanged: (v) async {
+          setState(() => _pageTransitions = v);
+          await _readerPrefs.setPageTransitions(v);
+        },
+        alwaysShowChapterTransition: _alwaysShowChapterTransition,
+        onAlwaysShowChapterTransitionChanged: (v) async {
+          final anchorChapter = _chapterIndex;
+          final anchorPage = _pageIndex;
+          setState(() => _alwaysShowChapterTransition = v);
+          await _readerPrefs.setAlwaysShowChapterTransition(v);
+          if (!mounted) return;
+          if (_mode == ReaderMode.vertical) {
+            _jumpVerticalTo(anchorPage);
+          } else {
+            final nextRaw = _chainLayout.rawIndexForPage(
+              anchorChapter,
+              anchorPage,
+              spreadHalf: _activeSpreadHalf,
+            );
+            if (nextRaw != null && _pageController.hasClients) {
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (!mounted || !_pageController.hasClients) return;
+                _pageController.jumpToPage(nextRaw);
+                _displayedRawIndex = nextRaw;
+                _clearPagedStepTarget();
+                _syncPagedZoomLock();
+              });
+            }
+          }
+        },
       );
     } finally {
       _isSettingsSheetOpen = false;
@@ -1335,7 +1407,8 @@ class ReaderScreenState extends State<ReaderScreen>
   double _cachedVerticalExtent = 0;
 
   double get _verticalPageExtent {
-    final width = MediaQuery.sizeOf(context).width;
+    final size = MediaQuery.sizeOf(context);
+    final width = size.width;
     if (_cachedVerticalExtentRevision == _verticalExtentRevision &&
         _cachedVerticalExtentWidth == width) {
       return _cachedVerticalExtent;
@@ -1345,7 +1418,7 @@ class ReaderScreenState extends State<ReaderScreen>
         if (height > 0) height,
     ];
     if (measured.isEmpty) {
-      _cachedVerticalExtent = width * 1.42;
+      _cachedVerticalExtent = defaultVerticalPagePlaceholderHeight(size);
     } else {
       measured.sort();
       _cachedVerticalExtent = measured[measured.length ~/ 2];
@@ -1390,6 +1463,22 @@ class ReaderScreenState extends State<ReaderScreen>
   /// the next access.
   void _onVerticalTileHeight(int chapterIndex, int pageIndex, double height) {
     if (height <= 0 || pageIndex < 0) return;
+    final isFailedPage =
+        chapterIndex == _chapterIndex && _pageErrors.contains(pageIndex);
+    if (!isFailedPage && _settledPages.contains((chapterIndex, pageIndex))) {
+      final chunks = _chunksFor(chapterIndex, pageIndex);
+      if (chunks.isNotEmpty && chunks.first.isNotEmpty) {
+        final width = MediaQuery.maybeSizeOf(context)?.width ?? 0.0;
+        final contentHeight = height - _verticalPageGap;
+        if (width > 0 && contentHeight > 0) {
+          ReaderPageAspectRatioCache.record(
+            chunks.first,
+            width: width,
+            height: contentHeight,
+          );
+        }
+      }
+    }
     if (_verticalChainHeights[(chapterIndex, pageIndex)] != height) {
       _verticalChainHeights[(chapterIndex, pageIndex)] = height;
       _invalidateVerticalExtent();
@@ -1466,6 +1555,29 @@ class ReaderScreenState extends State<ReaderScreen>
       }
     }
 
+    // Mihon-style cold open: when the caller did not hand us a pre-resolved
+    // chapter list (Library, Continue Reading, notifications, deep links),
+    // seed from SQLite (`ChapterStore`) first so page 1 can start fetching
+    // immediately while the source chapter list refreshes in the background.
+    var openedFromChapterStore = false;
+    if (_chapters == null && _bookmarkKey.isNotEmpty) {
+      try {
+        final cachedRaw = await _chapterStore.cachedChaptersFor(_bookmarkKey);
+        if (!mounted) return;
+        if (cachedRaw.isNotEmpty) {
+          final filteredCached = _filterReadingChapters(cachedRaw);
+          if (filteredCached.isNotEmpty &&
+              _canEarlyOpenFromCachedChapters(filteredCached)) {
+            _allChapters = cachedRaw;
+            _chapters = filteredCached;
+            openedFromChapterStore = true;
+          }
+        }
+      } catch (_) {
+        // Best-effort SQLite read; fall through to the live source fetch.
+      }
+    }
+
     if (_chapters == null) {
       setState(() {
         _error = null;
@@ -1479,9 +1591,9 @@ class ReaderScreenState extends State<ReaderScreen>
       });
     }
 
-    // Detail already holds this source's chapter list, so open the resume
-    // chapter before the list round-trip. The refresh below still runs; it
-    // only remaps the index, so a chapter published since Detail loaded
+    // Detail or ChapterStore already holds this title's chapter list, so open
+    // the resume chapter before the list round-trip. The refresh below still
+    // runs; it only remaps the index, so a chapter published since last load
     // cannot slide the reader onto a different chapter mid-read.
     Future<void>? earlyOpen;
     if (_chapters != null && _chapters!.isNotEmpty) {
@@ -1500,6 +1612,7 @@ class ReaderScreenState extends State<ReaderScreen>
       if (chapters.isNotEmpty) {
         sourceReturnedChapters = true;
         _allChapters = chapters;
+        unawaited(_chapterStore.syncSourceChapters(_bookmarkKey, chapters));
         final filtered = _filterReadingChapters(chapters);
         if (filtered.isEmpty) {
           setState(() {
@@ -1647,11 +1760,43 @@ class ReaderScreenState extends State<ReaderScreen>
     // The early open already painted the chapter (or is still fetching it).
     if (earlyOpen != null) {
       if (_pages.isEmpty && _pageError == null) await earlyOpen;
-      if (!mounted || _pages.isNotEmpty || _pageError != null) return;
+      if (!mounted) return;
+      if (_pages.isNotEmpty) return;
+      // If a cached chapter from ChapterStore failed (e.g. a legacy pre-v5 row
+      // lacking `memo`) and the background refresh returned fresh chapters,
+      // retry once with the fresh chapter metadata before surfacing an error.
+      if (openedFromChapterStore &&
+          sourceReturnedChapters &&
+          _pageError != null &&
+          _chapterIndex >= 0 &&
+          _chapterIndex < _chapters!.length) {
+        await _openChapter(_chapterIndex);
+        return;
+      }
+      if (_pageError != null) return;
     }
 
     final start = _resolveStartIndex(_chapters!);
     await _openChapter(start);
+  }
+
+  /// Ensures a cold open from SQLite only starts early when the cached rows
+  /// actually contain the requested or resumed chapter (so a sparse 1-row
+  /// table cannot briefly open the wrong chapter before the network list lands).
+  bool _canEarlyOpenFromCachedChapters(List<Chapter> cached) {
+    if (cached.isEmpty) return false;
+    final explicit = widget.initialChapterIndex;
+    if (explicit != null) {
+      return explicit >= 0 && explicit < cached.length;
+    }
+    final bookmark =
+        context.read<BookmarkProvider>().progressFor(_bookmarkKey);
+    if (bookmark == null) return true;
+    final targetId = bookmark.pinnedChapterId.isNotEmpty
+        ? bookmark.pinnedChapterId
+        : bookmark.lastChapterId;
+    if (targetId.isEmpty) return true;
+    return cached.any((c) => c.id == targetId);
   }
 
   /// Automatically recovers when the device transitions from offline -> online
@@ -1670,6 +1815,7 @@ class ReaderScreenState extends State<ReaderScreen>
         }
         if (!mounted || fresh.isEmpty) return;
         _allChapters = fresh;
+        unawaited(_chapterStore.syncSourceChapters(_bookmarkKey, fresh));
         final filtered = _filterReadingChapters(fresh);
         if (filtered.isEmpty) {
           setState(() {
@@ -2002,8 +2148,143 @@ class ReaderScreenState extends State<ReaderScreen>
     }
   }
 
-  /// Resolves the anchor page first (Chunk 1), then any deferred URLs in the
-  /// nearby reading window so they enter [_prefetchQueue] seamlessly.
+  /// Resolves multiple deferred page URLs in a single native IPC call,
+  /// applying all resolved URLs in one `setState` instead of one per page.
+  Future<void> _ensurePagesResolvedBatch(
+    int chapterIndex,
+    List<int> pageIndices,
+  ) async {
+    final source = _source;
+    if (source is! MihonSourceAdapter) return;
+    final refs = _deferredPageRefs[chapterIndex];
+    if (refs == null || pageIndices.isEmpty) return;
+
+    final targets = <int>[];
+    final seen = <int>{};
+    for (final pageIndex in pageIndices) {
+      if (pageIndex < 0 || pageIndex >= refs.length) continue;
+      if (!seen.add(pageIndex)) continue;
+      if (refs[pageIndex].isResolved) continue;
+      final key = (chapterIndex, pageIndex);
+      if (_resolvingDeferredPages.contains(key)) continue;
+      targets.add(pageIndex);
+    }
+    if (targets.isEmpty) return;
+    if (targets.length == 1) {
+      await _ensurePageResolved(chapterIndex, targets.single);
+      return;
+    }
+
+    final batchRefs = <MihonPageRef>[];
+    final indexByRefIndex = <int, int>{};
+    for (final pageIndex in targets) {
+      final key = (chapterIndex, pageIndex);
+      _resolvingDeferredPages.add(key);
+      _deferredPageErrors.remove(key);
+      final ref = refs[pageIndex];
+      batchRefs.add(ref);
+      indexByRefIndex[ref.index] = pageIndex;
+    }
+
+    try {
+      final resolvedMap = await source.resolvePageUrls(batchRefs);
+      if (!mounted) return;
+
+      final liveRefs = _deferredPageRefs[chapterIndex];
+      final neighbor = _neighborUrls[chapterIndex];
+      List<List<String>>? updatedNeighbor;
+      List<String>? updatedPages;
+      List<List<String>>? updatedChunks;
+      final prefetchRequests = <PrefetchRequest>[];
+      var currentChapterChanged = false;
+
+      for (final pageIndex in targets) {
+        final refIndex = batchRefs
+            .firstWhere((r) => indexByRefIndex[r.index] == pageIndex)
+            .index;
+        final resolved = resolvedMap[refIndex];
+        final key = (chapterIndex, pageIndex);
+        if (resolved == null || resolved.isEmpty) {
+          _deferredPageErrors.add(key);
+          if (chapterIndex == _chapterIndex) {
+            _recordPageError(pageIndex);
+            _onPageImageSettled(chapterIndex, pageIndex);
+            currentChapterChanged = true;
+          }
+          continue;
+        }
+        if (liveRefs != null && pageIndex < liveRefs.length) {
+          liveRefs[pageIndex] =
+              liveRefs[pageIndex].copyWith(imageUrl: resolved);
+        }
+        if (neighbor != null && pageIndex < neighbor.length) {
+          updatedNeighbor ??= List<List<String>>.from(neighbor);
+          updatedNeighbor[pageIndex] = <String>[resolved];
+        }
+        if (chapterIndex == _chapterIndex &&
+            pageIndex < _pages.length &&
+            pageIndex < _pageChunks.length) {
+          updatedPages ??= List<String>.from(_pages);
+          updatedChunks ??= List<List<String>>.from(_pageChunks);
+          updatedPages[pageIndex] = resolved;
+          updatedChunks[pageIndex] = <String>[resolved];
+          _pageErrors.remove(pageIndex);
+          currentChapterChanged = true;
+          if (pageIndex != _pageIndex) {
+            prefetchRequests.add(
+              PrefetchRequest(pageIndex: pageIndex, url: resolved),
+            );
+          }
+        }
+      }
+
+      if (updatedNeighbor != null) {
+        _neighborUrls[chapterIndex] = updatedNeighbor;
+      }
+      if (currentChapterChanged) {
+        setState(() {
+          if (updatedPages != null) _pages = updatedPages;
+          if (updatedChunks != null) _pageChunks = updatedChunks;
+        });
+      }
+      if (prefetchRequests.isNotEmpty) {
+        _prefetchQueue.schedule(
+          anchorIndex: _pageIndex,
+          requests: prefetchRequests,
+        );
+      }
+      if (liveRefs != null &&
+          liveRefs.every((r) => r.isResolved) &&
+          _chapters != null &&
+          chapterIndex >= 0 &&
+          chapterIndex < _chapters!.length) {
+        _deferredPageRefs.remove(chapterIndex);
+        unawaited(source.cacheResolvedPagesIfComplete(
+          _chapters![chapterIndex],
+          liveRefs,
+        ));
+      }
+    } catch (_) {
+      if (!mounted) return;
+      var changed = false;
+      for (final pageIndex in targets) {
+        _deferredPageErrors.add((chapterIndex, pageIndex));
+        if (chapterIndex == _chapterIndex) {
+          _recordPageError(pageIndex);
+          _onPageImageSettled(chapterIndex, pageIndex);
+          changed = true;
+        }
+      }
+      if (changed) setState(() {});
+    } finally {
+      for (final pageIndex in targets) {
+        _resolvingDeferredPages.remove((chapterIndex, pageIndex));
+      }
+    }
+  }
+
+  /// Resolves the anchor page first (Chunk 1), then resolves all deferred URLs
+  /// in the nearby reading window via a single batched IPC call.
   void _resolveDeferredWindow({
     required int chapterIndex,
     required int anchor,
@@ -2014,20 +2295,11 @@ class ReaderScreenState extends State<ReaderScreen>
     if (anchor >= 0 && anchor < refs.length && !refs[anchor].isResolved) {
       unawaited(_ensurePageResolved(chapterIndex, anchor).whenComplete(() {
         if (!mounted) return;
-        for (final i in windowIndices) {
-          final cur = _deferredPageRefs[chapterIndex];
-          if (cur != null && i >= 0 && i < cur.length && !cur[i].isResolved) {
-            unawaited(_ensurePageResolved(chapterIndex, i));
-          }
-        }
+        unawaited(_ensurePagesResolvedBatch(chapterIndex, windowIndices));
       }));
       return;
     }
-    for (final i in windowIndices) {
-      if (i >= 0 && i < refs.length && !refs[i].isResolved) {
-        unawaited(_ensurePageResolved(chapterIndex, i));
-      }
-    }
+    unawaited(_ensurePagesResolvedBatch(chapterIndex, windowIndices));
   }
 
   /// The manager every page image request goes through: an explicitly
@@ -2841,7 +3113,50 @@ class ReaderScreenState extends State<ReaderScreen>
     }));
   }
 
+  ChapterChainLayout? _cachedChainLayout;
+  int? _cachedChainSignature;
+
+  int _computeChainSignature() {
+    final chapters = _chapters;
+    final totalChapters = chapters?.length ?? 0;
+    final base = totalChapters > 0
+        ? _baseChapterIndex.clamp(0, totalChapters - 1)
+        : 0;
+    var sig = Object.hash(
+      identityHashCode(chapters),
+      totalChapters,
+      base,
+      _chapterIndex,
+      _pages.length,
+      _mode,
+      _spreadMode,
+      _splitSpreadPages.isEmpty
+          ? 0
+          : Object.hashAllUnordered(_splitSpreadPages),
+      _alwaysShowChapterTransition,
+    );
+    if (totalChapters > 0) {
+      for (var i = base; i < totalChapters; i++) {
+        final int count;
+        if (i == _chapterIndex && _pages.isNotEmpty) {
+          count = _pages.length;
+        } else {
+          final neighbor = _neighborUrls[i];
+          if (i > base && (neighbor == null || neighbor.isEmpty)) break;
+          count = neighbor?.length ?? (i == base ? _pages.length : 0);
+        }
+        sig = Object.hash(sig, i, count);
+      }
+    }
+    return sig;
+  }
+
   ChapterChainLayout get _chainLayout {
+    final sig = _computeChainSignature();
+    final cached = _cachedChainLayout;
+    if (cached != null && _cachedChainSignature == sig) {
+      return cached;
+    }
     final chapters = _chainChapters;
     final base = chapters.isNotEmpty ? chapters.first.chapterIndex : _chapterIndex;
     final lastIndex = chapters.isNotEmpty ? chapters.last.chapterIndex : _chapterIndex;
@@ -2854,13 +3169,43 @@ class ReaderScreenState extends State<ReaderScreen>
         ? _chapters![lastIndex + 1].label
         : null;
 
-    return ChapterChainLayout(
+    Set<int> gapAfterIndices = const <int>{};
+    if (!_alwaysShowChapterTransition &&
+        _chapters != null &&
+        chapters.length > 1) {
+      final gaps = <int>{};
+      final allChapters = _chapters!;
+      for (var i = 0; i < chapters.length - 1; i++) {
+        final currIdx = chapters[i].chapterIndex;
+        final nextIdx = chapters[i + 1].chapterIndex;
+        if (currIdx >= 0 &&
+            currIdx < allChapters.length &&
+            nextIdx >= 0 &&
+            nextIdx < allChapters.length) {
+          final missing = missingChaptersBetween(
+            allChapters[currIdx].number,
+            allChapters[nextIdx].number,
+          );
+          if (missing > 0) {
+            gaps.add(currIdx);
+          }
+        }
+      }
+      if (gaps.isNotEmpty) gapAfterIndices = gaps;
+    }
+
+    final layout = ChapterChainLayout(
       chapters: chapters,
       hasPrev: hasPrev,
       prevLabel: prevLabel,
       hasNext: hasNext,
       nextLabel: nextLabel,
+      alwaysShowChapterTransition: _alwaysShowChapterTransition,
+      chapterGapAfterIndices: gapAfterIndices,
     );
+    _cachedChainLayout = layout;
+    _cachedChainSignature = sig;
+    return layout;
   }
 
   List<String> _chunksFor(int chapterIndex, int pageIndex) {
@@ -3007,38 +3352,41 @@ class ReaderScreenState extends State<ReaderScreen>
           // Defer heavy rebuilds, neighbor preloading, image prefetching, and
           // progress persistence until the PageView settle animation finishes
           // so crossing out of the Finished screen stays at 60/120 FPS.
-          _whenPagerIdle(() {
-            if (!mounted) return;
-            _evictDistantPagedControllers();
-            setState(() {});
-            _prefetchAheadImages();
-            _checkSmartNextChapterBuffering();
-            unawaited(_preloadNeighbors(_chapterIndex));
-            final activeChapters = _chapters;
-            if (activeChapters != null &&
-                _chapterIndex >= 0 &&
-                _chapterIndex < activeChapters.length) {
-              DownloadCleanupPrefs.instance.setActiveChapter(
-                owner: this,
-                key: _bookmarkKey,
-                chapterId: activeChapters[_chapterIndex].id,
-              );
-            }
-            unawaited(() async {
-              if (crossedForward) {
-                await _saveProgress(
-                  force: true,
-                  markCompleted: true,
-                  chapterIndexOverride: previousChapterIndex,
-                  pageIndexOverride: previousPageIndex,
-                  totalPagesOverride: previousTotalPages,
+          _whenPagerIdle(
+            () {
+              if (!mounted) return;
+              _evictDistantPagedControllers();
+              setState(() {});
+              _prefetchAheadImages();
+              _checkSmartNextChapterBuffering();
+              unawaited(_preloadNeighbors(_chapterIndex));
+              final activeChapters = _chapters;
+              if (activeChapters != null &&
+                  _chapterIndex >= 0 &&
+                  _chapterIndex < activeChapters.length) {
+                DownloadCleanupPrefs.instance.setActiveChapter(
+                  owner: this,
+                  key: _bookmarkKey,
+                  chapterId: activeChapters[_chapterIndex].id,
                 );
               }
-              if (mounted) {
-                await _saveProgress(force: true);
-              }
-            }());
-          });
+              unawaited(() async {
+                if (crossedForward) {
+                  await _saveProgress(
+                    force: true,
+                    markCompleted: true,
+                    chapterIndexOverride: previousChapterIndex,
+                    pageIndexOverride: previousPageIndex,
+                    totalPagesOverride: previousTotalPages,
+                  );
+                }
+                if (mounted) {
+                  await _saveProgress(force: true);
+                }
+              }());
+            },
+            coalesce: false,
+          );
           return;
         }
 
@@ -3211,6 +3559,11 @@ class ReaderScreenState extends State<ReaderScreen>
       _pagerIdle = true;
       _pagerIdleWaiter?.complete();
       _pagerIdleWaiter = null;
+      final critical = List<VoidCallback>.from(_criticalIdleWork);
+      _criticalIdleWork.clear();
+      for (final action in critical) {
+        action();
+      }
       final pending = List<VoidCallback>.from(_idleWork);
       _idleWork.clear();
       for (final action in pending) {
@@ -3227,25 +3580,45 @@ class ReaderScreenState extends State<ReaderScreen>
   void _whenPagerIdle(
     VoidCallback action, {
     Duration fallback = const Duration(milliseconds: 600),
+    bool coalesce = true,
   }) {
     if (_pagerIdle) {
+      if (!coalesce) {
+        _criticalIdleWork.add(action);
+      }
       // Debounce even when idle so that rapid consecutive page turns coalesce
       // and do not flood image preloading or storage writes.
       _idleDebounceTimer?.cancel();
       _idleDebounceTimer = Timer(_pagerIdleDebounce, () {
         if (!mounted) return;
-        action();
+        final critical = List<VoidCallback>.from(_criticalIdleWork);
+        _criticalIdleWork.clear();
+        for (final item in critical) {
+          item();
+        }
+        if (coalesce) {
+          action();
+        }
       });
       return;
     }
-    // Coalesce: keep only the latest idle action during active scrolling.
-    _idleWork
-      ..clear()
-      ..add(action);
+    if (coalesce) {
+      // Coalesce: keep only the latest idle action during active scrolling.
+      _idleWork
+        ..clear()
+        ..add(action);
+    } else {
+      _criticalIdleWork.add(action);
+    }
     _idleFallbackTimer?.cancel();
     _idleFallbackTimer = Timer(fallback, () {
       if (!mounted) return;
-      if (_idleWork.remove(action)) action();
+      final critical = List<VoidCallback>.from(_criticalIdleWork);
+      _criticalIdleWork.clear();
+      for (final item in critical) {
+        item();
+      }
+      if (coalesce && _idleWork.remove(action)) action();
     });
   }
 
@@ -3992,13 +4365,7 @@ class ReaderScreenState extends State<ReaderScreen>
           child: Stack(
             children: [
               Positioned.fill(
-                child: _colorFilter.colorFilter != null
-                    ? ColorFiltered(
-                        key: const ValueKey('reader_color_filter_layer'),
-                        colorFilter: _colorFilter.colorFilter!,
-                        child: _buildBody(),
-                      )
-                    : _buildBody(),
+                child: _buildBody(),
               ),
               // Ambient display filter (dim + warmth): covers the pages
               // ONLY - it sits below the tap catcher, chrome and counter
@@ -4325,6 +4692,7 @@ class ReaderScreenState extends State<ReaderScreen>
             spreadMode: _spreadMode,
             forcedHalfIndex: item.spreadHalf,
             isRtl: _mode == ReaderMode.rtl,
+            colorFilter: _colorFilter.colorFilter,
             loadingBuilder: _buildPagedLoading,
             onEdgeDragStart: _onZoomedEdgeDragStart,
             onEdgeDragUpdate: _onZoomedEdgeDragUpdate,
@@ -4518,6 +4886,7 @@ class ReaderScreenState extends State<ReaderScreen>
                             fetchTag: _fetchTagForChapter(item.chapterIndex),
                             scaleType: _scaleType,
                             splitTallStrips: true,
+                            colorFilter: _colorFilter.colorFilter,
                             fit: switch (_scaleType) {
                               ReaderScaleType.fitScreen => BoxFit.contain,
                               ReaderScaleType.fitWidth => BoxFit.fitWidth,
@@ -4587,32 +4956,14 @@ class ReaderScreenState extends State<ReaderScreen>
                   ),
                 ),
                 const SizedBox(height: 1),
-                ValueListenableBuilder<int>(
-                  valueListenable: _pageNotifier,
-                  builder: (context, pIndex, _) {
-                    final hasValidChapter = chapters.isNotEmpty &&
-                        _chapterIndex >= 0 &&
-                        _chapterIndex < chapters.length;
-                    final chapterLabel = hasValidChapter
-                        ? chapters[_chapterIndex].label
-                        : '';
-                    final subtitle = _mode == ReaderMode.vertical
-                        ? '$chapterLabel • '
-                            'Scroll • ${_pages.length} pages'
-                        : '${_pages.isEmpty ? '' : '${pIndex + 1} / ${_pages.length}'}'
-                            '${hasValidChapter && _pages.isNotEmpty ? ' • ' : ''}'
-                            '$chapterLabel';
-                    return Text(
-                      subtitle,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: _readerMuted,
-                        fontSize: 11.5,
-                      ),
-                    );
-                  },
-                ),
+                if (visible || blurMounted)
+                  ValueListenableBuilder<int>(
+                    valueListenable: _pageNotifier,
+                    builder: (context, pIndex, _) =>
+                        _topBarSubtitle(chapters, pIndex),
+                  )
+                else
+                  _topBarSubtitle(chapters, _pageIndex),
               ],
             ),
           ),
@@ -4744,50 +5095,25 @@ class ReaderScreenState extends State<ReaderScreen>
             onPressed: _showReaderSheet,
             tooltip: 'Reader settings',
           ),
-          // Mihon-style pill slider with scrub bubble
+          // Mihon-style pill slider with scrub bubble (only subscribes to
+          // _pageNotifier while the bar is visible/animating so hidden chrome
+          // never rebuilds mid-snap during reading).
           Expanded(
             child: _currentPageCount == 0
                 ? const SizedBox.shrink()
-                : ValueListenableBuilder<int>(
-                    valueListenable: _pageNotifier,
-                    builder: (context, pIndex, _) => MihonReaderSlider(
-                      pageIndex: pIndex,
-                      totalPages: _currentPageCount,
-                      isRtl: _mode == ReaderMode.rtl,
-                      onChangeStart: (_) {
-                        _isScrubbingSlider = true;
-                        _overlayTimer?.cancel();
-                      },
-                      onChangeEnd: (_) {
-                        _isScrubbingSlider = false;
-                        _showOverlay();
-                      },
-                      onPageChanged: (target) {
-                        if (target == _pageIndex) return;
-                        if (_mode == ReaderMode.vertical) {
-                          _jumpVerticalTo(target);
-                        } else {
-                          _jumpToLogical(target);
-                        }
-                      },
-                    ),
-                  ),
+                : (visible || blurMounted)
+                    ? ValueListenableBuilder<int>(
+                        valueListenable: _pageNotifier,
+                        builder: (context, pIndex, _) =>
+                            _bottomBarSlider(pIndex),
+                      )
+                    : _bottomBarSlider(_pageIndex),
           ),
           // Page indicator (e.g. 1/32, no 'p.')
           if (_currentPageCount > 0)
             ValueListenableBuilder<int>(
               valueListenable: _pageNotifier,
-              builder: (context, pIndex, _) => Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 4),
-                child: Text(
-                  '${pIndex + 1}/$_currentPageCount',
-                  style: const TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w700,
-                    color: Colors.white,
-                  ),
-                ),
-              ),
+              builder: (context, pIndex, _) => _bottomBarPageLabel(pIndex),
             ),
           // Right skip button: Previous chapter in RTL, Next chapter in LTR/Vertical
           IconButton(
@@ -4835,6 +5161,67 @@ class ReaderScreenState extends State<ReaderScreen>
               ),
             ),
           ),
+        ),
+      ),
+    );
+  }
+
+  Widget _topBarSubtitle(List<Chapter> chapters, int pIndex) {
+    final hasValidChapter = chapters.isNotEmpty &&
+        _chapterIndex >= 0 &&
+        _chapterIndex < chapters.length;
+    final chapterLabel =
+        hasValidChapter ? chapters[_chapterIndex].label : '';
+    final subtitle = _mode == ReaderMode.vertical
+        ? '$chapterLabel • '
+            'Scroll • ${_pages.length} pages'
+        : '${_pages.isEmpty ? '' : '${pIndex + 1} / ${_pages.length}'}'
+            '${hasValidChapter && _pages.isNotEmpty ? ' • ' : ''}'
+            '$chapterLabel';
+    return Text(
+      subtitle,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: const TextStyle(
+        color: _readerMuted,
+        fontSize: 11.5,
+      ),
+    );
+  }
+
+  Widget _bottomBarSlider(int pIndex) {
+    return MihonReaderSlider(
+      pageIndex: pIndex,
+      totalPages: _currentPageCount,
+      isRtl: _mode == ReaderMode.rtl,
+      onChangeStart: (_) {
+        _isScrubbingSlider = true;
+        _overlayTimer?.cancel();
+      },
+      onChangeEnd: (_) {
+        _isScrubbingSlider = false;
+        _showOverlay();
+      },
+      onPageChanged: (target) {
+        if (target == _pageIndex) return;
+        if (_mode == ReaderMode.vertical) {
+          _jumpVerticalTo(target);
+        } else {
+          _jumpToLogical(target);
+        }
+      },
+    );
+  }
+
+  Widget _bottomBarPageLabel(int pIndex) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 4),
+      child: Text(
+        '${pIndex + 1}/$_currentPageCount',
+        style: const TextStyle(
+          fontSize: 12.5,
+          fontWeight: FontWeight.w700,
+          color: Colors.white,
         ),
       ),
     );

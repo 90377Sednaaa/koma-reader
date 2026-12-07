@@ -31,6 +31,7 @@ import '../../providers/updates_provider.dart';
 import '../../services/chapter_pages.dart';
 import '../../services/chapter_prewarm_service.dart';
 import '../../services/chapter_source.dart';
+import '../../services/chapter_store.dart';
 import '../../services/chapter_view_preferences.dart';
 import '../../services/backup/backup_sources.dart'
     show canonicalKeyForSource;
@@ -1274,11 +1275,15 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
         if (chapters.isNotEmpty) {
           loaded[source.id] = chapters;
           entries.putIfAbsent(source.id, () => resolvedEntry);
+          final sourceBookmarkKey = Bookmark.keyFor(
+            prefix: source.keyPrefix,
+            key: resolvedEntry.key,
+          );
+          unawaited(
+            ChapterStore().syncSourceChapters(sourceBookmarkKey, chapters),
+          );
           _persistOfflineSnapshotIfDownloaded(
-            Bookmark.keyFor(
-              prefix: source.keyPrefix,
-              key: resolvedEntry.key,
-            ),
+            sourceBookmarkKey,
             entry: entries[source.id] ?? resolvedEntry,
             chapters: chapters,
           );

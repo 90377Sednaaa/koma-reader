@@ -539,6 +539,31 @@ class MihonSourceAdapter extends ChapterSource {
     );
   }
 
+  /// Resolves a batch of deferred pages in a single platform-channel hop,
+  /// returning `pageIndex -> resolvedImageUrl` for every page that resolved.
+  Future<Map<int, String>> resolvePageUrls(List<MihonPageRef> refs) async {
+    if (refs.isEmpty) return const <int, String>{};
+    final out = <int, String>{};
+    final pending = <Map<String, dynamic>>[];
+    for (final ref in refs) {
+      if (ref.isResolved) {
+        out[ref.index] = ref.imageUrl!;
+      } else if (ref.pageUrl.isNotEmpty) {
+        pending.add(<String, dynamic>{
+          'index': ref.index,
+          'url': ref.pageUrl,
+        });
+      }
+    }
+    if (pending.isEmpty) return out;
+    final resolved = await _service.resolvePageUrls(
+      sourceId: sourceId,
+      pages: pending,
+    );
+    out.addAll(resolved);
+    return out;
+  }
+
   /// Persists a lazily-resolved chapter page list into [MihonPageListCache]
   /// once every page slot in [refs] has a resolved [MihonPageRef.imageUrl].
   Future<void> cacheResolvedPagesIfComplete(

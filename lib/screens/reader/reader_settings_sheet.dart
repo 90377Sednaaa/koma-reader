@@ -41,6 +41,8 @@ class ReaderSettingsSheet extends StatefulWidget {
     this.autoDownloadWifiOnly = true,
     this.tapZoneLayout = ReaderTapZoneLayout.rightAndLeft,
     this.colorFilter = ReaderColorFilter.none,
+    this.pageTransitions = true,
+    this.alwaysShowChapterTransition = true,
     required this.onModeChanged,
     required this.onResetMode,
     required this.onScaleTypeChanged,
@@ -63,6 +65,8 @@ class ReaderSettingsSheet extends StatefulWidget {
     this.onTapZoneLayoutChanged,
     this.onPreviewTapZones,
     this.onColorFilterChanged,
+    this.onPageTransitionsChanged,
+    this.onAlwaysShowChapterTransitionChanged,
   });
 
   final ReaderMode currentMode;
@@ -87,6 +91,8 @@ class ReaderSettingsSheet extends StatefulWidget {
   final bool autoDownloadWifiOnly;
   final ReaderTapZoneLayout tapZoneLayout;
   final ReaderColorFilter colorFilter;
+  final bool pageTransitions;
+  final bool alwaysShowChapterTransition;
 
   final ValueChanged<ReaderMode> onModeChanged;
   final VoidCallback onResetMode;
@@ -110,6 +116,8 @@ class ReaderSettingsSheet extends StatefulWidget {
   final ValueChanged<ReaderTapZoneLayout>? onTapZoneLayoutChanged;
   final VoidCallback? onPreviewTapZones;
   final ValueChanged<ReaderColorFilter>? onColorFilterChanged;
+  final ValueChanged<bool>? onPageTransitionsChanged;
+  final ValueChanged<bool>? onAlwaysShowChapterTransitionChanged;
 
   @override
   State<ReaderSettingsSheet> createState() => _ReaderSettingsSheetState();
@@ -148,6 +156,8 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet>
   late bool _autoDownloadWifiOnly;
   late ReaderTapZoneLayout _tapZoneLayout;
   late ReaderColorFilter _colorFilter;
+  late bool _pageTransitions;
+  late bool _alwaysShowChapterTransition;
 
   @override
   void initState() {
@@ -180,6 +190,8 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet>
     _autoDownloadWifiOnly = widget.autoDownloadWifiOnly;
     _tapZoneLayout = widget.tapZoneLayout;
     _colorFilter = widget.colorFilter;
+    _pageTransitions = widget.pageTransitions;
+    _alwaysShowChapterTransition = widget.alwaysShowChapterTransition;
   }
 
   @override
@@ -267,6 +279,13 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet>
     }
     if (widget.colorFilter != oldWidget.colorFilter) {
       _colorFilter = widget.colorFilter;
+    }
+    if (widget.pageTransitions != oldWidget.pageTransitions) {
+      _pageTransitions = widget.pageTransitions;
+    }
+    if (widget.alwaysShowChapterTransition !=
+        oldWidget.alwaysShowChapterTransition) {
+      _alwaysShowChapterTransition = widget.alwaysShowChapterTransition;
     }
   }
 
@@ -981,6 +1000,38 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet>
           ),
         ),
         const SizedBox(height: 20),
+        _buildSectionHeader('PAGE & CHAPTER TRANSITIONS', colors),
+        _buildCard(
+          colors,
+          child: Column(
+            children: [
+              _buildSwitchTile(
+                key: const ValueKey('reader_page_transitions_switch'),
+                title: 'Animate page transitions',
+                subtitle: 'Smooth Mihon glide on tap and volume page turns',
+                value: _pageTransitions,
+                colors: colors,
+                onChanged: (v) {
+                  setState(() => _pageTransitions = v);
+                  widget.onPageTransitionsChanged?.call(v);
+                },
+              ),
+              _buildDivider(),
+              _buildSwitchTile(
+                key: const ValueKey('reader_chapter_transition_switch'),
+                title: 'Show chapter transition',
+                subtitle: 'Show summary page between consecutive chapters',
+                value: _alwaysShowChapterTransition,
+                colors: colors,
+                onChanged: (v) {
+                  setState(() => _alwaysShowChapterTransition = v);
+                  widget.onAlwaysShowChapterTransitionChanged?.call(v);
+                },
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 20),
         _buildSectionHeader('OFFLINE READING', colors),
         _buildCard(
           colors,
@@ -1098,6 +1149,8 @@ Future<void> showReaderSettingsSheet({
   bool autoDownloadWifiOnly = true,
   ReaderTapZoneLayout tapZoneLayout = ReaderTapZoneLayout.rightAndLeft,
   ReaderColorFilter colorFilter = ReaderColorFilter.none,
+  bool pageTransitions = true,
+  bool alwaysShowChapterTransition = true,
   required ValueChanged<ReaderMode> onModeSelected,
   required VoidCallback onResetMode,
   required ValueChanged<ReaderScaleType> onScaleSelected,
@@ -1120,6 +1173,8 @@ Future<void> showReaderSettingsSheet({
   ValueChanged<ReaderTapZoneLayout>? onTapZoneLayoutChanged,
   VoidCallback? onPreviewTapZones,
   ValueChanged<ReaderColorFilter>? onColorFilterChanged,
+  ValueChanged<bool>? onPageTransitionsChanged,
+  ValueChanged<bool>? onAlwaysShowChapterTransitionChanged,
 }) {
   return showKomaSheetModal<void>(
     context: context,
@@ -1147,6 +1202,8 @@ Future<void> showReaderSettingsSheet({
       autoDownloadWifiOnly: autoDownloadWifiOnly,
       tapZoneLayout: tapZoneLayout,
       colorFilter: colorFilter,
+      pageTransitions: pageTransitions,
+      alwaysShowChapterTransition: alwaysShowChapterTransition,
       onModeChanged: onModeSelected,
       onResetMode: onResetMode,
       onScaleTypeChanged: onScaleSelected,
@@ -1169,6 +1226,9 @@ Future<void> showReaderSettingsSheet({
       onTapZoneLayoutChanged: onTapZoneLayoutChanged,
       onPreviewTapZones: onPreviewTapZones,
       onColorFilterChanged: onColorFilterChanged,
+      onPageTransitionsChanged: onPageTransitionsChanged,
+      onAlwaysShowChapterTransitionChanged:
+          onAlwaysShowChapterTransitionChanged,
     ),
   );
 }

@@ -101,6 +101,7 @@ class ReaderPageImage extends StatelessWidget {
     this.fit = BoxFit.contain,
     this.scaleType = ReaderScaleType.fitScreen,
     this.splitTallStrips = false,
+    this.colorFilter,
     this.onPageError,
     this.onPageSettled,
     required this.retryButtonKey,
@@ -130,6 +131,10 @@ class ReaderPageImage extends StatelessWidget {
   final ReaderScaleType scaleType;
   final bool splitTallStrips;
 
+  /// Optional per-page color filter applied directly to this page's image
+  /// subtree instead of wrapping the entire vertical strip in a saveLayer.
+  final ColorFilter? colorFilter;
+
   /// Called when the page renders its failure state. Invoked during build,
   /// so receivers must only do un-notified bookkeeping (the reader's tap
   /// catcher reads that state at tap time to route the retry).
@@ -142,14 +147,26 @@ class ReaderPageImage extends StatelessWidget {
   final Key retryButtonKey;
   final GlobalKey? retryContainerKey;
 
+  Widget _applyColorFilter(Widget child) {
+    final filter = colorFilter;
+    if (filter == null) return child;
+    return ColorFiltered(
+      key: const ValueKey('reader_color_filter_layer'),
+      colorFilter: filter,
+      child: child,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     if (urls.isEmpty || (urls.length == 1 && urls.first.isEmpty)) {
       return const _PagePlaceholder();
     }
+    final primaryUrl = urls.first;
+    final knownAspectRatio = ReaderPageAspectRatioCache.peek(primaryUrl);
     final memCacheWidth = readerDecodeWidth(context, scaleType: scaleType);
     if (urls.length > 1) {
-      return Image(
+      return _applyColorFilter(Image(
         image: StackedPageImageProvider(
           urls: urls,
           headers: headers,
@@ -160,11 +177,15 @@ class ReaderPageImage extends StatelessWidget {
         fit: fit,
         filterQuality: FilterQuality.medium,
         frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
-          if (frame != null) {
+          if (wasSynchronouslyLoaded) {
             onPageSettled?.call();
             return child;
           }
-          return const _PagePlaceholder();
+          if (frame != null) {
+            onPageSettled?.call();
+            return _SmoothImageReveal(child: child);
+          }
+          return _PagePlaceholder(aspectRatio: knownAspectRatio);
         },
         errorBuilder: (context, error, stack) {
           onPageError?.call();
@@ -178,30 +199,44 @@ class ReaderPageImage extends StatelessWidget {
             ),
           );
         },
-      );
+      ));
     }
     final url = urls.first;
     final Widget imageWidget;
     if (canUseNativeMihonImageFetch(nativeSourceId, url)) {
+      final provider = MihonNativeImageProvider(
+        sourceId: nativeSourceId!,
+        url: url,
+        pool: 'reader',
+        generation: generation,
+        maxWidth: memCacheWidth,
+        fetchTag: fetchTag,
+        cacheManager: cacheManager,
+      );
+      final previewProvider = buildReaderPreviewImageProvider(provider);
       imageWidget = Image(
         key: ValueKey('$url#$generation'),
-        image: MihonNativeImageProvider(
-          sourceId: nativeSourceId!,
-          url: url,
-          pool: 'reader',
-          generation: generation,
-          maxWidth: memCacheWidth,
-          fetchTag: fetchTag,
-          cacheManager: cacheManager,
-        ),
+        image: provider,
         fit: fit,
         filterQuality: FilterQuality.medium,
         frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
-          if (frame != null) {
+          if (wasSynchronouslyLoaded) {
             onPageSettled?.call();
             return child;
           }
-          return const _PagePlaceholder();
+          if (frame != null) {
+            onPageSettled?.call();
+            return _SmoothImageReveal(
+              previewProvider: previewProvider,
+              fit: fit,
+              child: child,
+            );
+          }
+          return _VerticalPreviewPlaceholder(
+            aspectRatio: knownAspectRatio,
+            previewProvider: previewProvider,
+            fit: fit,
+          );
         },
         errorBuilder: (context, error, stack) {
           onPageError?.call();
@@ -226,6 +261,8 @@ class ReaderPageImage extends StatelessWidget {
         memCacheWidth: memCacheWidth,
         fit: fit,
         filterQuality: FilterQuality.medium,
+        fadeInDuration: kReaderPageRevealDuration,
+        fadeInCurve: Curves.easeOut,
         imageBuilder: (_, imageProvider) {
           onPageSettled?.call();
           return Image(
@@ -234,8 +271,10 @@ class ReaderPageImage extends StatelessWidget {
             filterQuality: FilterQuality.medium,
           );
         },
-        progressIndicatorBuilder: (_, _, progress) =>
-            _PagePlaceholder(progress: progress.progress),
+        progressIndicatorBuilder: (_, _, progress) => _PagePlaceholder(
+          progress: progress.progress,
+          aspectRatio: knownAspectRatio,
+        ),
         errorWidget: (_, _, _) {
           onPageError?.call();
           onPageSettled?.call();
@@ -251,16 +290,16 @@ class ReaderPageImage extends StatelessWidget {
       );
     }
     if (!splitTallStrips || url.isEmpty) {
-      return imageWidget;
+      return _applyColorFilter(imageWidget);
     }
-    return TallStripAwareImage(
+    return _applyColorFilter(TallStripAwareImage(
       url: url,
       cacheManager: cacheManager,
       headers: headers,
       nativeSourceId: nativeSourceId,
       fetchTag: fetchTag,
       fallback: imageWidget,
-    );
+    ));
   }
 }
 
@@ -281,21 +320,40 @@ class _PageSpinner extends StatelessWidget {
 
 /// In-flight placeholder for a vertical page tile.
 ///
-/// Keeps the fixed 400px slot the strip's scroll geometry expects, but once
-/// the CDN reports a content length it swaps the branded spinner for a
-/// determinate ring and a percentage so a slow page no longer looks hung.
+/// Sizes itself from the persisted per-URL [aspectRatio] on re-reads so the
+/// vertical list does not jump when images decode, or falls back to the
+/// viewport height on first reads (matching Mihon's `WebtoonPageHolder`
+/// `parentHeight`) rather than a cramped 400px stub.
 class _PagePlaceholder extends StatelessWidget {
-  const _PagePlaceholder({this.progress});
+  const _PagePlaceholder({
+    this.progress,
+    this.aspectRatio,
+  });
 
   final double? progress;
+  final double? aspectRatio;
+
+  static double resolvedHeight(BuildContext context, double? aspectRatio) {
+    final size = MediaQuery.maybeSizeOf(context);
+    final fallbackHeight = defaultVerticalPagePlaceholderHeight(size);
+    if (aspectRatio != null &&
+        aspectRatio.isFinite &&
+        aspectRatio > 0 &&
+        size != null &&
+        size.width > 0) {
+      return (size.width * aspectRatio).clamp(240.0, fallbackHeight * 3.0);
+    }
+    return fallbackHeight;
+  }
 
   @override
   Widget build(BuildContext context) {
     final value = progress?.clamp(0.0, 1.0);
     final percent = value == null ? null : (value * 100).round();
+    final height = resolvedHeight(context, aspectRatio);
     return SizedBox(
       width: double.infinity,
-      height: 400,
+      height: height,
       child: ColoredBox(
         color: readerPagePlaceholder,
         child: Center(
@@ -326,6 +384,110 @@ class _PagePlaceholder extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// Vertical-mode placeholder that paints a fast low-res preview decode under
+/// the spinner while the full-resolution page finishes decoding.
+class _VerticalPreviewPlaceholder extends StatelessWidget {
+  const _VerticalPreviewPlaceholder({
+    this.aspectRatio,
+    this.previewProvider,
+    this.fit = BoxFit.contain,
+  });
+
+  final double? aspectRatio;
+  final ImageProvider? previewProvider;
+  final BoxFit fit;
+
+  @override
+  Widget build(BuildContext context) {
+    final provider = previewProvider;
+    if (provider == null) {
+      return _PagePlaceholder(aspectRatio: aspectRatio);
+    }
+    final height = _PagePlaceholder.resolvedHeight(context, aspectRatio);
+    return SizedBox(
+      width: double.infinity,
+      height: height,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          _PagePlaceholder(aspectRatio: aspectRatio),
+          Image(
+            image: provider,
+            fit: fit,
+            filterQuality: FilterQuality.low,
+            gaplessPlayback: true,
+            errorBuilder: (_, _, _) => const SizedBox.shrink(),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// One-shot smooth opacity reveal for asynchronously decoded vertical images.
+class _SmoothImageReveal extends StatefulWidget {
+  const _SmoothImageReveal({
+    required this.child,
+    this.previewProvider,
+    this.fit = BoxFit.contain,
+  });
+
+  final Widget child;
+  final ImageProvider? previewProvider;
+  final BoxFit fit;
+
+  @override
+  State<_SmoothImageReveal> createState() => _SmoothImageRevealState();
+}
+
+class _SmoothImageRevealState extends State<_SmoothImageReveal> {
+  bool _visible = false;
+  bool _completed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && !_visible) {
+        setState(() => _visible = true);
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_completed) return widget.child;
+    final preview = widget.previewProvider;
+    final animated = AnimatedOpacity(
+      opacity: _visible ? 1.0 : 0.0,
+      duration: kReaderPageRevealDuration,
+      curve: Curves.easeOut,
+      onEnd: () {
+        if (mounted && !_completed) {
+          setState(() => _completed = true);
+        }
+      },
+      child: widget.child,
+    );
+    if (preview == null) return animated;
+    return Stack(
+      alignment: Alignment.center,
+      children: [
+        Positioned.fill(
+          child: Image(
+            image: preview,
+            fit: widget.fit,
+            filterQuality: FilterQuality.low,
+            gaplessPlayback: true,
+            errorBuilder: (_, _, _) => const SizedBox.shrink(),
+          ),
+        ),
+        animated,
+      ],
     );
   }
 }

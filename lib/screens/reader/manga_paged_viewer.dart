@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
 import 'manga_page_canvas.dart';
@@ -66,12 +67,51 @@ class ViewPagerQuinticSimulation extends Simulation {
 /// and terminate cleanly on the exact settle frame so `ScrollEndNotification`
 /// (which starts prefetching) fires without an asymptotic spring tail.
 class FastPageScrollPhysics extends PageScrollPhysics {
-  const FastPageScrollPhysics({super.parent});
+  const FastPageScrollPhysics({
+    super.parent,
+    this.dragStartPageProvider,
+    this.dragStartPixelsProvider,
+  });
 
   /// Minimum release velocity (logical px/s) to commit a page turn before
-  /// crossing the 50% drag midpoint (modeled on Android `ViewPager`'s
-  /// `MIN_FLING_VELOCITY`).
-  static const double minFlingCommitVelocity = 280.0;
+  /// crossing the 60% drag threshold — exact match to AndroidX `ViewPager` /
+  /// Mihon `DirectionalViewPager`'s `MIN_FLING_VELOCITY = 400 dips/s`
+  /// (Flutter scroll velocities are already in logical px/s).
+  static const double minFlingCommitVelocity = 400.0;
+
+  /// Minimum finger travel (logical px) for a fling to commit a page turn —
+  /// exact match to `DirectionalViewPager.MIN_DISTANCE_FOR_FLING = 25 dips`.
+  static const double minFlingCommitDistance = 25.0;
+
+  /// Maximum settle duration in milliseconds (`ViewPager.MAX_SETTLE_DURATION`).
+  static const double maxSettleDurationMs = 600.0;
+
+  /// Zero-velocity base settle multiplier in milliseconds
+  /// (`(pageDelta + 1) * 100` in `DirectionalViewPager.smoothScrollTo`).
+  static const double zeroVelocityBaseMs = 100.0;
+
+  /// Optional provider returning the page index (`mCurItem`) at which the
+  /// active drag started, enabling Mihon's asymmetric 60% snap threshold.
+  final int? Function()? dragStartPageProvider;
+
+  /// Optional provider returning the scroll offset (logical px) at which the
+  /// active drag started, enabling Mihon's 25 dp minimum fling-distance gate.
+  final double? Function()? dragStartPixelsProvider;
+
+  /// Returns a copy wired to live drag-start tracking providers while
+  /// preserving [parent].
+  FastPageScrollPhysics withDragStartProviders({
+    int? Function()? dragStartPageProvider,
+    double? Function()? dragStartPixelsProvider,
+  }) {
+    return FastPageScrollPhysics(
+      parent: parent,
+      dragStartPageProvider:
+          dragStartPageProvider ?? this.dragStartPageProvider,
+      dragStartPixelsProvider:
+          dragStartPixelsProvider ?? this.dragStartPixelsProvider,
+    );
+  }
 
   /// Exact `ViewPager.distanceInfluenceForSnapDuration` sine shaping factor.
   static double distanceInfluenceForSnapDuration(double ratio) {
@@ -96,18 +136,21 @@ class FastPageScrollPhysics extends PageScrollPhysics {
     final speed = velocity.abs();
     final double durationMs;
     if (speed > 1.0) {
-      durationMs = 4.0 * (1000.0 * (distance / speed));
+      durationMs = 4.0 * (1000.0 * (distance / speed)).roundToDouble();
     } else {
       final pageDelta = dx / viewportDimension;
-      durationMs = (pageDelta + 1.0) * 180.0;
+      durationMs = (pageDelta + 1.0) * zeroVelocityBaseMs;
     }
-    final minMs = math.max(90.0, 160.0 * distanceRatio.clamp(0.35, 1.0));
-    return durationMs.clamp(minMs, 480.0) / 1000.0;
+    return durationMs.clamp(16.0, maxSettleDurationMs) / 1000.0;
   }
 
   @override
   FastPageScrollPhysics applyTo(ScrollPhysics? ancestor) {
-    return FastPageScrollPhysics(parent: buildParent(ancestor));
+    return FastPageScrollPhysics(
+      parent: buildParent(ancestor),
+      dragStartPageProvider: dragStartPageProvider,
+      dragStartPixelsProvider: dragStartPixelsProvider,
+    );
   }
 
   @override
@@ -119,16 +162,36 @@ class FastPageScrollPhysics extends PageScrollPhysics {
 
   double _targetPixels(ScrollMetrics position, double velocity) {
     final pageWidth = position.viewportDimension;
-    final page = position.pixels / pageWidth;
+    final exactPage = position.pixels / pageWidth;
+    final currentPage = exactPage.floor();
+    final pageOffset = exactPage - currentPage;
+    final anchorPage = dragStartPageProvider?.call();
+    final dragStartPixels = dragStartPixelsProvider?.call();
+
+    // `DirectionalViewPager` checks `|totalDelta| > 25dp` from ACTION_DOWN
+    // (which includes touch slop). Flutter's drag offset begins moving after
+    // `kTouchSlop` (18dp), so discount `kTouchSlop` from the scroll delta.
+    final minScrollDelta = (minFlingCommitDistance - kTouchSlop).clamp(
+      0.0,
+      minFlingCommitDistance,
+    );
+    final hasFlingDistance = dragStartPixels == null ||
+        (position.pixels - dragStartPixels).abs() > minScrollDelta;
+
     double targetPage;
-    if (velocity < -minFlingCommitVelocity) {
-      targetPage = page.floorToDouble();
-      if ((page - targetPage).abs() < 1e-3) targetPage -= 1.0;
-    } else if (velocity > minFlingCommitVelocity) {
-      targetPage = page.ceilToDouble();
-      if ((targetPage - page).abs() < 1e-3) targetPage += 1.0;
+    if (hasFlingDistance && velocity < -minFlingCommitVelocity) {
+      targetPage = exactPage.floorToDouble();
+      if ((exactPage - targetPage).abs() < 1e-3) targetPage -= 1.0;
+    } else if (hasFlingDistance && velocity > minFlingCommitVelocity) {
+      targetPage = exactPage.ceilToDouble();
+      if ((targetPage - exactPage).abs() < 1e-3) targetPage += 1.0;
+    } else if (anchorPage != null) {
+      // Exact Mihon / DirectionalViewPager 60% snap threshold:
+      // forward from anchor requires >= 0.60; backward requires < 0.40.
+      final truncator = currentPage >= anchorPage ? 0.4 : 0.6;
+      targetPage = (currentPage + (pageOffset + truncator).floor()).toDouble();
     } else {
-      targetPage = page.roundToDouble();
+      targetPage = exactPage.roundToDouble();
     }
     return (targetPage * pageWidth)
         .clamp(position.minScrollExtent, position.maxScrollExtent);
@@ -182,7 +245,7 @@ class FastPageScrollPhysics extends PageScrollPhysics {
 ///   adjacent page is always pre-built before the user swipes.
 /// - [loadingBuilder] exposed so tests and page canvases share one progress
 ///   contract.
-class MangaPagedViewer extends StatelessWidget {
+class MangaPagedViewer extends StatefulWidget {
   const MangaPagedViewer({
     super.key,
     required this.itemCount,
@@ -210,26 +273,73 @@ class MangaPagedViewer extends StatelessWidget {
   final ValueListenable<bool>? isZoomedListenable;
   final MangaPageLoadingBuilder? loadingBuilder;
 
+  @override
+  State<MangaPagedViewer> createState() => _MangaPagedViewerState();
+}
+
+class _MangaPagedViewerState extends State<MangaPagedViewer> {
+  int? _dragStartPage;
+  double? _dragStartPixels;
+  late ScrollPhysics _effectivePhysics = _bindPhysics(widget.scrollPhysics);
+
+  ScrollPhysics _bindPhysics(ScrollPhysics base) {
+    if (base is FastPageScrollPhysics &&
+        base.dragStartPageProvider == null &&
+        base.dragStartPixelsProvider == null) {
+      return base.withDragStartProviders(
+        dragStartPageProvider: () => _dragStartPage,
+        dragStartPixelsProvider: () => _dragStartPixels,
+      );
+    }
+    return base;
+  }
+
+  @override
+  void didUpdateWidget(covariant MangaPagedViewer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.scrollPhysics != widget.scrollPhysics) {
+      _effectivePhysics = _bindPhysics(widget.scrollPhysics);
+    }
+  }
+
+  bool _onScrollNotification(ScrollNotification notification) {
+    if (notification is ScrollStartNotification &&
+        notification.dragDetails != null) {
+      final width = notification.metrics.viewportDimension;
+      _dragStartPixels = notification.metrics.pixels;
+      _dragStartPage =
+          width > 0.0 ? (notification.metrics.pixels / width).round() : null;
+    } else if (notification is ScrollEndNotification) {
+      _dragStartPage = null;
+      _dragStartPixels = null;
+    }
+    return false;
+  }
+
   Widget _buildPageView(bool locked) {
-    return PageView.builder(
-      controller: pageController,
-      reverse: reverse,
-      padEnds: false,
-      onPageChanged: onPageChanged,
-      itemCount: itemCount,
-      allowImplicitScrolling: allowImplicitScrolling,
-      physics: locked ? const NeverScrollableScrollPhysics() : scrollPhysics,
-      itemBuilder: (context, index) => RepaintBoundary(
-        child: itemBuilder(context, index),
+    return NotificationListener<ScrollNotification>(
+      onNotification: _onScrollNotification,
+      child: PageView.builder(
+        controller: widget.pageController,
+        reverse: widget.reverse,
+        padEnds: false,
+        onPageChanged: widget.onPageChanged,
+        itemCount: widget.itemCount,
+        allowImplicitScrolling: widget.allowImplicitScrolling,
+        physics:
+            locked ? const NeverScrollableScrollPhysics() : _effectivePhysics,
+        itemBuilder: (context, index) => RepaintBoundary(
+          child: widget.itemBuilder(context, index),
+        ),
       ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    final listenable = isZoomedListenable;
+    final listenable = widget.isZoomedListenable;
     return ColoredBox(
-      color: backgroundColor,
+      color: widget.backgroundColor,
       child: listenable == null
           ? _buildPageView(false)
           : ValueListenableBuilder<bool>(

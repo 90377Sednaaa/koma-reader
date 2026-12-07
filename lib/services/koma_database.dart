@@ -46,7 +46,11 @@ class KomaDatabase {
   /// v4 adds `reading_events`, `download_titles`, and `downloads` tables so
   /// high-churn reading history and download mutations execute O(1) row writes
   /// instead of re-encoding and rewriting entire JSON blobs.
-  static const int _dbVersion = 4;
+  ///
+  /// v5 adds `memo` to `chapters` so cold reader opens from `ChapterStore` can
+  /// resolve page lists for memo-dependent Mihon extensions without blocking on
+  /// a chapter-list HTTP scrape first.
+  static const int _dbVersion = 5;
 
   static const String _tableKv = 'kv_store';
 
@@ -79,6 +83,7 @@ class KomaDatabase {
     'date_upload_ms',
     'last_read_ms',
     'read_duration_ms',
+    'memo',
   ];
 
   final DatabaseFactory? _factoryOverride;
@@ -141,6 +146,9 @@ class KomaDatabase {
               await _createDownloadsTables(db);
               await _backfillDownloads(db);
             }
+            if (oldVersion < 5) {
+              await _addChapterMemoColumnIfMissing(db);
+            }
           },
         ),
       );
@@ -192,6 +200,7 @@ class KomaDatabase {
         date_upload_ms INTEGER NOT NULL DEFAULT 0,
         last_read_ms INTEGER NOT NULL DEFAULT 0,
         read_duration_ms INTEGER NOT NULL DEFAULT 0,
+        memo TEXT,
         PRIMARY KEY (bookmark_key, chapter_id)
       )
     ''');
@@ -199,6 +208,16 @@ class KomaDatabase {
       'CREATE INDEX idx_chapters_bookmark_order '
       'ON $tableChapters (bookmark_key, source_order)',
     );
+  }
+
+  static Future<void> _addChapterMemoColumnIfMissing(
+    DatabaseExecutor db,
+  ) async {
+    final cols = await db.rawQuery('PRAGMA table_info($tableChapters)');
+    final hasMemo = cols.any((row) => row['name'] == 'memo');
+    if (!hasMemo) {
+      await db.execute('ALTER TABLE $tableChapters ADD COLUMN memo TEXT');
+    }
   }
 
   static Future<void> _createBookmarksTable(DatabaseExecutor db) async {

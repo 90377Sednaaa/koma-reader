@@ -534,6 +534,69 @@ class MihonMethodChannelHandler(
                         safeReply.success(resolved)
                     }
 
+                    "resolvePageUrls" -> {
+                        val sourceId = getSourceId(call)
+                        @Suppress("UNCHECKED_CAST")
+                        val rawPages = call.argument<List<Map<String, Any?>>>("pages")
+                        if (sourceId == null) {
+                            safeReply.error("INVALID_ARGS", "sourceId is required")
+                            return@launch
+                        }
+                        if (rawPages.isNullOrEmpty()) {
+                            safeReply.success(emptyMap<Int, String>())
+                            return@launch
+                        }
+                        val httpSource = manager.getSource(sourceId) as? HttpSource
+                        if (httpSource == null) {
+                            safeReply.error("NO_SOURCE", "Source $sourceId not loaded")
+                            return@launch
+                        }
+                        val results = java.util.concurrent.ConcurrentHashMap<Int, String>()
+                        val pending = ArrayList<Pair<Int, String>>(rawPages.size)
+                        for (raw in rawPages) {
+                            val pageIndex = (raw["index"] as? Number)?.toInt() ?: continue
+                            val existing = (raw["imageUrl"] as? String)?.trim()
+                            if (!existing.isNullOrEmpty()) {
+                                results[pageIndex] = existing
+                                continue
+                            }
+                            val pageUrl = (raw["url"] as? String)?.trim().orEmpty()
+                            if (pageUrl.isEmpty()) continue
+                            val cacheKey = "$sourceId:$pageUrl"
+                            val cached = resolvedPageUrlCache[cacheKey]
+                            if (!cached.isNullOrBlank()) {
+                                results[pageIndex] = cached
+                                continue
+                            }
+                            pending.add(pageIndex to pageUrl)
+                        }
+                        if (pending.isNotEmpty()) {
+                            val pageSem = Semaphore(3)
+                            withTimeoutOrNull(20_000L) {
+                                coroutineScope {
+                                    pending.map { (pageIndex, pageUrl) ->
+                                        async {
+                                            pageSem.withPermit {
+                                                if (!isActive) return@withPermit
+                                                val resolved = runCatching {
+                                                    httpSource.getImageUrl(
+                                                        Page(pageIndex, pageUrl, null)
+                                                    )
+                                                }.getOrNull()?.trim()
+                                                if (!resolved.isNullOrEmpty()) {
+                                                    resolvedPageUrlCache["$sourceId:$pageUrl"] =
+                                                        resolved
+                                                    results[pageIndex] = resolved
+                                                }
+                                            }
+                                        }
+                                    }.awaitAll()
+                                }
+                            }
+                        }
+                        safeReply.success(HashMap(results))
+                    }
+
                     "fetchImageToFile" -> {
                         val sourceId = getSourceId(call)
                         val url = call.argument<String>("url")

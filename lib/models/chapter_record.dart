@@ -1,5 +1,7 @@
 import 'package:flutter/foundation.dart';
 
+import 'chapter.dart';
+
 /// One chapter of one title, as persisted in the `chapters` table.
 ///
 /// This is the per-chapter state the v1 schema could not express: a series
@@ -20,6 +22,7 @@ class ChapterRecord {
     this.dateUploadMs = 0,
     this.lastReadMs = 0,
     this.readDurationMs = 0,
+    this.memo,
   });
 
   /// Canonical bookmark key of the owning title.
@@ -43,6 +46,22 @@ class ChapterRecord {
   final int dateUploadMs;
   final int lastReadMs;
   final int readDurationMs;
+
+  /// Opaque extension memo JSON (`SChapter.memo`) needed by some Mihon
+  /// extensions to resolve page lists without re-scraping the chapter list.
+  final String? memo;
+
+  /// Reconstructs a readable [Chapter] from this persisted record.
+  Chapter toChapter() => Chapter(
+        id: chapterId,
+        number: number,
+        title: name.isNotEmpty ? name : null,
+        publishedAt: dateUploadMs > 0
+            ? DateTime.fromMillisecondsSinceEpoch(dateUploadMs)
+            : null,
+        scanlator: scanlator,
+        memo: memo,
+      );
 
   /// Monotonic merge, matching Mihon's restore semantics: progress never
   /// regresses, and metadata is only refreshed where the incoming row knows
@@ -76,6 +95,7 @@ class ChapterRecord {
         readDurationMs: incoming.readDurationMs > readDurationMs
             ? incoming.readDurationMs
             : readDurationMs,
+        memo: (incoming.memo?.isNotEmpty ?? false) ? incoming.memo : memo,
       );
 
   ChapterRecord copyWith({
@@ -89,6 +109,7 @@ class ChapterRecord {
     int? dateUploadMs,
     int? lastReadMs,
     int? readDurationMs,
+    String? memo,
   }) =>
       ChapterRecord(
         bookmarkKey: bookmarkKey,
@@ -103,6 +124,7 @@ class ChapterRecord {
         dateUploadMs: dateUploadMs ?? this.dateUploadMs,
         lastReadMs: lastReadMs ?? this.lastReadMs,
         readDurationMs: readDurationMs ?? this.readDurationMs,
+        memo: memo ?? this.memo,
       );
 
   /// The same chapter under another title key (library key migration).
@@ -121,6 +143,7 @@ class ChapterRecord {
           dateUploadMs: dateUploadMs,
           lastReadMs: lastReadMs,
           readDurationMs: readDurationMs,
+          memo: memo,
         );
 
   Map<String, Object?> toMap() => {
@@ -136,6 +159,7 @@ class ChapterRecord {
         'date_upload_ms': dateUploadMs,
         'last_read_ms': lastReadMs,
         'read_duration_ms': readDurationMs,
+        'memo': memo,
       };
 
   factory ChapterRecord.fromMap(Map<String, Object?> row) => ChapterRecord(
@@ -151,6 +175,7 @@ class ChapterRecord {
         dateUploadMs: (row['date_upload_ms'] as num?)?.toInt() ?? 0,
         lastReadMs: (row['last_read_ms'] as num?)?.toInt() ?? 0,
         readDurationMs: (row['read_duration_ms'] as num?)?.toInt() ?? 0,
+        memo: row['memo'] as String?,
       );
 
   @override
@@ -167,7 +192,8 @@ class ChapterRecord {
       other.sourceOrder == sourceOrder &&
       other.dateUploadMs == dateUploadMs &&
       other.lastReadMs == lastReadMs &&
-      other.readDurationMs == readDurationMs;
+      other.readDurationMs == readDurationMs &&
+      other.memo == memo;
 
   @override
   int get hashCode => Object.hash(
@@ -183,6 +209,7 @@ class ChapterRecord {
         dateUploadMs,
         lastReadMs,
         readDurationMs,
+        memo,
       );
 
   @override

@@ -1,6 +1,36 @@
+import 'dart:async';
+import 'dart:collection';
+import 'dart:convert';
+
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/widgets.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../models/reader_scale_type.dart';
+import '../../services/mihon/mihon_native_image_provider.dart';
+
+/// Default vertical placeholder height for an unmeasured first-read page,
+/// shared by both `_PagePlaceholder` and `ReaderScreen._verticalPageExtent` so
+/// initial scroll jumps and layout measurements stay in exact lockstep.
+///
+/// Mirrors Mihon's `WebtoonPageHolder` (`parentHeight`) so loading tall pages
+/// causes minimal layout shift compared to a fixed 400px stub.
+double defaultVerticalPagePlaceholderHeight(Size? viewportSize) {
+  final viewportHeight =
+      (viewportSize != null && viewportSize.height > 0)
+          ? viewportSize.height
+          : 400.0;
+  return viewportHeight.clamp(400.0, 1200.0);
+}
+
+/// Width in physical pixels for the fast low-resolution preview decode painted
+/// underneath the full page while the full-resolution bitmap finishes decoding.
+const int kReaderPreviewDecodeWidth = 200;
+
+/// Smooth crossfade duration when an asynchronously decoded page frame lands
+/// over its preview or placeholder. Synchronously cached frames paint at full
+/// opacity on Frame 0 with zero animation.
+const Duration kReaderPageRevealDuration = Duration(milliseconds: 140);
 
 /// Minimum and maximum decoded pixel width for bounded reader images.
 ///
@@ -83,4 +113,173 @@ ImageProvider wrapReaderImageProvider(
     return provider;
   }
   return ResizeImage.resizeIfNeeded(maxWidth, null, provider);
+}
+
+/// Derives a tiny `200px`-wide preview [ImageProvider] sharing the exact same
+/// disk/network cache entry as [provider] so a page appears almost immediately
+/// and sharpens into the full-resolution frame instead of popping from blank.
+///
+/// Returns `null` for in-memory images, retry generations (to avoid duplicate
+/// forced network requests), or providers already at or below preview width.
+ImageProvider? buildReaderPreviewImageProvider(ImageProvider provider) {
+  if (provider is MemoryImage) return null;
+  if (provider is MihonNativeImageProvider) {
+    if (provider.generation > 0) return null;
+    final currentMax = provider.maxWidth;
+    if (currentMax != null && currentMax <= kReaderPreviewDecodeWidth) {
+      return null;
+    }
+    return MihonNativeImageProvider(
+      sourceId: provider.sourceId,
+      url: provider.url,
+      pool: provider.pool,
+      generation: 0,
+      maxWidth: kReaderPreviewDecodeWidth,
+      fetchTag: provider.fetchTag,
+      cacheManager: provider.cacheManager,
+      service: provider.service,
+    );
+  }
+  if (provider is ResizeImage) {
+    final w = provider.width;
+    if (w != null && w <= kReaderPreviewDecodeWidth) return null;
+    final inner = provider.imageProvider;
+    if (inner is MemoryImage) return null;
+    if (inner is CachedNetworkImageProvider && inner.cacheKey != null) {
+      return null;
+    }
+    return ResizeImage.resizeIfNeeded(kReaderPreviewDecodeWidth, null, inner);
+  }
+  if (provider is CachedNetworkImageProvider) {
+    if (provider.cacheKey != null) return null;
+    return ResizeImage.resizeIfNeeded(
+      kReaderPreviewDecodeWidth,
+      null,
+      provider,
+    );
+  }
+  return null;
+}
+
+/// Bounded, persisted per-URL `height / width` ratio cache so vertical-mode
+/// placeholders size accurately on re-reads instead of jumping by 1500+ px
+/// when each image finishes decoding.
+class ReaderPageAspectRatioCache {
+  ReaderPageAspectRatioCache._();
+
+  static const String storageKey = 'reader_page_aspect_ratios_v1';
+  static const int _maxEntries = 500;
+  static const double _minRatio = 0.25;
+  static const double _maxRatio = 12.0;
+
+  static final LinkedHashMap<String, double> _ratios =
+      LinkedHashMap<String, double>();
+  static bool _loaded = false;
+  static Future<void>? _loadFuture;
+  static Timer? _saveTimer;
+
+  /// Loads persisted ratios once. Safe to call repeatedly.
+  static Future<void> ensureLoaded() {
+    if (_loaded) return Future<void>.value();
+    return _loadFuture ??= _loadInternal();
+  }
+
+  static Future<void> _loadInternal() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(storageKey);
+      if (raw != null && raw.isNotEmpty) {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map<String, dynamic>) {
+          decoded.forEach((key, value) {
+            if (value is num) {
+              final ratio = value.toDouble();
+              if (ratio.isFinite && ratio >= _minRatio && ratio <= _maxRatio) {
+                _ratios.putIfAbsent(key, () => ratio);
+              }
+            }
+          });
+          while (_ratios.length > _maxEntries) {
+            _ratios.remove(_ratios.keys.first);
+          }
+        }
+      }
+    } catch (_) {
+      // Best-effort persistence; headless/mock environments keep memory cache.
+    } finally {
+      _loaded = true;
+      _loadFuture = null;
+    }
+  }
+
+  /// Returns cached `height / width` ratio for [url], or `null` when unknown.
+  static double? peek(String url) {
+    if (url.isEmpty) return null;
+    final ratio = _ratios.remove(url);
+    if (ratio != null) {
+      _ratios[url] = ratio;
+    }
+    return ratio;
+  }
+
+  /// Records the decoded aspect ratio (`height / width`) for [url] and
+  /// schedules a debounced write to [SharedPreferences].
+  static void record(
+    String url, {
+    required double width,
+    required double height,
+  }) {
+    if (url.isEmpty || width <= 0 || height <= 0) return;
+    final ratio = height / width;
+    if (!ratio.isFinite || ratio < _minRatio || ratio > _maxRatio) return;
+    final rounded = (ratio * 1000).round() / 1000.0;
+    final existing = _ratios[url];
+    if (existing != null && (existing - rounded).abs() < 0.01) return;
+    _ratios.remove(url);
+    _ratios[url] = rounded;
+    while (_ratios.length > _maxEntries) {
+      _ratios.remove(_ratios.keys.first);
+    }
+    _schedulePersist();
+  }
+
+  static bool _dirty = false;
+
+  static void _schedulePersist() {
+    _dirty = true;
+    _saveTimer?.cancel();
+    _saveTimer = Timer(const Duration(milliseconds: 1200), () {
+      _saveTimer = null;
+      if (!_dirty) return;
+      _dirty = false;
+      unawaited(_persistNow());
+    });
+  }
+
+  /// Cancels any pending debounce timer and flushes dirty ratios immediately.
+  /// Call from `ReaderScreen.dispose()` so no timer outlives the screen.
+  static void flushPendingPersist() {
+    _saveTimer?.cancel();
+    _saveTimer = null;
+    if (!_dirty) return;
+    _dirty = false;
+    unawaited(_persistNow());
+  }
+
+  static Future<void> _persistNow() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(storageKey, jsonEncode(_ratios));
+    } catch (_) {}
+  }
+
+  @visibleForTesting
+  static void clearForTesting() {
+    _saveTimer?.cancel();
+    _saveTimer = null;
+    _dirty = false;
+    _ratios.clear();
+    _loaded = false;
+    _loadFuture = null;
+  }
 }

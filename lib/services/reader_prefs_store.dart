@@ -52,6 +52,9 @@ class ReaderPrefsStore {
   static const String keyControlsTapSensitivity =
       'reader_controls_tap_sensitivity';
   static const String keyDoubleTapZoomSpeed = 'reader_double_tap_zoom_speed';
+  static const String keyPageTransitions = 'reader_page_transitions';
+  static const String keyAlwaysShowChapterTransition =
+      'reader_always_show_chapter_transition';
 
   final SharedPreferences? _prefsOverride;
   SharedPreferences? _prefs;
@@ -75,6 +78,8 @@ class ReaderPrefsStore {
   ReaderColorFilter _colorFilter = ReaderColorFilter.none;
   double _controlsTapSensitivity = kDefaultControlsTapSensitivity;
   ReaderDoubleTapZoomSpeed _doubleTapZoomSpeed = ReaderDoubleTapZoomSpeed.fast;
+  bool _pageTransitions = true;
+  bool _alwaysShowChapterTransition = true;
 
   Future<SharedPreferences> _ensurePrefs() async =>
       _prefs ??= _prefsOverride ?? await SharedPreferences.getInstance();
@@ -128,6 +133,9 @@ class ReaderPrefsStore {
     _doubleTapZoomSpeed = readerDoubleTapZoomSpeedFromName(
       prefs.getString(keyDoubleTapZoomSpeed),
     );
+    _pageTransitions = prefs.getBool(keyPageTransitions) ?? true;
+    _alwaysShowChapterTransition =
+        prefs.getBool(keyAlwaysShowChapterTransition) ?? true;
 
     _loaded = true;
   }
@@ -219,6 +227,15 @@ class ReaderPrefsStore {
   /// When true, restricts next-chapter prebuffering to Wi-Fi/Ethernet to save
   /// mobile data.
   bool get preloadNextWifiOnly => _preloadNextWifiOnly;
+
+  /// Whether tap and volume-key page turns animate with Mihon's quintic glide
+  /// (`true`) or cut instantaneously (`false`). Default `true`.
+  bool get pageTransitions => _pageTransitions;
+
+  /// Whether an interstitial transition page is always shown between
+  /// consecutive loaded chapters (`true`, matching Mihon's default) or omitted
+  /// when the next chapter is already loaded with no gap (`false`).
+  bool get alwaysShowChapterTransition => _alwaysShowChapterTransition;
 
   /// Updates and persists the scale type.
   Future<void> setScaleType(ReaderScaleType type) async {
@@ -314,6 +331,22 @@ class ReaderPrefsStore {
     _preloadNextWifiOnly = wifiOnly;
     final prefs = await _ensurePrefs();
     await prefs.setBool(keyPreloadNextWifiOnly, wifiOnly);
+  }
+
+  /// Updates and persists the page transitions toggle.
+  Future<void> setPageTransitions(bool enabled) async {
+    if (!_loaded) await load();
+    _pageTransitions = enabled;
+    final prefs = await _ensurePrefs();
+    await prefs.setBool(keyPageTransitions, enabled);
+  }
+
+  /// Updates and persists the chapter transition page toggle.
+  Future<void> setAlwaysShowChapterTransition(bool enabled) async {
+    if (!_loaded) await load();
+    _alwaysShowChapterTransition = enabled;
+    final prefs = await _ensurePrefs();
+    await prefs.setBool(keyAlwaysShowChapterTransition, enabled);
   }
 
   /// The stored override for [key], or null when the series follows the

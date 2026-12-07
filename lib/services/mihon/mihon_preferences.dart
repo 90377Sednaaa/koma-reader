@@ -16,6 +16,7 @@ class MihonPreferencesSnapshot {
     required this.enabledLanguages,
     required this.repoSourcesByPkg,
     required this.signaturesByPkg,
+    this.repoMetadataByUrl = const {},
   });
 
   final List<String>? repos;
@@ -27,6 +28,7 @@ class MihonPreferencesSnapshot {
   final Set<String> enabledLanguages;
   final Map<String, List<MihonSourceInfo>> repoSourcesByPkg;
   final Map<String, String> signaturesByPkg;
+  final Map<String, MihonRepoMetadata> repoMetadataByUrl;
 }
 
 /// Encapsulates all SharedPreferences persistence for [MihonExtensionService].
@@ -45,6 +47,7 @@ class MihonPreferences {
       'koma_enabled_extension_languages';
   static const String pkgSourcesCachePrefKey = 'mihon_pkg_sources_cache';
   static const String pkgSignaturesCachePrefKey = 'mihon_pkg_signatures';
+  static const String repoMetadataCachePrefKey = 'mihon_repo_metadata_v1';
 
   String? _lastPersistedSourcesCache;
   String? _lastPersistedSignatures;
@@ -98,6 +101,26 @@ class MihonPreferences {
       } catch (_) {}
     }
 
+    final repoMetadataByUrl = <String, MihonRepoMetadata>{};
+    final cachedRepoMetaJson = prefs.getString(repoMetadataCachePrefKey);
+    if (cachedRepoMetaJson != null && cachedRepoMetaJson.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(cachedRepoMetaJson);
+        if (decoded is Map) {
+          for (final entry in decoded.entries) {
+            if (entry.value is Map) {
+              final meta = MihonRepoMetadata.fromJson(
+                Map<String, dynamic>.from(entry.value as Map),
+              );
+              if (!meta.isEmpty) {
+                repoMetadataByUrl[entry.key.toString()] = meta;
+              }
+            }
+          }
+        }
+      } catch (_) {}
+    }
+
     return MihonPreferencesSnapshot(
       repos: (savedRepos != null && savedRepos.isNotEmpty) ? savedRepos : null,
       excludedFromGlobalSearch: savedExcluded?.toSet() ?? <String>{},
@@ -112,6 +135,7 @@ class MihonPreferences {
           <String>{},
       repoSourcesByPkg: repoSourcesByPkg,
       signaturesByPkg: signaturesByPkg,
+      repoMetadataByUrl: repoMetadataByUrl,
     );
   }
 
@@ -143,6 +167,19 @@ class MihonPreferences {
   Future<void> setRepositories(List<String> repos) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setStringList(reposPrefKey, repos);
+  }
+
+  Future<void> setRepoMetadata(
+    Map<String, MihonRepoMetadata> metadataByUrl,
+  ) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final encoded = jsonEncode({
+        for (final e in metadataByUrl.entries)
+          if (!e.value.isEmpty) e.key: e.value.toJson(),
+      });
+      await prefs.setString(repoMetadataCachePrefKey, encoded);
+    } catch (_) {}
   }
 
   Future<void> setExcludedFromGlobalSearch(Set<String> sourceIds) async {

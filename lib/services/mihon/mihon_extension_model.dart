@@ -14,6 +14,123 @@ String stripExtensionNamePrefix(String raw) {
   return stripped.isEmpty ? trimmed : stripped;
 }
 
+/// Display metadata for a configured Mihon extension repository, parsed from
+/// `repo.json` or the repository index and persisted locally so the
+/// Extension Repositories sheet can show the repository's real name and logo.
+class MihonRepoMetadata {
+  const MihonRepoMetadata({
+    this.name,
+    this.shortName,
+    this.website,
+    this.iconUrl,
+  });
+
+  factory MihonRepoMetadata.fromJson(Map<String, dynamic> json) {
+    String? clean(Object? v) {
+      final s = v?.toString().trim();
+      return (s == null || s.isEmpty) ? null : s;
+    }
+
+    return MihonRepoMetadata(
+      name: clean(json['name']),
+      shortName: clean(json['shortName']),
+      website: clean(json['website']),
+      iconUrl: clean(json['iconUrl'] ?? json['icon'] ?? json['logo'] ?? json['avatar']),
+    );
+  }
+
+  final String? name;
+  final String? shortName;
+  final String? website;
+  final String? iconUrl;
+
+  /// Best human-readable repository name (`name` -> `shortName`), or `null`.
+  String? get displayName {
+    final n = name?.trim();
+    if (n != null && n.isNotEmpty) return n;
+    final s = shortName?.trim();
+    if (s != null && s.isNotEmpty) return s;
+    return null;
+  }
+
+  bool get isEmpty =>
+      displayName == null &&
+      (website == null || website!.trim().isEmpty) &&
+      (iconUrl == null || iconUrl!.trim().isEmpty);
+
+  MihonRepoMetadata mergeWith(MihonRepoMetadata other) => MihonRepoMetadata(
+        name: other.name ?? name,
+        shortName: other.shortName ?? shortName,
+        website: other.website ?? website,
+        iconUrl: other.iconUrl ?? iconUrl,
+      );
+
+  Map<String, dynamic> toJson() => {
+        if (name != null) 'name': name,
+        if (shortName != null) 'shortName': shortName,
+        if (website != null) 'website': website,
+        if (iconUrl != null) 'iconUrl': iconUrl,
+      };
+
+  /// Resolves a repository logo URL for [repoUrl]:
+  /// 1. Explicit `iconUrl` from `repo.json` (absolute or resolved against repo base).
+  /// 2. GitHub owner avatar (`https://github.com/<owner>.png?size=96`) for
+  ///    `raw.githubusercontent.com`, `github.com`, and `<owner>.github.io` repos.
+  /// 3. Origin favicon (`https://<host>/favicon.ico`) for website or custom hosts.
+  static String? resolveIconUrl(String repoUrl, {MihonRepoMetadata? meta}) {
+    final explicit = meta?.iconUrl?.trim();
+    if (explicit != null && explicit.isNotEmpty) {
+      final parsed = Uri.tryParse(explicit);
+      if (parsed != null && parsed.hasScheme && parsed.host.isNotEmpty) {
+        return explicit;
+      }
+      final base = Uri.tryParse(repoUrl.trim());
+      if (base != null && base.hasScheme && base.host.isNotEmpty) {
+        return base.resolve(explicit).toString();
+      }
+    }
+
+    final githubOwner = _extractGithubOwner(repoUrl) ??
+        (meta?.website != null ? _extractGithubOwner(meta!.website!) : null);
+    if (githubOwner != null) {
+      return 'https://github.com/$githubOwner.png?size=96';
+    }
+
+    final websiteUri =
+        meta?.website != null ? Uri.tryParse(meta!.website!.trim()) : null;
+    if (websiteUri != null &&
+        (websiteUri.scheme == 'https' || websiteUri.scheme == 'http') &&
+        websiteUri.host.isNotEmpty) {
+      return '${websiteUri.scheme}://${websiteUri.host}/favicon.ico';
+    }
+
+    final repoUri = Uri.tryParse(repoUrl.trim());
+    if (repoUri != null &&
+        (repoUri.scheme == 'https' || repoUri.scheme == 'http') &&
+        repoUri.host.isNotEmpty) {
+      return '${repoUri.scheme}://${repoUri.host}/favicon.ico';
+    }
+    return null;
+  }
+
+  static String? _extractGithubOwner(String rawUrl) {
+    final uri = Uri.tryParse(rawUrl.trim());
+    if (uri == null || uri.host.isEmpty) return null;
+    final host = uri.host.toLowerCase();
+    if (host == 'raw.githubusercontent.com' ||
+        host == 'github.com' ||
+        host == 'www.github.com') {
+      final seg = uri.pathSegments.where((s) => s.isNotEmpty).toList();
+      if (seg.isNotEmpty) return seg.first;
+    }
+    if (host.endsWith('.github.io')) {
+      final owner = host.substring(0, host.length - '.github.io'.length);
+      if (owner.isNotEmpty && !owner.contains('.')) return owner;
+    }
+    return null;
+  }
+}
+
 /// Metadata for a single manga source contained within a Mihon extension.
 class MihonSourceInfo {
   const MihonSourceInfo({

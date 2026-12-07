@@ -8,6 +8,7 @@ import '../../models/reader_scale_type.dart';
 import '../../models/reader_spread_mode.dart';
 import 'manga_page_controller.dart';
 import 'reader_border_crop.dart';
+import 'reader_image_decode.dart';
 
 typedef MangaPageLoadingBuilder = Widget Function(
   BuildContext context,
@@ -36,6 +37,7 @@ class MangaPageCanvas extends StatefulWidget {
     this.isRtl = false,
     this.loadingBuilder,
     this.errorBuilder,
+    this.colorFilter,
     this.disableGestures = false,
     this.onDoubleTapDragStarted,
     this.onEdgeDragStart,
@@ -60,6 +62,10 @@ class MangaPageCanvas extends StatefulWidget {
   final bool isRtl;
   final MangaPageLoadingBuilder? loadingBuilder;
   final ImageErrorWidgetBuilder? errorBuilder;
+
+  /// Optional per-page color filter applied directly on the decoded image
+  /// subtree so chrome and offscreen pager layers avoid a whole-body saveLayer.
+  final ColorFilter? colorFilter;
   final bool disableGestures;
 
   /// Invoked when one-handed double-tap + hold-drag zoom begins, so the parent
@@ -130,6 +136,9 @@ class _MangaPageCanvasState extends State<MangaPageCanvas>
   bool _smartSpreadApplied = false;
   bool _spreadReported = false;
   double _devicePixelRatio = 1.0;
+  late ImageProvider? _previewImageProvider =
+      buildReaderPreviewImageProvider(widget.imageProvider);
+  bool _fullFrameFadeComplete = false;
 
   bool get _canPan =>
       widget.controller.isZoomed || widget.controller.canPan(_viewportSize);
@@ -204,6 +213,9 @@ class _MangaPageCanvasState extends State<MangaPageCanvas>
       _borderCrop = BorderCropInsets.zero;
       _smartSpreadApplied = false;
       _spreadReported = false;
+      _previewImageProvider =
+          buildReaderPreviewImageProvider(widget.imageProvider);
+      _fullFrameFadeComplete = false;
       _resolveImageSize();
     } else if (oldWidget.scaleType != widget.scaleType ||
         oldWidget.controller != widget.controller ||
@@ -677,30 +689,71 @@ class _MangaPageCanvasState extends State<MangaPageCanvas>
               !widget.controller.isZoomed) {
             _syncGeometryAndSpread();
           }
-          Widget buildImage(BoxFit fit) => Image(
-                image: widget.imageProvider,
-                fit: fit,
-                alignment: Alignment.center,
-                // Medium is mipmapped bilinear: manga line art stays clean, but
-                // the fragment shader is a single bilinear tap instead of the
-                // bicubic kernel `high` asks for. On a 2-core Mali-G57 that
-                // difference is the raster budget while two full-page textures
-                // are moving at once.
-                filterQuality: FilterQuality.medium,
-                gaplessPlayback: true,
-                frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
-                  if (wasSynchronouslyLoaded || frame != null) {
-                    return child;
-                  }
-                  return widget.loadingBuilder?.call(context, null) ?? child;
-                },
-                loadingBuilder: (context, child, loadingProgress) {
-                  if (loadingProgress == null) return child;
-                  return widget.loadingBuilder?.call(context, loadingProgress) ??
-                      child;
-                },
-                errorBuilder: widget.errorBuilder,
+          Widget buildImage(BoxFit fit) {
+            final previewProvider = _previewImageProvider;
+            Widget img = Image(
+              image: widget.imageProvider,
+              fit: fit,
+              alignment: Alignment.center,
+              // Medium is mipmapped bilinear: manga line art stays clean, but
+              // the fragment shader is a single bilinear tap instead of the
+              // bicubic kernel `high` asks for. On a 2-core Mali-G57 that
+              // difference is the raster budget while two full-page textures
+              // are moving at once.
+              filterQuality: FilterQuality.medium,
+              gaplessPlayback: true,
+              frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
+                if (wasSynchronouslyLoaded ||
+                    (frame != null && _fullFrameFadeComplete)) {
+                  return child;
+                }
+                final loaded = frame != null;
+                return Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    if (!loaded)
+                      widget.loadingBuilder?.call(context, null) ??
+                          const SizedBox.shrink(),
+                    if (previewProvider != null)
+                      Image(
+                        image: previewProvider,
+                        fit: fit,
+                        alignment: Alignment.center,
+                        filterQuality: FilterQuality.low,
+                        gaplessPlayback: true,
+                        errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                      ),
+                    AnimatedOpacity(
+                      opacity: loaded ? 1.0 : 0.0,
+                      duration: kReaderPageRevealDuration,
+                      curve: Curves.easeOut,
+                      onEnd: () {
+                        if (loaded && mounted && !_fullFrameFadeComplete) {
+                          setState(() => _fullFrameFadeComplete = true);
+                        }
+                      },
+                      child: child,
+                    ),
+                  ],
+                );
+              },
+              loadingBuilder: (context, child, loadingProgress) {
+                if (loadingProgress == null) return child;
+                return widget.loadingBuilder?.call(context, loadingProgress) ??
+                    child;
+              },
+              errorBuilder: widget.errorBuilder,
+            );
+            final filter = widget.colorFilter;
+            if (filter != null) {
+              img = ColorFiltered(
+                key: const ValueKey('reader_color_filter_layer'),
+                colorFilter: filter,
+                child: img,
               );
+            }
+            return img;
+          }
 
           Widget buildContent(int halfIndex) {
             final rawSize = _resolvedImageSize;

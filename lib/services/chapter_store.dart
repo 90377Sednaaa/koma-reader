@@ -12,6 +12,7 @@
 // just have no chapter data.
 import 'package:sqflite/sqflite.dart';
 
+import '../models/chapter.dart';
 import '../models/chapter_record.dart';
 import 'koma_database.dart';
 
@@ -34,6 +35,78 @@ class ChapterStore {
       orderBy: 'source_order ASC, chapter_id ASC',
     );
     return [for (final row in rows) ChapterRecord.fromMap(row)];
+  }
+
+  /// Reconstructs persisted chapters for [bookmarkKey] in source order so the
+  /// reader can open immediately from SQLite before refreshing from the source.
+  Future<List<Chapter>> cachedChaptersFor(String bookmarkKey) async {
+    if (bookmarkKey.isEmpty) return const [];
+    final records = await forBookmark(bookmarkKey);
+    if (records.isEmpty) return const [];
+    return [for (final record in records) record.toChapter()];
+  }
+
+  /// Persists a freshly fetched source chapter list for [bookmarkKey],
+  /// updating metadata, `sourceOrder`, and `memo` while monotonically
+  /// preserving any existing read state, bookmarks, and page progress.
+  Future<void> syncSourceChapters(
+    String bookmarkKey,
+    List<Chapter> chapters,
+  ) async {
+    if (bookmarkKey.isEmpty || chapters.isEmpty) return;
+    final db = await _database.open();
+    if (db == null) return;
+
+    await db.transaction((txn) async {
+      final rows = await txn.query(
+        _table,
+        where: 'bookmark_key = ?',
+        whereArgs: [bookmarkKey],
+      );
+      final existingById = <String, ChapterRecord>{
+        for (final row in rows)
+          if (row['chapter_id'] is String)
+            row['chapter_id'] as String: ChapterRecord.fromMap(row),
+      };
+
+      final seenIds = <String>{};
+      var batch = txn.batch();
+      var pending = 0;
+      for (var i = 0; i < chapters.length; i++) {
+        final ch = chapters[i];
+        if (ch.id.isEmpty || !seenIds.add(ch.id)) continue;
+        final prior = existingById[ch.id];
+        final incoming = ChapterRecord(
+          bookmarkKey: bookmarkKey,
+          chapterId: ch.id,
+          name: ch.title ?? '',
+          number: ch.number,
+          scanlator: ch.scanlator,
+          sourceOrder: i,
+          dateUploadMs: ch.publishedAt?.millisecondsSinceEpoch ?? 0,
+          memo: ch.memo,
+        );
+        // Preserve read/bookmark/page/duration state while adopting the
+        // authoritative sourceOrder (including 0) and fresh metadata/memo.
+        final merged = prior == null
+            ? incoming
+            : prior.mergedWith(incoming).copyWith(sourceOrder: i);
+        batch.insert(
+          _table,
+          merged.toMap(),
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
+        pending++;
+        if (pending >= 1000) {
+          await batch.commit(noResult: true);
+          batch = txn.batch();
+          pending = 0;
+        }
+      }
+      if (pending > 0) {
+        await batch.commit(noResult: true);
+      }
+    });
   }
 
   /// Stored chapters of [bookmarkKey] keyed by chapter id.
@@ -211,6 +284,7 @@ class ChapterStore {
       dateUploadMs: base.dateUploadMs,
       lastReadMs: (at ?? DateTime.now()).millisecondsSinceEpoch,
       readDurationMs: base.readDurationMs + deltaMs,
+      memo: base.memo,
     ));
   }
 

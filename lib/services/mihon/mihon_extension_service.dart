@@ -127,7 +127,8 @@ class MihonExtensionService extends ChangeNotifier {
               ),
             ),
         _channelTimeouts = channelTimeouts ?? _defaultChannelTimeouts,
-        _memoStore = memoStore ?? MihonMemoStore() {
+        _memoStore = memoStore ?? MihonMemoStore(),
+        _hasCustomDio = dio != null {
     // The cold memo layer loads best-effort at construction so the proxies'
     // store fallbacks are warm by the time a detail screen opens.
     unawaited(_memoStore.load());
@@ -159,6 +160,7 @@ class MihonExtensionService extends ChangeNotifier {
     'getChapters': Duration(seconds: 30),
     'getPages': Duration(seconds: 30),
     'resolvePageUrl': Duration(seconds: 25),
+    'resolvePageUrls': Duration(seconds: 30),
     'fetchImageToFile': Duration(seconds: 40),
     'cancelImageFetches': Duration(seconds: 10),
     'getFilters': Duration(seconds: 30),
@@ -197,6 +199,7 @@ class MihonExtensionService extends ChangeNotifier {
 
   final MethodChannel _channel;
   final Dio _dio;
+  final bool _hasCustomDio;
 
   /// Per-instance backstop durations; tests override with short values.
   final Map<String, Duration> _channelTimeouts;
@@ -220,6 +223,8 @@ class MihonExtensionService extends ChangeNotifier {
 
   final Map<String, List<MihonSourceInfo>> _repoSourcesByPkg = {};
   final Map<String, String> _repoNamesByPkg = {};
+  final Map<String, MihonRepoMetadata> _repoMetadataByUrl = {};
+  final Set<String> _repoMetadataInFlight = {};
 
   /// Historical sourceId -> name mapping preserved across uninstalls so library
   /// entries from removed extensions still display a human-readable source name.
@@ -396,6 +401,7 @@ class MihonExtensionService extends ChangeNotifier {
         _rememberSourceNames(sources);
       }
       _signaturesByPkg.addAll(snap.signaturesByPkg);
+      _repoMetadataByUrl.addAll(snap.repoMetadataByUrl);
       // Cold boot never renders extension icons on Home; skip Bitmap/PNG
       // icon decoding until the Extensions screen opens.
       await loadInstalled(includeIcons: false);
@@ -560,6 +566,77 @@ class MihonExtensionService extends ChangeNotifier {
   /// in the callers so the manual entry field in `ExtensionsScreen` and the
   /// `tachiyomi://add-repo` deep link accept exactly the same URLs - the
   /// convenient path must not be stricter than the typed one.
+  /// Cached display metadata (`repo.json` / index name) for a configured
+  /// repository URL, or `null` when not yet resolved.
+  MihonRepoMetadata? repoMetadataFor(String url) {
+    final normalized = normalizeRepoUrl(url) ?? url.trim();
+    return _repoMetadataByUrl[normalized] ?? _repoMetadataByUrl[url.trim()];
+  }
+
+  /// Display name for a configured repository URL: prefers the repository's
+  /// actual `name` / `shortName` from `repo.json` or its index, falling back
+  /// to the URL host until metadata is fetched.
+  String repoDisplayName(String url) {
+    final name = repoMetadataFor(url)?.displayName;
+    if (name != null && name.isNotEmpty) return name;
+    final host = Uri.tryParse(url.trim())?.host;
+    return host == null || host.isEmpty ? url : host;
+  }
+
+  /// Resolved logo/avatar URL for a configured repository URL (explicit
+  /// `repo.json` icon, GitHub owner avatar, or origin favicon), or `null`.
+  String? repoIconUrl(String url) =>
+      MihonRepoMetadata.resolveIconUrl(url, meta: repoMetadataFor(url));
+
+  /// Records display metadata for [url] (used by repo fetches and tests).
+  @visibleForTesting
+  void cacheRepoMetadata(String url, MihonRepoMetadata meta) {
+    if (meta.isEmpty) return;
+    final key = normalizeRepoUrl(url) ?? url.trim();
+    final existing = _repoMetadataByUrl[key];
+    _repoMetadataByUrl[key] =
+        existing != null ? existing.mergeWith(meta) : meta;
+    unawaited(_prefs.setRepoMetadata(_repoMetadataByUrl));
+    notifyListeners();
+  }
+
+  /// Best-effort background fetch of `repo.json` metadata for any configured
+  /// repository that does not yet have a cached display name.
+  Future<void> refreshMissingRepoMetadata() async {
+    if (!_hasCustomDio && Platform.environment.containsKey('FLUTTER_TEST')) {
+      return;
+    }
+    final pending = <String>[
+      for (final url in _repos)
+        if (repoMetadataFor(url)?.displayName == null) url,
+    ];
+    if (pending.isEmpty) return;
+    await Future.wait([
+      for (final url in pending) _fetchAndCacheRepoMetadata(url),
+    ]);
+  }
+
+  Future<void> _fetchAndCacheRepoMetadata(String url) async {
+    if (!_hasCustomDio && Platform.environment.containsKey('FLUTTER_TEST')) {
+      return;
+    }
+    final key = normalizeRepoUrl(url) ?? url.trim();
+    if (!_repoMetadataInFlight.add(key)) return;
+    try {
+      final meta = await _repoClient.fetchRepoMetadata(key);
+      if (meta == null || meta.isEmpty) return;
+      final existing = _repoMetadataByUrl[key];
+      _repoMetadataByUrl[key] =
+          existing != null ? existing.mergeWith(meta) : meta;
+      await _prefs.setRepoMetadata(_repoMetadataByUrl);
+      notifyListeners();
+    } catch (_) {
+      // Optional enrichment; never fails repository management.
+    } finally {
+      _repoMetadataInFlight.remove(key);
+    }
+  }
+
   Future<bool> addRepository(String url) async {
     final normalized = normalizeRepoUrl(url);
     if (normalized == null) return false;
@@ -569,12 +646,21 @@ class MihonExtensionService extends ChangeNotifier {
     _repos.add(normalized);
     await _prefs.setRepositories(_repos);
     notifyListeners();
+    unawaited(_fetchAndCacheRepoMetadata(normalized));
     return true;
   }
 
   Future<void> removeRepository(String url) async {
+    final normalized = normalizeRepoUrl(url);
     _repos.remove(url);
+    var metaRemoved = _repoMetadataByUrl.remove(url) != null;
+    if (normalized != null) {
+      metaRemoved = (_repoMetadataByUrl.remove(normalized) != null) || metaRemoved;
+    }
     await _prefs.setRepositories(_repos);
+    if (metaRemoved) {
+      unawaited(_prefs.setRepoMetadata(_repoMetadataByUrl));
+    }
     notifyListeners();
   }
 
@@ -1084,6 +1170,27 @@ class MihonExtensionService extends ChangeNotifier {
     for (final entry in fetched.signaturesByPkg.entries) {
       _claimRepoSignature(entry.key, entry.value);
     }
+    if (fetched.metadataByRepoUrl.isNotEmpty) {
+      var metaChanged = false;
+      for (final entry in fetched.metadataByRepoUrl.entries) {
+        final key = normalizeRepoUrl(entry.key) ?? entry.key.trim();
+        final existing = _repoMetadataByUrl[key];
+        final merged =
+            existing != null ? existing.mergeWith(entry.value) : entry.value;
+        if (existing == null ||
+            existing.name != merged.name ||
+            existing.shortName != merged.shortName ||
+            existing.website != merged.website ||
+            existing.iconUrl != merged.iconUrl) {
+          _repoMetadataByUrl[key] = merged;
+          metaChanged = true;
+        }
+      }
+      if (metaChanged) {
+        unawaited(_prefs.setRepoMetadata(_repoMetadataByUrl));
+        notifyListeners();
+      }
+    }
 
     final parsed = fetched.extensions;
     final errors = fetched.errors;
@@ -1182,6 +1289,50 @@ class MihonExtensionService extends ChangeNotifier {
         signaturesByPkg: _signaturesByPkg,
       ),
     );
+  }
+
+  /// SharedPreferences key tracking the last throttled background extension
+  /// update check timestamp (epoch milliseconds).
+  static const String lastUpdateCheckPrefKey =
+      'mihon_ext_last_update_check_ms';
+
+  /// Minimum interval between automatic startup extension update checks
+  /// (mirrors `AppUpdateService.checkForUpdatesIfDue`'s 12-hour cadence).
+  static const Duration extensionUpdateCheckInterval = Duration(hours: 12);
+
+  /// Number of installed extensions with a verified pinned-repo update ready.
+  int get pendingUpdateCount =>
+      _installed.where((e) => e.hasUpdate && e.apk != null).length;
+
+  /// Refreshes configured repository indices at most once per
+  /// [extensionUpdateCheckInterval] so installed extensions surface `hasUpdate`
+  /// on Profile / Extensions without waiting for the user to manually open the
+  /// Extensions tab. Respects pinned-repo update security.
+  ///
+  /// Returns `true` when a refresh actually ran, `false` when skipped (no
+  /// installed extensions, no configured repos, or still within throttle window).
+  Future<bool> checkForUpdatesIfDue({
+    DateTime Function()? now,
+    bool force = false,
+  }) async {
+    if (_installed.isEmpty || _repos.isEmpty) return false;
+    final clock = now ?? DateTime.now;
+    final currentMs = clock().millisecondsSinceEpoch;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (!force) {
+        final lastMs = prefs.getInt(lastUpdateCheckPrefKey) ?? 0;
+        if (lastMs > 0 &&
+            currentMs - lastMs < extensionUpdateCheckInterval.inMilliseconds) {
+          return false;
+        }
+      }
+      await prefs.setInt(lastUpdateCheckPrefKey, currentMs);
+    } catch (_) {
+      // Best-effort throttle persistence; still proceed on prefs error.
+    }
+    await _backgroundBackfillFromRepo();
+    return true;
   }
 
   Future<void> _backgroundBackfillFromRepo() async {
@@ -1430,6 +1581,78 @@ class MihonExtensionService extends ChangeNotifier {
         context: 'resolvePageUrl($sourceId, index: $index)',
       );
       return null;
+    }
+  }
+
+  /// Lazily resolves a batch of deferred page URLs in a single platform-channel
+  /// round trip using native `Semaphore(3)` concurrency and the bounded
+  /// `resolvedPageUrlCache`.
+  ///
+  /// Returns a map of `pageIndex -> resolvedImageUrl` for pages that succeeded.
+  /// Falls back to single-page [resolvePageUrl] calls if the host does not
+  /// implement `resolvePageUrls` (e.g. legacy mock channel handlers in tests).
+  Future<Map<int, String>> resolvePageUrls({
+    required String sourceId,
+    required List<Map<String, dynamic>> pages,
+  }) async {
+    if (pages.isEmpty) return const <int, String>{};
+    if (!kIsWeb && !Platform.isAndroid && !debugMockAndroid) {
+      return {
+        for (final p in pages)
+          if (p['index'] is int &&
+              p['imageUrl'] is String &&
+              (p['imageUrl'] as String).trim().isNotEmpty)
+            p['index'] as int: (p['imageUrl'] as String).trim(),
+      };
+    }
+    try {
+      final raw = await _channel
+          .invokeMethod<Map<Object?, Object?>>('resolvePageUrls', {
+        'sourceId': sourceId,
+        'pages': pages,
+      }).timeout(_timeoutFor('resolvePageUrls'));
+      if (raw == null || raw.isEmpty) return const <int, String>{};
+      final out = <int, String>{};
+      raw.forEach((k, v) {
+        final idx = k is int ? k : (k is num ? k.toInt() : int.tryParse('$k'));
+        final url = v?.toString().trim();
+        if (idx != null && url != null && url.isNotEmpty) {
+          out[idx] = url;
+        }
+      });
+      return out;
+    } on MissingPluginException {
+      // Fallback for test harnesses that only mock single-page `resolvePageUrl`.
+      final out = <int, String>{};
+      for (final p in pages) {
+        final idx = p['index'] is num ? (p['index'] as num).toInt() : null;
+        final pageUrl = p['url']?.toString() ?? '';
+        final existing = p['imageUrl']?.toString();
+        if (idx == null) continue;
+        final resolved = await resolvePageUrl(
+          sourceId: sourceId,
+          index: idx,
+          url: pageUrl,
+          imageUrl: existing,
+        );
+        if (resolved != null && resolved.isNotEmpty) {
+          out[idx] = resolved;
+        }
+      }
+      return out;
+    } on PlatformException catch (e) {
+      throw MihonSourceCallException(
+        cleanExtensionError(e.message ?? e.code) ??
+            'Batch page URL resolution failed',
+      );
+    } catch (e, stack) {
+      CrashLogService.instance.recordError(
+        e,
+        stack,
+        tag: 'MihonExtensionService',
+        context: 'resolvePageUrls($sourceId, count: ${pages.length})',
+      );
+      return const <int, String>{};
     }
   }
 

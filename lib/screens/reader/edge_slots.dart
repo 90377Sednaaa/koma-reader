@@ -109,6 +109,8 @@ class ChapterChainLayout {
     required this.prevLabel,
     required this.hasNext,
     required this.nextLabel,
+    this.alwaysShowChapterTransition = true,
+    this.chapterGapAfterIndices = const <int>{},
   });
 
   final List<ChainChapter> chapters;
@@ -117,15 +119,38 @@ class ChapterChainLayout {
   final bool hasNext;
   final String? nextLabel;
 
+  /// Mirrors Mihon's `ReaderPreferences.alwaysShowChapterTransition` (default
+  /// `true`). When `false`, the interstitial transition page between two
+  /// loaded consecutive chapters is omitted unless there is a chapter gap.
+  final bool alwaysShowChapterTransition;
+
+  /// Chapter indices after which a missing-chapter gap exists; transition
+  /// pages are preserved at gaps even when [alwaysShowChapterTransition] is
+  /// `false`.
+  final Set<int> chapterGapAfterIndices;
+
   int get backwardSlotCount => 1;
 
+  /// Whether chapter at position [chapterChainIndex] in [chapters] is followed
+  /// by a trailing transition/dead-end slot.
+  bool hasTrailingTransition(int chapterChainIndex) {
+    if (chapterChainIndex < 0 || chapterChainIndex >= chapters.length) {
+      return false;
+    }
+    if (chapterChainIndex == chapters.length - 1) return true;
+    if (alwaysShowChapterTransition) return true;
+    return chapterGapAfterIndices.contains(
+      chapters[chapterChainIndex].chapterIndex,
+    );
+  }
+
   /// Total count of items in the chain:
-  /// 1 backward slot + sum of (slotCount + 1 transition slot) for each chapter.
+  /// 1 backward slot + each chapter's page slots (+1 transition slot when shown).
   int get itemCount {
     if (chapters.isEmpty) return 1;
     var count = 1;
-    for (final ch in chapters) {
-      count += ch.slotCount + 1;
+    for (var i = 0; i < chapters.length; i++) {
+      count += chapters[i].slotCount + (hasTrailingTransition(i) ? 1 : 0);
     }
     return count;
   }
@@ -134,7 +159,7 @@ class ChapterChainLayout {
   int startRawIndexFor(int chapterChainIndex) {
     var index = 1;
     for (var i = 0; i < chapterChainIndex && i < chapters.length; i++) {
-      index += chapters[i].slotCount + 1;
+      index += chapters[i].slotCount + (hasTrailingTransition(i) ? 1 : 0);
     }
     return index;
   }
@@ -142,9 +167,10 @@ class ChapterChainLayout {
   /// Start raw index for a chapter by its [chapterIndex].
   int? startRawIndexForChapter(int chapterIndex) {
     var index = 1;
-    for (final ch in chapters) {
+    for (var i = 0; i < chapters.length; i++) {
+      final ch = chapters[i];
       if (ch.chapterIndex == chapterIndex) return index;
-      index += ch.slotCount + 1;
+      index += ch.slotCount + (hasTrailingTransition(i) ? 1 : 0);
     }
     return null;
   }
@@ -157,7 +183,8 @@ class ChapterChainLayout {
     int spreadHalf = 0,
   }) {
     var cursor = 1;
-    for (final ch in chapters) {
+    for (var i = 0; i < chapters.length; i++) {
+      final ch = chapters[i];
       if (ch.chapterIndex == chapterIndex) {
         if (ch.pageCount <= 0) return cursor;
         final target = pageIndex.clamp(0, ch.pageCount - 1);
@@ -171,7 +198,7 @@ class ChapterChainLayout {
         }
         return cursor + offset;
       }
-      cursor += ch.slotCount + 1;
+      cursor += ch.slotCount + (hasTrailingTransition(i) ? 1 : 0);
     }
     return null;
   }
@@ -225,22 +252,24 @@ class ChapterChainLayout {
         }
       }
       cursor += slots;
-      if (rawIndex == cursor) {
-        final isLastInChain = i == chapters.length - 1;
-        final isLastInSeries = isLastInChain && !hasNext;
-        if (isLastInSeries) {
+      if (hasTrailingTransition(i)) {
+        if (rawIndex == cursor) {
+          final isLastInChain = i == chapters.length - 1;
+          final isLastInSeries = isLastInChain && !hasNext;
+          if (isLastInSeries) {
+            return ChainItem.slot(
+              slotKind: EdgeSlotKind.deadEnd,
+              chapterIndex: ch.chapterIndex,
+            );
+          }
           return ChainItem.slot(
-            slotKind: EdgeSlotKind.deadEnd,
+            slotKind: EdgeSlotKind.finishedInfo,
+            neighborLabel: isLastInChain ? nextLabel : null,
             chapterIndex: ch.chapterIndex,
           );
         }
-        return ChainItem.slot(
-          slotKind: EdgeSlotKind.finishedInfo,
-          neighborLabel: isLastInChain ? nextLabel : null,
-          chapterIndex: ch.chapterIndex,
-        );
+        cursor += 1;
       }
-      cursor += 1;
     }
     return const ChainItem.slot(slotKind: EdgeSlotKind.deadEnd);
   }
@@ -387,7 +416,8 @@ class VerticalListLayout {
       if (clamped <= 0) return 0.0;
       var y = slotExtent;
       var cursor = 1;
-      for (final ch in chain.chapters) {
+      for (var i = 0; i < chain.chapters.length; i++) {
+        final ch = chain.chapters[i];
         if (clamped <= cursor + ch.pageCount) {
           final count = clamped - cursor;
           for (var p = 0; p < count; p++) {
@@ -400,9 +430,11 @@ class VerticalListLayout {
         }
         cursor += ch.pageCount;
         if (clamped == cursor) return y;
-        y += slotExtent;
-        cursor += 1;
-        if (clamped == cursor) return y;
+        if (chain.hasTrailingTransition(i)) {
+          y += slotExtent;
+          cursor += 1;
+          if (clamped == cursor) return y;
+        }
       }
       return y;
     }
@@ -427,16 +459,19 @@ class VerticalListLayout {
       if (y < slotExtent) return 0;
       var offset = slotExtent;
       var cursor = 1;
-      for (final ch in chain.chapters) {
+      for (var i = 0; i < chain.chapters.length; i++) {
+        final ch = chain.chapters[i];
         for (var p = 0; p < ch.pageCount; p++) {
           final extent = _extentOfChainPage(ch.chapterIndex, p);
           if (y < offset + extent) return cursor + p;
           offset += extent;
         }
         cursor += ch.pageCount;
-        if (y < offset + slotExtent) return cursor;
-        offset += slotExtent;
-        cursor += 1;
+        if (chain.hasTrailingTransition(i)) {
+          if (y < offset + slotExtent) return cursor;
+          offset += slotExtent;
+          cursor += 1;
+        }
       }
       return (itemCount - 1).clamp(0, itemCount);
     }

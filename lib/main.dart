@@ -80,6 +80,7 @@ Future<void> main() async {
     try {
       final extService = MihonExtensionService.instance;
       await extService.initialize();
+      unawaited(extService.checkForUpdatesIfDue());
       lastEnabledLanguages = Set<String>.of(extService.enabledLanguages);
       final installed = extService.installed;
       final adapters = <MihonSourceAdapter>[];

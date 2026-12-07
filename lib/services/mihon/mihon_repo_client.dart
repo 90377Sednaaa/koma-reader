@@ -13,6 +13,7 @@ class MihonRepoFetchRaw {
     required this.extensions,
     required this.signaturesByPkg,
     required this.errors,
+    this.metadataByRepoUrl = const {},
   });
 
   /// Merged extensions in read order (earlier repositories win duplicates).
@@ -24,6 +25,10 @@ class MihonRepoFetchRaw {
 
   /// Per-repository failure reasons keyed by repository URL.
   final Map<String, String> errors;
+
+  /// Resolved display metadata (`repo.json` / index name) keyed by configured
+  /// repository URL.
+  final Map<String, MihonRepoMetadata> metadataByRepoUrl;
 }
 
 /// Downloads and decodes Mihon extension repository indexes (`index.pb` /
@@ -61,11 +66,19 @@ class MihonRepoClient {
     final order = <String>[];
     final signaturesByPkg = <String, String?>{};
     final errors = <String, String>{};
+    final metadataByRepoUrl = <String, MihonRepoMetadata>{};
 
     for (final url in repositoryOrder(configuredRepos, only: onlyRepoUrl)) {
       if (cancelToken?.isCancelled == true) break;
       try {
         final parsed = await fetchOne(url, cancelToken: cancelToken);
+        final meta = parsed.metadata ??
+            (parsed.repoName != null && parsed.repoName!.trim().isNotEmpty
+                ? MihonRepoMetadata(name: parsed.repoName!.trim())
+                : null);
+        if (meta != null && !meta.isEmpty) {
+          metadataByRepoUrl[url] = meta;
+        }
         for (final ext in parsed.extensions) {
           if (byPkg.containsKey(ext.pkg)) continue;
           byPkg[ext.pkg] = ext;
@@ -81,6 +94,7 @@ class MihonRepoClient {
       extensions: [for (final pkg in order) byPkg[pkg]!],
       signaturesByPkg: signaturesByPkg,
       errors: errors,
+      metadataByRepoUrl: metadataByRepoUrl,
     );
   }
 
@@ -170,6 +184,37 @@ class MihonRepoClient {
     throw lastError ?? StateError('no extensions in the repository index');
   }
 
+  /// Best-effort fetch of sibling `repo.json` metadata (`name`, `shortName`,
+  /// `website`, `icon`) for a repository URL so the Extension Repositories
+  /// sheet can display the real repository name and logo immediately after
+  /// adding a repository.
+  Future<MihonRepoMetadata?> fetchRepoMetadata(
+    String repoUrl, {
+    CancelToken? cancelToken,
+  }) async {
+    final normalized = normalizeRepoUrl(repoUrl);
+    final dir = MihonRepoParser.repoDirectoryUrl(normalized);
+    if (dir == null) return null;
+    try {
+      final response = await dio.get<List<int>>(
+        '$dir/repo.json',
+        cancelToken: cancelToken,
+        options: Options(responseType: ResponseType.bytes),
+      );
+      final bytes = response.data;
+      if (bytes == null || bytes.isEmpty) return null;
+      final decoded = jsonDecode(utf8.decode(bytes, allowMalformed: true));
+      if (decoded is! Map) return null;
+      final meta = decoded['meta'] is Map
+          ? Map<String, dynamic>.from(decoded['meta'] as Map)
+          : Map<String, dynamic>.from(decoded);
+      final parsed = MihonRepoMetadata.fromJson(meta);
+      return parsed.isEmpty ? null : parsed;
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<MihonRepoIndex> _enrichFromRepoJson(
     MihonRepoIndex parsed,
     String indexUrl, {
@@ -179,13 +224,24 @@ class MihonRepoClient {
         parsed.signingFingerprint!.trim().isEmpty;
     final needsName =
         parsed.repoName == null || parsed.repoName!.trim().isEmpty;
-    if (!needsFingerprint && !needsName) return parsed;
+    if (!needsFingerprint && !needsName) {
+      return MihonRepoIndex(
+        parsed.extensions,
+        signingFingerprint: parsed.signingFingerprint,
+        repoName: parsed.repoName,
+        metadata: parsed.metadata ??
+            (parsed.repoName != null && parsed.repoName!.trim().isNotEmpty
+                ? MihonRepoMetadata(name: parsed.repoName!.trim())
+                : null),
+      );
+    }
 
     final dir = MihonRepoParser.repoDirectoryUrl(indexUrl);
     if (dir == null) return parsed;
 
     String? metaName = parsed.repoName;
     String? metaFingerprint = parsed.signingFingerprint;
+    MihonRepoMetadata? repoMetadata = parsed.metadata;
     try {
       final response = await dio.get<List<int>>(
         '$dir/repo.json',
@@ -199,8 +255,12 @@ class MihonRepoClient {
           final meta = decoded['meta'] is Map
               ? Map<String, dynamic>.from(decoded['meta'] as Map)
               : Map<String, dynamic>.from(decoded);
+          final parsedMeta = MihonRepoMetadata.fromJson(meta);
+          if (!parsedMeta.isEmpty) {
+            repoMetadata = repoMetadata?.mergeWith(parsedMeta) ?? parsedMeta;
+          }
           if (needsName) {
-            final name = meta['name']?.toString().trim();
+            final name = parsedMeta.displayName;
             if (name != null && name.isNotEmpty) metaName = name;
           }
           if (needsFingerprint) {
@@ -216,7 +276,8 @@ class MihonRepoClient {
     }
 
     if (metaName == parsed.repoName &&
-        metaFingerprint == parsed.signingFingerprint) {
+        metaFingerprint == parsed.signingFingerprint &&
+        repoMetadata == parsed.metadata) {
       return parsed;
     }
 
@@ -233,6 +294,10 @@ class MihonRepoClient {
       stampedExtensions,
       signingFingerprint: metaFingerprint,
       repoName: metaName,
+      metadata: repoMetadata ??
+          (metaName != null && metaName.isNotEmpty
+              ? MihonRepoMetadata(name: metaName)
+              : null),
     );
   }
 

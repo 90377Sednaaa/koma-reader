@@ -66,6 +66,8 @@ class _ReaderSettingsScreenState extends State<ReaderSettingsScreen> {
   bool _autoDownloadNext = false;
   bool _autoDownloadWifiOnly = true;
   bool _preloadNextWifiOnly = false;
+  bool _pageTransitions = true;
+  bool _alwaysShowChapterTransition = true;
 
   @override
   void initState() {
@@ -102,6 +104,8 @@ class _ReaderSettingsScreenState extends State<ReaderSettingsScreen> {
       _autoDownloadNext = _store.autoDownloadNext;
       _autoDownloadWifiOnly = _store.autoDownloadWifiOnly;
       _preloadNextWifiOnly = _store.preloadNextWifiOnly;
+      _pageTransitions = _store.pageTransitions;
+      _alwaysShowChapterTransition = _store.alwaysShowChapterTransition;
       _doubleTapZoomSpeed = _store.doubleTapZoomSpeed;
       _controlsTapSensitivity = _store.controlsTapSensitivity;
       _dim = ((prefs.getInt(_dimPrefKey) ?? 0).clamp(0, 100)) / 100.0;
@@ -595,6 +599,36 @@ class _ReaderSettingsScreenState extends State<ReaderSettingsScreen> {
                                   _store.setInvertVolume(v);
                                 },
                               ),
+                              const _RowDivider(),
+                              _ToggleRow(
+                                key: const ValueKey(
+                                  'profile_reader_page_transitions_switch',
+                                ),
+                                title: 'Animate page transitions',
+                                subtitle:
+                                    'Smooth Mihon glide on tap and volume turns',
+                                value: _pageTransitions,
+                                onChanged: (v) {
+                                  setState(() => _pageTransitions = v);
+                                  _store.setPageTransitions(v);
+                                },
+                              ),
+                              const _RowDivider(),
+                              _ToggleRow(
+                                key: const ValueKey(
+                                  'profile_reader_chapter_transition_switch',
+                                ),
+                                title: 'Show chapter transition',
+                                subtitle:
+                                    'Show summary page between consecutive chapters',
+                                value: _alwaysShowChapterTransition,
+                                onChanged: (v) {
+                                  setState(
+                                    () => _alwaysShowChapterTransition = v,
+                                  );
+                                  _store.setAlwaysShowChapterTransition(v);
+                                },
+                              ),
                             ],
                           ),
                         ),
@@ -828,6 +862,7 @@ class _SliderRow extends StatelessWidget {
 
 class _ToggleRow extends StatelessWidget {
   const _ToggleRow({
+    super.key,
     required this.title,
     required this.subtitle,
     required this.value,

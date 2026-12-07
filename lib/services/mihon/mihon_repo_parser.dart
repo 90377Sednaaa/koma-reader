@@ -24,11 +24,13 @@ class MihonRepoIndex {
     this.extensions, {
     this.signingFingerprint,
     this.repoName,
+    this.metadata,
   });
 
   final List<MihonExtension> extensions;
   final String? signingFingerprint;
   final String? repoName;
+  final MihonRepoMetadata? metadata;
 }
 
 /// Dual-format repository index decoder for Tachiyomi / Mihon extensions.
