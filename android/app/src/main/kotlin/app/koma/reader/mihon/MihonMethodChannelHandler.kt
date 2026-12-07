@@ -23,6 +23,8 @@ import io.flutter.plugin.common.MethodChannel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
@@ -31,9 +33,8 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -72,13 +73,8 @@ class MihonMethodChannelHandler(
         CoroutineScope(SupervisorJob() + Dispatchers.IO + nativeExceptionHandler)
 
     private val memoCache = boundedLru<String, JsonObject>(64)
-    private val mangaMutexMap = java.util.Collections.synchronizedMap(
-        object : LinkedHashMap<String, Mutex>(64, 0.75f, true) {
-            override fun removeEldestEntry(
-                eldest: MutableMap.MutableEntry<String, Mutex>?
-            ): Boolean = size > 64 && eldest?.value?.isLocked != true
-        }
-    )
+    private val inFlightUpdates =
+        java.util.concurrent.ConcurrentHashMap<String, Deferred<MangaUpdateOutcome>>()
     private val searchSemaphore = Semaphore(5)
     private val imageCache by lazy { NativeImageCache(context.cacheDir) }
     private val resolvedPageUrlCache = boundedLru<String, String>(512)
@@ -159,8 +155,18 @@ class MihonMethodChannelHandler(
     private data class CachedMangaUpdate(
         val manga: SManga,
         val chapters: List<SChapter>,
-        val timestamp: Long
+        val detailsValid: Boolean,
+        val chaptersValid: Boolean,
+        val timestamp: Long,
     )
+
+    private data class MangaUpdateOutcome(
+        val manga: SManga,
+        val chapters: List<SChapter>,
+        val detailsError: Throwable? = null,
+        val chaptersError: Throwable? = null,
+    )
+
     private val updateCache = boundedLru<String, CachedMangaUpdate>(64)
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
@@ -315,7 +321,14 @@ class MihonMethodChannelHandler(
                         }
                         val update = try {
                             withTimeoutOrNull(20_000L) {
-                                fetchOrGetMangaUpdate(source, sourceId, mangaUrl, memoStr, title)
+                                fetchOrGetMangaUpdate(
+                                    source = source,
+                                    sourceId = sourceId,
+                                    mangaUrl = mangaUrl,
+                                    memoStr = memoStr,
+                                    title = title,
+                                    requireChapters = false,
+                                )
                             }
                         } catch (e: Throwable) {
                             Log.w(tag, "getDetails on source $sourceId failed: ${e.message}")
@@ -326,7 +339,26 @@ class MihonMethodChannelHandler(
                             safeReply.error("TIMEOUT", "details timed out after 20s")
                             return@launch
                         }
-                        safeReply.success(serializeManga(update.first, sourceId))
+                        if (update.detailsError != null) {
+                            // If chapters loaded cleanly, the source is healthy and only optional
+                            // metadata parsing failed: return the partial manga instead of failing
+                            // background detail enrichment with a PlatformException.
+                            if (update.chaptersError == null && update.chapters.isNotEmpty()) {
+                                Log.w(
+                                    tag,
+                                    "getDetails on source $sourceId degraded to partial entry: ${update.detailsError.message}",
+                                )
+                                safeReply.success(serializeManga(update.manga, sourceId))
+                                return@launch
+                            }
+                            Log.w(
+                                tag,
+                                "getDetails on source $sourceId failed: ${update.detailsError.message}",
+                            )
+                            safeReply.error("SOURCE_ERROR", describeError(update.detailsError))
+                            return@launch
+                        }
+                        safeReply.success(serializeManga(update.manga, sourceId))
                     }
 
                     "getChapters" -> {
@@ -341,7 +373,14 @@ class MihonMethodChannelHandler(
                         }
                         val update = try {
                             withTimeoutOrNull(20_000L) {
-                                fetchOrGetMangaUpdate(source, sourceId, mangaUrl, memoStr, title)
+                                fetchOrGetMangaUpdate(
+                                    source = source,
+                                    sourceId = sourceId,
+                                    mangaUrl = mangaUrl,
+                                    memoStr = memoStr,
+                                    title = title,
+                                    requireChapters = true,
+                                )
                             }
                         } catch (e: Throwable) {
                             Log.w(tag, "getChapters on source $sourceId failed: ${e.message}")
@@ -357,7 +396,15 @@ class MihonMethodChannelHandler(
                             safeReply.error("TIMEOUT", "chapters timed out after 20s")
                             return@launch
                         }
-                        val list = update.second.map { serializeChapter(it, sourceId) }
+                        if (update.chaptersError != null) {
+                            Log.w(
+                                tag,
+                                "getChapters on source $sourceId failed: ${update.chaptersError.message}",
+                            )
+                            safeReply.error("SOURCE_ERROR", describeError(update.chaptersError))
+                            return@launch
+                        }
+                        val list = update.chapters.map { serializeChapter(it, sourceId) }
                         safeReply.success(list)
                     }
 
@@ -963,6 +1010,7 @@ class MihonMethodChannelHandler(
         filtersCache.clear()
         updateCache.clear()
         memoCache.clear()
+        inFlightUpdates.clear()
         handlerCacheEpoch = epoch
     }
 
@@ -1045,81 +1093,139 @@ class MihonMethodChannelHandler(
         sourceId: Long,
         mangaUrl: String,
         memoStr: String?,
-        title: String? = null
-    ): Pair<SManga, List<SChapter>> {
-        // Identity/memo cache key in the uniform `sourceId:kind:url` memo
-        // format. The update and mutex maps share the identity (both are
-        // in-memory only, so the rekey needs no migration).
+        title: String? = null,
+        requireChapters: Boolean = true,
+    ): MangaUpdateOutcome {
         invalidateCachesIfStale()
         val cacheKey = memoKey(sourceId, "manga", mangaUrl)
-        val mutex = mangaMutexMap.computeIfAbsent(cacheKey) { Mutex() }
-        return mutex.withLock {
-            val cached = updateCache[cacheKey]
-            val now = System.currentTimeMillis()
-            if (cached != null && (now - cached.timestamp < 60_000L)) {
-                return@withLock Pair(cached.manga, cached.chapters)
+        val now = System.currentTimeMillis()
+        val cached = updateCache[cacheKey]
+        if (cached != null && (now - cached.timestamp < 60_000L)) {
+            val satisfiesCaller = if (requireChapters) {
+                cached.chaptersValid
+            } else {
+                cached.detailsValid
             }
-
-            val smanga = SManga.create().apply {
-                url = mangaUrl
-                if (!title.isNullOrEmpty()) {
-                    this.title = title
-                }
-                if (!memoStr.isNullOrEmpty()) {
-                    try {
-                        memo = Json.parseToJsonElement(memoStr).jsonObject
-                    } catch (_: Exception) {}
-                } else {
-                    memoCache[cacheKey]?.let { memo = it }
-                }
+            if (satisfiesCaller) {
+                return MangaUpdateOutcome(cached.manga, cached.chapters)
             }
-
-            val update = try {
-                source.getMangaUpdate(smanga, emptyList(), fetchDetails = true, fetchChapters = true)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: CloudflareChallengeException) {
-                throw e
-            } catch (e: UnsupportedOperationException) {
-                Log.w(tag, "Combined getMangaUpdate unsupported, trying separate fallback: ${e.message}")
-                var detailsErr: Throwable? = null
-                var chaptersErr: Throwable? = null
-                val detailsManga = try {
-                    source.getMangaUpdate(smanga, emptyList(), fetchDetails = true, fetchChapters = false).manga
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (cf: CloudflareChallengeException) {
-                    throw cf
-                } catch (t: Throwable) {
-                    detailsErr = t
-                    smanga
-                }
-                val chList = try {
-                    source.getMangaUpdate(smanga, emptyList(), fetchDetails = false, fetchChapters = true).chapters
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (cf: CloudflareChallengeException) {
-                    throw cf
-                } catch (t: Throwable) {
-                    chaptersErr = t
-                    emptyList()
-                }
-                if (detailsErr != null && chaptersErr != null) {
-                    throw chaptersErr
-                }
-                SMangaUpdate(detailsManga, chList)
-            }
-
-            if (update.manga.memo.isNotEmpty()) {
-                memoCache[cacheKey] = update.manga.memo
-            }
-            // Never cache a failed/empty lookup: a transient chapter fetch
-            // failure must not pin an empty chapter list in the cache for 60s.
-            if (update.chapters.isNotEmpty()) {
-                updateCache[cacheKey] = CachedMangaUpdate(update.manga, update.chapters, now)
-            }
-            Pair(update.manga, update.chapters)
         }
+
+        // True single-flight deduplication: concurrent `getDetails` and
+        // `getChapters` calls for the same series share ONE underlying fetch
+        // instead of queuing behind a mutex and re-running a slow/failing call.
+        val sharedDeferred = inFlightUpdates.compute(cacheKey) { _, existing ->
+            if (existing != null && existing.isActive) {
+                existing
+            } else {
+                lateinit var created: Deferred<MangaUpdateOutcome>
+                created = scope.async(start = CoroutineStart.LAZY) {
+                    executeMangaUpdate(
+                        source = source,
+                        cacheKey = cacheKey,
+                        mangaUrl = mangaUrl,
+                        memoStr = memoStr,
+                        title = title,
+                    )
+                }
+                created.invokeOnCompletion {
+                    inFlightUpdates.remove(cacheKey, created)
+                }
+                created
+            }
+        }!!
+        sharedDeferred.start()
+
+        return sharedDeferred.await()
+    }
+
+    private suspend fun executeMangaUpdate(
+        source: Source,
+        cacheKey: String,
+        mangaUrl: String,
+        memoStr: String?,
+        title: String?,
+    ): MangaUpdateOutcome {
+        val epochAtStart = manager.cacheEpoch
+        val smanga = SManga.create().apply {
+            url = mangaUrl
+            if (!title.isNullOrEmpty()) {
+                this.title = title
+            }
+            if (!memoStr.isNullOrEmpty()) {
+                try {
+                    memo = Json.parseToJsonElement(memoStr).jsonObject
+                } catch (_: Exception) {}
+            } else {
+                memoCache[cacheKey]?.let { memo = it }
+            }
+        }
+
+        var detailsErr: Throwable? = null
+        var chaptersErr: Throwable? = null
+        val update = try {
+            source.getMangaUpdate(smanga, emptyList(), fetchDetails = true, fetchChapters = true)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: CloudflareChallengeException) {
+            throw e
+        } catch (e: Throwable) {
+            // Isolate details vs. chapters failures: a broken details parser
+            // must not kill chapter loading, and a failing chapter endpoint
+            // must not kill details enrichment.
+            Log.w(tag, "Combined getMangaUpdate failed, isolating details/chapters: ${e.message}")
+            supervisorScope {
+                val detailsJob = async {
+                    try {
+                        source.getMangaUpdate(smanga, emptyList(), fetchDetails = true, fetchChapters = false).manga
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (cf: CloudflareChallengeException) {
+                        throw cf
+                    } catch (t: Throwable) {
+                        detailsErr = t
+                        smanga
+                    }
+                }
+                val chaptersJob = async {
+                    try {
+                        source.getMangaUpdate(smanga, emptyList(), fetchDetails = false, fetchChapters = true).chapters
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (cf: CloudflareChallengeException) {
+                        throw cf
+                    } catch (t: Throwable) {
+                        chaptersErr = t
+                        emptyList()
+                    }
+                }
+                SMangaUpdate(detailsJob.await(), chaptersJob.await())
+            }
+        }
+
+        if (update.manga.memo.isNotEmpty()) {
+            memoCache[cacheKey] = update.manga.memo
+        }
+        // Cache whichever halves succeeded cleanly (never pin an empty or
+        // failed chapter list for 60s, while still caching valid details so
+        // 0-chapter titles don't double-fetch).
+        val detailsValid = detailsErr == null
+        val chaptersValid = chaptersErr == null && update.chapters.isNotEmpty()
+        if (manager.cacheEpoch == epochAtStart && (detailsValid || chaptersValid)) {
+            updateCache[cacheKey] = CachedMangaUpdate(
+                manga = update.manga,
+                chapters = update.chapters,
+                detailsValid = detailsValid,
+                chaptersValid = chaptersValid,
+                timestamp = System.currentTimeMillis(),
+            )
+        }
+        return MangaUpdateOutcome(
+            manga = update.manga,
+            chapters = update.chapters,
+            detailsError = detailsErr,
+            chaptersError = chaptersErr,
+        )
     }
 
     private fun serializeManga(manga: SManga, sourceId: Long): Map<String, Any?> {
