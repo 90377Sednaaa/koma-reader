@@ -29,7 +29,7 @@ Koma is a 100% local-first Flutter + Kotlin Android manga reader (`package:koma`
 ## Brand & Visual Identity
 
 - **Name & Tagline:** `Koma` — *"Your manga, your library."*
-- **Logo Asset:** `assets/logo/Koma.png` (used in `HomeScreen` header `[Koma logo] Koma`, `ProfileScreen` default local-library header, and `README.md` branding).
+- **Logo Asset:** `assets/logo/Koma.png` is the raster brand mark used in-app (`HomeScreen` header `[Koma logo] Koma`, `ProfileScreen` default local-library header, `BrandLogo`, `unfold_home_banner`, `unfold_replay_poster`). `README.md` uses the vector equivalent `assets/logo/koma_logo.svg` instead, which is the same mark plus its `#050505` background baked in so the off-white ink stays visible on a light page. `assets/logo/koma_mark.svg` is the transparent, tintable mark behind `KomaMark`; do not add a background to it.
 - **README Screenshots:** Store showcase screenshots under top-level `screenshots/` (never inside `assets/`, so they are not bundled into the release APK). Avoid showing third-party scraper/piracy site names in public screenshots.
 
 ## Design Guardrails

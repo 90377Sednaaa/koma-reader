@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -49,5 +50,37 @@ void main() {
       expect(box.width, closeTo(22 * KomaMark.aspectRatio, 0.5));
       expect(tester.takeException(), isNull);
     }
+  });
+
+  group('README logo', () {
+    // The README cannot use koma_mark.svg: that asset is transparent by design
+    // and its ink is off-white, so it would vanish on a light page. The README
+    // variant is the same mark with the background baked in.
+    final markSvg = File(KomaMark.asset).readAsStringSync();
+    final readmeSvg = File('assets/logo/koma_logo.svg').readAsStringSync();
+
+    test('the README points at the vector logo, not the raster one', () {
+      final readme = File('README.md').readAsStringSync();
+      expect(readme, contains('src="assets/logo/koma_logo.svg"'));
+      expect(readme, isNot(contains('src="assets/logo/Koma.png"')));
+    });
+
+    test('the vector logo keeps the background that makes it visible', () {
+      expect(readmeSvg, startsWith('<svg'));
+      expect(readmeSvg, contains('<title>Koma</title>'));
+      expect(readmeSvg, contains('<rect'));
+      expect(readmeSvg, contains('fill="#050505"'));
+    });
+
+    test('the two SVGs draw the same mark, so they cannot drift apart', () {
+      Set<String> pathsOf(String svg) => RegExp(r'd="([^"]+)"')
+          .allMatches(svg)
+          .map((m) => m.group(1)!)
+          .toSet();
+
+      final markPaths = pathsOf(markSvg);
+      expect(markPaths, isNotEmpty);
+      expect(pathsOf(readmeSvg), containsAll(markPaths));
+    });
   });
 }

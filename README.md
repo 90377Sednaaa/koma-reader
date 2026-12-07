@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/logo/Koma.png" alt="Koma Logo" width="112" />
+<img src="assets/logo/koma_logo.svg" alt="Koma Logo" width="112" />
 
 # Koma
 
