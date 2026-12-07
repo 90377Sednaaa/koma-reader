@@ -17,6 +17,7 @@ import '../services/backup/backup_sources.dart'
     show canonicalKeyForSource, legacyKeyForSource;
 import '../services/chapter_source.dart';
 import '../services/connectivity_monitor.dart';
+import '../services/koma_image_caches.dart';
 import '../tracker/anilist/anilist_api.dart';
 import '../tracker/anilist/anilist_models.dart';
 import '../tracker/anilist/anilist_oauth.dart'
@@ -160,6 +161,7 @@ class TrackerProvider extends ChangeNotifier {
     _accountSub =
         _repository.watchAccount(uid, trackerId).listen((account) {
       _account = account;
+      KomaImageCaches.prewarmAvatar(account?.avatarUrl);
       notifyListeners();
     });
     _mappingsSub =
@@ -258,6 +260,7 @@ class TrackerProvider extends ChangeNotifier {
     try {
       await _settings.load();
       _account = await _repository.loadAccount(uid, trackerId);
+      KomaImageCaches.prewarmAvatar(_account?.avatarUrl);
       _absorbMappings(await _repository.fetchMappings(uid, trackerId));
       notifyListeners();
       if (isConnected) {

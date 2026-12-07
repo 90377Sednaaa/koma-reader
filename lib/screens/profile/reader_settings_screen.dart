@@ -4,6 +4,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../models/reader_background_color.dart';
 import '../../models/reader_double_tap_zoom_speed.dart';
 import '../../models/reader_mode.dart';
+import '../../models/reader_page_turn_feel.dart';
 import '../../models/reader_scale_type.dart';
 import '../../models/reader_spread_mode.dart';
 import '../../models/reader_tap_zone_layout.dart';
@@ -67,6 +68,7 @@ class _ReaderSettingsScreenState extends State<ReaderSettingsScreen> {
   bool _autoDownloadWifiOnly = true;
   bool _preloadNextWifiOnly = false;
   bool _pageTransitions = true;
+  ReaderPageTurnFeel _pageTurnFeel = ReaderPageTurnFeel.smooth;
   bool _alwaysShowChapterTransition = true;
 
   @override
@@ -105,6 +107,7 @@ class _ReaderSettingsScreenState extends State<ReaderSettingsScreen> {
       _autoDownloadWifiOnly = _store.autoDownloadWifiOnly;
       _preloadNextWifiOnly = _store.preloadNextWifiOnly;
       _pageTransitions = _store.pageTransitions;
+      _pageTurnFeel = _store.pageTurnFeel;
       _alwaysShowChapterTransition = _store.alwaysShowChapterTransition;
       _doubleTapZoomSpeed = _store.doubleTapZoomSpeed;
       _controlsTapSensitivity = _store.controlsTapSensitivity;
@@ -606,12 +609,56 @@ class _ReaderSettingsScreenState extends State<ReaderSettingsScreen> {
                                 ),
                                 title: 'Animate page transitions',
                                 subtitle:
-                                    'Smooth Mihon glide on tap and volume turns',
+                                    'Animate page turns on tap and volume keys',
                                 value: _pageTransitions,
                                 onChanged: (v) {
                                   setState(() => _pageTransitions = v);
                                   _store.setPageTransitions(v);
                                 },
+                              ),
+                              const _RowDivider(),
+                              Padding(
+                                padding:
+                                    const EdgeInsets.fromLTRB(18, 12, 18, 14),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      'Page snap feel',
+                                      style: context.komaText.bodyStrong,
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      _pageTurnFeel.description,
+                                      style: context.komaText.bodySmall.copyWith(
+                                        color: colors.textMuted,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 10),
+                                    Wrap(
+                                      spacing: 8,
+                                      runSpacing: 8,
+                                      children: [
+                                        for (final feel
+                                            in ReaderPageTurnFeel.values)
+                                          KomaGlassPill(
+                                            key: ValueKey(
+                                              'profile_reader_page_turn_feel_${feel.name}',
+                                            ),
+                                            label: feel.label,
+                                            compact: true,
+                                            selected: _pageTurnFeel == feel,
+                                            onTap: () {
+                                              setState(
+                                                () => _pageTurnFeel = feel,
+                                              );
+                                              _store.setPageTurnFeel(feel);
+                                            },
+                                          ),
+                                      ],
+                                    ),
+                                  ],
+                                ),
                               ),
                               const _RowDivider(),
                               _ToggleRow(

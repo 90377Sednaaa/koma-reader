@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
+import '../../models/reader_page_turn_feel.dart';
 import 'manga_page_canvas.dart';
 
 /// Exact quintic ease-out curve from AndroidX `ViewPager` / Mihon
@@ -23,35 +24,50 @@ class MihonViewPagerCurve extends Curve {
   }
 }
 
-/// Ballistic [Simulation] replicating AndroidX `ViewPager`'s quintic ease-out
-/// snap (`(t - 1)^5 + 1`) over a finite, velocity-scaled duration.
+/// Ballistic [Simulation] driving paged reader snaps with an ease-out
+/// polynomial curve (`1 - (1 - t)^n`) over a finite, velocity-scaled duration.
+///
+/// Uses `exponent = 3` (cubic ease-out) for [ReaderPageTurnFeel.smooth] so
+/// motion spreads evenly across 60Hz frames, and `exponent = 5` (AndroidX
+/// `ViewPager` quintic `(t - 1)^5 + 1`) for [ReaderPageTurnFeel.snappy].
 class ViewPagerQuinticSimulation extends Simulation {
   ViewPagerQuinticSimulation({
     required this.start,
     required this.end,
     required this.durationSeconds,
+    this.exponent = 5,
     super.tolerance,
-  }) : assert(durationSeconds > 0);
+  })  : assert(durationSeconds > 0),
+        assert(exponent >= 2);
 
   final double start;
   final double end;
   final double durationSeconds;
+  final int exponent;
 
   double get _delta => end - start;
+
+  static double _pow(double base, int exp) {
+    var result = 1.0;
+    for (var i = 0; i < exp; i++) {
+      result *= base;
+    }
+    return result;
+  }
 
   @override
   double x(double time) {
     if (time <= 0.0) return start;
     if (time >= durationSeconds) return end;
-    final s = (time / durationSeconds) - 1.0;
-    return start + _delta * (s * s * s * s * s + 1.0);
+    final rem = 1.0 - (time / durationSeconds);
+    return start + _delta * (1.0 - _pow(rem, exponent));
   }
 
   @override
   double dx(double time) {
     if (time < 0.0 || time >= durationSeconds) return 0.0;
-    final s = (time / durationSeconds) - 1.0;
-    return (_delta / durationSeconds) * 5.0 * s * s * s * s;
+    final rem = 1.0 - (time / durationSeconds);
+    return (_delta / durationSeconds) * exponent * _pow(rem, exponent - 1);
   }
 
   @override
@@ -69,6 +85,7 @@ class ViewPagerQuinticSimulation extends Simulation {
 class FastPageScrollPhysics extends PageScrollPhysics {
   const FastPageScrollPhysics({
     super.parent,
+    this.feel = ReaderPageTurnFeel.smooth,
     this.dragStartPageProvider,
     this.dragStartPixelsProvider,
   });
@@ -86,9 +103,17 @@ class FastPageScrollPhysics extends PageScrollPhysics {
   /// Maximum settle duration in milliseconds (`ViewPager.MAX_SETTLE_DURATION`).
   static const double maxSettleDurationMs = 600.0;
 
-  /// Zero-velocity base settle multiplier in milliseconds
+  /// Zero-velocity base settle multiplier in milliseconds for `snappy` mode
   /// (`(pageDelta + 1) * 100` in `DirectionalViewPager.smoothScrollTo`).
   static const double zeroVelocityBaseMs = 100.0;
+
+  /// Minimum settle floor in milliseconds for [ReaderPageTurnFeel.smooth] so
+  /// fast flicks and slow drag-releases always glide smoothly across ~16+ frames
+  /// on 60Hz displays without feeling abrupt.
+  static const double smoothMinSettleDurationMs = 260.0;
+
+  /// Selected page-turn feel (`smooth` default or `snappy` Mihon quintic).
+  final ReaderPageTurnFeel feel;
 
   /// Optional provider returning the page index (`mCurItem`) at which the
   /// active drag started, enabling Mihon's asymmetric 60% snap threshold.
@@ -99,13 +124,14 @@ class FastPageScrollPhysics extends PageScrollPhysics {
   final double? Function()? dragStartPixelsProvider;
 
   /// Returns a copy wired to live drag-start tracking providers while
-  /// preserving [parent].
+  /// preserving [parent] and [feel].
   FastPageScrollPhysics withDragStartProviders({
     int? Function()? dragStartPageProvider,
     double? Function()? dragStartPixelsProvider,
   }) {
     return FastPageScrollPhysics(
       parent: parent,
+      feel: feel,
       dragStartPageProvider:
           dragStartPageProvider ?? this.dragStartPageProvider,
       dragStartPixelsProvider:
@@ -119,12 +145,18 @@ class FastPageScrollPhysics extends PageScrollPhysics {
     return math.sin(centered);
   }
 
-  /// Computes Android `ViewPager.smoothScrollTo`'s velocity-scaled settle
-  /// duration (in seconds) for a remaining snap distance of [distancePixels].
+  /// Computes velocity-scaled settle duration (in seconds) for a remaining snap
+  /// distance of [distancePixels].
+  ///
+  /// - [ReaderPageTurnFeel.smooth]: glides smoothly across 260–600 ms without
+  ///   a zero-velocity drop-off cliff or abrupt sub-160 ms fast-flick snaps.
+  /// - [ReaderPageTurnFeel.snappy]: exact AndroidX `ViewPager.smoothScrollTo`
+  ///   timing (`(pageDelta + 1) * 100 ms` at zero velocity, 16–600 ms clamp).
   static double computeSettleDurationSeconds({
     required double distancePixels,
     required double viewportDimension,
     required double velocity,
+    ReaderPageTurnFeel feel = ReaderPageTurnFeel.snappy,
   }) {
     final dx = distancePixels.abs();
     if (dx <= 0.0 || viewportDimension <= 0.0) return 0.0;
@@ -135,6 +167,17 @@ class FastPageScrollPhysics extends PageScrollPhysics {
 
     final speed = velocity.abs();
     final double durationMs;
+    if (feel == ReaderPageTurnFeel.smooth) {
+      if (speed > 1.0) {
+        durationMs = 4.0 * (1000.0 * (distance / speed)).roundToDouble();
+      } else {
+        final pageDelta = dx / viewportDimension;
+        durationMs = smoothMinSettleDurationMs + pageDelta * 120.0;
+      }
+      return durationMs.clamp(smoothMinSettleDurationMs, maxSettleDurationMs) /
+          1000.0;
+    }
+
     if (speed > 1.0) {
       durationMs = 4.0 * (1000.0 * (distance / speed)).roundToDouble();
     } else {
@@ -148,6 +191,7 @@ class FastPageScrollPhysics extends PageScrollPhysics {
   FastPageScrollPhysics applyTo(ScrollPhysics? ancestor) {
     return FastPageScrollPhysics(
       parent: buildParent(ancestor),
+      feel: feel,
       dragStartPageProvider: dragStartPageProvider,
       dragStartPixelsProvider: dragStartPixelsProvider,
     );
@@ -223,6 +267,7 @@ class FastPageScrollPhysics extends PageScrollPhysics {
       distancePixels: distance,
       viewportDimension: pageWidth,
       velocity: velocity,
+      feel: feel,
     );
     if (durationSeconds <= 0.0) return null;
 
@@ -230,6 +275,7 @@ class FastPageScrollPhysics extends PageScrollPhysics {
       start: position.pixels,
       end: target,
       durationSeconds: durationSeconds,
+      exponent: feel.curveExponent,
       tolerance: tolerance,
     );
   }

@@ -11,6 +11,7 @@ import 'package:provider/provider.dart';
 import '../../providers/catalog_provider.dart';
 import '../../providers/tracker_provider.dart';
 import '../../services/chapter_source.dart';
+import '../../services/koma_image_caches.dart';
 import '../../services/metadata/manga_metadata_service.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/koma_typography.dart';
@@ -182,7 +183,9 @@ class _AniListCard extends StatelessWidget {
                       backgroundColor: koma.surfaceHigh,
                       backgroundImage: tracker.account!.avatarUrl.isEmpty
                           ? null
-                          : NetworkImage(tracker.account!.avatarUrl),
+                          : KomaImageCaches.avatarImageProvider(
+                              tracker.account!.avatarUrl,
+                            ),
                       child: tracker.account!.avatarUrl.isEmpty
                           ? Icon(
                               Icons.person_rounded,

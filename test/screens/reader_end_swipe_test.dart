@@ -370,11 +370,11 @@ void main() {
     // Tap right edge twice: Page 0 -> Page 1 -> finishedInfo.
     await tester.tapAt(const Offset(360, 400));
     await tester.pump(const Duration(milliseconds: 350));
-    await tester.pump(const Duration(milliseconds: 50));
+    await tester.pump(const Duration(milliseconds: 300));
     expect(state.debugPageIndex, equals(1));
     await tester.tapAt(const Offset(360, 400));
     await tester.pump(const Duration(milliseconds: 350));
-    await tester.pump(const Duration(milliseconds: 50));
+    await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('FINISHED'), findsOneWidget);
     expect(state.debugChapterIndex, equals(0));
 

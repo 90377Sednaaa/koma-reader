@@ -21,6 +21,7 @@ import '../../models/chapter.dart';
 import '../../models/chapter_view_options.dart';
 import '../../models/manga.dart';
 import '../../models/reader_mode.dart';
+import '../../models/reader_page_turn_feel.dart';
 import '../../models/reader_color_filter.dart';
 import '../../models/reader_double_tap_zoom_speed.dart';
 import '../../models/reader_scale_type.dart';
@@ -494,9 +495,18 @@ class ReaderScreenState extends State<ReaderScreen>
   }
 
   /// Duration of an animated tap / volume-key page turn (exact match to
-  /// Mihon's `DirectionalViewPager.smoothScrollTo` zero-velocity branch:
-  /// `(1 + 1) * 100 = 200 ms` with quintic ease-out).
-  static const Duration _pageTurnDuration = Duration(milliseconds: 200);
+  /// Cached scroll physics per [ReaderPageTurnFeel] so `MangaPagedViewer` keeps
+  /// stable physics object identity across rebuilds.
+  static const FastPageScrollPhysics _smoothPagedPhysics =
+      FastPageScrollPhysics(
+    parent: ClampingScrollPhysics(),
+    feel: ReaderPageTurnFeel.smooth,
+  );
+  static const FastPageScrollPhysics _snappyPagedPhysics =
+      FastPageScrollPhysics(
+    parent: ClampingScrollPhysics(),
+    feel: ReaderPageTurnFeel.snappy,
+  );
 
   /// Every image url already handed to [precacheImage] - the set-guard that
   /// keeps repeated scroll notifications from starting duplicate work.
@@ -672,6 +682,7 @@ class ReaderScreenState extends State<ReaderScreen>
   double _controlsTapSensitivity = kDefaultControlsTapSensitivity;
   ReaderDoubleTapZoomSpeed _doubleTapZoomSpeed = ReaderDoubleTapZoomSpeed.fast;
   bool _pageTransitions = true;
+  ReaderPageTurnFeel _pageTurnFeel = ReaderPageTurnFeel.smooth;
   bool _alwaysShowChapterTransition = true;
   bool _previousResamplingEnabled = false;
   bool _resamplingManaged = false;
@@ -1028,6 +1039,7 @@ class ReaderScreenState extends State<ReaderScreen>
       final controlsTapSensitivity = _readerPrefs.controlsTapSensitivity;
       final doubleTapZoomSpeed = _readerPrefs.doubleTapZoomSpeed;
       final pageTransitions = _readerPrefs.pageTransitions;
+      final pageTurnFeel = _readerPrefs.pageTurnFeel;
       final alwaysShowChapterTransition =
           _readerPrefs.alwaysShowChapterTransition;
       if (!mounted) return;
@@ -1058,6 +1070,7 @@ class ReaderScreenState extends State<ReaderScreen>
         _controlsTapSensitivity = controlsTapSensitivity;
         _doubleTapZoomSpeed = doubleTapZoomSpeed;
         _pageTransitions = pageTransitions;
+        _pageTurnFeel = pageTurnFeel;
         _alwaysShowChapterTransition = alwaysShowChapterTransition;
       });
       unawaited(VolumeKeyChannel.instance.setInterceptEnabled(_volumePaging));
@@ -1104,8 +1117,8 @@ class ReaderScreenState extends State<ReaderScreen>
           _pageController
               .animateToPage(
                 nextRaw,
-                duration: _pageTurnDuration,
-                curve: const MihonViewPagerCurve(),
+                duration: _pageTurnFeel.tapTurnDuration,
+                curve: _pageTurnFeel.tapTurnCurve,
               )
               .catchError((Object _) {})
               .whenComplete(() {
@@ -4647,6 +4660,9 @@ class ReaderScreenState extends State<ReaderScreen>
         reverse: _mode == ReaderMode.rtl,
         backgroundColor: _backgroundColor.color,
         allowImplicitScrolling: true,
+        scrollPhysics: _pageTurnFeel == ReaderPageTurnFeel.snappy
+            ? _snappyPagedPhysics
+            : _smoothPagedPhysics,
         isZoomedListenable: _pagedZoomActive,
         loadingBuilder: _buildPagedLoading,
         itemBuilder: (context, rawIndex) {

@@ -1,4 +1,3 @@
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -6,6 +5,7 @@ import '../../providers/bookmark_provider.dart';
 import '../../providers/tracker_provider.dart';
 import '../../services/app_version_service.dart';
 import '../../services/download_service.dart';
+import '../../services/koma_image_caches.dart';
 import '../../services/mihon/mihon_extension_service.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/koma_typography.dart';
@@ -491,14 +491,15 @@ class _ProfileIdentityMark extends StatelessWidget {
       );
     }
 
-    Widget fallbackMark() => Container(
+    Widget avatarErrorFallback() => Container(
           width: size,
           height: size,
           color: colors.surfaceHigh,
           alignment: Alignment.center,
-          child: const KomaVectorLogo(
-            width: 48,
-            showWordmark: false,
+          child: Icon(
+            Icons.person_rounded,
+            size: 36,
+            color: colors.textMuted,
           ),
         );
 
@@ -507,19 +508,29 @@ class _ProfileIdentityMark extends StatelessWidget {
       height: size,
       decoration: BoxDecoration(
         shape: BoxShape.circle,
+        color: colors.surfaceHigh,
         border: Border.all(
           color: colors.primary.withValues(alpha: 0.45),
           width: 2,
         ),
       ),
       child: ClipOval(
-        child: CachedNetworkImage(
-          imageUrl: avatarUrl,
+        child: Image(
+          image: KomaImageCaches.avatarImageProvider(avatarUrl),
           width: size,
           height: size,
           fit: BoxFit.cover,
-          placeholder: (_, _) => fallbackMark(),
-          errorWidget: (_, _, _) => fallbackMark(),
+          gaplessPlayback: true,
+          filterQuality: FilterQuality.medium,
+          // Keep a clean neutral circle during initial cold fetch so the Koma
+          // logo never flashes before the cached AniList avatar appears.
+          frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
+            if (wasSynchronouslyLoaded || frame != null) {
+              return child;
+            }
+            return ColoredBox(color: colors.surfaceHigh);
+          },
+          errorBuilder: (_, _, _) => avatarErrorFallback(),
         ),
       ),
     );

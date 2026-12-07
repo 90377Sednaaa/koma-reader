@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
@@ -89,10 +90,56 @@ class KomaImageCaches {
     return future;
   }
 
+  /// Target decode size (physical px) for profile/integration user avatars.
+  /// Shared between [prewarmAvatar] and UI widgets so the decoded bitmap hits
+  /// `PaintingBinding.instance.imageCache` synchronously on Frame 0.
+  static const int avatarDecodeSize = 256;
+
+  static final Set<String> _prewarmedAvatarUrls = {};
+
+  /// Disk- and memory-cached [ImageProvider] for tracker avatars (e.g. AniList),
+  /// backed by the 60-day [covers] cache manager.
+  static CachedNetworkImageProvider avatarImageProvider(String url) {
+    return CachedNetworkImageProvider(
+      url,
+      cacheManager: covers,
+      maxWidth: avatarDecodeSize,
+      maxHeight: avatarDecodeSize,
+    );
+  }
+
+  /// Warms [url] into both the 60-day disk cache ([covers]) and Flutter's
+  /// decoded in-memory `imageCache` so navigating to Profile renders the avatar
+  /// on Frame 0 without flashing a placeholder or fading in.
+  static void prewarmAvatar(String? url) {
+    final trimmed = url?.trim() ?? '';
+    if (trimmed.isEmpty) return;
+    if (!kIsWeb && Platform.environment.containsKey('FLUTTER_TEST')) return;
+    if (!_prewarmedAvatarUrls.add(trimmed)) return;
+    try {
+      final stream =
+          avatarImageProvider(trimmed).resolve(ImageConfiguration.empty);
+      late final ImageStreamListener listener;
+      listener = ImageStreamListener(
+        (image, _) {
+          stream.removeListener(listener);
+        },
+        onError: (_, _) {
+          _prewarmedAvatarUrls.remove(trimmed);
+          stream.removeListener(listener);
+        },
+      );
+      stream.addListener(listener);
+    } catch (_) {
+      _prewarmedAvatarUrls.remove(trimmed);
+    }
+  }
+
   @visibleForTesting
   static void clearCoverVersionsForTesting() {
     _coverVersions.clear();
     _inFlightRequests.clear();
+    _prewarmedAvatarUrls.clear();
   }
 
   /// Long-lived cover art cache (1,000 objects, 60-day stale period).

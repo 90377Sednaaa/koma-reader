@@ -6,6 +6,7 @@ import '../models/reader_background_color.dart';
 import '../models/reader_color_filter.dart';
 import '../models/reader_double_tap_zoom_speed.dart';
 import '../models/reader_mode.dart';
+import '../models/reader_page_turn_feel.dart';
 import '../models/reader_scale_type.dart';
 import '../models/reader_spread_mode.dart';
 import '../models/reader_tap_zone_layout.dart';
@@ -53,6 +54,7 @@ class ReaderPrefsStore {
       'reader_controls_tap_sensitivity';
   static const String keyDoubleTapZoomSpeed = 'reader_double_tap_zoom_speed';
   static const String keyPageTransitions = 'reader_page_transitions';
+  static const String keyPageTurnFeel = 'reader_page_turn_feel';
   static const String keyAlwaysShowChapterTransition =
       'reader_always_show_chapter_transition';
 
@@ -79,6 +81,7 @@ class ReaderPrefsStore {
   double _controlsTapSensitivity = kDefaultControlsTapSensitivity;
   ReaderDoubleTapZoomSpeed _doubleTapZoomSpeed = ReaderDoubleTapZoomSpeed.fast;
   bool _pageTransitions = true;
+  ReaderPageTurnFeel _pageTurnFeel = ReaderPageTurnFeel.smooth;
   bool _alwaysShowChapterTransition = true;
 
   Future<SharedPreferences> _ensurePrefs() async =>
@@ -134,6 +137,8 @@ class ReaderPrefsStore {
       prefs.getString(keyDoubleTapZoomSpeed),
     );
     _pageTransitions = prefs.getBool(keyPageTransitions) ?? true;
+    _pageTurnFeel =
+        readerPageTurnFeelFromName(prefs.getString(keyPageTurnFeel));
     _alwaysShowChapterTransition =
         prefs.getBool(keyAlwaysShowChapterTransition) ?? true;
 
@@ -228,9 +233,22 @@ class ReaderPrefsStore {
   /// mobile data.
   bool get preloadNextWifiOnly => _preloadNextWifiOnly;
 
-  /// Whether tap and volume-key page turns animate with Mihon's quintic glide
-  /// (`true`) or cut instantaneously (`false`). Default `true`.
+  /// Whether tap and volume-key page turns animate (`true`) or cut
+  /// instantaneously (`false`). Default `true`.
   bool get pageTransitions => _pageTransitions;
+
+  /// Paged reader snap/turn feel (`smooth` default silky 60Hz glide, or
+  /// `snappy` Mihon quintic snap).
+  ReaderPageTurnFeel get pageTurnFeel => _pageTurnFeel;
+
+  Future<void> setPageTurnFeel(ReaderPageTurnFeel value) async {
+    if (!_loaded) await load();
+    _pageTurnFeel = value;
+    try {
+      final prefs = await _ensurePrefs();
+      await prefs.setString(keyPageTurnFeel, value.name);
+    } catch (_) {}
+  }
 
   /// Whether an interstitial transition page is always shown between
   /// consecutive loaded chapters (`true`, matching Mihon's default) or omitted
