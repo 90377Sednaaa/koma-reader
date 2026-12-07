@@ -886,6 +886,7 @@ class MihonExtensionService extends ChangeNotifier {
       if (ext.pkg == pkgName) _rememberSourceNames(ext.sources);
     }
     _signaturesByPkg.remove(pkgName);
+    _filtersCache.clear();
     // Drop it before the listing so the card disappears even if the follow-up
     // listing fails; [loadInstalled] then reconciles with the host.
     _installed.removeWhere((e) => e.pkg == pkgName);
@@ -1518,27 +1519,57 @@ class MihonExtensionService extends ChangeNotifier {
     } catch (_) {}
   }
 
+  final Map<String, List<MihonFilter>> _filtersCache = {};
+
+  /// Returns a fresh clone of cached non-empty filters for [sourceId], or
+  /// `null` if not cached yet. Used by filter sheets to render on Frame 0
+  /// without waiting for the sheet entrance animation or a MethodChannel hop.
+  List<MihonFilter>? cachedFilters(String sourceId) {
+    final cached = _filtersCache[sourceId];
+    if (cached == null || cached.isEmpty) return null;
+    return MihonFilter.cloneAll(cached);
+  }
+
   /// Loads one extension's filter tree.
   ///
   /// The host always serializes the FULL list, so an empty result is never
   /// "nothing selected" - it is either a source without filters or a failure.
   /// [MihonFilterFetch.error] carries the native reason so the sheets can say
   /// what actually broke instead of a generic "no filters".
-  Future<MihonFilterFetch> getFilters(String sourceId) async {
+  Future<MihonFilterFetch> getFilters(
+    String sourceId, {
+    bool forceRefresh = false,
+  }) async {
+    if (!forceRefresh) {
+      final cached = cachedFilters(sourceId);
+      if (cached != null) {
+        return MihonFilterFetch(filters: cached);
+      }
+    }
     try {
       final raw = await _channel
           .invokeMethod<dynamic>('getFilters', {
         'sourceId': sourceId,
+        if (forceRefresh) 'forceRefresh': true,
       }).timeout(_timeoutFor('getFilters'));
       // The host replies `{filters, error}`; older builds replied with a bare
       // list, and both shapes are accepted so a stale APK never breaks the UI.
+      final MihonFilterFetch result;
       if (raw is Map) {
-        return MihonFilterFetch(
+        result = MihonFilterFetch(
           filters: _parseFilterList(raw['filters']),
           error: cleanExtensionError(raw['error']),
         );
+      } else {
+        result = MihonFilterFetch(filters: _parseFilterList(raw));
       }
-      return MihonFilterFetch(filters: _parseFilterList(raw));
+      // Only cache non-empty filter lists: extensions that fetch genres lazily
+      // can return an empty list before their first network load, and caching
+      // that empty list would permanently hide their filters.
+      if (result.filters.isNotEmpty) {
+        _filtersCache[sourceId] = MihonFilter.cloneAll(result.filters);
+      }
+      return result;
     } catch (e, stack) {
       CrashLogService.instance.recordError(
         e,
@@ -1620,6 +1651,7 @@ class MihonExtensionService extends ChangeNotifier {
   static const String dohProviderPrefKey = 'koma_doh_provider';
 
   Future<void> clearCache({bool clearCookies = true}) async {
+    _filtersCache.clear();
     try {
       await MihonPageListCache.instance.clear();
     } catch (_) {}

@@ -73,10 +73,35 @@ class _FilterSheetState extends State<_FilterSheet> {
         widget.mihonSources.any((s) => s.id == widget.scope)) {
       _selectedSourceId = widget.scope;
       _pickingSource = false;
+      final source = _activeSource;
+      if (source != null) {
+        _hydrateCachedFilters(source);
+      }
     } else {
       _selectedSourceId = null;
       _pickingSource = true;
     }
+  }
+
+  /// Synchronously populates [_mihonLoadedFilters] when [source]'s filters are
+  /// already warm in Dart memory, avoiding any loading flash or transition wait
+  /// when reopening the filter sheet.
+  bool _hydrateCachedFilters(MihonSourceAdapter source) {
+    if (_mihonLoadedFilters.containsKey(source.id)) return true;
+    final cached = source.service.cachedFilters(source.sourceId);
+    if (cached == null || cached.isEmpty) return false;
+    final rawJson = cached.map((f) => f.toJson()).toList();
+    var filters = cached;
+    final draft = _mihonDraft[source.id];
+    if (draft != null && draft.isNotEmpty) {
+      filters = MihonFilter.withApplied(defaults: filters, applied: draft);
+    }
+    final currentJson = [for (final f in filters) f.toJson()];
+    _mihonRawDefaults[source.id] = rawJson;
+    _mihonLoadedFilters[source.id] = filters;
+    _mihonActiveCounts[source.id] =
+        mihonActiveFilterCount(currentJson, defaults: rawJson);
+    return true;
   }
 
   @override
@@ -101,11 +126,14 @@ class _FilterSheetState extends State<_FilterSheet> {
   }
 
   void _selectSource(MihonSourceAdapter source) {
+    final hydrated = _hydrateCachedFilters(source);
     setState(() {
       _selectedSourceId = source.id;
       _pickingSource = false;
     });
-    _queueMihonFilters(source);
+    if (!hydrated) {
+      _queueMihonFilters(source);
+    }
   }
 
   Future<void> _mihonFilterChain = Future<void>.value();
@@ -138,7 +166,10 @@ class _FilterSheetState extends State<_FilterSheet> {
       _mihonErrors.remove(source.id);
     }
     try {
-      final fetch = await source.service.getFilters(source.sourceId);
+      final fetch = await source.service.getFilters(
+        source.sourceId,
+        forceRefresh: force,
+      );
       if (fetch.filters.isEmpty && fetch.hasError) {
         if (!mounted) return;
         setState(() {
@@ -258,9 +289,10 @@ class _FilterSheetState extends State<_FilterSheet> {
 
   Widget _buildFilterBody(BuildContext context, MihonSourceAdapter source) {
     final colors = context.komaColors;
-    final loading = _mihonLoading.contains(source.id);
     final error = _mihonErrors[source.id];
     final filters = _mihonLoadedFilters[source.id];
+    final loading =
+        _mihonLoading.contains(source.id) || (error == null && filters == null);
     final version = _mihonFilterVersions[source.id] ?? 0;
 
     if (loading) {
@@ -302,9 +334,21 @@ class _FilterSheetState extends State<_FilterSheet> {
     if (filters == null || filters.isEmpty) {
       return Padding(
         padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
-        child: Text(
-          '${source.name} does not expose search filters.',
-          style: context.komaText.bodySmall.copyWith(color: colors.textMuted),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              '${source.name} does not expose search filters.',
+              style:
+                  context.komaText.bodySmall.copyWith(color: colors.textMuted),
+            ),
+            const SizedBox(height: 10),
+            TextButton(
+              onPressed: () => _queueMihonFilters(source, force: true),
+              child: const Text('Retry'),
+            ),
+          ],
         ),
       );
     }

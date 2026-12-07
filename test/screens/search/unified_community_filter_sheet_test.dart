@@ -139,4 +139,90 @@ void main() {
 
     expect(find.text('1 active'), findsNothing);
   });
+
+  testWidgets(
+      'Filter sheet shows loading indicator during entrance delay and never flashes "does not expose search filters"',
+      (tester) async {
+    mockHost();
+    await pumpSearch(tester);
+
+    // Select Asura Scans first.
+    await tester.tap(find.byKey(const ValueKey('search_source_dropdown')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Asura Scans').last);
+    await tester.pumpAndSettle();
+
+    // Open filter sheet and pump only a single animation frame (mid-entrance,
+    // before `whenSheetTransitionSettled` has fired `_loadMihonFilters`).
+    await tester.tap(find.byKey(const ValueKey('search_filter_button')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+
+    expect(
+      find.textContaining('does not expose search filters'),
+      findsNothing,
+      reason: 'unloaded filters must show loading state, not empty-filter copy',
+    );
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+
+    // After transition settles, real filters render cleanly.
+    await tester.pumpAndSettle();
+    expect(find.text('Genres'), findsOneWidget);
+    expect(calls.where((c) => c.method == 'getFilters').length, 1);
+
+    // Close and reopen: cached filters hydrate immediately on Frame 0 with
+    // zero extra channel call and zero spinner flash.
+    await tester.tap(find.text('Apply'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const ValueKey('search_filter_button')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+
+    expect(find.text('Genres'), findsOneWidget);
+    expect(find.textContaining('does not expose search filters'), findsNothing);
+    expect(calls.where((c) => c.method == 'getFilters').length, 1);
+  });
+
+  testWidgets(
+      'Empty getFilters response is not cached so Retry loads lazily populated filters',
+      (tester) async {
+    var getFilterAttempts = 0;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+      calls.add(call);
+      if (call.method == 'getFilters') {
+        getFilterAttempts++;
+        if (getFilterAttempts == 1) return <dynamic>[];
+        return [
+          {
+            'type': 'group',
+            'name': 'Genres',
+            'items': [
+              {'type': 'tristate', 'name': 'Action', 'state': 0},
+            ],
+          },
+        ];
+      }
+      if (call.method == 'search') {
+        return {'entries': <dynamic>[], 'hasMore': false};
+      }
+      return null;
+    });
+
+    await pumpSearch(tester);
+    await openAsuraFilters(tester);
+
+    expect(
+      find.text('Asura Scans does not expose search filters.'),
+      findsOneWidget,
+    );
+    expect(find.text('Retry'), findsOneWidget);
+
+    await tester.tap(find.text('Retry'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Genres'), findsOneWidget);
+    expect(getFilterAttempts, 2);
+  });
 }

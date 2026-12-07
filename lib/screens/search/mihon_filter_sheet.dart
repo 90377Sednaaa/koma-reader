@@ -128,13 +128,19 @@ class _MihonFilterSheetState extends State<MihonFilterSheet> {
     final supplied = widget.filters;
     if (supplied != null) {
       _adopt(supplied);
+    } else if (widget.sourceId != null && widget.sourceId!.isNotEmpty) {
+      final service = widget.service ?? MihonExtensionService.instance;
+      final cached = service.cachedFilters(widget.sourceId!);
+      if (cached != null) {
+        _adopt(cached);
+      }
     }
   }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (widget.filters == null && !_initialLoadScheduled) {
+    if (_status == _SheetStatus.loading && !_initialLoadScheduled) {
       _initialLoadScheduled = true;
       _cancelTransitionHook = whenSheetTransitionSettled(context, () {
         if (!mounted) return;
@@ -159,7 +165,7 @@ class _MihonFilterSheetState extends State<MihonFilterSheet> {
     _refreshActiveCount();
   }
 
-  Future<void> _load() async {
+  Future<void> _load({bool forceRefresh = false}) async {
     final token = Object();
     _loadToken = token;
     setState(() {
@@ -178,7 +184,9 @@ class _MihonFilterSheetState extends State<MihonFilterSheet> {
 
     try {
       final service = widget.service ?? MihonExtensionService.instance;
-      final fetch = await service.getFilters(sourceId).timeout(widget.fetchTimeout);
+      final fetch = await service
+          .getFilters(sourceId, forceRefresh: forceRefresh)
+          .timeout(widget.fetchTimeout);
       if (!mounted || !identical(_loadToken, token)) return;
       if (fetch.filters.isEmpty && fetch.hasError) {
         setState(() {
@@ -413,7 +421,7 @@ class _MihonFilterSheetState extends State<MihonFilterSheet> {
               ),
               const SizedBox(height: 16),
               PressableScale(
-                onTap: () => unawaited(_load()),
+                onTap: () => unawaited(_load(forceRefresh: true)),
                 child: Container(
                   padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 9),
                   decoration: BoxDecoration(
@@ -438,10 +446,41 @@ class _MihonFilterSheetState extends State<MihonFilterSheet> {
         // [_filtersArea] so it can own the card's flexible body.
         return Padding(
           padding: const EdgeInsets.symmetric(vertical: 16),
-          child: Text(
-            'This source exposes no filters.',
-            textAlign: TextAlign.center,
-            style: context.komaText.bodySmall,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                'This source exposes no filters.',
+                textAlign: TextAlign.center,
+                style: context.komaText.bodySmall,
+              ),
+              if (widget.sourceId != null && widget.sourceId!.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                PressableScale(
+                  onTap: () => unawaited(_load(forceRefresh: true)),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 18,
+                      vertical: 9,
+                    ),
+                    decoration: BoxDecoration(
+                      color: colors.primary.withValues(alpha: 0.15),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: colors.primary.withValues(alpha: 0.4),
+                      ),
+                    ),
+                    child: Text(
+                      'Retry',
+                      style: context.komaText.label.copyWith(
+                        fontWeight: FontWeight.w700,
+                        color: colors.primary,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ],
           ),
         );
     }

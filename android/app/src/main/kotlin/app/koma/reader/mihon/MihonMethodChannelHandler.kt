@@ -538,14 +538,19 @@ class MihonMethodChannelHandler(
 
                     "getFilters" -> {
                         val sourceId = getSourceId(call)
+                        val forceRefresh = call.argument<Boolean>("forceRefresh") == true
                         val cacheKey = sourceId.toString()
                         val epochAtStart = manager.cacheEpoch
                         invalidateCachesIfStale()
-                        filtersCache[cacheKey]?.let { cached ->
-                            safeReply.success(
-                                mapOf<String, Any?>("filters" to cached, "error" to null)
-                            )
-                            return@launch
+                        if (!forceRefresh) {
+                            filtersCache[cacheKey]?.let { cached ->
+                                if (cached.isNotEmpty()) {
+                                    safeReply.success(
+                                        mapOf<String, Any?>("filters" to cached, "error" to null)
+                                    )
+                                    return@launch
+                                }
+                            }
                         }
                         val source = manager.getSource(sourceId) as? CatalogueSource
                         if (source == null) {
@@ -560,7 +565,9 @@ class MihonMethodChannelHandler(
                         val payload = try {
                             withTimeoutOrNull(20_000L) {
                                 val serialized = manager.serializeFilters(source.getFilterList())
-                                if (manager.cacheEpoch == epochAtStart) {
+                                // Never cache an empty filter list: some extensions populate
+                                // genres asynchronously and return empty until loaded.
+                                if (manager.cacheEpoch == epochAtStart && serialized.isNotEmpty()) {
                                     filtersCache[cacheKey] = serialized
                                 }
                                 mapOf<String, Any?>(
