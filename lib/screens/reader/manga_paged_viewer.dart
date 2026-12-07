@@ -27,9 +27,9 @@ class MihonViewPagerCurve extends Curve {
 /// Ballistic [Simulation] driving paged reader snaps with an ease-out
 /// polynomial curve (`1 - (1 - t)^n`) over a finite, velocity-scaled duration.
 ///
-/// Uses `exponent = 3` (cubic ease-out) for [ReaderPageTurnFeel.smooth] so
-/// motion spreads evenly across 60Hz frames, and `exponent = 5` (AndroidX
-/// `ViewPager` quintic `(t - 1)^5 + 1`) for [ReaderPageTurnFeel.snappy].
+/// Uses `exponent = 5` (AndroidX `ViewPager` / Mihon `DirectionalViewPager`
+/// quintic `(t - 1)^5 + 1`) for both [ReaderPageTurnFeel.smooth] and
+/// [ReaderPageTurnFeel.snappy], differentiated by their settle duration window.
 class ViewPagerQuinticSimulation extends Simulation {
   ViewPagerQuinticSimulation({
     required this.start,
@@ -108,9 +108,9 @@ class FastPageScrollPhysics extends PageScrollPhysics {
   static const double zeroVelocityBaseMs = 100.0;
 
   /// Minimum settle floor in milliseconds for [ReaderPageTurnFeel.smooth] so
-  /// fast flicks and slow drag-releases always glide smoothly across ~16+ frames
-  /// on 60Hz displays without feeling abrupt.
-  static const double smoothMinSettleDurationMs = 260.0;
+  /// fast flicks and slow drag-releases always glide through Mihon's quintic
+  /// feathering tail cleanly across 20+ frames on 60Hz displays.
+  static const double smoothMinSettleDurationMs = 340.0;
 
   /// Selected page-turn feel (`smooth` default or `snappy` Mihon quintic).
   final ReaderPageTurnFeel feel;
@@ -148,8 +148,8 @@ class FastPageScrollPhysics extends PageScrollPhysics {
   /// Computes velocity-scaled settle duration (in seconds) for a remaining snap
   /// distance of [distancePixels].
   ///
-  /// - [ReaderPageTurnFeel.smooth]: glides smoothly across 260–600 ms without
-  ///   a zero-velocity drop-off cliff or abrupt sub-160 ms fast-flick snaps.
+  /// - [ReaderPageTurnFeel.smooth]: glides smoothly across 340–600 ms without
+  ///   a zero-velocity drop-off cliff or abrupt fast-flick snaps.
   /// - [ReaderPageTurnFeel.snappy]: exact AndroidX `ViewPager.smoothScrollTo`
   ///   timing (`(pageDelta + 1) * 100 ms` at zero velocity, 16–600 ms clamp).
   static double computeSettleDurationSeconds({
@@ -169,10 +169,10 @@ class FastPageScrollPhysics extends PageScrollPhysics {
     final double durationMs;
     if (feel == ReaderPageTurnFeel.smooth) {
       if (speed > 1.0) {
-        durationMs = 4.0 * (1000.0 * (distance / speed)).roundToDouble();
+        durationMs = 4.5 * (1000.0 * (distance / speed)).roundToDouble();
       } else {
         final pageDelta = dx / viewportDimension;
-        durationMs = smoothMinSettleDurationMs + pageDelta * 120.0;
+        durationMs = smoothMinSettleDurationMs + pageDelta * 140.0;
       }
       return durationMs.clamp(smoothMinSettleDurationMs, maxSettleDurationMs) /
           1000.0;
@@ -369,6 +369,13 @@ class _MangaPagedViewerState extends State<MangaPagedViewer> {
         controller: widget.pageController,
         reverse: widget.reverse,
         padEnds: false,
+        // CRITICAL: Flutter's PageView wraps `physics` inside its stock
+        // `_kPagePhysics.applyTo(physics)` whenever `pageSnapping` is true,
+        // which intercepts `createBallisticSimulation` with Flutter's default
+        // spring and silently bypasses `FastPageScrollPhysics`! Keeping
+        // `pageSnapping: false` hands full page-snapping control to
+        // `_effectivePhysics` (`FastPageScrollPhysics`).
+        pageSnapping: false,
         onPageChanged: widget.onPageChanged,
         itemCount: widget.itemCount,
         allowImplicitScrolling: widget.allowImplicitScrolling,

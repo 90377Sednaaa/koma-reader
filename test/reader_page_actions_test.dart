@@ -118,8 +118,9 @@ void main() {
 
     // One chapter source variant: swipe to the forward dead-end of a
     // single-chapter run is not possible with two chapters, so use the
-    // START of book: drag right onto the backward dead-end tile.
-    await tester.drag(find.byType(MangaPagedViewer), const Offset(500, 0));
+    // START of book: drag right (> 60% past drag slop on 800px viewport) onto
+    // the backward dead-end tile.
+    await tester.drag(find.byType(MangaPagedViewer), const Offset(560, 0));
     for (var i = 0; i < 6; i++) {
       await tester.pump(const Duration(milliseconds: 100));
     }

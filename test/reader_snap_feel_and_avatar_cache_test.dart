@@ -45,28 +45,29 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   group('ReaderPageTurnFeel — Smooth (60Hz) vs Snappy', () {
-    test('Smooth preset eliminates the 135ms zero-velocity cliff and uses cubic ease-out',
+    test('Smooth preset eliminates the 135ms zero-velocity cliff and uses slower quintic glide',
         () {
-      // Zero-velocity 40% snap: Smooth stays >= 260ms instead of dropping to 140ms.
+      // Zero-velocity 40% snap: Smooth stays >= 340ms instead of dropping to 140ms.
       final smoothZeroVel = FastPageScrollPhysics.computeSettleDurationSeconds(
         distancePixels: 160.0,
         viewportDimension: 400.0,
         velocity: 0.0,
         feel: ReaderPageTurnFeel.smooth,
       );
-      expect(smoothZeroVel, greaterThanOrEqualTo(0.260));
-      expect(smoothZeroVel, lessThanOrEqualTo(0.400));
+      expect(smoothZeroVel, greaterThanOrEqualTo(0.340));
+      expect(smoothZeroVel, lessThanOrEqualTo(0.500));
 
-      // Brisk flick: Smooth floors at 260ms so frames glide evenly on 60Hz.
+      // Brisk flick: Smooth floors at 340ms so Mihon's quintic tail glides smoothly on 60Hz.
       final smoothFastFlick = FastPageScrollPhysics.computeSettleDurationSeconds(
         distancePixels: 300.0,
         viewportDimension: 400.0,
         velocity: 8000.0,
         feel: ReaderPageTurnFeel.smooth,
       );
-      expect(smoothFastFlick, closeTo(0.260, 1e-6));
+      expect(smoothFastFlick, closeTo(0.340, 1e-6));
 
-      // Simulation exponent is 3 (cubic) for Smooth and 5 (quintic) for Snappy.
+      // Both presets use Mihon's quintic (exponent 5) feathering curve, with
+      // Smooth settling significantly longer than Snappy.
       final metrics = FixedScrollMetrics(
         minScrollExtent: 0.0,
         maxScrollExtent: 1200.0,
@@ -78,14 +79,70 @@ void main() {
       final smoothSim = const FastPageScrollPhysics(
         feel: ReaderPageTurnFeel.smooth,
       ).createBallisticSimulation(metrics, 0.0)! as ViewPagerQuinticSimulation;
-      expect(smoothSim.exponent, 3);
-      expect(smoothSim.durationSeconds, greaterThanOrEqualTo(0.260));
+      expect(smoothSim.exponent, 5);
+      expect(smoothSim.durationSeconds, greaterThanOrEqualTo(0.340));
 
       final snappySim = const FastPageScrollPhysics(
         feel: ReaderPageTurnFeel.snappy,
       ).createBallisticSimulation(metrics, 0.0)! as ViewPagerQuinticSimulation;
       expect(snappySim.exponent, 5);
+      expect(smoothSim.durationSeconds, greaterThan(snappySim.durationSeconds + 0.15));
     });
+
+    testWidgets(
+      'live MangaPagedViewer disables PageView.pageSnapping so FastPageScrollPhysics actually runs Smooth vs Snappy',
+      (tester) async {
+        Future<double> measurePositionAfterFling(
+          ReaderPageTurnFeel feel,
+          Duration sampleAfter,
+        ) async {
+          final controller = PageController();
+          addTearDown(controller.dispose);
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: SizedBox(
+                  width: 400,
+                  height: 800,
+                  child: MangaPagedViewer(
+                    itemCount: 5,
+                    pageController: controller,
+                    scrollPhysics: FastPageScrollPhysics(
+                      parent: const ClampingScrollPhysics(),
+                      feel: feel,
+                    ),
+                    itemBuilder: (_, i) => Center(child: Text('Page $i')),
+                  ),
+                ),
+              ),
+            ),
+          );
+          final pageView = tester.widget<PageView>(find.byType(PageView));
+          expect(pageView.pageSnapping, isFalse);
+
+          await tester.fling(
+            find.byType(PageView),
+            const Offset(-120, 0),
+            2000,
+          );
+          await tester.pump(sampleAfter);
+          return controller.position.pixels;
+        }
+
+        // At 150ms after a brisk fling, Snappy has nearly finished settling
+        // while Smooth is still mid-glide through its longer 340–600ms tail.
+        final smoothAt150 = await measurePositionAfterFling(
+          ReaderPageTurnFeel.smooth,
+          const Duration(milliseconds: 150),
+        );
+        final snappyAt150 = await measurePositionAfterFling(
+          ReaderPageTurnFeel.snappy,
+          const Duration(milliseconds: 150),
+        );
+        expect(smoothAt150, lessThan(400.0));
+        expect(snappyAt150, greaterThan(smoothAt150));
+      },
+    );
 
     test('ReaderPrefsStore defaults to Smooth and persists pageTurnFeel',
         () async {
@@ -126,6 +183,11 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.text('Page snap feel'), findsOneWidget);
+        // Verify flush-left alignment with the sibling toggle row above it.
+        final toggleLeft =
+            tester.getTopLeft(find.text('Animate page transitions')).dx;
+        final snapFeelLeft = tester.getTopLeft(find.text('Page snap feel')).dx;
+        expect(snapFeelLeft, closeTo(toggleLeft, 1.0));
         final snappyPill = find.byKey(
           const ValueKey('profile_reader_page_turn_feel_snappy'),
         );

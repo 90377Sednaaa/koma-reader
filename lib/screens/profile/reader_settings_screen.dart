@@ -193,6 +193,7 @@ class _ReaderSettingsScreenState extends State<ReaderSettingsScreen> {
                         KomaGlassCard(
                           padding: EdgeInsets.zero,
                           child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
                               for (int i = 0; i < ReaderMode.values.length; i++) ...[
                                 if (i > 0) const _RowDivider(),
@@ -471,6 +472,7 @@ class _ReaderSettingsScreenState extends State<ReaderSettingsScreen> {
                         KomaGlassCard(
                           padding: EdgeInsets.zero,
                           child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
                               _ToggleRow(
                                 title: 'Page numbers',
@@ -511,6 +513,7 @@ class _ReaderSettingsScreenState extends State<ReaderSettingsScreen> {
                         KomaGlassCard(
                           padding: EdgeInsets.zero,
                           child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
                               _ToggleRow(
                                 title: 'Tap edges to turn pages',
@@ -686,6 +689,7 @@ class _ReaderSettingsScreenState extends State<ReaderSettingsScreen> {
                         KomaGlassCard(
                           padding: EdgeInsets.zero,
                           child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
                               _ToggleRow(
                                 title: 'Auto-download next chapter',

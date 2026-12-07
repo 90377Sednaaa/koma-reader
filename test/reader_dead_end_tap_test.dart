@@ -128,7 +128,9 @@ void main() {
       (tester) async {
     await _pump(tester);
 
-    await tester.drag(find.byType(MangaPagedViewer), const Offset(500, 0));
+    // Drag > 60% past drag slop on the 800px viewport to clear Mihon's
+    // asymmetric backward snap threshold cleanly.
+    await tester.drag(find.byType(MangaPagedViewer), const Offset(560, 0));
     for (var i = 0; i < 8; i++) {
       await tester.pump(const Duration(milliseconds: 100));
     }
