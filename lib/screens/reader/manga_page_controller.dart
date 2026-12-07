@@ -23,6 +23,8 @@ class MangaPageController {
   bool _pinchActive = false;
   bool _isSplitSpread = false;
   Size? _imageSize;
+  Size _viewportSize = Size.zero;
+  double _devicePixelRatio = 1.0;
   ReaderScaleType _scaleType = ReaderScaleType.fitScreen;
 
   /// GPU transform matrix applied via `Transform(alignment: Alignment.topLeft)`.
@@ -41,11 +43,66 @@ class MangaPageController {
   double get zoom => _zoom;
   Offset get offset => _offset;
   bool get isZoomed => _zoom > zoomThreshold;
-  bool get isInteractionLocked => _pinchActive || _zoom > zoomThreshold;
+  bool get isInteractionLocked =>
+      _pinchActive ||
+      _zoom > zoomThreshold ||
+      _zoom < minZoom - 0.01 ||
+      canPan(_viewportSize);
   bool get isSplitSpread => _isSplitSpread;
   int get spreadHalf => spreadHalfNotifier.value;
   Size? get imageSize => _imageSize;
+  double get devicePixelRatio => _devicePixelRatio;
   ReaderScaleType get scaleType => _scaleType;
+
+  /// Dynamic minimum zoom floor for [viewportSize].
+  ///
+  /// In `fitScreen`, this is always `1.0`. In `originalSize` (or overflowing
+  /// `fitWidth`/`fitHeight`), allows pinching out down to fit-screen so the
+  /// full page can always be inspected without getting trapped zoomed in.
+  double minZoomFor(Size viewportSize) {
+    final img = _imageSize;
+    if (img == null ||
+        img.width <= 0 ||
+        img.height <= 0 ||
+        viewportSize.width <= 0 ||
+        viewportSize.height <= 0) {
+      return minZoom;
+    }
+    final fitted = fittedContentSize(
+      imageSize: img,
+      viewportSize: viewportSize,
+      scaleType: _scaleType,
+      devicePixelRatio: _devicePixelRatio,
+    );
+    final fitScreen = fittedContentSize(
+      imageSize: img,
+      viewportSize: viewportSize,
+      scaleType: ReaderScaleType.fitScreen,
+      devicePixelRatio: _devicePixelRatio,
+    );
+    if (fitted.width <= 0 || fitted.height <= 0) return minZoom;
+    final floor = math.min(
+      fitScreen.width / fitted.width,
+      fitScreen.height / fitted.height,
+    );
+    return floor < minZoom ? floor.clamp(0.15, minZoom) : minZoom;
+  }
+
+  /// Whether the rendered page currently overflows [viewportSize] on either
+  /// axis and can therefore be panned with one finger (even at `1.0×`).
+  bool canPan(Size viewportSize) {
+    if (viewportSize.width <= 0 || viewportSize.height <= 0) return false;
+    final content = fittedContentSize(
+      imageSize: _imageSize,
+      viewportSize: viewportSize,
+      scaleType: _scaleType,
+      devicePixelRatio: _devicePixelRatio,
+    );
+    final scaledW = content.width * _zoom;
+    final scaledH = content.height * _zoom;
+    return scaledW > viewportSize.width + 1.0 ||
+        scaledH > viewportSize.height + 1.0;
+  }
 
   /// Marks whether this page is currently rendered as a split double-page spread.
   void setSplitSpread(bool split) {
@@ -80,6 +137,7 @@ class MangaPageController {
       imageSize: _imageSize,
       viewportSize: viewportSize,
       scaleType: _scaleType,
+      devicePixelRatio: _devicePixelRatio,
     );
     if (fitted.height <= 0) return;
     final targetZoom =
@@ -93,20 +151,41 @@ class MangaPageController {
     );
   }
 
-  /// Records the decoded image's intrinsic pixel dimensions and active scale
-  /// mode so zoomed pan clamping hugs the actual manga panel edges instead of
-  /// allowing panning into black top/bottom/side letterbox borders.
-  void setImageGeometry(Size? imageSize, ReaderScaleType scaleType) {
+  /// Records the decoded image's intrinsic pixel dimensions, active scale
+  /// mode, and display pixel density so zoomed pan clamping hugs the actual
+  /// manga panel edges instead of allowing panning into letterbox borders.
+  void setImageGeometry(
+    Size? imageSize,
+    ReaderScaleType scaleType, {
+    double devicePixelRatio = 1.0,
+    Size? viewportSize,
+  }) {
     _imageSize = imageSize;
     _scaleType = scaleType;
+    _devicePixelRatio = devicePixelRatio > 0 ? devicePixelRatio : 1.0;
+    if (viewportSize != null && viewportSize != Size.zero) {
+      _viewportSize = viewportSize;
+    }
+    _syncLock();
+  }
+
+  /// Updates the latest viewport size used for overflow pan lock checks.
+  void setViewportSize(Size viewportSize) {
+    if (viewportSize == Size.zero || _viewportSize == viewportSize) return;
+    _viewportSize = viewportSize;
+    _syncLock();
   }
 
   /// Computes the fitted size of the image inside [viewportSize] at `1.0×`.
   /// Falls back to [viewportSize] before the image's dimensions resolve.
+  ///
+  /// For [ReaderScaleType.originalSize], scales by `1 / devicePixelRatio` so
+  /// 1 image pixel maps to 1 physical screen pixel rather than 1 logical dp.
   static Size fittedContentSize({
     required Size? imageSize,
     required Size viewportSize,
     ReaderScaleType scaleType = ReaderScaleType.fitScreen,
+    double devicePixelRatio = 1.0,
   }) {
     if (imageSize == null ||
         imageSize.width <= 0 ||
@@ -115,6 +194,7 @@ class MangaPageController {
         viewportSize.height <= 0) {
       return viewportSize;
     }
+    final dpr = devicePixelRatio > 0 ? devicePixelRatio : 1.0;
     final double scale = switch (scaleType) {
       ReaderScaleType.fitScreen => math.min(
           viewportSize.width / imageSize.width,
@@ -122,7 +202,7 @@ class MangaPageController {
         ),
       ReaderScaleType.fitWidth => viewportSize.width / imageSize.width,
       ReaderScaleType.fitHeight => viewportSize.height / imageSize.height,
-      ReaderScaleType.originalSize => 1.0,
+      ReaderScaleType.originalSize => 1.0 / dpr,
     };
     return Size(imageSize.width * scale, imageSize.height * scale);
   }
@@ -135,21 +215,25 @@ class MangaPageController {
     Size viewportSize, {
     Size? imageSize,
     ReaderScaleType scaleType = ReaderScaleType.fitScreen,
+    double devicePixelRatio = 1.0,
   }) {
-    if (zoom <= zoomThreshold ||
-        viewportSize.width <= 0 ||
-        viewportSize.height <= 0) {
+    if (viewportSize.width <= 0 || viewportSize.height <= 0) {
       return Offset.zero;
     }
     final content = fittedContentSize(
       imageSize: imageSize,
       viewportSize: viewportSize,
       scaleType: scaleType,
+      devicePixelRatio: devicePixelRatio,
     );
     final w = viewportSize.width;
     final h = viewportSize.height;
     final scaledW = content.width * zoom;
     final scaledH = content.height * zoom;
+    if (scaledW <= w && scaledH <= h) {
+      if ((zoom - minZoom).abs() <= 0.01) return Offset.zero;
+      return Offset((1.0 - zoom) * w / 2, (1.0 - zoom) * h / 2);
+    }
 
     final double clampedX;
     if (scaledW <= w) {
@@ -185,8 +269,8 @@ class MangaPageController {
     required Size viewportSize,
     Size? imageSize,
     ReaderScaleType scaleType = ReaderScaleType.fitScreen,
+    double devicePixelRatio = 1.0,
   }) {
-    if (toZoom <= zoomThreshold) return Offset.zero;
     final ratio = fromZoom > 0.01 ? toZoom / fromZoom : toZoom;
     final raw = Offset(
       focal.dx - (focal.dx - fromOffset.dx) * ratio,
@@ -198,6 +282,7 @@ class MangaPageController {
       viewportSize,
       imageSize: imageSize,
       scaleType: scaleType,
+      devicePixelRatio: devicePixelRatio,
     );
   }
 
@@ -208,22 +293,15 @@ class MangaPageController {
     Size viewportSize, {
     Size? imageSize,
     ReaderScaleType scaleType = ReaderScaleType.fitScreen,
+    double devicePixelRatio = 1.0,
   }) {
-    if (zoom < minZoom &&
-        viewportSize.width > 0 &&
-        viewportSize.height > 0) {
-      final dx = (viewportSize.width * (1.0 - zoom)) / 2;
-      final dy = (viewportSize.height * (1.0 - zoom)) / 2;
-      return Matrix4.identity()
-        ..translateByDouble(dx, dy, 0.0, 1.0)
-        ..scaleByDouble(zoom, zoom, 1.0, 1.0);
-    }
     final clamped = clampOffset(
       offset,
       zoom,
       viewportSize,
       imageSize: imageSize,
       scaleType: scaleType,
+      devicePixelRatio: devicePixelRatio,
     );
     return Matrix4.identity()
       ..translateByDouble(clamped.dx, clamped.dy, 0.0, 1.0)
@@ -237,22 +315,25 @@ class MangaPageController {
     required Offset offset,
     required Size viewportSize,
   }) {
+    if (viewportSize != Size.zero) {
+      _viewportSize = viewportSize;
+    }
     _zoom = zoom;
-    _offset = zoom >= minZoom
-        ? clampOffset(
-            offset,
-            zoom,
-            viewportSize,
-            imageSize: _imageSize,
-            scaleType: _scaleType,
-          )
-        : Offset.zero;
+    _offset = clampOffset(
+      offset,
+      zoom,
+      viewportSize,
+      imageSize: _imageSize,
+      scaleType: _scaleType,
+      devicePixelRatio: _devicePixelRatio,
+    );
     matrixNotifier.value = buildMatrix(
       _zoom,
       _offset,
       viewportSize,
       imageSize: _imageSize,
       scaleType: _scaleType,
+      devicePixelRatio: _devicePixelRatio,
     );
     _syncLock();
   }
@@ -267,21 +348,14 @@ class MangaPageController {
     required Offset offset,
     required Size viewportSize,
   }) {
+    if (viewportSize != Size.zero) {
+      _viewportSize = viewportSize;
+    }
     _zoom = zoom;
     _offset = offset;
-    if (zoom < minZoom &&
-        viewportSize.width > 0 &&
-        viewportSize.height > 0) {
-      final dx = (viewportSize.width * (1.0 - zoom)) / 2;
-      final dy = (viewportSize.height * (1.0 - zoom)) / 2;
-      matrixNotifier.value = Matrix4.identity()
-        ..translateByDouble(dx, dy, 0.0, 1.0)
-        ..scaleByDouble(zoom, zoom, 1.0, 1.0);
-    } else {
-      matrixNotifier.value = Matrix4.identity()
-        ..translateByDouble(offset.dx, offset.dy, 0.0, 1.0)
-        ..scaleByDouble(zoom, zoom, 1.0, 1.0);
-    }
+    matrixNotifier.value = Matrix4.identity()
+      ..translateByDouble(offset.dx, offset.dy, 0.0, 1.0)
+      ..scaleByDouble(zoom, zoom, 1.0, 1.0);
     _syncLock();
   }
 
@@ -313,7 +387,10 @@ class MangaPageController {
   }
 
   void _syncLock() {
-    final locked = _pinchActive || _zoom > zoomThreshold;
+    final locked = _pinchActive ||
+        _zoom > zoomThreshold ||
+        _zoom < minZoom - 0.01 ||
+        canPan(_viewportSize);
     if (isZoomedNotifier.value != locked) {
       isZoomedNotifier.value = locked;
     }

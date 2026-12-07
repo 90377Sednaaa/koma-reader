@@ -137,6 +137,12 @@ class TallStripCache {
     }
   }
 
+  /// Removes any cached slice paths (or negative-cache entry) for [key] so
+  /// the next mount re-probes cleanly.
+  static void removeFiles(String key) {
+    _fileCache.remove(key);
+  }
+
   static void clear() {
     _cache.clear();
     _fileCache.clear();
@@ -178,6 +184,10 @@ class _TallStripAwareImageState extends State<TallStripAwareImage> {
   List<String>? _tileFiles;
   bool _probing = false;
 
+  /// Guards the purge-recovery path so a column of failing tiles schedules
+  /// exactly one re-probe.
+  bool _recoveringMissingTiles = false;
+
   @override
   void initState() {
     super.initState();
@@ -192,21 +202,43 @@ class _TallStripAwareImageState extends State<TallStripAwareImage> {
       _tiles = null;
       _tileFiles = null;
       _probing = false;
+      _recoveringMissingTiles = false;
       _syncFromCacheOrProbe();
     }
+  }
+
+  /// Drops a slice-file cache entry whose files no longer exist and rebuilds
+  /// from the unsplit page.
+  ///
+  /// Reached from `Image.file`'s `errorBuilder`, i.e. during build, so the
+  /// state change is deferred to the next frame.
+  void _handleMissingTileFiles() {
+    if (_recoveringMissingTiles) return;
+    _recoveringMissingTiles = true;
+    TallStripCache.removeFiles(widget.url);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      setState(() {
+        _tileFiles = null;
+        _tiles = null;
+        _probing = false;
+      });
+      _syncFromCacheOrProbe();
+      _recoveringMissingTiles = false;
+    });
   }
 
   void _syncFromCacheOrProbe() {
     if (widget.url.isEmpty) return;
     if (TallStripCache.containsFiles(widget.url)) {
-      final cachedPaths = TallStripCache.peekFiles(widget.url);
-      if (cachedPaths == null ||
-          cachedPaths.every((p) => File(p).existsSync())) {
-        _tileFiles = cachedPaths;
-        return;
-      }
-      // Tile file evicted from cacheDir; re-probe cleanly.
-      TallStripCache.putFiles(widget.url, null);
+      // Trust the cache entry (including null negative-cache entries for
+      // non-tall pages). Verifying files with `File.existsSync()` runs a
+      // POSIX stat per tile on the UI thread every time a tile scrolls into
+      // the cache extent. If Android ever purges a cached slice file, the
+      // tile's `errorBuilder` removes the entry via [_handleMissingTileFiles]
+      // and re-probes once against a clean slate.
+      _tileFiles = TallStripCache.peekFiles(widget.url);
+      return;
     }
     if (TallStripCache.contains(widget.url)) {
       _tiles = TallStripCache.peek(widget.url);
@@ -296,7 +328,14 @@ class _TallStripAwareImageState extends State<TallStripAwareImage> {
               fit: BoxFit.fitWidth,
               width: double.infinity,
               gaplessPlayback: true,
-              filterQuality: FilterQuality.high,
+              filterQuality: FilterQuality.medium,
+              errorBuilder: (context, error, stack) {
+                // The slice file is gone (Android purged cacheDir). Drop the
+                // stale entry and re-probe once; the unsplit page renders in
+                // the meantime instead of a column of broken tiles.
+                _handleMissingTileFiles();
+                return i == 0 ? widget.fallback : const SizedBox.shrink();
+              },
             ),
         ],
       );
@@ -315,7 +354,7 @@ class _TallStripAwareImageState extends State<TallStripAwareImage> {
             fit: BoxFit.fitWidth,
             width: double.infinity,
             gaplessPlayback: true,
-            filterQuality: FilterQuality.high,
+            filterQuality: FilterQuality.medium,
           ),
       ],
     );

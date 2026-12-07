@@ -14,6 +14,7 @@ class ReaderTapZoneOverlay extends StatelessWidget {
     required this.invertTaps,
     required this.visible,
     this.isVerticalMode = false,
+    this.controlsTapSensitivity = kDefaultControlsTapSensitivity,
   });
 
   final ReaderTapZoneLayout layout;
@@ -21,6 +22,7 @@ class ReaderTapZoneOverlay extends StatelessWidget {
   final bool invertTaps;
   final bool visible;
   final bool isVerticalMode;
+  final double controlsTapSensitivity;
 
   static const Color nextColor = Color(0xFF4CAF50);
   static const Color prevColor = Color(0xFFFF6D00);
@@ -50,6 +52,7 @@ class ReaderTapZoneOverlay extends StatelessWidget {
                   layout: layout,
                   isRtl: isRtl,
                   invertTaps: invertTaps,
+                  controlsTapSensitivity: controlsTapSensitivity,
                 ),
               ),
               SafeArea(
@@ -108,17 +111,20 @@ class _TapZonePainter extends CustomPainter {
     required this.layout,
     required this.isRtl,
     required this.invertTaps,
+    required this.controlsTapSensitivity,
   });
 
   final ReaderTapZoneLayout layout;
   final bool isRtl;
   final bool invertTaps;
+  final double controlsTapSensitivity;
 
   TapZoneAction _actionAt(double nx, double ny) => resolveTapZoneAction(
         layout: layout,
         normalized: Offset(nx, ny),
         isRtl: isRtl,
         invertTaps: invertTaps,
+        controlsTapSensitivity: controlsTapSensitivity,
       );
 
   Color _fillFor(TapZoneAction action) => switch (action) {
@@ -138,10 +144,19 @@ class _TapZonePainter extends CustomPainter {
   List<_ZoneRegion> _buildRegions(Size size) {
     final w = size.width;
     final h = size.height;
-    final x1 = w * 0.33;
-    final x2 = w * 0.67;
-    final y1 = h * 0.33;
-    final y2 = h * 0.67;
+    final sensitivity = controlsTapSensitivity.clamp(
+      kMinControlsTapSensitivity,
+      kMaxControlsTapSensitivity,
+    );
+    final menuBand = 0.34 * sensitivity;
+    final lowEdge = (1.0 - menuBand) * 0.5;
+    final highEdge = 1.0 - lowEdge;
+    final x1 = w * lowEdge;
+    final x2 = w * highEdge;
+    final y1 = h * lowEdge;
+    final y2 = h * highEdge;
+    final kindlishY1 = h * (0.33 * sensitivity);
+    final kindlishX1 = w * 0.33;
 
     Path rectPath(double left, double top, double right, double bottom) =>
         Path()..addRect(Rect.fromLTRB(left, top, right, bottom));
@@ -195,13 +210,19 @@ class _TapZonePainter extends CustomPainter {
         return [
           _ZoneRegion(
             action: _actionAt(0.16, 0.66),
-            path: rectPath(0, y1, x1, h),
-            labelCenter: Offset(x1 * 0.5, y1 + (h - y1) * 0.45),
+            path: rectPath(0, kindlishY1, kindlishX1, h),
+            labelCenter: Offset(
+              kindlishX1 * 0.5,
+              kindlishY1 + (h - kindlishY1) * 0.45,
+            ),
           ),
           _ZoneRegion(
             action: _actionAt(0.66, 0.66),
-            path: rectPath(x1, y1, w, h),
-            labelCenter: Offset(x1 + (w - x1) * 0.5, y1 + (h - y1) * 0.45),
+            path: rectPath(kindlishX1, kindlishY1, w, h),
+            labelCenter: Offset(
+              kindlishX1 + (w - kindlishX1) * 0.5,
+              kindlishY1 + (h - kindlishY1) * 0.45,
+            ),
           ),
         ];
 
@@ -285,5 +306,6 @@ class _TapZonePainter extends CustomPainter {
   bool shouldRepaint(covariant _TapZonePainter oldDelegate) =>
       oldDelegate.layout != layout ||
       oldDelegate.isRtl != isRtl ||
-      oldDelegate.invertTaps != invertTaps;
+      oldDelegate.invertTaps != invertTaps ||
+      oldDelegate.controlsTapSensitivity != controlsTapSensitivity;
 }

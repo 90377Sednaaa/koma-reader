@@ -275,7 +275,6 @@ void main() {
       expect(row.completedChapterIds, contains('chapter-5'));
 
       expect(provider.progressFor('wc9')!.lastChapterId, 'chapter-5');
-
       // A second read merges onto the stored local row instead of losing it.
       await provider.saveProgress(
         manga: manga,
@@ -293,6 +292,54 @@ void main() {
       expect(merged.lastChapterId, 'chapter-6');
       expect(merged.isChapterCompleted('chapter-5'), isTrue);
       expect(merged.isChapterCompleted('chapter-6'), isFalse);
+    });
+
+    test('saveProgress can stay silent while still persisting', () async {
+      // The reader flushes position every few turns. Every one of those
+      // writes used to notify, which marks Library/Detail/HomeShell dirty
+      // while they sit behind the reader and rebuilds them off-screen.
+      final fake = _BlockingFakeService();
+      final localStore = _FakeLocalStore();
+      final provider =
+          BookmarkProvider(uid: 'u1', store: fake, localProgress: localStore);
+      addTearDown(provider.dispose);
+
+      // Warm the local tier first: its one-time lazy load notifies, which is
+      // session startup, not a page turn.
+      await provider.ensureLocalProgressLoaded();
+
+      var notifications = 0;
+      provider.addListener(() => notifications++);
+
+      await provider.saveProgress(
+        manga: manga,
+        chapterId: 'chapter-1',
+        chapterLabel: 'Ch. 1',
+        chapterIndex: 0,
+        page: 1,
+        totalPages: 20,
+        keyOverride: 'wc9',
+        notify: false,
+      );
+
+      expect(notifications, 0, reason: 'silent save must not notify');
+      // Silence is about listeners only - memory and disk both stay current.
+      expect(provider.progressFor('wc9')!.page, 1);
+      expect(localStore.backing['wc9']!.page, 1);
+
+      // The default stays notify:true, so an exit flush still refreshes
+      // everything watching.
+      await provider.saveProgress(
+        manga: manga,
+        chapterId: 'chapter-1',
+        chapterLabel: 'Ch. 1',
+        chapterIndex: 0,
+        page: 2,
+        totalPages: 20,
+        keyOverride: 'wc9',
+      );
+      expect(notifications, 1);
+      expect(localStore.backing['wc9']!.page, 2);
     });
 
     test('saveProgress with a saved bookmark uses Firestore, not the store',

@@ -4,6 +4,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/reader_background_color.dart';
 import '../models/reader_color_filter.dart';
+import '../models/reader_double_tap_zoom_speed.dart';
 import '../models/reader_mode.dart';
 import '../models/reader_scale_type.dart';
 import '../models/reader_spread_mode.dart';
@@ -48,6 +49,9 @@ class ReaderPrefsStore {
       'reader_preload_next_wifi_only';
   static const String keyTapZoneLayout = 'reader_tap_zone_layout';
   static const String keyColorFilter = 'reader_color_filter';
+  static const String keyControlsTapSensitivity =
+      'reader_controls_tap_sensitivity';
+  static const String keyDoubleTapZoomSpeed = 'reader_double_tap_zoom_speed';
 
   final SharedPreferences? _prefsOverride;
   SharedPreferences? _prefs;
@@ -69,6 +73,8 @@ class ReaderPrefsStore {
   bool _preloadNextWifiOnly = false;
   ReaderTapZoneLayout _tapZoneLayout = ReaderTapZoneLayout.rightAndLeft;
   ReaderColorFilter _colorFilter = ReaderColorFilter.none;
+  double _controlsTapSensitivity = kDefaultControlsTapSensitivity;
+  ReaderDoubleTapZoomSpeed _doubleTapZoomSpeed = ReaderDoubleTapZoomSpeed.fast;
 
   Future<SharedPreferences> _ensurePrefs() async =>
       _prefs ??= _prefsOverride ?? await SharedPreferences.getInstance();
@@ -116,6 +122,12 @@ class ReaderPrefsStore {
     _tapZoneLayout =
         readerTapZoneLayoutFromName(prefs.getString(keyTapZoneLayout));
     _colorFilter = readerColorFilterFromName(prefs.getString(keyColorFilter));
+    _controlsTapSensitivity = (prefs.getDouble(keyControlsTapSensitivity) ??
+            kDefaultControlsTapSensitivity)
+        .clamp(kMinControlsTapSensitivity, kMaxControlsTapSensitivity);
+    _doubleTapZoomSpeed = readerDoubleTapZoomSpeedFromName(
+      prefs.getString(keyDoubleTapZoomSpeed),
+    );
 
     _loaded = true;
   }
@@ -131,6 +143,33 @@ class ReaderPrefsStore {
 
   /// Current color filter preset (default [ReaderColorFilter.none]).
   ReaderColorFilter get colorFilter => _colorFilter;
+
+  /// Controls/menu overlay tap sensitivity (`0.2..1.0`, default `1.0`).
+  double get controlsTapSensitivity => _controlsTapSensitivity;
+
+  /// Double-tap zoom animation speed (default [ReaderDoubleTapZoomSpeed.fast]).
+  ReaderDoubleTapZoomSpeed get doubleTapZoomSpeed => _doubleTapZoomSpeed;
+
+  Future<void> setControlsTapSensitivity(double value) async {
+    if (!_loaded) await load();
+    _controlsTapSensitivity = value.clamp(
+      kMinControlsTapSensitivity,
+      kMaxControlsTapSensitivity,
+    );
+    try {
+      final prefs = await _ensurePrefs();
+      await prefs.setDouble(keyControlsTapSensitivity, _controlsTapSensitivity);
+    } catch (_) {}
+  }
+
+  Future<void> setDoubleTapZoomSpeed(ReaderDoubleTapZoomSpeed value) async {
+    if (!_loaded) await load();
+    _doubleTapZoomSpeed = value;
+    try {
+      final prefs = await _ensurePrefs();
+      await prefs.setString(keyDoubleTapZoomSpeed, value.name);
+    } catch (_) {}
+  }
 
   Future<void> setTapZoneLayout(ReaderTapZoneLayout value) async {
     if (!_loaded) await load();

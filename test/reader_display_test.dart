@@ -133,10 +133,12 @@ void main() {
     expect(find.text('1/3'), findsOneWidget);
 
     await tester.sendKeyEvent(LogicalKeyboardKey.audioVolumeDown);
+    await tester.pump(); // starts the animated page turn
     await tester.pump(const Duration(milliseconds: 100));
     expect(find.text('2/3'), findsOneWidget);
 
     await tester.sendKeyEvent(LogicalKeyboardKey.audioVolumeUp);
+    await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
     expect(find.text('1/3'), findsOneWidget);
   });

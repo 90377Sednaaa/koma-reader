@@ -22,6 +22,7 @@ import '../../models/chapter_view_options.dart';
 import '../../models/manga.dart';
 import '../../models/reader_mode.dart';
 import '../../models/reader_color_filter.dart';
+import '../../models/reader_double_tap_zoom_speed.dart';
 import '../../models/reader_scale_type.dart';
 import '../../models/reader_spread_mode.dart';
 import '../../models/reader_background_color.dart';
@@ -257,13 +258,36 @@ class ReaderScreenState extends State<ReaderScreen>
   /// when a user transitions Tap #2 into a one-handed double-tap-and-drag zoom.
   DateTime? _suppressCanvasTapUntil;
 
-  final Map<(int, int), MangaPageController> _pagedControllers = {};
+  final Map<(int, int, int), MangaPageController> _pagedControllers = {};
   final ValueNotifier<bool> _pagedZoomActive = ValueNotifier<bool>(false);
   AnimationController? _pagedZoomAnim;
   Drag? _zoomedEdgeDrag;
 
-  MangaPageController _pagedControllerFor(int chapterIndex, int pageIndex) {
-    return _pagedControllers.putIfAbsent((chapterIndex, pageIndex), () {
+  /// Pages detected as double-page spreads when [ReaderSpreadMode.splitHalves]
+  /// is active in paged modes; each entry gets two adjacent slots (`0`, `1`)
+  /// in [_chainLayout] so swiping, tapping, and volume keys all step cleanly
+  /// from Half 0 -> Half 1 -> Next Page.
+  final Set<(int, int)> _splitSpreadPages = {};
+
+  int get _activeSpreadHalf {
+    final raw = _displayedRawIndex;
+    if (raw == null) return -1;
+    final item = _chainLayout.resolve(raw);
+    if (!item.isPage ||
+        item.chapterIndex != _chapterIndex ||
+        item.pageIndex != _pageIndex) {
+      return -1;
+    }
+    return item.spreadHalf ?? -1;
+  }
+
+  MangaPageController _pagedControllerFor(
+    int chapterIndex,
+    int pageIndex, {
+    int? spreadHalf,
+  }) {
+    final key = (chapterIndex, pageIndex, spreadHalf ?? -1);
+    return _pagedControllers.putIfAbsent(key, () {
       final ctrl = MangaPageController();
       ctrl.isZoomedNotifier.addListener(_syncPagedZoomLock);
       return ctrl;
@@ -274,7 +298,7 @@ class ReaderScreenState extends State<ReaderScreen>
   /// 3 pages from [_pageIndex] so long reading sessions never grow memory
   /// unboundedly.
   void _evictDistantPagedControllers() {
-    final toRemove = <(int, int)>[];
+    final toRemove = <(int, int, int)>[];
     for (final key in _pagedControllers.keys) {
       if (key.$1 != _chapterIndex || (key.$2 - _pageIndex).abs() > 3) {
         toRemove.add(key);
@@ -301,8 +325,9 @@ class ReaderScreenState extends State<ReaderScreen>
   }
 
   void _syncPagedZoomLock() {
+    final half = _activeSpreadHalf;
     final locked = _isDisplayedSlotPage
-        ? (_pagedControllers[(_chapterIndex, _pageIndex)]
+        ? (_pagedControllers[(_chapterIndex, _pageIndex, half)]
                 ?.isInteractionLocked ??
             false)
         : false;
@@ -310,6 +335,11 @@ class ReaderScreenState extends State<ReaderScreen>
       _pagedZoomActive.value = locked;
     }
   }
+
+  MangaPageController? _lookupPagedControllerForTest(int page) =>
+      _pagedControllers[(_chapterIndex, page, -1)] ??
+      _pagedControllers[(_chapterIndex, page, 0)] ??
+      _pagedControllers[(_chapterIndex, page, 1)];
 
   /// Snaps away any tiny residual PageView settle tail (< 18% of a page) on
   /// pointer down so Tap #1 of an immediate double-tap on a newly entered
@@ -327,15 +357,15 @@ class ReaderScreenState extends State<ReaderScreen>
 
   @visibleForTesting
   bool isPageZoomed(int page) =>
-      _pagedControllers[(_chapterIndex, page)]?.isZoomed ?? false;
+      _lookupPagedControllerForTest(page)?.isZoomed ?? false;
 
   @visibleForTesting
   double debugPagedScaleForPage(int page) =>
-      _pagedControllers[(_chapterIndex, page)]?.zoom ?? 1.0;
+      _lookupPagedControllerForTest(page)?.zoom ?? 1.0;
 
   @visibleForTesting
   Offset debugPagedPositionForPage(int page) =>
-      _pagedControllers[(_chapterIndex, page)]?.offset ?? Offset.zero;
+      _lookupPagedControllerForTest(page)?.offset ?? Offset.zero;
 
   static const double _maxVerticalZoom = 3.0;
   static const double _minDoubleTapZoom = 1.25;
@@ -433,6 +463,31 @@ class ReaderScreenState extends State<ReaderScreen>
   /// Raw display index currently displayed in the continuous chapter chain.
   int? _displayedRawIndex;
 
+  /// Raw slot a tap/volume page turn is currently animating toward.
+  ///
+  /// [PageView.onPageChanged] fires for each page the animation sweeps past,
+  /// and [_handleDisplayIndex] writes that intermediate index back into
+  /// [_displayedRawIndex]. Without this field a second tap arriving mid-flight
+  /// would read the intermediate index and step to the page it is already
+  /// heading for - a silently dropped tap. Chained turns read this instead,
+  /// and it clears once the pager actually settles on it.
+  int? _pagedStepTarget;
+
+  /// Generation counter for animated page turns, so a retargeted turn cannot
+  /// have its predecessor clear [_pagedStepTarget] out from under it.
+  int _pageTurnToken = 0;
+
+  /// Clears any in-flight tap/volume page-turn target so manual swipes,
+  /// slider jumps, mode changes, or chapter switches cannot inherit a stale
+  /// animation destination.
+  void _clearPagedStepTarget() {
+    _pagedStepTarget = null;
+    _pageTurnToken++;
+  }
+
+  /// Duration of an animated tap / volume-key page turn.
+  static const Duration _pageTurnDuration = Duration(milliseconds: 220);
+
   /// Every image url already handed to [precacheImage] - the set-guard that
   /// keeps repeated scroll notifications from starting duplicate work.
   final Set<String> _prefetchedImageUrls = {};
@@ -519,6 +574,11 @@ class ReaderScreenState extends State<ReaderScreen>
 
   final ValueNotifier<bool> _overlayVisibleNotifier = ValueNotifier<bool>(true);
   bool get _overlayVisible => _overlayVisibleNotifier.value;
+
+  /// Keeps `BackdropFilter` mounted only while the top/bottom chrome is
+  /// visible or fading out, avoiding two GPU Gaussian blur passes over every
+  /// page frame during distraction-free reading.
+  final ValueNotifier<bool> _chromeBlurMounted = ValueNotifier<bool>(true);
   Timer? _overlayTimer;
   DateTime _lastSave = DateTime.now();
 
@@ -599,6 +659,8 @@ class ReaderScreenState extends State<ReaderScreen>
   bool _preloadNextWifiOnly = false;
   ReaderTapZoneLayout _tapZoneLayout = ReaderTapZoneLayout.rightAndLeft;
   ReaderColorFilter _colorFilter = ReaderColorFilter.none;
+  double _controlsTapSensitivity = kDefaultControlsTapSensitivity;
+  ReaderDoubleTapZoomSpeed _doubleTapZoomSpeed = ReaderDoubleTapZoomSpeed.fast;
 
   @override
   void initState() {
@@ -700,6 +762,7 @@ class ReaderScreenState extends State<ReaderScreen>
           .cancelImageFetches(tag: _activeFetchTag));
     }
     _overlayVisibleNotifier.dispose();
+    _chromeBlurMounted.dispose();
     unawaited(_volumeKeySub?.cancel());
     unawaited(VolumeKeyChannel.instance.setInterceptEnabled(false));
     unawaited(_connectivitySub?.cancel());
@@ -851,6 +914,10 @@ class ReaderScreenState extends State<ReaderScreen>
     // reader. The guard keeps the slots passive until the switch lands.
     _switchingMode = true;
     _edgeFired = false;
+    // The throttle watermark belongs to the list being left. Carrying it into
+    // the new list could suppress the first mapping if the two happen to sit
+    // within one step of each other.
+    _lastVerticalScrollEvalOffset = null;
     // The strip zoom belongs to the vertical reader; the paged modes have
     // their own (PhotoView's) zoom.
     if (mode != ReaderMode.vertical) {
@@ -885,10 +952,13 @@ class ReaderScreenState extends State<ReaderScreen>
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       if (_pageController.hasClients) {
-        final start = _chainLayout.startRawIndexForChapter(_chapterIndex) ?? 1;
-        final targetRaw = start + target;
+        final targetRaw =
+            _chainLayout.rawIndexForPage(_chapterIndex, target) ??
+                ((_chainLayout.startRawIndexForChapter(_chapterIndex) ?? 1) +
+                    target);
         _pageController.jumpToPage(targetRaw);
         _displayedRawIndex = targetRaw;
+        _clearPagedStepTarget();
         // The slots are passive again once the switch has landed.
         _switchingMode = false;
         _syncPagedZoomLock();
@@ -920,6 +990,8 @@ class ReaderScreenState extends State<ReaderScreen>
       final preloadNextWifiOnly = _readerPrefs.preloadNextWifiOnly;
       final tapZoneLayout = _readerPrefs.tapZoneLayout;
       final colorFilter = _readerPrefs.colorFilter;
+      final controlsTapSensitivity = _readerPrefs.controlsTapSensitivity;
+      final doubleTapZoomSpeed = _readerPrefs.doubleTapZoomSpeed;
       if (!mounted) return;
       setState(() {
         _dim = ((prefs.getInt(_dimPrefKey) ?? 0).clamp(0, 75)) / 100;
@@ -945,6 +1017,8 @@ class ReaderScreenState extends State<ReaderScreen>
         _preloadNextWifiOnly = preloadNextWifiOnly;
         _tapZoneLayout = tapZoneLayout;
         _colorFilter = colorFilter;
+        _controlsTapSensitivity = controlsTapSensitivity;
+        _doubleTapZoomSpeed = doubleTapZoomSpeed;
       });
       unawaited(VolumeKeyChannel.instance.setInterceptEnabled(_volumePaging));
       if (_autoDownloadNext && _chapters != null) {
@@ -968,16 +1042,47 @@ class ReaderScreenState extends State<ReaderScreen>
   /// Steps one slot forward (`+1`) or backward (`-1`) in paged modes, crossing
   /// from `finishedInfo`/`prevInfo` into the adjacent chapter when at the chain
   /// boundary.
+  ///
+  /// Animated rather than cut: Mihon drives tap and volume turns through
+  /// `pager.setCurrentItem(pos, usePageTransitions)`, and an instantaneous
+  /// `jumpToPage` is the difference between a reader that feels like it is
+  /// turning a page and one that teleports. 220 ms `easeOutQuart` matches the
+  /// native ViewPager curve closely enough that a tap turn and a swipe turn
+  /// read as the same gesture.
   void _stepPagedSlot(int delta) {
     if (!_pageController.hasClients) return;
-    final currentRaw = _displayedRawIndex ??
+    final currentRaw = _pagedStepTarget ??
+        _displayedRawIndex ??
         _pageController.page?.round() ??
         ((_chainLayout.startRawIndexForChapter(_chapterIndex) ?? 1) +
             _pageIndex);
     final nextRaw = currentRaw + delta;
     if (nextRaw >= 0 && nextRaw < _chainLayout.itemCount) {
-      _pageController.jumpToPage(nextRaw);
+      final token = ++_pageTurnToken;
+      _pagedStepTarget = nextRaw;
       _displayedRawIndex = nextRaw;
+      if (_pageController.position.hasContentDimensions) {
+        unawaited(
+          _pageController
+              .animateToPage(
+                nextRaw,
+                duration: _pageTurnDuration,
+                curve: Curves.easeOutQuart,
+              )
+              .catchError((Object _) {})
+              .whenComplete(() {
+            // Only the turn that is still the newest may clear the target:
+            // retargeting disposes the previous activity (and completes its
+            // future) while the new one is still running.
+            if (mounted && token == _pageTurnToken) {
+              _pagedStepTarget = null;
+            }
+          }),
+        );
+      } else {
+        _pageController.jumpToPage(nextRaw);
+        _pagedStepTarget = null;
+      }
       _syncPagedZoomLock();
       return;
     }
@@ -1008,7 +1113,7 @@ class ReaderScreenState extends State<ReaderScreen>
     }
     if (!_pageController.hasClients) return;
     if (_isDisplayedSlotPage &&
-        (_pagedControllers[(_chapterIndex, _pageIndex)]
+        (_pagedControllers[(_chapterIndex, _pageIndex, _activeSpreadHalf)]
                 ?.stepSpreadHalf(isNext ? 1 : -1) ??
             false)) {
       return;
@@ -1052,7 +1157,9 @@ class ReaderScreenState extends State<ReaderScreen>
         onResetMode: () => _resetModeToDefault(),
         onScaleSelected: (scale) async {
           _pagedZoomAnim?.stop();
-          _pagedControllers[(_chapterIndex, _pageIndex)]?.reset();
+          for (final ctrl in _pagedControllers.values) {
+            ctrl.reset();
+          }
           _syncPagedZoomLock();
           setState(() => _scaleType = scale);
           await _readerPrefs.setScaleType(scale);
@@ -1130,6 +1237,7 @@ class ReaderScreenState extends State<ReaderScreen>
           setState(() {
             _verticalPageGap = v.clamp(0.0, 32.0);
             _verticalPageHeights.clear();
+            _invalidateVerticalExtent();
           });
           _persistDisplayPrefs();
         },
@@ -1140,7 +1248,12 @@ class ReaderScreenState extends State<ReaderScreen>
         },
         spreadMode: _spreadMode,
         onSpreadModeChanged: (v) async {
-          setState(() => _spreadMode = v);
+          setState(() {
+            _spreadMode = v;
+            if (v != ReaderSpreadMode.splitHalves) {
+              _splitSpreadPages.clear();
+            }
+          });
           await _readerPrefs.setSpreadMode(v);
         },
         autoDownloadNext: _autoDownloadNext,
@@ -1206,54 +1319,87 @@ class ReaderScreenState extends State<ReaderScreen>
   ///
   /// Strip zoom is applied via a 2D matrix transformation viewport on the
   /// entire list, preserving smooth scrolling and continuous page alignment.
-  double get _verticalPageExtent {
-    final typical = _verticalTypicalExtent;
-    if (typical > 0) return typical;
-    final width = MediaQuery.sizeOf(context).width;
-    return width * 1.42;
-  }
+  /// Cached median page height, invalidated by [_verticalExtentRevision].
+  ///
+  /// The median is read far more often than it changes: `itemTop` asks for it
+  /// once per page it walks past, and `_verticalLayout.chainPageExtent` asks
+  /// again for every page without a measured height. Recomputing it meant
+  /// copying and sorting the whole height list dozens of times per scroll
+  /// frame - O(pages^2 log pages) on a multi-chapter chain. The revision is
+  /// bumped by every writer of [_verticalPageHeights] and
+  /// [_verticalChainHeights], so the cached value can never outlive its input.
+  int _verticalExtentRevision = 0;
+  int _cachedVerticalExtentRevision = -1;
+  double _cachedVerticalExtentWidth = -1;
+  double _cachedVerticalExtent = 0;
 
-  /// The chapter's typical page height: the median of the measured tiles
-  /// (a chapter's pages share one scan size), or 0 while nothing has been
-  /// measured yet.
-  double get _verticalTypicalExtent {
+  double get _verticalPageExtent {
+    final width = MediaQuery.sizeOf(context).width;
+    if (_cachedVerticalExtentRevision == _verticalExtentRevision &&
+        _cachedVerticalExtentWidth == width) {
+      return _cachedVerticalExtent;
+    }
     final measured = <double>[
       for (final height in _verticalPageHeights)
         if (height > 0) height,
     ];
-    if (measured.isEmpty) return 0;
-    measured.sort();
-    return measured[measured.length ~/ 2];
+    if (measured.isEmpty) {
+      _cachedVerticalExtent = width * 1.42;
+    } else {
+      measured.sort();
+      _cachedVerticalExtent = measured[measured.length ~/ 2];
+    }
+    _cachedVerticalExtentRevision = _verticalExtentRevision;
+    _cachedVerticalExtentWidth = width;
+    return _cachedVerticalExtent;
+  }
+
+  /// Marks the cached median stale. Cheap enough to call from layout
+  /// callbacks: it only bumps an int.
+  void _invalidateVerticalExtent() {
+    _verticalExtentRevision++;
   }
 
   double get _verticalSlotExtent => MediaQuery.sizeOf(context).height;
 
   /// Slot/page layout of the current chapter in vertical mode.
-  VerticalListLayout get _verticalLayout => VerticalListLayout(
-        chainLayout: _chainLayout,
-        backwardSlots: _backwardSlotCount,
-        pageCount: _currentPageCount,
-        forwardSlots: _forwardSlotCount,
-        pageExtent: _verticalPageExtent,
-        slotExtent: _verticalSlotExtent,
-        pageExtents: _verticalPageHeights,
-        chainPageExtent: (chIndex, pIndex) =>
-            _verticalChainHeights[(chIndex, pIndex)] ?? _verticalPageExtent,
-      );
+  ///
+  /// The layout object itself is cheap to build (field assignment only); the
+  /// cost this avoids is resolving [extent] once per layout instead of once
+  /// per unknown page inside [VerticalListLayout.chainPageExtent].
+  VerticalListLayout get _verticalLayout {
+    final extent = _verticalPageExtent;
+    return VerticalListLayout(
+      chainLayout: _chainLayout,
+      backwardSlots: _backwardSlotCount,
+      pageCount: _currentPageCount,
+      forwardSlots: _forwardSlotCount,
+      pageExtent: extent,
+      slotExtent: _verticalSlotExtent,
+      pageExtents: _verticalPageHeights,
+      chainPageExtent: (chIndex, pIndex) =>
+          _verticalChainHeights[(chIndex, pIndex)] ?? extent,
+    );
+  }
 
   /// Records the rendered height of a vertical page tile.
   ///
   /// The value only feeds the scroll geometry, so it is stored without a
-  /// rebuild: the layout is recomputed on every access.
+  /// rebuild: the cached median is invalidated and the layout recomputed on
+  /// the next access.
   void _onVerticalTileHeight(int chapterIndex, int pageIndex, double height) {
     if (height <= 0 || pageIndex < 0) return;
-    _verticalChainHeights[(chapterIndex, pageIndex)] = height;
+    if (_verticalChainHeights[(chapterIndex, pageIndex)] != height) {
+      _verticalChainHeights[(chapterIndex, pageIndex)] = height;
+      _invalidateVerticalExtent();
+    }
     if (chapterIndex != _chapterIndex) return;
     while (_verticalPageHeights.length <= pageIndex) {
       _verticalPageHeights.add(0);
     }
     if (_verticalPageHeights[pageIndex] == height) return;
     _verticalPageHeights[pageIndex] = height;
+    _invalidateVerticalExtent();
   }
 
   /// Approximate logical page for scroll mode: whatever tile starts at the
@@ -2034,6 +2180,7 @@ class ReaderScreenState extends State<ReaderScreen>
         _pages = const [];
         _pageChunks = const [];
         _verticalPageHeights.clear();
+        _invalidateVerticalExtent();
         _pageError = null;
         _pageErrorTitle = null;
         _pageErrorIsOffline = false;
@@ -2203,12 +2350,15 @@ class ReaderScreenState extends State<ReaderScreen>
       _pageNotifier.value = _pageIndex;
       _pageRetryGen.clear();
       _pageErrors.clear();
+      _splitSpreadPages.clear();
+      _clearPagedStepTarget();
       _prefetchQueue.clearPending();
       // A new chapter is a new strip: heights measured from the previous
       // chapter's tiles would otherwise be reused for its pages, and the
       // scroll-to-page mapping would drift from the real geometry.
       _verticalPageHeights.clear();
       _verticalChainHeights.clear();
+      _invalidateVerticalExtent();
       _nextChapterPrefetched = false;
       _edgeFired = false;
       _endChapterLoad();
@@ -2324,14 +2474,20 @@ class ReaderScreenState extends State<ReaderScreen>
     await Future.wait(pending.map((f) => f.catchError((Object _) {})));
   }
 
-  /// Warms the pages BEYOND the one the pager is already loading, using
+  /// Warms the pages beyond what the viewer already mounts, using
   /// [_prefetchQueue] so slider scrubs immediately drop stale queued pages
   /// and prioritize pages nearest the active reading position.
+  ///
+  /// In paged modes, `MangaPagedViewer(allowImplicitScrolling: true)` already
+  /// mounts and fetches `current + 1` directly, so the prefetch window starts
+  /// after it to avoid double-fetching. In vertical mode, tall webtoon strips
+  /// can push `current + 1` outside `ListView`'s cache extent, so the window
+  /// starts at `current + 1`.
   void _prefetchAheadImages({int? anchor}) {
     if (!mounted || _pages.isEmpty) return;
     final current = anchor ?? _pageIndex;
     final targets = forwardPrefetchIndices(
-      currentIndex: current + 1,
+      currentIndex: _mode == ReaderMode.vertical ? current : current + 1,
       length: _pages.length,
     );
     final window = <int>[
@@ -2355,14 +2511,11 @@ class ReaderScreenState extends State<ReaderScreen>
 
   /// Warms the pages BEHIND [anchor] - the window a reader swipes into when
   /// they step back to the previous chapter and land on its last page.
-  ///
-  /// Like [_prefetchAheadImages], the page the pager itself holds is left
-  /// out: it is already being fetched.
   void _prefetchBehindImages({int? anchor}) {
     if (!mounted || _pages.isEmpty) return;
     final current = anchor ?? _pageIndex;
     final targets = backwardPrefetchIndices(
-      currentIndex: current - 1,
+      currentIndex: _mode == ReaderMode.vertical ? current : current - 1,
       length: _pages.length,
     );
     _resolveDeferredWindow(
@@ -2434,9 +2587,14 @@ class ReaderScreenState extends State<ReaderScreen>
         return;
       }
       if (_pageController.hasClients && _pages.isNotEmpty) {
-        // Raw display index = start of chapter + logical page.
+        final targetRaw =
+            _chainLayout.rawIndexForPage(_chapterIndex, targetPage) ??
+                ((_chainLayout.startRawIndexForChapter(_chapterIndex) ?? 1) +
+                    targetPage);
+        // Raw display index = start of chapter + logical page (accounting for splits).
         _pageController.jumpToPage(targetRaw);
         _displayedRawIndex = targetRaw;
+        _clearPagedStepTarget();
         _syncPagedZoomLock();
         // Landing at the end of a chapter (stepping back) means the reader
         // turns to the PREVIOUS pages - warm the window that matches where
@@ -2593,21 +2751,93 @@ class ReaderScreenState extends State<ReaderScreen>
     final totalChapters = _chapters!.length;
     final base = _baseChapterIndex.clamp(0, totalChapters - 1);
 
+    final useSplitSlots =
+        _mode != ReaderMode.vertical &&
+        _spreadMode == ReaderSpreadMode.splitHalves &&
+        _splitSpreadPages.isNotEmpty;
+    Set<int> splitsFor(int chapterIdx) {
+      if (!useSplitSlots) return const <int>{};
+      return {
+        for (final pair in _splitSpreadPages)
+          if (pair.$1 == chapterIdx) pair.$2,
+      };
+    }
+
     final baseCount = base == _chapterIndex && _pages.isNotEmpty
         ? _pages.length
         : (_neighborUrls[base]?.length ?? (_pages.isNotEmpty ? _pages.length : 0));
-    list.add(ChainChapter(chapterIndex: base, pageCount: baseCount));
+    list.add(ChainChapter(
+      chapterIndex: base,
+      pageCount: baseCount,
+      splitPages: splitsFor(base),
+    ));
 
     for (var i = base + 1; i < totalChapters; i++) {
       if (i == _chapterIndex && _pages.isNotEmpty) {
-        list.add(ChainChapter(chapterIndex: i, pageCount: _pages.length));
+        list.add(ChainChapter(
+          chapterIndex: i,
+          pageCount: _pages.length,
+          splitPages: splitsFor(i),
+        ));
       } else if (_neighborUrls.containsKey(i) && _neighborUrls[i]!.isNotEmpty) {
-        list.add(ChainChapter(chapterIndex: i, pageCount: _neighborUrls[i]!.length));
+        list.add(ChainChapter(
+          chapterIndex: i,
+          pageCount: _neighborUrls[i]!.length,
+          splitPages: splitsFor(i),
+        ));
       } else {
         break;
       }
     }
     return list;
+  }
+
+  /// Registers ([chapterIndex], [pageIndex]) as a split double-page spread so
+  /// [_chainLayout] inserts an adjacent pager slot for Half 1 once the pager
+  /// comes to rest (Mihon `InsertPage` pattern).
+  void _onSpreadDetected(int chapterIndex, int pageIndex) {
+    if (_mode == ReaderMode.vertical ||
+        _spreadMode != ReaderSpreadMode.splitHalves) {
+      return;
+    }
+    final key = (chapterIndex, pageIndex);
+    if (_splitSpreadPages.contains(key)) return;
+    unawaited(_waitForPagerIdle().then((_) {
+      if (!mounted ||
+          _mode == ReaderMode.vertical ||
+          _spreadMode != ReaderSpreadMode.splitHalves ||
+          _splitSpreadPages.contains(key)) {
+        return;
+      }
+      final prevRaw = _displayedRawIndex ?? _pageController.page?.round();
+      final prevItem = prevRaw != null ? _chainLayout.resolve(prevRaw) : null;
+      final insertedRaw = _chainLayout.rawIndexForPage(chapterIndex, pageIndex);
+      setState(() {
+        _splitSpreadPages.add(key);
+      });
+      // If the split slot was inserted strictly BEFORE the active slot, shift
+      // the PageController by +1 so the user stays on the exact same view.
+      if (prevRaw != null &&
+          insertedRaw != null &&
+          insertedRaw < prevRaw &&
+          _pageController.hasClients) {
+        final nextRaw = prevItem != null && prevItem.isPage
+            ? (_chainLayout.rawIndexForPage(
+                  prevItem.chapterIndex,
+                  prevItem.pageIndex,
+                  spreadHalf: prevItem.spreadHalf ?? 0,
+                ) ??
+                prevRaw + 1)
+            : prevRaw + 1;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || !_pageController.hasClients) return;
+          _pageController.jumpToPage(nextRaw);
+          _displayedRawIndex = nextRaw;
+          _clearPagedStepTarget();
+          _syncPagedZoomLock();
+        });
+      }
+    }));
   }
 
   ChapterChainLayout get _chainLayout {
@@ -2761,6 +2991,7 @@ class ReaderScreenState extends State<ReaderScreen>
           // Chain navigation crosses into another chapter's strip, so the
           // measured tile heights belong to the chapter being left.
           _verticalPageHeights.clear();
+          _invalidateVerticalExtent();
           for (var p = 0; p < _pages.length; p++) {
             final measured = _verticalChainHeights[(newChapter, p)];
             if (measured == null) break;
@@ -2810,7 +3041,11 @@ class ReaderScreenState extends State<ReaderScreen>
           return;
         }
 
-        if (newPage == _pageIndex) return;
+        if (newPage == _pageIndex) {
+          _pagedZoomAnim?.stop();
+          _syncPagedZoomLock();
+          return;
+        }
         _pagedZoomAnim?.stop();
         _pageIndex = newPage;
         _pageNotifier.value = newPage;
@@ -2823,7 +3058,10 @@ class ReaderScreenState extends State<ReaderScreen>
           _evictDistantPagedControllers();
           _prefetchAheadImages();
           _checkSmartNextChapterBuffering();
-          _saveProgress();
+          // Silent: the position is written to memory and SQLite, but the
+          // routes stacked behind the reader must not be marked dirty on
+          // every turn. Exiting or switching chapters notifies instead.
+          _saveProgress(notify: false);
         });
         break;
 
@@ -2864,6 +3102,8 @@ class ReaderScreenState extends State<ReaderScreen>
       if (notification.direction != ScrollDirection.idle) {
         _pagerIdle = false;
         _idleDebounceTimer?.cancel();
+        // A manual finger drag supersedes any in-flight tap/volume page turn.
+        _clearPagedStepTarget();
       }
     }
 
@@ -2953,9 +3193,18 @@ class ReaderScreenState extends State<ReaderScreen>
     }
   }
 
+  /// How long to wait after the pager reports rest before running idle work.
+  ///
+  /// `ScrollEndNotification` already only fires once the ballistic settle has
+  /// finished, so this is a coalescing window, not a settle delay. Two frames
+  /// is enough to merge the notifications a rapid burst of turns produces;
+  /// the previous 120 ms added two thirds of a second of dead time to every
+  /// swipe before prefetching or progress saving began.
+  static const Duration _pagerIdleDebounce = Duration(milliseconds: 32);
+
   void _schedulePagerIdle() {
     _idleDebounceTimer?.cancel();
-    _idleDebounceTimer = Timer(const Duration(milliseconds: 120), () {
+    _idleDebounceTimer = Timer(_pagerIdleDebounce, () {
       if (!mounted) return;
       _idleFallbackTimer?.cancel();
       _pagerIdle = true;
@@ -2982,7 +3231,7 @@ class ReaderScreenState extends State<ReaderScreen>
       // Debounce even when idle so that rapid consecutive page turns coalesce
       // and do not flood image preloading or storage writes.
       _idleDebounceTimer?.cancel();
-      _idleDebounceTimer = Timer(const Duration(milliseconds: 120), () {
+      _idleDebounceTimer = Timer(_pagerIdleDebounce, () {
         if (!mounted) return;
         action();
       });
@@ -3170,7 +3419,11 @@ class ReaderScreenState extends State<ReaderScreen>
     }
   }
 
-  void _animateVerticalZoom(double targetZoom, {Offset? focal}) {
+  void _animateVerticalZoom(
+    double targetZoom, {
+    Offset? focal,
+    bool fromDoubleTap = false,
+  }) {
     final startZoom = _verticalZoom;
     final startOffset = _verticalOffset;
     final size = MediaQuery.sizeOf(context);
@@ -3196,15 +3449,30 @@ class ReaderScreenState extends State<ReaderScreen>
     _verticalOffset = _clampVerticalOffset(targetOffset);
 
     _verticalZoomAnim?.dispose();
+    _verticalZoomAnim = null;
+
+    if (fromDoubleTap && _doubleTapZoomSpeed == ReaderDoubleTapZoomSpeed.none) {
+      _verticalMatrixNotifier.value =
+          _buildVerticalMatrix(targetZoom, _verticalOffset, size);
+      return;
+    }
+
+    final duration = fromDoubleTap
+        ? _doubleTapZoomSpeed.duration
+        : const Duration(milliseconds: 240);
+    final curve = fromDoubleTap
+        ? _doubleTapZoomSpeed.curve
+        : Curves.easeOutCubic;
+
     final anim = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 240),
+      duration: duration,
     );
     _verticalZoomAnim = anim;
     anim.addListener(() {
-      final t = Curves.easeOutCubic.transform(anim.value);
+      final t = curve.transform(anim.value);
       final currentZoom = ui.lerpDouble(startZoom, targetZoom, t)!;
-      final currentOffset = Offset.lerp(startOffset, targetOffset, t)!;
+      final currentOffset = Offset.lerp(startOffset, _verticalOffset, t)!;
       _verticalMatrixNotifier.value =
           _buildVerticalMatrix(currentZoom, currentOffset, size);
     });
@@ -3213,15 +3481,43 @@ class ReaderScreenState extends State<ReaderScreen>
 
   void _toggleVerticalZoom(Offset focal) {
     if (_verticalZoom > 1.05) {
-      _animateVerticalZoom(1.0, focal: focal);
+      _animateVerticalZoom(1.0, focal: focal, fromDoubleTap: true);
     } else {
-      _animateVerticalZoom(_doubleTapZoomFactor, focal: focal);
+      _animateVerticalZoom(
+        _doubleTapZoomFactor,
+        focal: focal,
+        fromDoubleTap: true,
+      );
     }
   }
 
-  void _onVerticalScroll() {
+  /// Last scroll offset at which [_onVerticalScroll] actually mapped a tile.
+  double? _lastVerticalScrollEvalOffset;
+
+  /// Minimum scroll distance between tile mappings.
+  ///
+  /// A page tile is over a thousand logical pixels tall, so remapping the
+  /// index on every `ScrollUpdateNotification` (one per frame, and Flutter
+  /// can emit several per frame) does the same lookup dozens of times for a
+  /// position that has not changed page. 24 px is well under a page and well
+  /// over a frame's worth of scrolling.
+  static const double _verticalScrollEvalStep = 24.0;
+
+  void _onVerticalScroll({bool force = false}) {
     final controller = _verticalController;
     if (!controller.hasClients || _pages.isEmpty) return;
+
+    final position = controller.position;
+    final atEnd = position.maxScrollExtent > 0 &&
+        position.pixels >= position.maxScrollExtent - 1;
+    if (!force && !atEnd) {
+      final last = _lastVerticalScrollEvalOffset;
+      if (last != null &&
+          (position.pixels - last).abs() < _verticalScrollEvalStep) {
+        return;
+      }
+    }
+    _lastVerticalScrollEvalOffset = position.pixels;
 
     // Item-based edges: whichever tile starts at the TOP of the viewport IS
     // the current position, fed through the SAME dispatch the paged gallery
@@ -3238,9 +3534,7 @@ class ReaderScreenState extends State<ReaderScreen>
     // the tile heights are only known once the tiles have been laid out,
     // so the index mapping can still lag behind the real geometry and the
     // trigger would stay out of reach. The list knows where its end is.
-    final position = controller.position;
-    if (position.maxScrollExtent > 0 &&
-        position.pixels >= position.maxScrollExtent - 1) {
+    if (atEnd) {
       _handleDisplayIndex((layout.itemCount - 1).clamp(0, layout.itemCount));
       return;
     }
@@ -3254,6 +3548,7 @@ class ReaderScreenState extends State<ReaderScreen>
     int? chapterIndexOverride,
     int? pageIndexOverride,
     int? totalPagesOverride,
+    bool notify = true,
   }) async {
     final chapters = _chapters;
     final targetChapterIndex = chapterIndexOverride ?? _chapterIndex;
@@ -3316,6 +3611,7 @@ class ReaderScreenState extends State<ReaderScreen>
       totalChapters: saveTotalChapters,
       chapterCompleted: chapterCompleted,
       addReadDurationMs: durationDelta,
+      notify: notify,
     );
   }
 
@@ -3344,6 +3640,7 @@ class ReaderScreenState extends State<ReaderScreen>
   bool _isScrubbingSlider = false;
 
   void _showOverlay() {
+    _chromeBlurMounted.value = true;
     _overlayVisibleNotifier.value = true;
     _overlayTimer?.cancel();
     if (!_isScrubbingSlider && !_isSettingsSheetOpen) {
@@ -3377,6 +3674,33 @@ class ReaderScreenState extends State<ReaderScreen>
       _pages.isNotEmpty &&
       (_mode == ReaderMode.vertical || _isDisplayedSlotPage) &&
       !_pageErrors.contains(_pageIndex);
+
+  /// Whether a pointer at [global] may begin a double tap.
+  ///
+  /// A tap in a page-turn zone has exactly one job: turn the page, on
+  /// pointer-up. Letting the double-tap recognizer join the arena there buys a
+  /// zoom gesture nobody asked for at the cost of holding every page turn for
+  /// `kDoubleTapTimeout`. Everywhere else - vertical mode, the centre zone,
+  /// and with tap paging off - the double tap keeps working exactly as before.
+  bool _allowsDoubleTapZoomAt(Offset global) {
+    if (!_canDoubleTapZoom) return false;
+    if (_mode == ReaderMode.vertical) return true;
+    // When the active page is already zoomed in, allow double-tapping anywhere
+    // on screen to smoothly zoom back out.
+    if (_pagedZoomActive.value) return true;
+    if (!_tapPaging) return true;
+    final size = MediaQuery.sizeOf(context);
+    final nx = size.width > 0 ? global.dx / size.width : 0.5;
+    final ny = size.height > 0 ? global.dy / size.height : 0.5;
+    return resolveTapZoneAction(
+          layout: _tapZoneLayout,
+          normalized: Offset(nx, ny),
+          isRtl: _mode == ReaderMode.rtl,
+          invertTaps: _invertTaps,
+          controlsTapSensitivity: _controlsTapSensitivity,
+        ) ==
+        TapZoneAction.menu;
+  }
 
   void _recordPageError(int pageIndex) {
     final added = _pageErrors.add(pageIndex);
@@ -3413,32 +3737,62 @@ class ReaderScreenState extends State<ReaderScreen>
   /// Frame 0 with zero `scale == null` race and zero snap-to-center quirk.
   void _togglePagedZoom(Offset global) {
     _snapPagerIfSettling();
-    final ctrl = _pagedControllerFor(_chapterIndex, _pageIndex);
+    final half = _activeSpreadHalf;
+    final ctrl = _pagedControllerFor(
+      _chapterIndex,
+      _pageIndex,
+      spreadHalf: half >= 0 ? half : null,
+    );
     final size = MediaQuery.sizeOf(context);
+    final dpr = MediaQuery.devicePixelRatioOf(context);
     final startZoom = ctrl.zoom;
     final startOffset = ctrl.offset;
-    final targetZoom = ctrl.isZoomed ? MangaPageController.minZoom : _doubleTapZoomFactor;
-    final targetOffset = targetZoom <= MangaPageController.zoomThreshold
-        ? Offset.zero
-        : MangaPageController.computeFocalOffset(
-            focal: global,
-            fromZoom: startZoom,
-            fromOffset: startOffset,
-            toZoom: targetZoom,
-            viewportSize: size,
-            imageSize: ctrl.imageSize,
-            scaleType: _scaleType,
-          );
+    final isZoomedAwayFromBase =
+        ctrl.isZoomed || ctrl.zoom < MangaPageController.minZoom - 0.01;
+    final targetZoom = isZoomedAwayFromBase
+        ? MangaPageController.minZoom
+        : _doubleTapZoomFactor;
+    final targetOffset =
+        (targetZoom - MangaPageController.minZoom).abs() <= 0.01 &&
+                !ctrl.canPan(size)
+            ? Offset.zero
+            : MangaPageController.computeFocalOffset(
+                focal: global,
+                fromZoom: startZoom,
+                fromOffset: startOffset,
+                toZoom: targetZoom,
+                viewportSize: size,
+                imageSize: ctrl.imageSize,
+                scaleType: _scaleType,
+                devicePixelRatio: dpr,
+              );
 
     _pagedZoomAnim?.dispose();
+    _pagedZoomAnim = null;
+
+    if (_doubleTapZoomSpeed == ReaderDoubleTapZoomSpeed.none) {
+      if ((targetZoom - MangaPageController.minZoom).abs() <= 0.01 &&
+          !ctrl.canPan(size)) {
+        ctrl.reset();
+      } else {
+        ctrl.setTransform(
+          zoom: targetZoom,
+          offset: targetOffset,
+          viewportSize: size,
+        );
+      }
+      return;
+    }
+
     final anim = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 240),
+      duration: _doubleTapZoomSpeed.duration,
     );
+    final curve = _doubleTapZoomSpeed.curve;
     _pagedZoomAnim = anim;
     anim.addListener(() {
       if (!mounted) return;
-      final t = Curves.easeOutCubic.transform(anim.value);
+      final t = curve.transform(anim.value);
       ctrl.setAnimatedTransform(
         zoom: ui.lerpDouble(startZoom, targetZoom, t)!,
         offset: Offset.lerp(startOffset, targetOffset, t)!,
@@ -3448,7 +3802,8 @@ class ReaderScreenState extends State<ReaderScreen>
     anim.addStatusListener((status) {
       if (status == AnimationStatus.completed &&
           mounted &&
-          targetZoom <= MangaPageController.zoomThreshold) {
+          (targetZoom - MangaPageController.minZoom).abs() <= 0.01 &&
+          !ctrl.canPan(size)) {
         ctrl.reset();
       }
     });
@@ -3532,15 +3887,16 @@ class ReaderScreenState extends State<ReaderScreen>
     }
 
     // Tap-paging zones (Default, L-shaped, Kindlish, Edge, Disabled):
+    final size = MediaQuery.sizeOf(context);
+    final nx = size.width > 0 ? global.dx / size.width : 0.5;
+    final ny = size.height > 0 ? global.dy / size.height : 0.5;
     if (_tapPaging && _mode != ReaderMode.vertical && _pages.isNotEmpty) {
-      final size = MediaQuery.sizeOf(context);
-      final nx = size.width > 0 ? global.dx / size.width : 0.5;
-      final ny = size.height > 0 ? global.dy / size.height : 0.5;
       final action = resolveTapZoneAction(
         layout: _tapZoneLayout,
         normalized: Offset(nx, ny),
         isRtl: _mode == ReaderMode.rtl,
         invertTaps: _invertTaps,
+        controlsTapSensitivity: _controlsTapSensitivity,
       );
       if (action != TapZoneAction.menu) {
         final forward = action == TapZoneAction.next;
@@ -3548,7 +3904,7 @@ class ReaderScreenState extends State<ReaderScreen>
         // the HUD if it was visible instead of flashing it open on every tap.
         _hideOverlay();
         if (_isDisplayedSlotPage &&
-            (_pagedControllers[(_chapterIndex, _pageIndex)]
+            (_pagedControllers[(_chapterIndex, _pageIndex, _activeSpreadHalf)]
                     ?.stepSpreadHalf(forward ? 1 : -1) ??
                 false)) {
           return;
@@ -3556,6 +3912,14 @@ class ReaderScreenState extends State<ReaderScreen>
         _stepPagedSlot(forward ? 1 : -1);
         return;
       }
+    } else if (!_overlayVisible &&
+        !isWithinControlsTapZone(
+          normalized: Offset(nx, ny),
+          sensitivity: _controlsTapSensitivity,
+        )) {
+      // Ignore accidental edge taps outside the configured controls zone while
+      // the top and bottom bars are hidden.
+      return;
     }
 
     _toggleOverlay();
@@ -3584,8 +3948,8 @@ class ReaderScreenState extends State<ReaderScreen>
 
   void _jumpToLogical(int logical) {
     final target = logical.clamp(0, _currentPageCount - 1);
-    final start = _chainLayout.startRawIndexForChapter(_chapterIndex) ?? 1;
-    final targetRaw = start + target;
+    final targetRaw = _chainLayout.rawIndexForPage(_chapterIndex, target) ??
+        ((_chainLayout.startRawIndexForChapter(_chapterIndex) ?? 1) + target);
     if (_mode == ReaderMode.vertical) {
       if (!_verticalController.hasClients) return;
       final layout = _verticalLayout;
@@ -3598,6 +3962,7 @@ class ReaderScreenState extends State<ReaderScreen>
     } else if (_pageController.hasClients) {
       _pageController.jumpToPage(targetRaw);
       _displayedRawIndex = targetRaw;
+      _clearPagedStepTarget();
       _syncPagedZoomLock();
     }
     _pageNotifier.value = target;
@@ -3673,6 +4038,7 @@ class ReaderScreenState extends State<ReaderScreen>
                     invertTaps: _invertTaps,
                     visible: _tapZoneOverlayVisible,
                     isVerticalMode: _mode == ReaderMode.vertical,
+                    controlsTapSensitivity: _controlsTapSensitivity,
                   ),
                 ),
             // Chapter-load feedback: the outgoing chapter stays visible and
@@ -3692,17 +4058,50 @@ class ReaderScreenState extends State<ReaderScreen>
             // Full-screen tap catcher sits below the chrome so any tap
             // routes through [_onCanvasTapUp] (overlay toggle, error reload,
             // page retry) without blocking scrolls/zooms.
+            //
+            // Raw recognizers rather than [GestureDetector] so the double-tap
+            // recognizer can decline a pointer before it enters the arena. A
+            // `GestureDetector` that carries `onDoubleTap` makes its tap
+            // recognizer wait out `kDoubleTapTimeout` (300 ms) before firing
+            // `onTapUp` - on a page-turn zone that is a third of a second of
+            // nothing happening on every single tap. [_ReaderDoubleTapRecognizer]
+            // only joins for taps that could actually become a zoom.
             Positioned.fill(
-              child: GestureDetector(
+              child: RawGestureDetector(
                 key: const ValueKey('reader_gesture_catcher'),
                 behavior: HitTestBehavior.translucent,
-                onTapUp: (d) => _onCanvasTapUp(d.globalPosition),
-                onDoubleTapDown: _canDoubleTapZoom
-                    ? (d) => _pendingDoubleTapPosition = d.globalPosition
-                    : null,
-                onDoubleTap: _canDoubleTapZoom ? _onCanvasDoubleTap : null,
-                onLongPressStart: (d) =>
-                    _onReaderLongPress(d.globalPosition),
+                gestures: <Type, GestureRecognizerFactory>{
+                  TapGestureRecognizer:
+                      GestureRecognizerFactoryWithHandlers<TapGestureRecognizer>(
+                    () => TapGestureRecognizer(debugOwner: this),
+                    (instance) {
+                      instance.onTapUp =
+                          (d) => _onCanvasTapUp(d.globalPosition);
+                    },
+                  ),
+                  LongPressGestureRecognizer:
+                      GestureRecognizerFactoryWithHandlers<
+                          LongPressGestureRecognizer>(
+                    () => LongPressGestureRecognizer(debugOwner: this),
+                    (instance) {
+                      instance.onLongPressStart =
+                          (d) => _onReaderLongPress(d.globalPosition);
+                    },
+                  ),
+                  _ReaderDoubleTapRecognizer: GestureRecognizerFactoryWithHandlers<
+                      _ReaderDoubleTapRecognizer>(
+                    () => _ReaderDoubleTapRecognizer(
+                      isAllowedAt: _allowsDoubleTapZoomAt,
+                      debugOwner: this,
+                    ),
+                    (instance) {
+                      instance.isAllowedAt = _allowsDoubleTapZoomAt;
+                      instance.onDoubleTapDown =
+                          (d) => _pendingDoubleTapPosition = d.globalPosition;
+                      instance.onDoubleTap = _onCanvasDoubleTap;
+                    },
+                  ),
+                },
               ),
             ),
             // Page counter: floats bottom-center above the page body and
@@ -3734,14 +4133,17 @@ class ReaderScreenState extends State<ReaderScreen>
             ),
             ValueListenableBuilder<bool>(
               valueListenable: _overlayVisibleNotifier,
-              builder: (context, visible, _) => IgnorePointer(
-                ignoring: !visible,
-                child: Column(
-                  children: [
-                    _topBar(),
-                    const Spacer(),
-                    _bottomBar(),
-                  ],
+              builder: (context, visible, _) => ValueListenableBuilder<bool>(
+                valueListenable: _chromeBlurMounted,
+                builder: (context, blurMounted, _) => IgnorePointer(
+                  ignoring: !visible,
+                  child: Column(
+                    children: [
+                      _topBar(visible: visible, blurMounted: blurMounted),
+                      const Spacer(),
+                      _bottomBar(visible: visible, blurMounted: blurMounted),
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -3772,6 +4174,7 @@ class ReaderScreenState extends State<ReaderScreen>
             size: 44,
             strokeWidth: 4.0,
             color: context.komaColors.primary,
+            wavy: false,
           ),
         ),
       );
@@ -3784,6 +4187,7 @@ class ReaderScreenState extends State<ReaderScreen>
             size: 44,
             strokeWidth: 4.0,
             color: context.komaColors.primary,
+            wavy: false,
           ),
         ),
       );
@@ -3903,16 +4307,22 @@ class ReaderScreenState extends State<ReaderScreen>
             return const ReaderPageLoading();
           }
 
-          final pageController =
-              _pagedControllerFor(item.chapterIndex, item.pageIndex);
+          final pageController = _pagedControllerFor(
+            item.chapterIndex,
+            item.pageIndex,
+            spreadHalf: item.spreadHalf,
+          );
           return MangaPageCanvas(
-            key: ValueKey('manga_page_${item.chapterIndex}_${item.pageIndex}'),
+            key: ValueKey(
+              'manga_page_${item.chapterIndex}_${item.pageIndex}_${item.spreadHalf ?? 'full'}',
+            ),
             imageProvider: _chainImageProvider(item),
             controller: pageController,
             scaleType: _scaleType,
             backgroundColor: _backgroundColor.color,
             cropBorders: _cropBorders,
             spreadMode: _spreadMode,
+            forcedHalfIndex: item.spreadHalf,
             isRtl: _mode == ReaderMode.rtl,
             loadingBuilder: _buildPagedLoading,
             onEdgeDragStart: _onZoomedEdgeDragStart,
@@ -3920,6 +4330,9 @@ class ReaderScreenState extends State<ReaderScreen>
             onEdgeDragEnd: _onZoomedEdgeDragEnd,
             onImageSettled: () =>
                 _onPageImageSettled(item.chapterIndex, item.pageIndex),
+            onSpreadDetected: () =>
+                _onSpreadDetected(item.chapterIndex, item.pageIndex),
+            waitForIdle: _waitForPagerIdle,
             onDoubleTapDragStarted: () {
               _pagedZoomAnim?.stop();
               _suppressCanvasTapUntil =
@@ -4015,6 +4428,9 @@ class ReaderScreenState extends State<ReaderScreen>
       key: const ValueKey('vertical'),
       onNotification: (n) {
         if (n is ScrollUpdateNotification) _onVerticalScroll();
+        // The scroll can stop between two 24 px steps; settle the mapping on
+        // the resting position so the last few pixels still count.
+        if (n is ScrollEndNotification) _onVerticalScroll(force: true);
         _handleScrollNotification(n);
         return false;
       },
@@ -4137,21 +4553,134 @@ class ReaderScreenState extends State<ReaderScreen>
     );
   }
 
-  Widget _topBar() {
+  Widget _topBar({required bool visible, required bool blurMounted}) {
     final chapters = _chapters ?? const <Chapter>[];
+    final barSurface = Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+      decoration: BoxDecoration(
+        color: Colors.black.withValues(alpha: 0.72),
+        borderRadius: BorderRadius.circular(22),
+        border: Border.all(
+          color: Colors.white.withValues(alpha: 0.12),
+          width: 1,
+        ),
+      ),
+      child: Row(
+        children: [
+          _RoundIconButton(
+            icon: Icons.arrow_back_rounded,
+            onTap: () => Navigator.of(context).maybePop(),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                MarqueeText(
+                  text: _title,
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w700,
+                    fontSize: 14,
+                    color: Colors.white,
+                  ),
+                ),
+                const SizedBox(height: 1),
+                ValueListenableBuilder<int>(
+                  valueListenable: _pageNotifier,
+                  builder: (context, pIndex, _) {
+                    final hasValidChapter = chapters.isNotEmpty &&
+                        _chapterIndex >= 0 &&
+                        _chapterIndex < chapters.length;
+                    final chapterLabel = hasValidChapter
+                        ? chapters[_chapterIndex].label
+                        : '';
+                    final subtitle = _mode == ReaderMode.vertical
+                        ? '$chapterLabel • '
+                            'Scroll • ${_pages.length} pages'
+                        : '${_pages.isEmpty ? '' : '${pIndex + 1} / ${_pages.length}'}'
+                            '${hasValidChapter && _pages.isNotEmpty ? ' • ' : ''}'
+                            '$chapterLabel';
+                    return Text(
+                      subtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: _readerMuted,
+                        fontSize: 11.5,
+                      ),
+                    );
+                  },
+                ),
+              ],
+            ),
+          ),
+          if (MihonExtensionService.instance
+              .isIncognitoActive(sourceId: _source.id)) ...[
+            const SizedBox(width: 8),
+            Tooltip(
+              message: 'Incognito mode: Reading history paused',
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                decoration: BoxDecoration(
+                  color: Colors.white.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: 0.18),
+                  ),
+                ),
+                child: const Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.visibility_off_rounded,
+                      size: 14,
+                      color: Colors.white70,
+                    ),
+                    SizedBox(width: 4),
+                    Text(
+                      'Incognito',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: Colors.white70,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+          if (chapters.length > 1) ...[
+            const SizedBox(width: 8),
+            _RoundIconButton(
+              key: const ValueKey('reader_chapters_btn'),
+              icon: Icons.format_list_bulleted_rounded,
+              onTap: _showChapterSheet,
+            ),
+          ],
+        ],
+      ),
+    );
 
     return AnimatedSlide(
-      duration: _overlayVisible ? KomaDurations.medium2 : KomaDurations.short4,
-      curve: _overlayVisible
+      duration: visible ? KomaDurations.medium2 : KomaDurations.short4,
+      curve: visible
           ? KomaSpringCurves.standardDefaultSpatial
           : KomaEasing.emphasizedAccelerate,
-      offset: _overlayVisible ? Offset.zero : const Offset(0, -0.14),
+      offset: visible ? Offset.zero : const Offset(0, -0.14),
       child: AnimatedOpacity(
-        duration: _overlayVisible ? KomaDurations.short4 : KomaDurations.short3,
-        curve: _overlayVisible
+        duration: visible ? KomaDurations.short4 : KomaDurations.short3,
+        curve: visible
             ? KomaEasing.emphasizedDecelerate
             : KomaEasing.emphasizedAccelerate,
-        opacity: _overlayVisible ? 1 : 0,
+        opacity: visible ? 1 : 0,
+        onEnd: () {
+          if (!visible && _chromeBlurMounted.value) {
+            _chromeBlurMounted.value = false;
+          }
+        },
         child: RepaintBoundary(
           child: SafeArea(
             bottom: false,
@@ -4159,127 +4688,136 @@ class ReaderScreenState extends State<ReaderScreen>
               padding: const EdgeInsets.fromLTRB(14, 8, 14, 0),
               child: ClipRRect(
                 borderRadius: BorderRadius.circular(22),
-                child: BackdropFilter(
-                  filter: ui.ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-                    decoration: BoxDecoration(
-                      color: Colors.black.withValues(alpha: 0.72),
-                      borderRadius: BorderRadius.circular(22),
-                      border: Border.all(
-                        color: Colors.white.withValues(alpha: 0.12),
-                        width: 1,
-                      ),
-                    ),
-                    child: Row(
-                      children: [
-                        _RoundIconButton(
-                          icon: Icons.arrow_back_rounded,
-                          onTap: () => Navigator.of(context).maybePop(),
-                        ),
-                        const SizedBox(width: 8),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          MarqueeText(
-                            text: _title,
-                            style: const TextStyle(
-                              fontWeight: FontWeight.w700,
-                              fontSize: 14,
-                              color: Colors.white,
-                            ),
-                          ),
-                          const SizedBox(height: 1),
-                          ValueListenableBuilder<int>(
-                            valueListenable: _pageNotifier,
-                            builder: (context, pIndex, _) {
-                              final hasValidChapter = chapters.isNotEmpty &&
-                                  _chapterIndex >= 0 &&
-                                  _chapterIndex < chapters.length;
-                              final chapterLabel = hasValidChapter
-                                  ? chapters[_chapterIndex].label
-                                  : '';
-                              final subtitle = _mode == ReaderMode.vertical
-                                  ? '$chapterLabel • '
-                                      'Scroll • ${_pages.length} pages'
-                                  : '${_pages.isEmpty ? '' : '${pIndex + 1} / ${_pages.length}'}'
-                                      '${hasValidChapter && _pages.isNotEmpty ? ' • ' : ''}'
-                                      '$chapterLabel';
-                              return Text(
-                                subtitle,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  color: _readerMuted,
-                                  fontSize: 11.5,
-                                ),
-                              );
-                            },
-                          ),
-                        ],
-                      ),
-                    ),
-                    if (MihonExtensionService.instance.isIncognitoActive(sourceId: _source.id)) ...[
-                      const SizedBox(width: 8),
-                      Tooltip(
-                        message: 'Incognito mode: Reading history paused',
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                          decoration: BoxDecoration(
-                            color: Colors.white.withValues(alpha: 0.12),
-                            borderRadius: BorderRadius.circular(10),
-                            border: Border.all(color: Colors.white.withValues(alpha: 0.18)),
-                          ),
-                          child: const Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(Icons.visibility_off_rounded, size: 14, color: Colors.white70),
-                              SizedBox(width: 4),
-                              Text('Incognito', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Colors.white70)),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ],
-                    if (chapters.length > 1) ...[
-                      const SizedBox(width: 8),
-                      _RoundIconButton(
-                        key: const ValueKey('reader_chapters_btn'),
-                        icon: Icons.format_list_bulleted_rounded,
-                        onTap: _showChapterSheet,
-                      ),
-                    ],
-                  ],
-                ),
+                child: (visible || blurMounted)
+                    ? BackdropFilter(
+                        filter: ui.ImageFilter.blur(sigmaX: 10, sigmaY: 10),
+                        child: barSurface,
+                      )
+                    : barSurface,
               ),
             ),
           ),
         ),
-        ),
-      ),
       ),
     );
   }
 
-  Widget _bottomBar() {
+  Widget _bottomBar({required bool visible, required bool blurMounted}) {
     final canGoPrev = _hasPrevChapter;
     final canGoNext = _hasNextChapter;
     final isRtl = _mode == ReaderMode.rtl;
+    final barSurface = Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+      decoration: BoxDecoration(
+        color: Colors.black.withValues(alpha: 0.72),
+        borderRadius: BorderRadius.circular(22),
+        border: Border.all(
+          color: Colors.white.withValues(alpha: 0.12),
+          width: 1,
+        ),
+      ),
+      child: Row(
+        children: [
+          // Left skip button: Next chapter in RTL, Previous chapter in LTR/Vertical
+          IconButton(
+            key: ValueKey(isRtl
+                ? 'reader_next_chapter_btn'
+                : 'reader_prev_chapter_btn'),
+            icon: const Icon(Icons.skip_previous_rounded),
+            color: (isRtl ? canGoNext : canGoPrev)
+                ? Colors.white
+                : Colors.white24,
+            onPressed: (isRtl ? canGoNext : canGoPrev)
+                ? () => unawaited(_switchChapter(isRtl ? 1 : -1))
+                : null,
+            tooltip: isRtl ? 'Next chapter' : 'Previous chapter',
+          ),
+          // Settings button (ReaderModeIcon)
+          IconButton(
+            key: const ValueKey('reader_settings_btn'),
+            icon: ReaderModeIcon(
+              mode: _mode,
+              size: 20,
+              color: Colors.white,
+            ),
+            onPressed: _showReaderSheet,
+            tooltip: 'Reader settings',
+          ),
+          // Mihon-style pill slider with scrub bubble
+          Expanded(
+            child: _currentPageCount == 0
+                ? const SizedBox.shrink()
+                : ValueListenableBuilder<int>(
+                    valueListenable: _pageNotifier,
+                    builder: (context, pIndex, _) => MihonReaderSlider(
+                      pageIndex: pIndex,
+                      totalPages: _currentPageCount,
+                      isRtl: _mode == ReaderMode.rtl,
+                      onChangeStart: (_) {
+                        _isScrubbingSlider = true;
+                        _overlayTimer?.cancel();
+                      },
+                      onChangeEnd: (_) {
+                        _isScrubbingSlider = false;
+                        _showOverlay();
+                      },
+                      onPageChanged: (target) {
+                        if (target == _pageIndex) return;
+                        if (_mode == ReaderMode.vertical) {
+                          _jumpVerticalTo(target);
+                        } else {
+                          _jumpToLogical(target);
+                        }
+                      },
+                    ),
+                  ),
+          ),
+          // Page indicator (e.g. 1/32, no 'p.')
+          if (_currentPageCount > 0)
+            ValueListenableBuilder<int>(
+              valueListenable: _pageNotifier,
+              builder: (context, pIndex, _) => Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4),
+                child: Text(
+                  '${pIndex + 1}/$_currentPageCount',
+                  style: const TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                    color: Colors.white,
+                  ),
+                ),
+              ),
+            ),
+          // Right skip button: Previous chapter in RTL, Next chapter in LTR/Vertical
+          IconButton(
+            key: ValueKey(isRtl
+                ? 'reader_prev_chapter_btn'
+                : 'reader_next_chapter_btn'),
+            icon: const Icon(Icons.skip_next_rounded),
+            color: (isRtl ? canGoPrev : canGoNext)
+                ? Colors.white
+                : Colors.white24,
+            onPressed: (isRtl ? canGoPrev : canGoNext)
+                ? () => unawaited(_switchChapter(isRtl ? -1 : 1))
+                : null,
+            tooltip: isRtl ? 'Previous chapter' : 'Next chapter',
+          ),
+        ],
+      ),
+    );
 
     return AnimatedSlide(
-      duration: _overlayVisible ? KomaDurations.medium2 : KomaDurations.short4,
-      curve: _overlayVisible
+      duration: visible ? KomaDurations.medium2 : KomaDurations.short4,
+      curve: visible
           ? KomaSpringCurves.standardDefaultSpatial
           : KomaEasing.emphasizedAccelerate,
-      offset: _overlayVisible ? Offset.zero : const Offset(0, 0.14),
+      offset: visible ? Offset.zero : const Offset(0, 0.14),
       child: AnimatedOpacity(
-        duration: _overlayVisible ? KomaDurations.short4 : KomaDurations.short3,
-        curve: _overlayVisible
+        duration: visible ? KomaDurations.short4 : KomaDurations.short3,
+        curve: visible
             ? KomaEasing.emphasizedDecelerate
             : KomaEasing.emphasizedAccelerate,
-        opacity: _overlayVisible ? 1 : 0,
+        opacity: visible ? 1 : 0,
         child: RepaintBoundary(
           child: SafeArea(
             top: false,
@@ -4287,112 +4825,16 @@ class ReaderScreenState extends State<ReaderScreen>
               padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
               child: ClipRRect(
                 borderRadius: BorderRadius.circular(22),
-                child: BackdropFilter(
-                  filter: ui.ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: Colors.black.withValues(alpha: 0.72),
-                      borderRadius: BorderRadius.circular(22),
-                      border: Border.all(
-                        color: Colors.white.withValues(alpha: 0.12),
-                        width: 1,
-                      ),
-                    ),
-                    child: Row(
-                      children: [
-                        // Left skip button: Next chapter in RTL, Previous chapter in LTR/Vertical
-                        IconButton(
-                          key: ValueKey(isRtl
-                              ? 'reader_next_chapter_btn'
-                          : 'reader_prev_chapter_btn'),
-                      icon: const Icon(Icons.skip_previous_rounded),
-                      color: (isRtl ? canGoNext : canGoPrev)
-                          ? Colors.white
-                          : Colors.white24,
-                      onPressed: (isRtl ? canGoNext : canGoPrev)
-                          ? () => unawaited(_switchChapter(isRtl ? 1 : -1))
-                          : null,
-                      tooltip: isRtl ? 'Next chapter' : 'Previous chapter',
-                    ),
-                    // Settings button (ReaderModeIcon)
-                    IconButton(
-                      key: const ValueKey('reader_settings_btn'),
-                      icon: ReaderModeIcon(
-                        mode: _mode,
-                        size: 20,
-                        color: Colors.white,
-                      ),
-                      onPressed: _showReaderSheet,
-                      tooltip: 'Reader settings',
-                    ),
-                    // Mihon-style pill slider with scrub bubble
-                    Expanded(
-                      child: _currentPageCount == 0
-                          ? const SizedBox.shrink()
-                          : ValueListenableBuilder<int>(
-                              valueListenable: _pageNotifier,
-                              builder: (context, pIndex, _) => MihonReaderSlider(
-                                pageIndex: pIndex,
-                                totalPages: _currentPageCount,
-                                isRtl: _mode == ReaderMode.rtl,
-                                onChangeStart: (_) {
-                                  _isScrubbingSlider = true;
-                                  _overlayTimer?.cancel();
-                                },
-                                onChangeEnd: (_) {
-                                  _isScrubbingSlider = false;
-                                  _showOverlay();
-                                },
-                                onPageChanged: (target) {
-                                  if (target == _pageIndex) return;
-                                  if (_mode == ReaderMode.vertical) {
-                                    _jumpVerticalTo(target);
-                                  } else {
-                                    _jumpToLogical(target);
-                                  }
-                                },
-                              ),
-                            ),
-                    ),
-                    // Page indicator (e.g. 1/32, no 'p.')
-                    if (_currentPageCount > 0)
-                      ValueListenableBuilder<int>(
-                        valueListenable: _pageNotifier,
-                        builder: (context, pIndex, _) => Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 4),
-                          child: Text(
-                            '${pIndex + 1}/$_currentPageCount',
-                            style: const TextStyle(
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w700,
-                              color: Colors.white,
-                            ),
-                          ),
-                        ),
-                      ),
-                    // Right skip button: Previous chapter in RTL, Next chapter in LTR/Vertical
-                    IconButton(
-                      key: ValueKey(isRtl
-                          ? 'reader_prev_chapter_btn'
-                          : 'reader_next_chapter_btn'),
-                      icon: const Icon(Icons.skip_next_rounded),
-                      color: (isRtl ? canGoPrev : canGoNext)
-                          ? Colors.white
-                          : Colors.white24,
-                      onPressed: (isRtl ? canGoPrev : canGoNext)
-                          ? () => unawaited(_switchChapter(isRtl ? -1 : 1))
-                          : null,
-                      tooltip: isRtl ? 'Previous chapter' : 'Next chapter',
-                    ),
-                  ],
-                ),
+                child: (visible || blurMounted)
+                    ? BackdropFilter(
+                        filter: ui.ImageFilter.blur(sigmaX: 10, sigmaY: 10),
+                        child: barSurface,
+                      )
+                    : barSurface,
               ),
             ),
           ),
         ),
-        ),
-      ),
       ),
     );
   }
@@ -4420,3 +4862,27 @@ class ReaderScreenState extends State<ReaderScreen>
   }
 }
 
+/// A [DoubleTapGestureRecognizer] that can refuse a pointer before it ever
+/// joins the gesture arena.
+///
+/// `GestureDetector` wires `onDoubleTap` for the whole surface, and Flutter
+/// then makes the co-registered tap recognizer wait `kDoubleTapTimeout`
+/// (300 ms) to rule out a second tap. That wait is correct where a double tap
+/// is a zoom, and pure latency where a single tap is a page turn. Declining
+/// the pointer here means the tap recognizer is uncontested and fires
+/// `onTapUp` on pointer-up.
+class _ReaderDoubleTapRecognizer extends DoubleTapGestureRecognizer {
+  _ReaderDoubleTapRecognizer({
+    required this.isAllowedAt,
+    super.debugOwner,
+  });
+
+  /// Whether a pointer at this global position may start a double tap.
+  bool Function(Offset globalPosition) isAllowedAt;
+
+  @override
+  bool isPointerAllowed(PointerDownEvent event) {
+    if (!isAllowedAt(event.position)) return false;
+    return super.isPointerAllowed(event);
+  }
+}

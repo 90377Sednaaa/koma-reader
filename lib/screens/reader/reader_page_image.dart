@@ -48,7 +48,11 @@ double? readerLoadProgress(int loaded, int? total) {
 
 /// Expressive circular loading affordance for the paged reader.
 ///
-/// Uses [KomaCircularProgressIndicator] centered on the dark page placeholder.
+/// Uses the standard (non-wavy) [KomaCircularProgressIndicator] centered on the
+/// dark page placeholder. The reader is the one surface where the indicator
+/// animates next to a decoding page, so it stays on the flat arc: one ticker
+/// and a single `drawArc` instead of a second wave ticker and a 100+ point
+/// path, and it matches the flat variant every other Koma screen uses.
 class ReaderPageLoading extends StatelessWidget {
   const ReaderPageLoading({
     super.key,
@@ -68,6 +72,7 @@ class ReaderPageLoading extends StatelessWidget {
       child: Center(
         child: KomaCircularProgressIndicator(
           value: progress?.clamp(0.0, 1.0),
+          wavy: false,
           size: 38,
           strokeWidth: 3.4,
           color: accent,
@@ -153,7 +158,7 @@ class ReaderPageImage extends StatelessWidget {
           maxWidth: memCacheWidth,
         ),
         fit: fit,
-        filterQuality: FilterQuality.high,
+        filterQuality: FilterQuality.medium,
         frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
           if (frame != null) {
             onPageSettled?.call();
@@ -190,7 +195,7 @@ class ReaderPageImage extends StatelessWidget {
           cacheManager: cacheManager,
         ),
         fit: fit,
-        filterQuality: FilterQuality.high,
+        filterQuality: FilterQuality.medium,
         frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
           if (frame != null) {
             onPageSettled?.call();
@@ -220,13 +225,13 @@ class ReaderPageImage extends StatelessWidget {
         cacheManager: cacheManager,
         memCacheWidth: memCacheWidth,
         fit: fit,
-        filterQuality: FilterQuality.high,
+        filterQuality: FilterQuality.medium,
         imageBuilder: (_, imageProvider) {
           onPageSettled?.call();
           return Image(
             image: imageProvider,
             fit: fit,
-            filterQuality: FilterQuality.high,
+            filterQuality: FilterQuality.medium,
           );
         },
         progressIndicatorBuilder: (_, _, progress) =>
@@ -266,6 +271,7 @@ class _PageSpinner extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return KomaCircularProgressIndicator(
+      wavy: false,
       size: 28,
       strokeWidth: 2.8,
       color: context.komaColors.primary,
@@ -300,6 +306,7 @@ class _PagePlaceholder extends StatelessWidget {
                   ? const _PageSpinner()
                   : KomaCircularProgressIndicator(
                       value: value,
+                      wavy: false,
                       size: 28,
                       strokeWidth: 2.5,
                       color: context.komaColors.primary,

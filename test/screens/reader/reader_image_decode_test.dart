@@ -26,14 +26,15 @@ Future<ui.Image> _solidImage(int width, int height) async {
 
 void main() {
   group('readerDecodeWidthForMetrics', () {
-    test('clamps between 1080 and 2400 for bounded scale types', () {
+    test('clamps between the min and max decode width for bounded scale types',
+        () {
       expect(
         readerDecodeWidthForMetrics(logicalWidth: 320, devicePixelRatio: 1.0),
         kReaderMinDecodeWidth,
       );
       expect(
         readerDecodeWidthForMetrics(logicalWidth: 400, devicePixelRatio: 2.0),
-        1600,
+        1200,
       );
       expect(
         readerDecodeWidthForMetrics(logicalWidth: 412, devicePixelRatio: 3.5),
@@ -118,7 +119,8 @@ void main() {
       ),
     );
     var img = tester.widget<CachedNetworkImage>(find.byType(CachedNetworkImage));
-    expect(img.memCacheWidth, 1080); // 400/2 = 200 logical * 2 dpr * 2 = 800 -> clamped 1080
+    // 400 physical / 2 dpr = 200 logical * 2 dpr * 1.5 headroom = 600 -> min 1080.
+    expect(img.memCacheWidth, 1080);
 
     await tester.pumpWidget(
       const MaterialApp(

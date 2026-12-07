@@ -122,17 +122,18 @@ void main() {
   test('pre-buffer head is capped so a long chapter cannot overrun the cache',
       () {
     // A whole chapter of full-resolution pages decodes to hundreds of
-    // megabytes - more than the app's image cache budget. Only the head is
-    // ever decoded ahead of the switch.
+    // megabytes - more than the app's 180 MB image cache budget. Only the
+    // head is ever decoded ahead of the switch, and the head has to share
+    // that budget with the live window the reader is still swiping through.
     final long = List.generate(57, (i) => 'https://img.example.com/p$i.jpg');
     final head = prebufferImageHead(long);
-    expect(head.length, 8);
+    expect(head.length, 3);
     expect(head.first, 'https://img.example.com/p0.jpg');
-    expect(head.last, 'https://img.example.com/p7.jpg');
-    expect(head, isNot(contains('https://img.example.com/p8.jpg')));
+    expect(head.last, 'https://img.example.com/p2.jpg');
+    expect(head, isNot(contains('https://img.example.com/p3.jpg')));
 
     // A short chapter still fits entirely.
-    expect(prebufferImageHead(long.take(5).toList()).length, 5);
+    expect(prebufferImageHead(long.take(3).toList()).length, 3);
     expect(prebufferImageHead(const []), isEmpty);
   });
 
@@ -232,8 +233,8 @@ void main() {
 
     final state = tester.state<ReaderScreenState>(find.byType(ReaderScreen));
     expect(state.nextChapterPrefetched, isTrue);
-    // A short next chapter fits the pre-buffer budget entirely.
-    for (var i = 0; i < 5; i++) {
+    // The head of the next chapter is warmed within the shared budget.
+    for (var i = 0; i < 3; i++) {
       expect(
         state.prefetchedImageUrls.contains('https://img.example.com/c2_p$i.jpg'),
         isTrue,
@@ -289,15 +290,15 @@ void main() {
     );
     expect(
       state.prefetchedImageUrls
-          .contains('https://img.example.com/c3_p7.jpg'),
+          .contains('https://img.example.com/c3_p2.jpg'),
       isTrue,
     );
-    // ...but the tail is NOT decoded into the image cache: a whole chapter
-    // of full-resolution pages would overrun the cache budget and evict the
-    // pages the reader is on right now.
+    // ...but the tail is NOT decoded into the image cache: the head has to
+    // share the cache budget with the live window the reader is still on, or
+    // the pre-buffer evicts the pages being read right now.
     expect(
       state.prefetchedImageUrls
-          .contains('https://img.example.com/c3_p8.jpg'),
+          .contains('https://img.example.com/c3_p3.jpg'),
       isFalse,
     );
     expect(

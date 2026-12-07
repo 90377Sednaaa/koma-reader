@@ -45,11 +45,24 @@ List<int> backwardPrefetchIndices({
 /// The page LIST of the next chapter is always warmed in full (it is cheap
 /// and it is what makes the switch itself instant); the decoded IMAGES are
 /// capped. Warming a whole chapter is a trap: 57 full-resolution
-/// external source pages decode to roughly 370 MB, more than the app's 350 MB
+/// external source pages decode to roughly 370 MB, more than the app's 180 MB
 /// image cache, so the cache evicts the pages the reader is currently on
 /// and every later page turn has to decode its image again from disk - the
 /// turn stops feeling instant exactly when it should feel fastest.
-List<String> prebufferImageHead(List<String> urls, {int maxImages = 8}) {
+///
+/// [maxImages] is part of one shared budget, not a free-standing number. At
+/// the reader's decode width a page costs ~15 MB, so three head pages cost
+/// ~45 MB of the 180 MB cache. The peak live window - `current - 1`,
+/// `current`, `current + 1..+5`, reached exactly when the 80%-of-chapter
+/// trigger fires - is seven pages (~105 MB). Together that is ten pages,
+/// ~150 MB, 83% of the cache: enough slack for a double-page spread, a tall
+/// strip, or the covers the rest of the app keeps in the same cache.
+///
+/// Four head pages puts the same peak at ~165 MB / 92%, which is not slack -
+/// it is a cache that evicts the page being read as soon as one page comes in
+/// heavier than the median. Eight head pages (the original value) consumed
+/// ~120 MB on their own and guaranteed eviction of the live window.
+List<String> prebufferImageHead(List<String> urls, {int maxImages = 3}) {
   if (urls.isEmpty) return const [];
   if (urls.length <= maxImages) return List.unmodifiable(urls);
   return List.unmodifiable(urls.take(maxImages));

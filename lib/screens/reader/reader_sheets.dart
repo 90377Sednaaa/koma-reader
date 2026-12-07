@@ -294,12 +294,22 @@ extension _ReaderSheets on ReaderScreenState {
 
   void _showChapterSheet() {
     final chapters = _chapters ?? const <Chapter>[];
+    // Read state comes from the same row the reader saves progress into, so a
+    // chapter that was finished earlier in the session (or in a previous one)
+    // is already marked. The local tier covers titles that were never saved
+    // to the library, which is the common case for a source-only read.
+    final completed = context
+            .read<BookmarkProvider>()
+            .progressFor(_bookmarkKey)
+            ?.completedChapterIds ??
+        const <String>[];
     showKomaGlassSheet<void>(
       context: context,
       title: 'Chapters (${chapters.length})',
       builder: (sheetContext) => _ChapterSheetList(
         chapters: chapters,
         currentIndex: _chapterIndex,
+        completedChapterIds: completed.toSet(),
         onSelect: (index) {
           Navigator.of(sheetContext).pop();
           _openChapter(index);

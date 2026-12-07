@@ -32,6 +32,7 @@ class MangaPageCanvas extends StatefulWidget {
     this.backgroundColor = Colors.black,
     this.cropBorders = false,
     this.spreadMode = ReaderSpreadMode.smartPan,
+    this.forcedHalfIndex,
     this.isRtl = false,
     this.loadingBuilder,
     this.errorBuilder,
@@ -41,6 +42,8 @@ class MangaPageCanvas extends StatefulWidget {
     this.onEdgeDragUpdate,
     this.onEdgeDragEnd,
     this.onImageSettled,
+    this.onSpreadDetected,
+    this.waitForIdle,
   });
 
   final ImageProvider imageProvider;
@@ -49,6 +52,11 @@ class MangaPageCanvas extends StatefulWidget {
   final Color backgroundColor;
   final bool cropBorders;
   final ReaderSpreadMode spreadMode;
+
+  /// When non-null, locks this canvas to half `0` (first reading half) or
+  /// half `1` (second reading half) of a split double-page spread instead of
+  /// stepping via [MangaPageController.spreadHalfNotifier].
+  final int? forcedHalfIndex;
   final bool isRtl;
   final MangaPageLoadingBuilder? loadingBuilder;
   final ImageErrorWidgetBuilder? errorBuilder;
@@ -68,6 +76,16 @@ class MangaPageCanvas extends StatefulWidget {
   /// Called once [imageProvider] finishes loading or reports an error so
   /// Chunk-1 prefetch priority can release background slots.
   final VoidCallback? onImageSettled;
+
+  /// Called once when [spreadMode] is [ReaderSpreadMode.splitHalves] and the
+  /// resolved image is detected as a double-page spread so the pager can
+  /// insert an adjacent slot for the second half.
+  final VoidCallback? onSpreadDetected;
+
+  /// Optional future completing once the surrounding pager settles, used to
+  /// defer GPU-to-CPU border-crop analysis so `toByteData()` never hitches an
+  /// active swipe animation.
+  final Future<void> Function()? waitForIdle;
 
   @override
   State<MangaPageCanvas> createState() => _MangaPageCanvasState();
@@ -110,24 +128,22 @@ class _MangaPageCanvasState extends State<MangaPageCanvas>
   Size? _resolvedImageSize;
   BorderCropInsets _borderCrop = BorderCropInsets.zero;
   bool _smartSpreadApplied = false;
+  bool _spreadReported = false;
+  double _devicePixelRatio = 1.0;
 
-  Size? _effectiveContentSize() {
-    final raw = _resolvedImageSize;
-    if (raw == null) return null;
-    final borders = widget.cropBorders ? _borderCrop : BorderCropInsets.zero;
-    final baseRect = borders.toNormalizedRect();
-    final baseSize = Size(raw.width * baseRect.width, raw.height * baseRect.height);
-    final split = widget.spreadMode == ReaderSpreadMode.splitHalves &&
-        isDoublePageSpread(baseSize);
-    if (!split) return baseSize;
-    return Size(baseSize.width * 0.5, baseSize.height);
-  }
+  bool get _canPan =>
+      widget.controller.isZoomed || widget.controller.canPan(_viewportSize);
 
   void _syncGeometryAndSpread() {
     final raw = _resolvedImageSize;
     if (raw == null) {
       widget.controller.setSplitSpread(false);
-      widget.controller.setImageGeometry(null, widget.scaleType);
+      widget.controller.setImageGeometry(
+        null,
+        widget.scaleType,
+        devicePixelRatio: _devicePixelRatio,
+        viewportSize: _viewportSize,
+      );
       return;
     }
     final borders = widget.cropBorders ? _borderCrop : BorderCropInsets.zero;
@@ -136,11 +152,19 @@ class _MangaPageCanvasState extends State<MangaPageCanvas>
     final isSpread = isDoublePageSpread(baseSize);
     final split =
         isSpread && widget.spreadMode == ReaderSpreadMode.splitHalves;
-    widget.controller.setSplitSpread(split);
+    // When the pager owns separate slots per half (`forcedHalfIndex != null`),
+    // do not arm controller-local `stepSpreadHalf` so taps/swipes advance slots.
+    widget.controller.setSplitSpread(split && widget.forcedHalfIndex == null);
     widget.controller.setImageGeometry(
       split ? Size(baseSize.width * 0.5, baseSize.height) : baseSize,
       widget.scaleType,
+      devicePixelRatio: _devicePixelRatio,
+      viewportSize: _viewportSize,
     );
+    if (split && !_spreadReported) {
+      _spreadReported = true;
+      widget.onSpreadDetected?.call();
+    }
     if (isSpread &&
         widget.spreadMode == ReaderSpreadMode.smartPan &&
         !_smartSpreadApplied &&
@@ -160,6 +184,7 @@ class _MangaPageCanvasState extends State<MangaPageCanvas>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    _devicePixelRatio = MediaQuery.maybeDevicePixelRatioOf(context) ?? 1.0;
     _resolveImageSize();
   }
 
@@ -178,15 +203,18 @@ class _MangaPageCanvasState extends State<MangaPageCanvas>
       _resolvedImageSize = null;
       _borderCrop = BorderCropInsets.zero;
       _smartSpreadApplied = false;
+      _spreadReported = false;
       _resolveImageSize();
     } else if (oldWidget.scaleType != widget.scaleType ||
         oldWidget.controller != widget.controller ||
         oldWidget.cropBorders != widget.cropBorders ||
         oldWidget.spreadMode != widget.spreadMode ||
+        oldWidget.forcedHalfIndex != widget.forcedHalfIndex ||
         oldWidget.isRtl != widget.isRtl) {
       if (oldWidget.spreadMode != widget.spreadMode ||
           oldWidget.isRtl != widget.isRtl) {
         _smartSpreadApplied = false;
+        _spreadReported = false;
       }
       if (widget.cropBorders && !oldWidget.cropBorders) {
         _resolveImageSize(forceAnalyzeBorders: true);
@@ -220,17 +248,34 @@ class _MangaPageCanvasState extends State<MangaPageCanvas>
           info.image.width.toDouble(),
           info.image.height.toDouble(),
         );
+        final sizeChanged = _resolvedImageSize != size;
         _resolvedImageSize = size;
+        var cachedBorderApplied = false;
         if (widget.cropBorders) {
           final cached = ReaderBorderCropCache.peek(providerAtResolve);
           if (cached != null) {
-            _borderCrop = cached;
+            if (_borderCrop != cached) {
+              _borderCrop = cached;
+              cachedBorderApplied = true;
+            }
           } else {
-            ReaderBorderCropCache.analyze(
-              info.image,
-              cacheKey: providerAtResolve,
-            ).then((insets) {
+            // Retain a clone while waiting for pager idle so the underlying
+            // ui.Image stays valid if the stream disposes it mid-swipe.
+            final retainedImage = info.image.clone();
+            final idleWait = widget.waitForIdle?.call() ?? Future<void>.value();
+            idleWait.then<BorderCropInsets?>((_) {
               if (!mounted || widget.imageProvider != providerAtResolve) {
+                retainedImage.dispose();
+                return null;
+              }
+              return ReaderBorderCropCache.analyze(
+                retainedImage,
+                cacheKey: providerAtResolve,
+              ).whenComplete(retainedImage.dispose);
+            }).then((insets) {
+              if (insets == null ||
+                  !mounted ||
+                  widget.imageProvider != providerAtResolve) {
                 return;
               }
               if (insets != _borderCrop) {
@@ -242,6 +287,14 @@ class _MangaPageCanvasState extends State<MangaPageCanvas>
         }
         if (mounted) {
           _syncGeometryAndSpread();
+          final needsSplitRebuild = sizeChanged &&
+              widget.spreadMode == ReaderSpreadMode.splitHalves &&
+              isDoublePageSpread(size);
+          final needsScaleRebuild = sizeChanged &&
+              widget.scaleType != ReaderScaleType.fitScreen;
+          if (needsSplitRebuild || needsScaleRebuild || cachedBorderApplied) {
+            setState(() {});
+          }
           widget.onImageSettled?.call();
         }
       },
@@ -305,7 +358,7 @@ class _MangaPageCanvasState extends State<MangaPageCanvas>
       _lastTapDownTime = now;
       _lastTapDownPos = event.localPosition;
 
-      if (widget.controller.isZoomed) {
+      if (_canPan) {
         _lastPanPos = event.localPosition;
         _panVelocityTracker = VelocityTracker.withKind(event.kind)
           ..addPosition(event.timeStamp, event.localPosition);
@@ -339,8 +392,10 @@ class _MangaPageCanvasState extends State<MangaPageCanvas>
       if (_doubleTapDragActive) {
         // Drag down zooms in, drag up zooms out (Mihon / Google Maps convention).
         final scaleFactor = (1.0 + dy / 200.0).clamp(0.35, 4.0);
+        final minFloor = widget.controller.minZoomFor(_viewportSize) *
+            MangaPageController.minRubberBandZoom;
         final nextZoom = (_doubleTapDragStartZoom * scaleFactor).clamp(
-          MangaPageController.minRubberBandZoom,
+          minFloor,
           MangaPageController.maxZoom,
         );
         final nextOffset = MangaPageController.computeFocalOffset(
@@ -351,6 +406,7 @@ class _MangaPageCanvasState extends State<MangaPageCanvas>
           viewportSize: _viewportSize,
           imageSize: widget.controller.imageSize,
           scaleType: widget.scaleType,
+          devicePixelRatio: _devicePixelRatio,
         );
         widget.controller.setTransform(
           zoom: nextZoom,
@@ -361,7 +417,7 @@ class _MangaPageCanvasState extends State<MangaPageCanvas>
       }
     }
 
-    if (_pointers.length == 1 && widget.controller.isZoomed) {
+    if (_pointers.length == 1 && _canPan) {
       final prev = _lastPanPos;
       _lastPanPos = event.localPosition;
       if (prev == null) return;
@@ -470,12 +526,13 @@ class _MangaPageCanvasState extends State<MangaPageCanvas>
       }
 
       final z = widget.controller.zoom;
-      if (z < MangaPageController.minZoom) {
-        _snapToBounds(MangaPageController.minZoom);
+      final floor = widget.controller.minZoomFor(_viewportSize);
+      if (z < floor) {
+        _snapToBounds(floor);
       } else if (z > MangaPageController.maxZoom) {
         _snapToBounds(MangaPageController.maxZoom);
       } else if (!wasDoubleTapDrag &&
-          widget.controller.isZoomed &&
+          _canPan &&
           velocity.distance > 120.0) {
         _startFling(velocity);
       }
@@ -504,8 +561,10 @@ class _MangaPageCanvasState extends State<MangaPageCanvas>
       (pts[0].dx + pts[1].dx) / 2,
       (pts[0].dy + pts[1].dy) / 2,
     );
+    final minFloor = widget.controller.minZoomFor(_viewportSize) *
+        MangaPageController.minRubberBandZoom;
     final nextZoom = (_pinchStartZoom * (distance / _pinchStartDistance)).clamp(
-      MangaPageController.minRubberBandZoom,
+      minFloor,
       MangaPageController.maxRubberBandZoom,
     );
     final nextOffset = MangaPageController.computeFocalOffset(
@@ -516,6 +575,7 @@ class _MangaPageCanvasState extends State<MangaPageCanvas>
       viewportSize: _viewportSize,
       imageSize: widget.controller.imageSize,
       scaleType: widget.scaleType,
+      devicePixelRatio: _devicePixelRatio,
     );
     widget.controller.setTransform(
       zoom: nextZoom,
@@ -559,15 +619,14 @@ class _MangaPageCanvasState extends State<MangaPageCanvas>
     _snapAnim?.dispose();
     final startZoom = widget.controller.zoom;
     final startOffset = widget.controller.offset;
-    final targetOffset = targetZoom <= MangaPageController.zoomThreshold
-        ? Offset.zero
-        : MangaPageController.clampOffset(
-            startOffset,
-            targetZoom,
-            _viewportSize,
-            imageSize: widget.controller.imageSize,
-            scaleType: widget.scaleType,
-          );
+    final targetOffset = MangaPageController.clampOffset(
+      startOffset,
+      targetZoom,
+      _viewportSize,
+      imageSize: widget.controller.imageSize,
+      scaleType: widget.scaleType,
+      devicePixelRatio: _devicePixelRatio,
+    );
     final anim = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 200),
@@ -585,7 +644,8 @@ class _MangaPageCanvasState extends State<MangaPageCanvas>
     anim.addStatusListener((status) {
       if (status == AnimationStatus.completed &&
           mounted &&
-          targetZoom <= MangaPageController.zoomThreshold) {
+          (targetZoom - MangaPageController.minZoom).abs() <= 0.01 &&
+          !widget.controller.canPan(_viewportSize)) {
         widget.controller.reset();
       }
     });
@@ -610,31 +670,146 @@ class _MangaPageCanvasState extends State<MangaPageCanvas>
             });
           }
           _viewportSize = nextSize;
+          widget.controller.setViewportSize(nextSize);
           if (_resolvedImageSize != null &&
               widget.spreadMode == ReaderSpreadMode.smartPan &&
               !_smartSpreadApplied &&
               !widget.controller.isZoomed) {
             _syncGeometryAndSpread();
           }
-          final rawImage = Image(
-            image: widget.imageProvider,
-            fit: _boxFitFor(widget.scaleType),
-            alignment: Alignment.center,
-            filterQuality: FilterQuality.high,
-            gaplessPlayback: true,
-            frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
-              if (wasSynchronouslyLoaded || frame != null) {
-                return child;
+          Widget buildImage(BoxFit fit) => Image(
+                image: widget.imageProvider,
+                fit: fit,
+                alignment: Alignment.center,
+                // Medium is mipmapped bilinear: manga line art stays clean, but
+                // the fragment shader is a single bilinear tap instead of the
+                // bicubic kernel `high` asks for. On a 2-core Mali-G57 that
+                // difference is the raster budget while two full-page textures
+                // are moving at once.
+                filterQuality: FilterQuality.medium,
+                gaplessPlayback: true,
+                frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
+                  if (wasSynchronouslyLoaded || frame != null) {
+                    return child;
+                  }
+                  return widget.loadingBuilder?.call(context, null) ?? child;
+                },
+                loadingBuilder: (context, child, loadingProgress) {
+                  if (loadingProgress == null) return child;
+                  return widget.loadingBuilder?.call(context, loadingProgress) ??
+                      child;
+                },
+                errorBuilder: widget.errorBuilder,
+              );
+
+          Widget buildContent(int halfIndex) {
+            final rawSize = _resolvedImageSize;
+            final borders = widget.cropBorders
+                ? _borderCrop
+                : BorderCropInsets.zero;
+            final baseRect = borders.toNormalizedRect();
+            final isSplit = rawSize != null &&
+                widget.spreadMode == ReaderSpreadMode.splitHalves &&
+                isDoublePageSpread(Size(
+                  rawSize.width * baseRect.width,
+                  rawSize.height * baseRect.height,
+                ));
+            final cropRect = computeNormalizedPageCropRect(
+              borders: borders,
+              splitSpread: isSplit,
+              halfIndex: halfIndex,
+              isRtl: widget.isRtl,
+            );
+            final needsCrop = rawSize != null &&
+                (cropRect.left > 0.001 ||
+                    cropRect.top > 0.001 ||
+                    cropRect.right < 0.999 ||
+                    cropRect.bottom < 0.999);
+
+            if (!needsCrop) {
+              if (rawSize != null &&
+                  widget.scaleType != ReaderScaleType.fitScreen) {
+                // Render non-fitScreen modes at their true logical fitted size
+                // inside an unclipped OverflowBox so 1:1 physical pixels
+                // (`originalSize`) and overflowing axes (`fitWidth`/`fitHeight`)
+                // can pan and pinch-out cleanly without pre-clipping.
+                final fitted = MangaPageController.fittedContentSize(
+                  imageSize: rawSize,
+                  viewportSize: nextSize,
+                  scaleType: widget.scaleType,
+                  devicePixelRatio: _devicePixelRatio,
+                );
+                return SizedBox.expand(
+                  child: OverflowBox(
+                    minWidth: fitted.width,
+                    maxWidth: fitted.width,
+                    minHeight: fitted.height,
+                    maxHeight: fitted.height,
+                    alignment: Alignment.center,
+                    child: buildImage(BoxFit.fill),
+                  ),
+                );
               }
-              return widget.loadingBuilder?.call(context, null) ?? child;
-            },
-            loadingBuilder: (context, child, loadingProgress) {
-              if (loadingProgress == null) return child;
-              return widget.loadingBuilder?.call(context, loadingProgress) ??
-                  child;
-            },
-            errorBuilder: widget.errorBuilder,
-          );
+              return SizedBox.expand(
+                child: buildImage(_boxFitFor(widget.scaleType)),
+              );
+            }
+
+            final cropW = rawSize.width * cropRect.width;
+            final cropH = rawSize.height * cropRect.height;
+            final dx = -rawSize.width * cropRect.left;
+            final dy = -rawSize.height * cropRect.top;
+            final croppedCanvas = ClipRect(
+              child: SizedBox(
+                width: cropW,
+                height: cropH,
+                child: OverflowBox(
+                  maxWidth: rawSize.width,
+                  maxHeight: rawSize.height,
+                  minWidth: rawSize.width,
+                  minHeight: rawSize.height,
+                  alignment: Alignment.topLeft,
+                  child: Transform.translate(
+                    offset: Offset(dx, dy),
+                    child: SizedBox(
+                      width: rawSize.width,
+                      height: rawSize.height,
+                      child: buildImage(BoxFit.fill),
+                    ),
+                  ),
+                ),
+              ),
+            );
+            if (widget.scaleType != ReaderScaleType.fitScreen) {
+              final fitted = MangaPageController.fittedContentSize(
+                imageSize: Size(cropW, cropH),
+                viewportSize: nextSize,
+                scaleType: widget.scaleType,
+                devicePixelRatio: _devicePixelRatio,
+              );
+              return SizedBox.expand(
+                child: OverflowBox(
+                  minWidth: fitted.width,
+                  maxWidth: fitted.width,
+                  minHeight: fitted.height,
+                  maxHeight: fitted.height,
+                  alignment: Alignment.center,
+                  child: FittedBox(
+                    fit: BoxFit.fill,
+                    child: croppedCanvas,
+                  ),
+                ),
+              );
+            }
+            return SizedBox.expand(
+              child: FittedBox(
+                fit: _boxFitFor(widget.scaleType),
+                alignment: Alignment.center,
+                clipBehavior: Clip.hardEdge,
+                child: croppedCanvas,
+              ),
+            );
+          }
 
           return Listener(
             behavior: HitTestBehavior.opaque,
@@ -652,70 +827,13 @@ class _MangaPageCanvasState extends State<MangaPageCanvas>
                     child: child,
                   );
                 },
-                child: ValueListenableBuilder<int>(
-                  valueListenable: widget.controller.spreadHalfNotifier,
-                  builder: (context, halfIndex, _) {
-                    final rawSize = _resolvedImageSize;
-                    final borders = widget.cropBorders
-                        ? _borderCrop
-                        : BorderCropInsets.zero;
-                    final isSplit = rawSize != null &&
-                        widget.spreadMode == ReaderSpreadMode.splitHalves &&
-                        isDoublePageSpread(_effectiveContentSize() != null
-                            ? Size(
-                                rawSize.width * borders.toNormalizedRect().width,
-                                rawSize.height *
-                                    borders.toNormalizedRect().height,
-                              )
-                            : rawSize);
-                    final cropRect = computeNormalizedPageCropRect(
-                      borders: borders,
-                      splitSpread: isSplit,
-                      halfIndex: halfIndex,
-                      isRtl: widget.isRtl,
-                    );
-                    final needsCrop = rawSize != null &&
-                        (cropRect.left > 0.001 ||
-                            cropRect.top > 0.001 ||
-                            cropRect.right < 0.999 ||
-                            cropRect.bottom < 0.999);
-                    if (!needsCrop) {
-                      return SizedBox.expand(child: rawImage);
-                    }
-                    final cropW = rawSize.width * cropRect.width;
-                    final cropH = rawSize.height * cropRect.height;
-                    final dx = -rawSize.width * cropRect.left;
-                    final dy = -rawSize.height * cropRect.top;
-                    return SizedBox.expand(
-                      child: FittedBox(
-                        fit: _boxFitFor(widget.scaleType),
-                        alignment: Alignment.center,
-                        clipBehavior: Clip.hardEdge,
-                        child: ClipRect(
-                          child: SizedBox(
-                            width: cropW,
-                            height: cropH,
-                            child: OverflowBox(
-                              maxWidth: rawSize.width,
-                              maxHeight: rawSize.height,
-                              minWidth: rawSize.width,
-                              minHeight: rawSize.height,
-                              alignment: Alignment.topLeft,
-                              child: Transform.translate(
-                                offset: Offset(dx, dy),
-                                child: SizedBox(
-                                  width: rawSize.width,
-                                  height: rawSize.height,
-                                  child: rawImage,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
+                child: widget.forcedHalfIndex != null
+                    ? buildContent(widget.forcedHalfIndex!)
+                    : ValueListenableBuilder<int>(
+                        valueListenable: widget.controller.spreadHalfNotifier,
+                        builder: (context, halfIndex, _) =>
+                            buildContent(halfIndex),
                       ),
-                    );
-                  },
-                ),
               ),
             ),
           );

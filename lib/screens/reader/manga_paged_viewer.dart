@@ -4,8 +4,17 @@ import 'package:flutter/material.dart';
 import 'manga_page_canvas.dart';
 
 /// Fluid, critically-damped [PageScrollPhysics] tuned for Mihon-style
-/// ViewPager page turns: glides smoothly (~210ms settle) with zero harsh
+/// ViewPager page turns: glides smoothly (~165ms settle) with zero harsh
 /// snap or rubbery bounce.
+///
+/// The spring is the single biggest lever on *when the next page starts
+/// loading*. `PageScrollPhysics` only fires `ScrollEndNotification` once the
+/// ballistic simulation drops under its distance/velocity tolerance, and the
+/// reader starts prefetching from that notification. At `stiffness: 280,
+/// ratio: 1.05` the settle tail ran ~450-500 ms, so a swipe that visually
+/// finished in a third of a second kept the prefetch pipeline idle for the
+/// rest of it. `stiffness: 650, ratio: 1.0` reaches the same tolerance in
+/// ~165 ms and, being critically damped, still never overshoots the page.
 class FastPageScrollPhysics extends PageScrollPhysics {
   const FastPageScrollPhysics({super.parent});
 
@@ -17,8 +26,8 @@ class FastPageScrollPhysics extends PageScrollPhysics {
   @override
   SpringDescription get spring => SpringDescription.withDampingRatio(
         mass: 1.0,
-        stiffness: 280.0,
-        ratio: 1.05,
+        stiffness: 650.0,
+        ratio: 1.0,
       );
 }
 

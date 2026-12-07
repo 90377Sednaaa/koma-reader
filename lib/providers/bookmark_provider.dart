@@ -894,6 +894,14 @@ class BookmarkProvider extends ChangeNotifier {
   ///
   /// [keyOverride] + [sourceId]/[sourceKey] let entry-mode readers (no
   /// Jikan record) persist under their stable source-scoped identity.
+  ///
+  /// [notify] exists for the reader's periodic page-turn flush. Progress is
+  /// written to memory and SQLite either way, but notifying marks every
+  /// mounted route that watches this provider - `LibraryScreen`,
+  /// `DetailScreen`, `HomeShell` - dirty while they sit behind the reader,
+  /// and Flutter then rebuilds those off-screen trees between page turns.
+  /// The reader passes `false` while it is on screen and lets the final
+  /// forced save on exit (and any chapter switch) notify normally.
   Future<void> saveProgress({
     required Manga manga,
     String? mdMangaId,
@@ -908,6 +916,7 @@ class BookmarkProvider extends ChangeNotifier {
     String? sourceKey,
     bool chapterCompleted = false,
     int addReadDurationMs = 0,
+    bool notify = true,
   }) async {
     final key = keyOverride ??
         Bookmark.keyFor(malId: manga.id, mdMangaId: mdMangaId);
@@ -925,6 +934,7 @@ class BookmarkProvider extends ChangeNotifier {
         sourceId: sourceId,
         sourceKey: sourceKey,
         chapterCompleted: chapterCompleted,
+        notify: notify,
       );
       return;
     }
@@ -971,7 +981,7 @@ class BookmarkProvider extends ChangeNotifier {
         wasPinned: wasPinned,
       );
     }
-    await _writeProgress(next);
+    await _writeProgress(next, notify: notify);
     await _recordChapterProgress(
       key: key,
       chapterId: chapterId,
@@ -1046,6 +1056,7 @@ class BookmarkProvider extends ChangeNotifier {
     String? sourceKey,
     bool chapterCompleted = false,
     int addReadDurationMs = 0,
+    bool notify = true,
   }) async {
     await ensureLocalProgressLoaded();
     final prior = _localItems[key];
@@ -1099,7 +1110,7 @@ class BookmarkProvider extends ChangeNotifier {
       );
     }
     _localItems[key] = next;
-    notifyListeners();
+    if (notify) notifyListeners();
     try {
       await _localProgress.upsert(next);
     } catch (_) {

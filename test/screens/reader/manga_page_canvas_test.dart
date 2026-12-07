@@ -7,7 +7,7 @@ import 'package:koma/screens/reader/reader_page_image.dart';
 
 void main() {
   testWidgets(
-    'MangaPageCanvas renders with FilterQuality.high and no RepaintBoundary inside Transform',
+    'MangaPageCanvas renders with FilterQuality.medium and no RepaintBoundary inside Transform',
     (tester) async {
       final controller = MangaPageController();
       addTearDown(controller.dispose);
@@ -29,7 +29,7 @@ void main() {
       await tester.pump();
 
       final image = tester.widget<Image>(find.byType(Image));
-      expect(image.filterQuality, FilterQuality.high);
+      expect(image.filterQuality, FilterQuality.medium);
 
       final transformFinder = find.descendant(
         of: find.byType(MangaPageCanvas),

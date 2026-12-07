@@ -132,6 +132,7 @@ class ReaderChapterLoadingBanner extends StatelessWidget {
             size: 18,
             strokeWidth: 2.2,
             color: context.komaColors.primary,
+            wavy: false,
           ),
           const SizedBox(width: 10),
           Text(
@@ -341,11 +342,17 @@ class _ChapterSheetList extends StatefulWidget {
     required this.chapters,
     required this.currentIndex,
     required this.onSelect,
+    this.completedChapterIds = const <String>{},
   });
 
   final List<Chapter> chapters;
   final int currentIndex;
   final ValueChanged<int> onSelect;
+
+  /// Ids the reader has already finished, from the bookmark row that backs
+  /// this session. A chapter in here renders a check instead of the unread
+  /// book glyph.
+  final Set<String> completedChapterIds;
 
   @override
   State<_ChapterSheetList> createState() => _ChapterSheetListState();
@@ -393,7 +400,15 @@ class _ChapterSheetListState extends State<_ChapterSheetList> {
             padding: const EdgeInsets.only(bottom: 12),
             itemCount: widget.chapters.length,
             itemBuilder: (context, i) {
+              final chapter = widget.chapters[i];
               final current = i == widget.currentIndex;
+              // "Read" means finished, not started: the position row already
+              // shows where the reader is, so the check answers the other
+              // question - which chapters are behind them. The current
+              // chapter keeps the play arrow even when completed, because
+              // "you are here" outranks "you have been here".
+              final read =
+                  !current && widget.completedChapterIds.contains(chapter.id);
               return Container(
                 margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
                 decoration: current
@@ -411,16 +426,20 @@ class _ChapterSheetListState extends State<_ChapterSheetList> {
                   child: ListTile(
                     dense: true,
                     leading: Icon(
-                      current ? Icons.play_arrow_rounded : Icons.menu_book_rounded,
+                      current
+                          ? Icons.play_arrow_rounded
+                          : read
+                              ? Icons.check_rounded
+                              : Icons.menu_book_rounded,
                       size: 19,
                       color: current
                           ? context.komaColors.primary
                           : context.komaColors.textMuted,
                     ),
                     title: Text(
-                      widget.chapters[i].label +
-                          (widget.chapters[i].title?.trim().isNotEmpty == true
-                              ? ' - ${widget.chapters[i].title}'
+                      chapter.label +
+                          (chapter.title?.trim().isNotEmpty == true
+                              ? ' - ${chapter.title}'
                               : ''),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
@@ -428,7 +447,9 @@ class _ChapterSheetListState extends State<_ChapterSheetList> {
                         fontWeight: current ? FontWeight.w800 : FontWeight.w500,
                         color: current
                             ? context.komaColors.primary
-                            : context.komaColors.textPrimary,
+                            : read
+                                ? context.komaColors.textMuted
+                                : context.komaColors.textPrimary,
                       ),
                     ),
                     onTap: () => widget.onSelect(i),

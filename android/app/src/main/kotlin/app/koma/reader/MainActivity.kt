@@ -44,6 +44,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableHighRefreshRate()
         if (savedInstanceState == null) {
             pendingRepoUrl = extractAddRepoUrl(intent)
         }
@@ -55,6 +56,28 @@ class MainActivity : FlutterActivity() {
             splashScreen.setOnExitAnimationListener { splashScreenView ->
                 splashScreenView.remove()
             }
+        }
+    }
+
+    private fun enableHighRefreshRate() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
+        val currentDisplay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            display
+        } else {
+            @Suppress("DEPRECATION")
+            windowManager.defaultDisplay
+        } ?: return
+        val currentMode = currentDisplay.mode
+        val bestMode = currentDisplay.supportedModes
+            .filter {
+                it.physicalWidth == currentMode.physicalWidth &&
+                    it.physicalHeight == currentMode.physicalHeight
+            }
+            .maxByOrNull { it.refreshRate } ?: return
+        if (bestMode.modeId != currentMode.modeId) {
+            val params = window.attributes
+            params.preferredDisplayModeId = bestMode.modeId
+            window.attributes = params
         }
     }
 

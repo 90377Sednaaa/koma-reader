@@ -101,13 +101,17 @@ void main() {
     await _pump(tester, {'reader_tap_paging': true});
 
     // Right third -> next page (LTR reading), and hides chrome for distraction-free reading.
+    // The turn is animated, so one frame starts the scroll activity and the
+    // next one carries it past the halfway point where the page is committed.
     await tester.tapAt(const Offset(670, 800));
+    await tester.pump();
     await tester.pump(const Duration(milliseconds: 350));
     expect(find.text('2/3'), findsOneWidget);
     expect(_counterOpacity(tester), 1);
 
     // Left third -> previous page, chrome stays hidden.
     await tester.tapAt(const Offset(130, 800));
+    await tester.pump();
     await tester.pump(const Duration(milliseconds: 350));
     expect(find.text('1/3'), findsOneWidget);
     expect(_counterOpacity(tester), 1);
@@ -143,8 +147,40 @@ void main() {
     await _pump(tester, {'reader_tap_paging': true, 'reader_mode': 'rtl'});
 
     await tester.tapAt(const Offset(130, 800));
+    await tester.pump();
     await tester.pump(const Duration(milliseconds: 350));
     expect(find.text('2/3'), findsOneWidget);
+  });
+
+  testWidgets('an edge tap turns the page without waiting out kDoubleTapTimeout',
+      (tester) async {
+    await _pump(tester, {'reader_tap_paging': true});
+
+    await tester.tapAt(const Offset(670, 800));
+    await tester.pump(); // starts the page-turn animation
+    await tester.pump(const Duration(milliseconds: 160));
+
+    // kDoubleTapTimeout is 300 ms. While the double-tap recognizer was
+    // registered on the whole surface, a single tap could not resolve until
+    // that timeout expired, so nothing had moved by now.
+    expect(find.text('2/3'), findsOneWidget);
+  });
+
+  testWidgets('rapid edge taps chain instead of dropping the second one',
+      (tester) async {
+    await _pump(tester, {'reader_tap_paging': true});
+
+    await tester.tapAt(const Offset(670, 800));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 80));
+    // Second tap lands while the first turn is still animating. It must
+    // advance from the page being turned *to*, not from the page the pager
+    // happens to be passing through.
+    await tester.tapAt(const Offset(670, 800));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+
+    expect(find.text('3/3'), findsOneWidget);
   });
 
   testWidgets('vertical mode ignores tap zones entirely', (tester) async {

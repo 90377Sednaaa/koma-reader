@@ -41,10 +41,26 @@ class ChainChapter {
   const ChainChapter({
     required this.chapterIndex,
     required this.pageCount,
+    this.splitPages = const <int>{},
   });
 
   final int chapterIndex;
   final int pageCount;
+
+  /// Logical page indices within this chapter that are split into two
+  /// consecutive half-page slots (`spreadHalf: 0` then `spreadHalf: 1`).
+  final Set<int> splitPages;
+
+  /// Number of pager slots occupied by pages in this chapter (excluding its
+  /// trailing transition slot).
+  int get slotCount {
+    if (splitPages.isEmpty) return pageCount;
+    var extra = 0;
+    for (final page in splitPages) {
+      if (page >= 0 && page < pageCount) extra++;
+    }
+    return pageCount + extra;
+  }
 }
 
 /// Resolved item from a contiguous multi-chapter reader chain.
@@ -52,6 +68,7 @@ class ChainItem {
   const ChainItem.page({
     required this.chapterIndex,
     required this.pageIndex,
+    this.spreadHalf,
   })  : slotKind = EdgeSlotKind.page,
         neighborLabel = null;
 
@@ -59,11 +76,16 @@ class ChainItem {
     required this.slotKind,
     this.neighborLabel,
     this.chapterIndex = -1,
-  }) : pageIndex = -1;
+  })  : pageIndex = -1,
+        spreadHalf = null;
 
   final EdgeSlotKind slotKind;
   final int chapterIndex;
   final int pageIndex;
+
+  /// `0` = first reading half, `1` = second reading half when a double-page
+  /// spread is split into two adjacent pager slots; `null` for unsplit pages.
+  final int? spreadHalf;
   final String? neighborLabel;
 
   bool get isPage => slotKind == EdgeSlotKind.page;
@@ -98,12 +120,12 @@ class ChapterChainLayout {
   int get backwardSlotCount => 1;
 
   /// Total count of items in the chain:
-  /// 1 backward slot + sum of (pageCount + 1 transition slot) for each chapter.
+  /// 1 backward slot + sum of (slotCount + 1 transition slot) for each chapter.
   int get itemCount {
     if (chapters.isEmpty) return 1;
     var count = 1;
     for (final ch in chapters) {
-      count += ch.pageCount + 1;
+      count += ch.slotCount + 1;
     }
     return count;
   }
@@ -112,7 +134,7 @@ class ChapterChainLayout {
   int startRawIndexFor(int chapterChainIndex) {
     var index = 1;
     for (var i = 0; i < chapterChainIndex && i < chapters.length; i++) {
-      index += chapters[i].pageCount + 1;
+      index += chapters[i].slotCount + 1;
     }
     return index;
   }
@@ -122,7 +144,34 @@ class ChapterChainLayout {
     var index = 1;
     for (final ch in chapters) {
       if (ch.chapterIndex == chapterIndex) return index;
-      index += ch.pageCount + 1;
+      index += ch.slotCount + 1;
+    }
+    return null;
+  }
+
+  /// Raw slot index for ([chapterIndex], [pageIndex]), accounting for any
+  /// earlier split double-page spreads in the chapter.
+  int? rawIndexForPage(
+    int chapterIndex,
+    int pageIndex, {
+    int spreadHalf = 0,
+  }) {
+    var cursor = 1;
+    for (final ch in chapters) {
+      if (ch.chapterIndex == chapterIndex) {
+        if (ch.pageCount <= 0) return cursor;
+        final target = pageIndex.clamp(0, ch.pageCount - 1);
+        if (ch.splitPages.isEmpty) return cursor + target;
+        var offset = 0;
+        for (var p = 0; p < target; p++) {
+          offset += ch.splitPages.contains(p) ? 2 : 1;
+        }
+        if (spreadHalf == 1 && ch.splitPages.contains(target)) {
+          offset += 1;
+        }
+        return cursor + offset;
+      }
+      cursor += ch.slotCount + 1;
     }
     return null;
   }
@@ -137,13 +186,45 @@ class ChapterChainLayout {
     var cursor = 1;
     for (var i = 0; i < chapters.length; i++) {
       final ch = chapters[i];
-      if (rawIndex < cursor + ch.pageCount) {
-        return ChainItem.page(
-          chapterIndex: ch.chapterIndex,
-          pageIndex: rawIndex - cursor,
-        );
+      final slots = ch.slotCount;
+      if (rawIndex < cursor + slots) {
+        final localSlot = rawIndex - cursor;
+        if (ch.splitPages.isEmpty) {
+          return ChainItem.page(
+            chapterIndex: ch.chapterIndex,
+            pageIndex: localSlot,
+          );
+        }
+        var s = 0;
+        for (var p = 0; p < ch.pageCount; p++) {
+          if (ch.splitPages.contains(p)) {
+            if (localSlot == s) {
+              return ChainItem.page(
+                chapterIndex: ch.chapterIndex,
+                pageIndex: p,
+                spreadHalf: 0,
+              );
+            }
+            if (localSlot == s + 1) {
+              return ChainItem.page(
+                chapterIndex: ch.chapterIndex,
+                pageIndex: p,
+                spreadHalf: 1,
+              );
+            }
+            s += 2;
+          } else {
+            if (localSlot == s) {
+              return ChainItem.page(
+                chapterIndex: ch.chapterIndex,
+                pageIndex: p,
+              );
+            }
+            s += 1;
+          }
+        }
       }
-      cursor += ch.pageCount;
+      cursor += slots;
       if (rawIndex == cursor) {
         final isLastInChain = i == chapters.length - 1;
         final isLastInSeries = isLastInChain && !hasNext;

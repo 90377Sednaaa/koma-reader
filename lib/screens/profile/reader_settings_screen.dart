@@ -2,9 +2,11 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../models/reader_background_color.dart';
+import '../../models/reader_double_tap_zoom_speed.dart';
 import '../../models/reader_mode.dart';
 import '../../models/reader_scale_type.dart';
 import '../../models/reader_spread_mode.dart';
+import '../../models/reader_tap_zone_layout.dart';
 import '../../services/reader_prefs_store.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/koma_typography.dart';
@@ -56,6 +58,8 @@ class _ReaderSettingsScreenState extends State<ReaderSettingsScreen> {
   bool _volumePaging = false;
   bool _invertVolume = false;
   double _doubleTapZoom = 2.0;
+  ReaderDoubleTapZoomSpeed _doubleTapZoomSpeed = ReaderDoubleTapZoomSpeed.fast;
+  double _controlsTapSensitivity = kDefaultControlsTapSensitivity;
   double _verticalPageGap = 0.0;
   bool _cropBorders = false;
   ReaderSpreadMode _spreadMode = ReaderSpreadMode.smartPan;
@@ -98,6 +102,8 @@ class _ReaderSettingsScreenState extends State<ReaderSettingsScreen> {
       _autoDownloadNext = _store.autoDownloadNext;
       _autoDownloadWifiOnly = _store.autoDownloadWifiOnly;
       _preloadNextWifiOnly = _store.preloadNextWifiOnly;
+      _doubleTapZoomSpeed = _store.doubleTapZoomSpeed;
+      _controlsTapSensitivity = _store.controlsTapSensitivity;
       _dim = ((prefs.getInt(_dimPrefKey) ?? 0).clamp(0, 100)) / 100.0;
       _warmth = ((prefs.getInt(_warmthPrefKey) ?? 0).clamp(0, 100)) / 100.0;
       _volumePaging = prefs.getBool(_volumePagingPrefKey) ?? false;
@@ -295,6 +301,42 @@ class _ReaderSettingsScreenState extends State<ReaderSettingsScreen> {
                                   },
                                 ),
                               ),
+                              const SizedBox(height: 10),
+                              Text(
+                                'Double-tap animation',
+                                style: context.komaText.bodyStrong,
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                'Controls how smoothly double-tap zoom animates',
+                                style: context.komaText.bodySmall.copyWith(
+                                  color: colors.textMuted,
+                                ),
+                              ),
+                              const SizedBox(height: 10),
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 8,
+                                children: [
+                                  for (final speed
+                                      in ReaderDoubleTapZoomSpeed.values)
+                                    KomaGlassPill(
+                                      key: ValueKey(
+                                        'reader_double_tap_speed_${speed.name}',
+                                      ),
+                                      label: speed.label,
+                                      compact: true,
+                                      selected: _doubleTapZoomSpeed == speed,
+                                      onTap: () {
+                                        setState(
+                                          () => _doubleTapZoomSpeed = speed,
+                                        );
+                                        _store.setDoubleTapZoomSpeed(speed);
+                                      },
+                                    ),
+                                ],
+                              ),
+                              const SizedBox(height: 10),
                               _SliderRow(
                                 icon: Icons.view_day_outlined,
                                 label: 'Gap',
@@ -482,6 +524,54 @@ class _ReaderSettingsScreenState extends State<ReaderSettingsScreen> {
                                   setState(() => _invertTaps = v);
                                   _store.setInvertTaps(v);
                                 },
+                              ),
+                              const _RowDivider(),
+                              Padding(
+                                padding:
+                                    const EdgeInsets.fromLTRB(18, 12, 18, 8),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      'Controls tap sensitivity',
+                                      style: context.komaText.bodyStrong,
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      'Size of the center tap area that reveals the top and bottom reader bars',
+                                      style: context.komaText.bodySmall.copyWith(
+                                        color: colors.textMuted,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 4),
+                                    _SliderRow(
+                                      icon: Icons.touch_app_rounded,
+                                      label: 'Area',
+                                      valueText:
+                                          '${(_controlsTapSensitivity * 100).round()}%',
+                                      slider: Slider(
+                                        key: const ValueKey(
+                                          'reader_controls_tap_sensitivity_slider',
+                                        ),
+                                        value: _controlsTapSensitivity,
+                                        min: kMinControlsTapSensitivity,
+                                        max: kMaxControlsTapSensitivity,
+                                        divisions: 8,
+                                        onChanged: (v) {
+                                          final snapped =
+                                              (v * 10).round() / 10.0;
+                                          setState(
+                                            () => _controlsTapSensitivity =
+                                                snapped,
+                                          );
+                                          _store.setControlsTapSensitivity(
+                                            snapped,
+                                          );
+                                        },
+                                      ),
+                                    ),
+                                  ],
+                                ),
                               ),
                               const _RowDivider(),
                               _ToggleRow(
