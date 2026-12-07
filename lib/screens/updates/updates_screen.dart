@@ -13,6 +13,7 @@ import '../../providers/catalog_provider.dart';
 import '../../providers/updates_provider.dart';
 import '../../services/chapter_source.dart';
 import '../../services/mihon/mihon_extension_service.dart';
+import '../../services/update_notification_service.dart';
 import '../../services/update_settings_store.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/app_top_bar.dart';
@@ -37,6 +38,7 @@ class _UpdatesScreenState extends State<UpdatesScreen> {
   @override
   void initState() {
     super.initState();
+    unawaited(UpdateNotificationService.instance.cancel());
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) unawaited(_maybeTriggerDueCheck());
     });

@@ -40,6 +40,67 @@ class _UpdateSettingsScreenState extends State<UpdateSettingsScreen> {
     }
   }
 
+  Future<void> _pickIncludedStatuses(
+    BuildContext context,
+    UpdateSettingsStore store,
+  ) async {
+    await showKomaGlassSheet<void>(
+      context: context,
+      title: 'Statuses included in updates',
+      subtitle: 'Choose which library reading statuses are checked automatically',
+      builder: (sheetCtx) => ListenableBuilder(
+        listenable: store,
+        builder: (ctx, _) {
+          final colors = ctx.komaColors;
+          return ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(ctx).height * 0.65,
+            ),
+            child: ListView(
+              shrinkWrap: true,
+              padding: const EdgeInsets.only(bottom: 16),
+              children: [
+                for (final status in UpdateEligibleStatus.values)
+                  CheckboxListTile(
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 20),
+                    activeColor: colors.primary,
+                    controlAffinity: ListTileControlAffinity.trailing,
+                    value: store.includedStatuses.contains(status),
+                    title: Text(
+                      status.label,
+                      style: ctx.komaText.bodyStrong,
+                    ),
+                    subtitle: Text(
+                      status.description,
+                      style: ctx.komaText.bodySmall.copyWith(
+                        color: colors.textMuted,
+                      ),
+                    ),
+                    onChanged: (checked) {
+                      if (checked == null) return;
+                      store.toggleIncludedStatus(status, checked);
+                    },
+                  ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 4, 20, 0),
+                  child: Align(
+                    alignment: Alignment.centerRight,
+                    child: TextButton(
+                      onPressed: () => store.setIncludedStatuses(
+                        UpdateEligibleStatus.defaultIncluded,
+                      ),
+                      child: const Text('Reset defaults'),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+
   Future<void> _pickInterval(
     BuildContext context,
     UpdateSettingsStore store,
@@ -209,7 +270,7 @@ class _UpdateSettingsScreenState extends State<UpdateSettingsScreen> {
                             _SmartToggleRow(
                               title: 'Predict release schedule',
                               subtitle:
-                                  'Space automatic checks using each series release cadence (manual refresh always checks)',
+                                  'Space checks by release cadence and back off dormant series up to 28 days',
                               value: store.useReleaseCadence,
                               onChanged: store.setUseReleaseCadence,
                             ),
@@ -255,6 +316,67 @@ class _UpdateSettingsScreenState extends State<UpdateSettingsScreen> {
                                       ),
                                     ),
                                 ],
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 22),
+                      _SectionLabel('STATUSES INCLUDED IN UPDATES'),
+                      const SizedBox(height: 8),
+                      KomaGlassCard(
+                        padding: EdgeInsets.zero,
+                        child: ListTile(
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 18,
+                            vertical: 4,
+                          ),
+                          leading: Icon(
+                            Icons.filter_list_rounded,
+                            size: 21,
+                            color: colors.textMuted,
+                          ),
+                          title: Text(
+                            'Statuses included in updates',
+                            style: context.komaText.bodyStrong,
+                          ),
+                          subtitle: Text(
+                            store.includedStatusesSummary,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: context.komaText.bodySmall.copyWith(
+                              color: colors.textMuted,
+                            ),
+                          ),
+                          trailing: Icon(
+                            Icons.chevron_right_rounded,
+                            color: colors.textMuted,
+                          ),
+                          onTap: () => _pickIncludedStatuses(context, store),
+                        ),
+                      ),
+                      const SizedBox(height: 22),
+                      _SectionLabel('NOTIFICATIONS'),
+                      const SizedBox(height: 8),
+                      KomaGlassCard(
+                        padding: EdgeInsets.zero,
+                        child: Column(
+                          children: [
+                            _SmartToggleRow(
+                              title: 'New chapter notifications',
+                              subtitle:
+                                  'Show one grouped notification when sweeps find newly published chapters',
+                              value: store.notifyOnNewChapters,
+                              onChanged: store.setNotifyOnNewChapters,
+                            ),
+                            if (store.notifyOnNewChapters) ...[
+                              _RowDivider(),
+                              _SmartToggleRow(
+                                title: 'Hide titles in notifications',
+                                subtitle:
+                                    'Show only chapter and title counts on the lock screen',
+                                value: store.hideNotificationContent,
+                                onChanged: store.setHideNotificationContent,
                               ),
                             ],
                           ],

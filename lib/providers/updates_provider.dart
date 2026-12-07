@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:math';
 
@@ -12,6 +13,7 @@ import '../services/scraped_http_client.dart';
 import '../services/muted_updates_store.dart';
 import '../services/notification_read_store.dart';
 import '../services/update_known_store.dart';
+import '../services/update_notification_service.dart';
 import '../services/update_settings_store.dart';
 import '../services/update_sweep_cursor.dart';
 import '../services/updates_store.dart';
@@ -95,6 +97,7 @@ class UpdatesProvider extends ChangeNotifier {
     UpdateSweepCursor? sweepCursor,
     MutedUpdatesStore? mutedStore,
     UpdatesStore? updatesStore,
+    UpdateNotificationService? notificationService,
     this.settingsStore,
     this.requestDelayOverride,
     this.titleTimeout = const Duration(seconds: 25),
@@ -103,6 +106,8 @@ class UpdatesProvider extends ChangeNotifier {
       _known = knownStore ?? UpdateKnownStore(),
       _cursor = sweepCursor ?? UpdateSweepCursor(),
       _muted = mutedStore ?? MutedUpdatesStore(),
+      _notificationService =
+          notificationService ?? UpdateNotificationService.instance,
       _updatesStore = updatesStore ??
           (readStore != null || knownStore != null
               ? InMemoryUpdatesStore()
@@ -113,6 +118,7 @@ class UpdatesProvider extends ChangeNotifier {
   final Duration titleTimeout;
 
   final UpdateSettingsStore? settingsStore;
+  final UpdateNotificationService _notificationService;
   final Duration? requestDelayOverride;
 
   /// Persisted updates store for surviving app restarts immediately.
@@ -144,6 +150,8 @@ class UpdatesProvider extends ChangeNotifier {
   /// First-sight baselines collected during a sweep, flushed in one write.
   final Map<String, int> _pendingBaselines = {};
   final Map<String, DateTime> _pendingNextDue = {};
+  final Map<String, int> _pendingMisses = {};
+  final List<TitleUpdate> _newlyNotifiable = [];
   int _lastSkippedCount = 0;
 
   /// Number of titles skipped by Smart Update / Category rules on the last sweep.
@@ -223,6 +231,22 @@ class UpdatesProvider extends ChangeNotifier {
     final update = _updates[key];
     if (update == null || isRead(update)) return;
     await markRead(update);
+  }
+
+  /// Drops any persisted update notification for [key] (called when a title
+  /// is removed from Library so stale update rows and badges vanish cleanly).
+  Future<void> removeByKey(String key) async {
+    if (key.isEmpty) return;
+    final removedUpdate = _updates.remove(key) != null;
+    final removedError = _errors.remove(key) != null;
+    if (removedUpdate || removedError) {
+      notifyListeners();
+    }
+    await _updatesStore.remove(key);
+    await settingsStore?.clearNextDueFor(key);
+    if (totalNew == 0) {
+      unawaited(_notificationService.cancel());
+    }
   }
   int _totalBatchCount = 0;
   DateTime? _lastCheck;
@@ -342,6 +366,7 @@ class UpdatesProvider extends ChangeNotifier {
     notifyListeners();
     await _known.putAll(baselines);
     await _updatesStore.save(_updates, lastCheck: _lastCheck);
+    unawaited(_notificationService.cancel());
   }
 
   /// Restores an update row previously dismissed, removing its read key and
@@ -448,10 +473,11 @@ class UpdatesProvider extends ChangeNotifier {
 
     final status = bookmark.status.trim().toLowerCase();
     final checkCompleted = settings?.skipCompletedOrDropped ?? true;
-    if (checkCompleted && (status == 'completed' || status == 'dropped')) {
-      return false;
-    }
-    if (settings != null && settings.skipOnHold && status == 'onhold') {
+    if (settings != null) {
+      if (!settings.isStatusIncluded(bookmark.status)) {
+        return false;
+      }
+    } else if (status == 'completed' || status == 'dropped') {
       return false;
     }
 
@@ -630,6 +656,7 @@ class UpdatesProvider extends ChangeNotifier {
       if (!preserveOtherUpdates) {
         final validKeys = bookmarks.map((b) => b.key).toSet();
         _updates.removeWhere((key, _) => !validKeys.contains(key));
+        await settingsStore?.pruneTrackingMaps(validKeys);
       }
       if (_pendingBaselines.isNotEmpty) {
         final pending = Map<String, int>.from(_pendingBaselines);
@@ -641,7 +668,25 @@ class UpdatesProvider extends ChangeNotifier {
         _pendingNextDue.clear();
         await settingsStore?.recordNextDueBatch(pendingDue);
       }
+      if (_pendingMisses.isNotEmpty) {
+        final pendingMisses = Map<String, int>.from(_pendingMisses);
+        _pendingMisses.clear();
+        await settingsStore?.recordConsecutiveMissesBatch(pendingMisses);
+      }
       await _updatesStore.save(_updates, lastCheck: _lastCheck);
+      if (_newlyNotifiable.isNotEmpty) {
+        final toNotify = List<TitleUpdate>.of(_newlyNotifiable);
+        _newlyNotifiable.clear();
+        final shouldNotify = settingsStore?.notifyOnNewChapters ?? true;
+        if (shouldNotify) {
+          unawaited(
+            _notificationService.showNewChapters(
+              toNotify,
+              hideContent: settingsStore?.hideNotificationContent ?? false,
+            ),
+          );
+        }
+      }
       notifyListeners();
     }
   }
@@ -663,7 +708,7 @@ class UpdatesProvider extends ChangeNotifier {
         bookmark.completedChapterIds.isNotEmpty;
 
     _errors.remove(bookmark.key);
-    _updates[bookmark.key] = TitleUpdate(
+    final updated = TitleUpdate(
       key: bookmark.key,
       title: bookmark.title,
       coverUrl: bookmark.coverUrl,
@@ -676,13 +721,21 @@ class UpdatesProvider extends ChangeNotifier {
       latestIndex: latestIndex,
       checkedAt: DateTime.now(),
     );
+    _updates[bookmark.key] = updated;
 
     if (known == null) {
       await _known.put(bookmark.key, latestIndex);
     }
-    final nextDue = UpdateSettingsStore.estimateNextDueAt(chapters);
+    final nextMisses = newCount > 0
+        ? 0
+        : (settingsStore?.consecutiveMissesFor(bookmark.key) ?? 0);
+    final nextDue = UpdateSettingsStore.estimateNextDueAt(
+      chapters,
+      consecutiveMisses: nextMisses,
+    );
+    await settingsStore?.recordConsecutiveMissesBatch({bookmark.key: nextMisses});
     await settingsStore?.recordNextDueBatch({bookmark.key: nextDue});
-    await _updatesStore.save(_updates, lastCheck: _lastCheck);
+    await _updatesStore.upsertOne(updated, lastCheck: _lastCheck);
     notifyListeners();
   }
 
@@ -791,7 +844,7 @@ class UpdatesProvider extends ChangeNotifier {
       final prev = _updates[bookmark.key];
       final recoveredFromError = _errors.remove(bookmark.key) != null;
 
-      _updates[bookmark.key] = TitleUpdate(
+      final updated = TitleUpdate(
         key: bookmark.key,
         title: bookmark.title,
         coverUrl: bookmark.coverUrl,
@@ -804,13 +857,27 @@ class UpdatesProvider extends ChangeNotifier {
         latestIndex: latestIndex,
         checkedAt: DateTime.now(),
       );
+      _updates[bookmark.key] = updated;
+
+      final previousLatest = prev?.latestIndex ?? known;
+      final foundNewThisSweep =
+          known != null && newCount > 0 && latestIndex > previousLatest!;
 
       if (known == null) {
         _pendingBaselines[bookmark.key] = latestIndex;
       }
       if (settingsStore != null) {
-        _pendingNextDue[bookmark.key] =
-            UpdateSettingsStore.estimateNextDueAt(chapters);
+        final nextMisses = known == null || foundNewThisSweep
+            ? 0
+            : settingsStore!.consecutiveMissesFor(bookmark.key) + 1;
+        _pendingMisses[bookmark.key] = nextMisses;
+        _pendingNextDue[bookmark.key] = UpdateSettingsStore.estimateNextDueAt(
+          chapters,
+          consecutiveMisses: nextMisses,
+        );
+      }
+      if (foundNewThisSweep && !isMuted(bookmark.key) && !isRead(updated)) {
+        _newlyNotifiable.add(updated);
       }
       if (recoveredFromError ||
           (newCount > 0 && (prev == null || prev.newCount != newCount))) {

@@ -20,6 +20,7 @@ import '../../services/bookmark_source_entry.dart';
 import '../../services/metadata/manga_metadata_service.dart';
 import '../../services/mihon/mihon_extension_service.dart';
 import '../../services/read_event_store.dart' show ReadEventEntry;
+import '../../services/update_notification_service.dart';
 import '../../services/update_settings_store.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/koma_typography.dart';
@@ -98,12 +99,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     BackgroundUpdateScheduler.instance.setOnBackgroundTick(
       _onBackgroundUpdateTick,
     );
+    UpdateNotificationService.instance.setOnOpenUpdates(
+      _openUpdatesFromNotification,
+    );
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       // Bookmarks stream in from Firestore asynchronously -- the first
       // delivery may land after this callback. Watch for it.
       _armBookmarkListener();
       _armRecommendedListener();
+      unawaited(_checkPendingOpenUpdates());
     });
     _deferredMaintenanceTimer = Timer(const Duration(milliseconds: 1200), () {
       if (!mounted) return;
@@ -115,6 +120,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   @override
   void dispose() {
     BackgroundUpdateScheduler.instance.setOnBackgroundTick(null);
+    UpdateNotificationService.instance.setOnOpenUpdates(null);
     WidgetsBinding.instance.removeObserver(this);
     _deferredMaintenanceTimer?.cancel();
     _bellOutOfView.dispose();
@@ -284,6 +290,22 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         if (mounted) _recommendedReloadPending = false;
       }
     });
+  }
+
+  Future<void> _checkPendingOpenUpdates() async {
+    final open =
+        await UpdateNotificationService.instance.consumePendingOpenUpdates();
+    if (open && mounted) {
+      _openUpdatesFromNotification();
+    }
+  }
+
+  void _openUpdatesFromNotification() {
+    if (!mounted) return;
+    unawaited(UpdateNotificationService.instance.cancel());
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(builder: (_) => const UpdatesScreen()),
+    );
   }
 
   void _onBackgroundUpdateTick() {

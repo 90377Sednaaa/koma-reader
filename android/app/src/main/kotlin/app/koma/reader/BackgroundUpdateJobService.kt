@@ -6,6 +6,8 @@ import android.app.job.JobScheduler
 import android.app.job.JobService
 import android.content.ComponentName
 import android.content.Context
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -76,17 +78,31 @@ object BackgroundUpdateScheduler {
             ?: return false
 
         val component = ComponentName(context, BackgroundUpdateJobService::class.java)
-        val networkType = if (wifiOnly) {
-            JobInfo.NETWORK_TYPE_UNMETERED
-        } else {
-            JobInfo.NETWORK_TYPE_ANY
-        }
 
         fun buildJob(persisted: Boolean): JobInfo {
             val builder = JobInfo.Builder(BackgroundUpdateScheduleConfig.JOB_ID, component)
-                .setRequiredNetworkType(networkType)
                 .setRequiresCharging(chargingOnly)
                 .setPersisted(persisted)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                builder.setRequiresBatteryNotLow(true)
+            }
+            if (wifiOnly && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                // Exclude VPN relays when Wi-Fi-only is enabled so a metered VPN
+                // tunnel cannot defeat the unmetered-network constraint.
+                val request = NetworkRequest.Builder()
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                    .build()
+                builder.setRequiredNetwork(request)
+            } else {
+                val networkType = if (wifiOnly) {
+                    JobInfo.NETWORK_TYPE_UNMETERED
+                } else {
+                    JobInfo.NETWORK_TYPE_ANY
+                }
+                builder.setRequiredNetworkType(networkType)
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                 builder.setPeriodic(
                     intervalMs,

@@ -1,0 +1,109 @@
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+
+import '../providers/updates_provider.dart';
+
+/// Dart bridge to Android's [LibraryUpdateNotifier] (`koma/update_notifications`).
+///
+/// Posts a single grouped OS notification when a library update sweep finds new
+/// chapters (respecting per-title mutes and lock-screen privacy), and handles
+/// notification taps to open `UpdatesScreen` directly.
+class UpdateNotificationService {
+  UpdateNotificationService({MethodChannel? channel})
+      : _channel = channel ?? const MethodChannel(channelName);
+
+  static const String channelName = 'koma/update_notifications';
+
+  static final UpdateNotificationService instance = UpdateNotificationService();
+
+  final MethodChannel _channel;
+
+  /// Test seam: enables channel invocation on non-Android host platforms.
+  @visibleForTesting
+  bool debugForceAndroid = false;
+
+  VoidCallback? _onOpenUpdates;
+  bool _handlerInstalled = false;
+
+  bool get _isSupported =>
+      debugForceAndroid || (!kIsWeb && Platform.isAndroid);
+
+  /// Posts a grouped new-chapters notification for [updates].
+  ///
+  /// Expects callers to have already filtered out muted/read titles and
+  /// zero-delta baselines. Returns `true` when Android posted the alert.
+  Future<bool> showNewChapters(
+    List<TitleUpdate> updates, {
+    bool hideContent = false,
+  }) async {
+    final valid = updates.where((u) => u.newCount > 0).toList(growable: false);
+    if (valid.isEmpty || !_isSupported) return false;
+
+    final totalNew = valid.fold<int>(0, (sum, u) => sum + u.newCount);
+    final titles = [for (final u in valid) u.title];
+    try {
+      final shown = await _channel.invokeMethod<bool>(
+        'showNewChapters',
+        <String, Object>{
+          'titles': titles,
+          'totalNewChapters': totalNew,
+          'hideContent': hideContent,
+        },
+      );
+      return shown ?? false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  /// Dismisses any active new-chapters OS notification (e.g. when the user
+  /// opens the Updates screen or marks all updates read).
+  Future<void> cancel() async {
+    if (!_isSupported) return;
+    try {
+      await _channel.invokeMethod<bool>('cancel');
+    } on MissingPluginException {
+      // No-op on unsupported hosts.
+    } on PlatformException {
+      // Non-fatal.
+    }
+  }
+
+  /// Drains any cold-start tap on the new-chapters notification so Koma
+  /// navigates straight into `UpdatesScreen`.
+  Future<bool> consumePendingOpenUpdates() async {
+    if (!_isSupported) return false;
+    try {
+      final open =
+          await _channel.invokeMethod<bool>('consumePendingOpenUpdates');
+      return open ?? false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  /// Subscribes to warm-start taps on the new-chapters OS notification.
+  void setOnOpenUpdates(VoidCallback? callback) {
+    _onOpenUpdates = callback;
+    if (callback != null && !_handlerInstalled) {
+      _handlerInstalled = true;
+      _channel.setMethodCallHandler(_handleNativeCall);
+    } else if (callback == null && _handlerInstalled) {
+      _handlerInstalled = false;
+      _channel.setMethodCallHandler(null);
+    }
+  }
+
+  Future<Object?> _handleNativeCall(MethodCall call) async {
+    if (call.method == 'onOpenUpdates') {
+      _onOpenUpdates?.call();
+    }
+    return null;
+  }
+}

@@ -1,0 +1,71 @@
+package app.koma.reader
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class LibraryUpdateNotificationFormatterTest {
+    @Test
+    fun chopsLongTitlesWithEllipsis() {
+        assertEquals("Short Title", LibraryUpdateNotificationFormatter.chopTitle("  Short   Title "))
+        val longTitle = "A Very Long Manga Title That Easily Exceeds Forty Five Characters In Length"
+        val chopped = LibraryUpdateNotificationFormatter.chopTitle(longTitle, maxLen = 20)
+        assertTrue(chopped.length <= 20)
+        assertTrue(chopped.endsWith("\u2026"))
+    }
+
+    @Test
+    fun formatsSingleAndMultiTitleNotificationsWithPrivacyOption() {
+        assertEquals(
+            "Chainsaw Man \u2022 2 new chapters",
+            LibraryUpdateNotificationFormatter.formatContentText(
+                titles = listOf("Chainsaw Man"),
+                totalNewChapters = 2,
+                hideContent = false,
+            ),
+        )
+        assertEquals(
+            "2 new chapters across 1 title",
+            LibraryUpdateNotificationFormatter.formatContentText(
+                titles = listOf("Chainsaw Man"),
+                totalNewChapters = 2,
+                hideContent = true,
+            ),
+        )
+        assertEquals(
+            "5 new chapters across 2 titles",
+            LibraryUpdateNotificationFormatter.formatContentText(
+                titles = listOf("One Piece", "Kagurabachi"),
+                totalNewChapters = 5,
+                hideContent = false,
+            ),
+        )
+    }
+
+    @Test
+    fun expandedLinesHideTitlesWhenPrivateAndCapAtTenRows() {
+        assertNull(
+            LibraryUpdateNotificationFormatter.formatExpandedLines(
+                titles = listOf("Only One"),
+                hideContent = false,
+            ),
+        )
+        assertNull(
+            LibraryUpdateNotificationFormatter.formatExpandedLines(
+                titles = listOf("Alpha", "Beta"),
+                hideContent = true,
+            ),
+        )
+        val twelve = (1..12).map { "Series $it" }
+        val expanded = LibraryUpdateNotificationFormatter.formatExpandedLines(
+            titles = twelve,
+            hideContent = false,
+        )!!
+        assertTrue(expanded.contains("Series 1"))
+        assertTrue(expanded.contains("Series 10"))
+        assertFalse(expanded.contains("Series 11"))
+        assertTrue(expanded.endsWith("+2 more"))
+    }
+}

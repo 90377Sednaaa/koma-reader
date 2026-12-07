@@ -29,6 +29,7 @@ import 'services/download_cleanup_prefs.dart';
 import 'services/download_service.dart';
 import 'services/download_store.dart';
 import 'services/foreground_task_notification_manager.dart';
+import 'services/koma_database.dart';
 import 'services/local_progress_store.dart';
 import 'services/manga_preferences.dart';
 import 'services/mihon/mihon_extension_service.dart';
@@ -186,6 +187,19 @@ Future<void> main() async {
           debugPrint('Library key migration: $report');
         }
         await downloads.service.initialize();
+        // Best-effort startup orphan cleanup keeps `updates` and `chapters`
+        // lean even if a previous session terminated mid-removal.
+        try {
+          final activeKeys =
+              (await bookmarkStore.loadBookmarks()).map((b) => b.key).toSet();
+          await localProgress.load();
+          final progressKeys =
+              localProgress.entries().map((b) => b.key).toSet();
+          await KomaDatabase.instance.cleanupOrphanRows(
+            activeBookmarkKeys: activeKeys,
+            preservedProgressKeys: progressKeys,
+          );
+        } catch (_) {}
       },
       () async => connectivity.start(),
       AppVersionService.instance.init,
@@ -325,11 +339,18 @@ class _KomaAppState extends State<KomaApp> with WidgetsBindingObserver {
     unawaited(widget.downloads.service.deleteChapter(key, chapterId));
   }
 
+  late final UpdatesProvider _updates = UpdatesProvider(
+    settingsStore: UpdateSettingsStore.instance,
+  )..loadPersisted();
+
   late final BookmarkProvider _bookmarks = BookmarkProvider(
     store: widget.bookmarkStore,
     localProgress: widget.localProgress,
     readEvents: widget.readEvents,
-    onBookmarkRemoved: widget.downloads.service.deleteTitle,
+    onBookmarkRemoved: (key) {
+      widget.downloads.service.deleteTitle(key);
+      unawaited(_updates.removeByKey(key));
+    },
     onChapterCompleted: (key, chapterId, {required bool isPinned}) {
       final cleanup = DownloadCleanupPrefs.instance;
       if (!cleanup.shouldDelete(isPinned: isPinned)) {
@@ -366,6 +387,7 @@ class _KomaAppState extends State<KomaApp> with WidgetsBindingObserver {
       DownloadCleanupPrefs.instance.onDeleteChapter = null;
     }
     WidgetsBinding.instance.removeObserver(this);
+    _updates.dispose();
     _bookmarks.dispose();
     super.dispose();
   }
@@ -389,10 +411,7 @@ class _KomaAppState extends State<KomaApp> with WidgetsBindingObserver {
         Provider<ConnectivityMonitor>.value(value: widget.connectivity),
         ChangeNotifierProvider<UpdateSettingsStore>.value(
             value: UpdateSettingsStore.instance..load()),
-        ChangeNotifierProvider(
-            create: (_) => UpdatesProvider(
-                  settingsStore: UpdateSettingsStore.instance,
-                )..loadPersisted()),
+        ChangeNotifierProvider<UpdatesProvider>.value(value: _updates),
         ChangeNotifierProvider<BookmarkProvider>.value(value: _bookmarks),
         ChangeNotifierProxyProvider2<CatalogProvider, BookmarkProvider,
             TrackerProvider>(

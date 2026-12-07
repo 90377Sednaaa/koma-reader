@@ -32,6 +32,12 @@ class MainActivity : FlutterActivity() {
     private var imageRegionHandler: NativeImageRegionChannel? = null
     private var storageChannel: MethodChannel? = null
     private var backgroundUpdatesChannel: MethodChannel? = null
+    private var updateNotificationsChannel: MethodChannel? = null
+
+    /// True when the user tapped a new-chapter OS notification before Dart
+    /// registered its navigation listener. Drained by `consumePendingOpenUpdates`.
+    private var pendingOpenUpdates: Boolean = false
+    private var updateNotificationsReady: Boolean = false
 
     /// A `tachiyomi://add-repo` link that arrived before Dart was ready to
     /// consume it. Drained by `consumeInitialAddRepo`.
@@ -50,6 +56,9 @@ class MainActivity : FlutterActivity() {
         enableHighRefreshRate()
         if (savedInstanceState == null) {
             pendingRepoUrl = extractAddRepoUrl(intent)
+            if (isOpenUpdatesIntent(intent)) {
+                pendingOpenUpdates = true
+            }
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             window.attributes.layoutInDisplayCutoutMode =
@@ -256,6 +265,41 @@ class MainActivity : FlutterActivity() {
             }
         }
         BackgroundUpdateScheduler.activeChannel = backgroundUpdatesChannel
+
+        updateNotificationsReady = false
+        updateNotificationsChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "koma/update_notifications",
+        ).apply {
+            setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "showNewChapters" -> {
+                        val rawTitles = call.argument<List<*>>("titles")
+                        val titles = rawTitles?.mapNotNull { it?.toString() } ?: emptyList()
+                        val totalNew = call.argument<Int>("totalNewChapters") ?: 0
+                        val hideContent = call.argument<Boolean>("hideContent") ?: false
+                        val shown = LibraryUpdateNotifier.showNewChapters(
+                            context = applicationContext,
+                            titles = titles,
+                            totalNewChapters = totalNew,
+                            hideContent = hideContent,
+                        )
+                        result.success(shown)
+                    }
+                    "cancel" -> {
+                        LibraryUpdateNotifier.cancel(applicationContext)
+                        result.success(true)
+                    }
+                    "consumePendingOpenUpdates" -> {
+                        updateNotificationsReady = true
+                        val open = pendingOpenUpdates
+                        pendingOpenUpdates = false
+                        result.success(open)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+        }
     }
 
     /// Returns available bytes on the volume backing [path], or `-1L` when
@@ -277,6 +321,15 @@ class MainActivity : FlutterActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (isOpenUpdatesIntent(intent)) {
+            val notifChannel = updateNotificationsChannel
+            if (notifChannel != null && updateNotificationsReady) {
+                notifChannel.invokeMethod("onOpenUpdates", null)
+            } else {
+                pendingOpenUpdates = true
+            }
+            return
+        }
         val url = extractAddRepoUrl(intent) ?: return
         val channel = deepLinkChannel
         if (channel != null && deepLinkReady) {
@@ -286,6 +339,15 @@ class MainActivity : FlutterActivity() {
             // or activity recreation); hold it until Dart drains it.
             pendingRepoUrl = url
         }
+    }
+
+    private fun isOpenUpdatesIntent(intent: Intent?): Boolean {
+        if (intent == null) return false
+        if ((intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) {
+            return false
+        }
+        return intent.getStringExtra(LibraryUpdateNotifier.EXTRA_OPEN_ROUTE) ==
+            LibraryUpdateNotifier.ROUTE_UPDATES
     }
 
     /// The `url` query parameter of a `tachiyomi://add-repo` /
@@ -345,6 +407,9 @@ class MainActivity : FlutterActivity() {
         }
         backgroundUpdatesChannel?.setMethodCallHandler(null)
         backgroundUpdatesChannel = null
+        updateNotificationsReady = false
+        updateNotificationsChannel?.setMethodCallHandler(null)
+        updateNotificationsChannel = null
         mihonChannel?.setMethodCallHandler(null)
         mihonHandler?.dispose()
         mihonHandler = null

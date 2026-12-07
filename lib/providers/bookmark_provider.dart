@@ -14,6 +14,8 @@ import '../services/chapter_store.dart';
 import '../services/crash_log_service.dart';
 import '../services/local_progress_store.dart';
 import '../services/read_event_store.dart';
+import '../services/update_settings_store.dart';
+import '../services/updates_store.dart';
 import '../tracker/sync/progress_numbers.dart';
 
 /// The reader's saved titles and reading positions (100% local-first on SQLite).
@@ -444,10 +446,12 @@ class BookmarkProvider extends ChangeNotifier {
   /// so read-state survives the removal.
   Future<void> remove(String key) async {
     final existing = _items[key];
+    final preservedProgress =
+        existing != null && _hasRestorableState(existing);
     if (existing != null) {
       _items.remove(key);
       notifyListeners();
-      if (_hasRestorableState(existing)) {
+      if (preservedProgress) {
         _progressMemory[key] = existing;
         await _demoteToLocal(existing);
       }
@@ -455,7 +459,16 @@ class BookmarkProvider extends ChangeNotifier {
     try {
       await _store.deleteBookmark(key);
     } catch (_) {}
-    // Device-local side data (downloaded chapters) follows the title out.
+    // Drop orphaned chapter cache rows when no reading progress was preserved,
+    // and always drop stale library-update notification rows for unsaved titles.
+    if (!preservedProgress) {
+      try {
+        await _chapters.clearFor(key);
+      } catch (_) {}
+    }
+    unawaited(UpdatesStore.deleteRowByKey(key));
+    unawaited(UpdateSettingsStore.instance.clearNextDueFor(key));
+    // Device-local side data (downloaded chapters, update badges) follows the title out.
     onBookmarkRemoved?.call(key);
   }
 
