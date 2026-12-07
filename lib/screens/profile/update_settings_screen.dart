@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../providers/bookmark_provider.dart';
+import '../../services/background_update_scheduler.dart';
 import '../../services/update_settings_store.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/koma_typography.dart';
@@ -47,7 +48,7 @@ class _UpdateSettingsScreenState extends State<UpdateSettingsScreen> {
     await showKomaGlassSheet<void>(
       context: context,
       title: 'Automatic updates',
-      subtitle: 'Runs when launching or resuming Koma',
+      subtitle: 'Schedules background checks and catches up on launch or resume',
       builder: (sheetCtx) => ListView(
         shrinkWrap: true,
         padding: const EdgeInsets.only(bottom: 16),
@@ -109,35 +110,61 @@ class _UpdateSettingsScreenState extends State<UpdateSettingsScreen> {
                       const SizedBox(height: 8),
                       KomaGlassCard(
                         padding: EdgeInsets.zero,
-                        child: ListTile(
-                          contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 18,
-                            vertical: 4,
-                          ),
-                          leading: Icon(
-                            Icons.schedule_rounded,
-                            size: 21,
-                            color: colors.textMuted,
-                          ),
-                          title: Text(
-                            'Automatic updates',
-                            style: context.komaText.bodyStrong,
-                          ),
-                          subtitle: Text(
-                            switch (store.interval) {
-                              AutoUpdateInterval.never =>
-                                'Manual refresh only (Never)',
-                              AutoUpdateInterval.onLaunch =>
-                                'Every time you open Koma',
-                              _ => '${store.interval.label} on launch & resume',
-                            },
-                            style: context.komaText.bodySmall,
-                          ),
-                          trailing: Icon(
-                            Icons.chevron_right_rounded,
-                            color: colors.textMuted,
-                          ),
-                          onTap: () => _pickInterval(context, store),
+                        child: Column(
+                          children: [
+                            ListTile(
+                              contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 18,
+                                vertical: 4,
+                              ),
+                              leading: Icon(
+                                Icons.schedule_rounded,
+                                size: 21,
+                                color: colors.textMuted,
+                              ),
+                              title: Text(
+                                'Automatic updates',
+                                style: context.komaText.bodyStrong,
+                              ),
+                              subtitle: Text(
+                                switch (store.interval) {
+                                  AutoUpdateInterval.never =>
+                                    'Manual refresh only (Never)',
+                                  AutoUpdateInterval.onLaunch =>
+                                    'Every time you open Koma',
+                                  _ =>
+                                    '${store.interval.label} in background & on resume',
+                                },
+                                style: context.komaText.bodySmall,
+                              ),
+                              trailing: Icon(
+                                Icons.chevron_right_rounded,
+                                color: colors.textMuted,
+                              ),
+                              onTap: () => _pickInterval(context, store),
+                            ),
+                            if (BackgroundUpdateScheduler
+                                .isPeriodicBackgroundInterval(
+                              store.interval,
+                            )) ...[
+                              _RowDivider(),
+                              _SmartToggleRow(
+                                title: 'Only on Wi-Fi',
+                                subtitle:
+                                    'Wait for an unmetered Wi-Fi connection before background checks',
+                                value: store.backgroundWifiOnly,
+                                onChanged: store.setBackgroundWifiOnly,
+                              ),
+                              _RowDivider(),
+                              _SmartToggleRow(
+                                title: 'Only while charging',
+                                subtitle:
+                                    'Delay background checks until the device is plugged in',
+                                value: store.backgroundChargingOnly,
+                                onChanged: store.setBackgroundChargingOnly,
+                              ),
+                            ],
+                          ],
                         ),
                       ),
                       const SizedBox(height: 22),

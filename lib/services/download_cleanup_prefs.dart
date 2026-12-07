@@ -12,11 +12,18 @@ class DownloadCleanupPrefs extends ChangeNotifier {
       'downloads_auto_delete_after_reading';
   static const String keyKeepPinnedChapter =
       'downloads_keep_pinned_chapter';
+  static const String keyMaxConcurrentPagesPerHost =
+      'downloads_max_concurrent_pages_per_host';
+
+  static const int minConcurrentPagesPerHost = 1;
+  static const int maxConcurrentPagesPerHostLimit = 3;
+  static const int defaultConcurrentPagesPerHost = 1;
 
   static DownloadCleanupPrefs instance = DownloadCleanupPrefs();
 
   bool _autoDeleteAfterReading = false;
   bool _keepPinnedChapter = true;
+  int _maxConcurrentPagesPerHost = defaultConcurrentPagesPerHost;
   bool _loaded = false;
 
   /// Invoked when a deferred chapter delete drains after the reader leaves
@@ -30,6 +37,7 @@ class DownloadCleanupPrefs extends ChangeNotifier {
 
   bool get autoDeleteAfterReading => _autoDeleteAfterReading;
   bool get keepPinnedChapter => _keepPinnedChapter;
+  int get maxConcurrentPagesPerHost => _maxConcurrentPagesPerHost;
   bool get isLoaded => _loaded;
 
   /// Whether a downloaded chapter that just finished reading should be removed.
@@ -116,9 +124,30 @@ class DownloadCleanupPrefs extends ChangeNotifier {
       _autoDeleteAfterReading =
           prefs.getBool(keyAutoDeleteAfterReading) ?? false;
       _keepPinnedChapter = prefs.getBool(keyKeepPinnedChapter) ?? true;
+      final savedConcurrency = prefs.getInt(keyMaxConcurrentPagesPerHost);
+      if (savedConcurrency != null) {
+        _maxConcurrentPagesPerHost = savedConcurrency.clamp(
+          minConcurrentPagesPerHost,
+          maxConcurrentPagesPerHostLimit,
+        );
+      }
     } catch (_) {}
     _loaded = true;
     notifyListeners();
+  }
+
+  Future<void> setMaxConcurrentPagesPerHost(int value) async {
+    final clamped = value.clamp(
+      minConcurrentPagesPerHost,
+      maxConcurrentPagesPerHostLimit,
+    );
+    _maxConcurrentPagesPerHost = clamped;
+    _loaded = true;
+    notifyListeners();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setInt(keyMaxConcurrentPagesPerHost, clamped);
+    } catch (_) {}
   }
 
   Future<void> setAutoDeleteAfterReading(bool value) async {

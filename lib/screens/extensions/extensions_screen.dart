@@ -5,6 +5,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../services/koma_image_caches.dart';
 import '../../services/mihon/mihon_extension_model.dart';
 import '../../services/mihon/mihon_extension_service.dart';
 import '../../services/mihon/mihon_repo_url.dart';
@@ -262,6 +263,8 @@ class _ExtensionsScreenState extends State<ExtensionsScreen> with SingleTickerPr
     final controller = TextEditingController();
     var changed = false;
     String? inputError;
+    // Resolve real repository names/logos for any repos missing cached metadata.
+    unawaited(_service.refreshMissingRepoMetadata());
     try {
       await showKomaSheetModal<void>(
         context: context,
@@ -269,155 +272,232 @@ class _ExtensionsScreenState extends State<ExtensionsScreen> with SingleTickerPr
           final colors = sheetCtx.komaColors;
           return StatefulBuilder(
             builder: (ctx, setSheetState) {
-              final repos = _service.repositories;
-              return KomaGlassSheet(
-                title: 'Extension Repositories',
-                subtitle: '${repos.length} configured',
-                maxHeight: MediaQuery.sizeOf(ctx).height * 0.72,
-                avoidKeyboard: true,
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Row(
+              return ListenableBuilder(
+                listenable: _service,
+                builder: (ctx, _) {
+                  final repos = _service.repositories;
+                  final borderColor = inputError != null
+                      ? AppColors.danger
+                      : colors.textMuted.withValues(alpha: 0.28);
+                  final focusedBorderColor =
+                      inputError != null ? AppColors.danger : colors.primary;
+                  return KomaGlassSheet(
+                    title: 'Extension Repositories',
+                    subtitle: '${repos.length} configured',
+                    maxHeight: MediaQuery.sizeOf(ctx).height * 0.72,
+                    avoidKeyboard: true,
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          Expanded(
-                            child: TextField(
-                              controller: controller,
-                              style: TextStyle(color: colors.textPrimary, fontSize: 13.5),
-                              onChanged: (_) {
-                                if (inputError != null) {
-                                  setSheetState(() => inputError = null);
-                                }
-                              },
-                              decoration: InputDecoration(
-                                hintText: 'https://.../raw/repo/index.pb',
-                                hintStyle: TextStyle(color: colors.textMuted, fontSize: 13),
-                                isDense: true,
-                                filled: true,
-                                fillColor: colors.surfaceHigh.withValues(alpha: 0.45),
-                                contentPadding: const EdgeInsets.symmetric(
-                                  horizontal: 12,
-                                  vertical: 11,
-                                ),
-                                border: OutlineInputBorder(
-                                  borderRadius: BorderRadius.circular(12),
-                                  borderSide: BorderSide.none,
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.center,
+                            children: [
+                              Expanded(
+                                child: TextField(
+                                  controller: controller,
+                                  style: TextStyle(
+                                    color: colors.textPrimary,
+                                    fontSize: 13.5,
+                                  ),
+                                  onChanged: (_) {
+                                    if (inputError != null) {
+                                      setSheetState(() => inputError = null);
+                                    }
+                                  },
+                                  decoration: InputDecoration(
+                                    hintText: 'https://.../raw/repo/index.pb',
+                                    hintStyle: TextStyle(
+                                      color: colors.textMuted,
+                                      fontSize: 13,
+                                    ),
+                                    isDense: true,
+                                    filled: true,
+                                    fillColor: colors.surfaceHigh
+                                        .withValues(alpha: 0.35),
+                                    contentPadding: const EdgeInsets.symmetric(
+                                      horizontal: 12,
+                                      vertical: 10,
+                                    ),
+                                    border: OutlineInputBorder(
+                                      borderRadius: BorderRadius.circular(12),
+                                      borderSide: BorderSide(
+                                        color: borderColor,
+                                        width: 1,
+                                      ),
+                                    ),
+                                    enabledBorder: OutlineInputBorder(
+                                      borderRadius: BorderRadius.circular(12),
+                                      borderSide: BorderSide(
+                                        color: borderColor,
+                                        width: 1,
+                                      ),
+                                    ),
+                                    focusedBorder: OutlineInputBorder(
+                                      borderRadius: BorderRadius.circular(12),
+                                      borderSide: BorderSide(
+                                        color: focusedBorderColor,
+                                        width: 1.5,
+                                      ),
+                                    ),
+                                    errorBorder: OutlineInputBorder(
+                                      borderRadius: BorderRadius.circular(12),
+                                      borderSide: const BorderSide(
+                                        color: AppColors.danger,
+                                        width: 1.5,
+                                      ),
+                                    ),
+                                    focusedErrorBorder: OutlineInputBorder(
+                                      borderRadius: BorderRadius.circular(12),
+                                      borderSide: const BorderSide(
+                                        color: AppColors.danger,
+                                        width: 1.5,
+                                      ),
+                                    ),
+                                  ),
                                 ),
                               ),
-                            ),
+                              const SizedBox(width: 8),
+                              FilledButton(
+                                style: FilledButton.styleFrom(
+                                  minimumSize: const Size(0, 40),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 14,
+                                    vertical: 8,
+                                  ),
+                                  tapTargetSize:
+                                      MaterialTapTargetSize.shrinkWrap,
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(11),
+                                  ),
+                                  textStyle: const TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                                onPressed: () async {
+                                  final url = controller.text.trim();
+                                  if (url.isEmpty) return;
+                                  if (normalizeRepoUrl(url) == null) {
+                                    setSheetState(
+                                      () => inputError =
+                                          'Enter a valid http(s) repository URL.',
+                                    );
+                                    return;
+                                  }
+                                  // addRepository validates and normalizes; report
+                                  // rejection inline inside the sheet so it is not
+                                  // hidden behind the modal or keyboard.
+                                  final added = await _service.addRepository(url);
+                                  if (!ctx.mounted) return;
+                                  if (!added) {
+                                    setSheetState(
+                                      () => inputError =
+                                          'That repository is already added.',
+                                    );
+                                    return;
+                                  }
+                                  inputError = null;
+                                  controller.clear();
+                                  changed = true;
+                                  setSheetState(() {});
+                                },
+                                child: const Text('Add'),
+                              ),
+                            ],
                           ),
-                          const SizedBox(width: 8),
-                          FilledButton(
-                            onPressed: () async {
-                              final url = controller.text.trim();
-                              if (url.isEmpty) return;
-                              if (normalizeRepoUrl(url) == null) {
-                                setSheetState(
-                                  () => inputError = 'Enter a valid http(s) repository URL.',
+                          if (inputError != null) ...[
+                            const SizedBox(height: 8),
+                            Text(
+                              inputError!,
+                              style: const TextStyle(
+                                color: AppColors.danger,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                          ],
+                          const SizedBox(height: 14),
+                          Flexible(
+                            child: ListView.separated(
+                              shrinkWrap: true,
+                              itemCount: repos.length,
+                              separatorBuilder: (_, _) =>
+                                  const SizedBox(height: 8),
+                              itemBuilder: (_, index) {
+                                final url = repos[index];
+                                final displayName =
+                                    _service.repoDisplayName(url);
+                                final iconUrl = _service.repoIconUrl(url);
+                                return Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                    vertical: 10,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: colors.surfaceHigh
+                                        .withValues(alpha: 0.4),
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      _RepoLogoAvatar(
+                                        displayName: displayName,
+                                        iconUrl: iconUrl,
+                                      ),
+                                      const SizedBox(width: 12),
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            Text(
+                                              displayName,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: context
+                                                  .komaText.bodySmallStrong,
+                                            ),
+                                            const SizedBox(height: 2),
+                                            Text(
+                                              url,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: context.komaText.meta
+                                                  .copyWith(
+                                                color: colors.textMuted,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                      IconButton(
+                                        icon: const Icon(
+                                          Icons.delete_outline_rounded,
+                                          size: 19,
+                                          color: AppColors.danger,
+                                        ),
+                                        tooltip: 'Remove repository',
+                                        onPressed: () async {
+                                          await _service.removeRepository(url);
+                                          if (!ctx.mounted) return;
+                                          changed = true;
+                                          setSheetState(() {});
+                                        },
+                                      ),
+                                    ],
+                                  ),
                                 );
-                                return;
-                              }
-                              // addRepository validates and normalizes; report
-                              // rejection inline inside the sheet so it is not
-                              // hidden behind the modal or keyboard.
-                              final added = await _service.addRepository(url);
-                              if (!ctx.mounted) return;
-                              if (!added) {
-                                setSheetState(
-                                  () => inputError = 'That repository is already added.',
-                                );
-                                return;
-                              }
-                              inputError = null;
-                              controller.clear();
-                              changed = true;
-                              setSheetState(() {});
-                            },
-                            child: const Text('Add'),
+                              },
+                            ),
                           ),
                         ],
                       ),
-                      if (inputError != null) ...[
-                        const SizedBox(height: 8),
-                        Text(
-                          inputError!,
-                          style: const TextStyle(
-                            color: AppColors.danger,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w500,
-                          ),
-                        ),
-                      ],
-                      const SizedBox(height: 14),
-                      Flexible(
-                        child: ListView.separated(
-                          shrinkWrap: true,
-                          itemCount: repos.length,
-                          separatorBuilder: (_, _) => const SizedBox(height: 8),
-                          itemBuilder: (_, index) {
-                            final url = repos[index];
-                            return Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 12,
-                                vertical: 10,
-                              ),
-                              decoration: BoxDecoration(
-                                color: colors.surfaceHigh.withValues(alpha: 0.4),
-                                borderRadius: BorderRadius.circular(12),
-                              ),
-                              child: Row(
-                                children: [
-                                  Icon(
-                                    Icons.link_rounded,
-                                    size: 18,
-                                    color: colors.textMuted,
-                                  ),
-                                  const SizedBox(width: 10),
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment: CrossAxisAlignment.start,
-                                      children: [
-                                        Text(
-                                          _repoHost(url),
-                                          style: context.komaText.bodySmallStrong,
-                                        ),
-                                        Text(
-                                          url,
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: context.komaText.meta.copyWith(
-                                            color: colors.textMuted,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                  IconButton(
-                                    icon: const Icon(
-                                      Icons.delete_outline_rounded,
-                                      size: 19,
-                                      color: AppColors.danger,
-                                    ),
-                                    tooltip: 'Remove repository',
-                                    onPressed: () async {
-                                      await _service.removeRepository(url);
-                                      if (!ctx.mounted) return;
-                                      changed = true;
-                                      setSheetState(() {});
-                                    },
-                                  ),
-                                ],
-                              ),
-                            );
-                          },
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
+                    ),
+                  );
+                },
               );
             },
           );
@@ -1504,5 +1584,82 @@ class _ExtensionsScreenState extends State<ExtensionsScreen> with SingleTickerPr
     if (bytes < 1024) return '$bytes B';
     if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
     return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+  }
+}
+
+/// Repository logo/avatar shown on rows inside the Extension Repositories
+/// sheet. Loads the resolved repository icon (explicit `repo.json` icon,
+/// GitHub owner avatar, or site favicon) and falls back to a neutral
+/// monochrome monogram.
+class _RepoLogoAvatar extends StatelessWidget {
+  const _RepoLogoAvatar({
+    required this.displayName,
+    required this.iconUrl,
+  });
+
+  final String displayName;
+  final String? iconUrl;
+
+  static String _initialFor(String name) {
+    final trimmed = name.trim();
+    if (trimmed.isEmpty) return '';
+    for (final rune in trimmed.runes) {
+      final ch = String.fromCharCode(rune);
+      if (RegExp(r'[A-Za-z0-9]').hasMatch(ch)) {
+        return ch.toUpperCase();
+      }
+    }
+    return trimmed.substring(0, 1).toUpperCase();
+  }
+
+  Widget _buildMonogramContent(KomaColors colors) {
+    final initial = _initialFor(displayName);
+    return Center(
+      child: initial.isNotEmpty
+          ? Text(
+              initial,
+              style: TextStyle(
+                color: colors.textPrimary,
+                fontSize: 15,
+                fontWeight: FontWeight.w700,
+              ),
+            )
+          : Icon(
+              Icons.extension_outlined,
+              size: 18,
+              color: colors.textMuted,
+            ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.komaColors;
+    final url = iconUrl?.trim();
+    return Container(
+      width: 36,
+      height: 36,
+      decoration: BoxDecoration(
+        color: colors.surfaceHigh,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: colors.textMuted.withValues(alpha: 0.16),
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: (url == null || url.isEmpty)
+          ? _buildMonogramContent(colors)
+          : CachedNetworkImage(
+              imageUrl: url,
+              cacheManager: KomaImageCaches.covers,
+              width: 36,
+              height: 36,
+              fit: BoxFit.cover,
+              memCacheWidth: 96,
+              memCacheHeight: 96,
+              placeholder: (_, _) => _buildMonogramContent(colors),
+              errorWidget: (_, _, _) => _buildMonogramContent(colors),
+            ),
+    );
   }
 }

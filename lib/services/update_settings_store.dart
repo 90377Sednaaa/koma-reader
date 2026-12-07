@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
@@ -5,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/chapter.dart';
+import 'background_update_scheduler.dart';
 
 /// Automatic background/lifecycle chapter update cadence.
 enum AutoUpdateInterval {
@@ -45,8 +47,13 @@ class UpdateSettingsStore extends ChangeNotifier {
     bool skipWithUnread = true,
     bool skipNotStarted = true,
     bool useReleaseCadence = true,
+    bool backgroundWifiOnly = true,
+    bool backgroundChargingOnly = false,
     Set<String> excludedCategories = const {},
+    BackgroundUpdateScheduler? backgroundScheduler,
   })  : _prefsOverride = prefs,
+        // ignore: prefer_initializing_formals
+        _backgroundScheduler = backgroundScheduler,
         // ignore: prefer_initializing_formals
         _interval = interval,
         // ignore: prefer_initializing_formals
@@ -59,6 +66,10 @@ class UpdateSettingsStore extends ChangeNotifier {
         _skipNotStarted = skipNotStarted,
         // ignore: prefer_initializing_formals
         _useReleaseCadence = useReleaseCadence,
+        // ignore: prefer_initializing_formals
+        _backgroundWifiOnly = backgroundWifiOnly,
+        // ignore: prefer_initializing_formals
+        _backgroundChargingOnly = backgroundChargingOnly,
         _excludedCategories = Set<String>.from(excludedCategories);
 
   /// App-wide shared update settings instance.
@@ -71,10 +82,13 @@ class UpdateSettingsStore extends ChangeNotifier {
   static const String _skipUnreadKey = 'update_skip_unread';
   static const String _skipNotStartedKey = 'update_skip_not_started';
   static const String _useCadenceKey = 'update_use_cadence';
+  static const String _bgWifiOnlyKey = 'update_bg_wifi_only';
+  static const String _bgChargingOnlyKey = 'update_bg_charging_only';
   static const String _excludedCategoriesKey = 'update_excluded_categories';
   static const String _nextDueMapKey = 'update_next_due_map';
 
   final SharedPreferences? _prefsOverride;
+  final BackgroundUpdateScheduler? _backgroundScheduler;
   SharedPreferences? _prefs;
   bool _loaded = false;
   Future<void>? _loading;
@@ -86,6 +100,8 @@ class UpdateSettingsStore extends ChangeNotifier {
   bool _skipWithUnread;
   bool _skipNotStarted;
   bool _useReleaseCadence;
+  bool _backgroundWifiOnly;
+  bool _backgroundChargingOnly;
   final Set<String> _excludedCategories;
   final Map<String, DateTime> _nextDueAt = {};
 
@@ -95,6 +111,8 @@ class UpdateSettingsStore extends ChangeNotifier {
   bool get skipWithUnread => _skipWithUnread;
   bool get skipNotStarted => _skipNotStarted;
   bool get useReleaseCadence => _useReleaseCadence;
+  bool get backgroundWifiOnly => _backgroundWifiOnly;
+  bool get backgroundChargingOnly => _backgroundChargingOnly;
   Set<String> get excludedCategories => Set.unmodifiable(_excludedCategories);
   bool get loaded => _loaded;
 
@@ -150,6 +168,12 @@ class UpdateSettingsStore extends ChangeNotifier {
     if (!_dirtyKeys.contains(_useCadenceKey)) {
       _useReleaseCadence = prefs.getBool(_useCadenceKey) ?? true;
     }
+    if (!_dirtyKeys.contains(_bgWifiOnlyKey)) {
+      _backgroundWifiOnly = prefs.getBool(_bgWifiOnlyKey) ?? true;
+    }
+    if (!_dirtyKeys.contains(_bgChargingOnlyKey)) {
+      _backgroundChargingOnly = prefs.getBool(_bgChargingOnlyKey) ?? false;
+    }
 
     if (!_dirtyKeys.contains(_excludedCategoriesKey)) {
       final excluded = prefs.getStringList(_excludedCategoriesKey);
@@ -173,6 +197,17 @@ class UpdateSettingsStore extends ChangeNotifier {
 
     _loaded = true;
     notifyListeners();
+    unawaited(_syncBackgroundSchedule());
+  }
+
+  Future<void> _syncBackgroundSchedule() async {
+    final scheduler =
+        _backgroundScheduler ?? BackgroundUpdateScheduler.instance;
+    await scheduler.syncSchedule(
+      interval: _interval,
+      wifiOnly: _backgroundWifiOnly,
+      chargingOnly: _backgroundChargingOnly,
+    );
   }
 
   /// True when an automatic update check should run given [lastCheck].
@@ -272,6 +307,25 @@ class UpdateSettingsStore extends ChangeNotifier {
       await prefs.setString(_intervalKey, value.name);
       await prefs.setBool(_legacyAlertsKey, value != AutoUpdateInterval.never);
     } catch (_) {}
+    await _syncBackgroundSchedule();
+  }
+
+  Future<void> setBackgroundWifiOnly(bool value) async {
+    if (_loaded && _backgroundWifiOnly == value) return;
+    _dirtyKeys.add(_bgWifiOnlyKey);
+    _backgroundWifiOnly = value;
+    notifyListeners();
+    await _saveBool(_bgWifiOnlyKey, value);
+    await _syncBackgroundSchedule();
+  }
+
+  Future<void> setBackgroundChargingOnly(bool value) async {
+    if (_loaded && _backgroundChargingOnly == value) return;
+    _dirtyKeys.add(_bgChargingOnlyKey);
+    _backgroundChargingOnly = value;
+    notifyListeners();
+    await _saveBool(_bgChargingOnlyKey, value);
+    await _syncBackgroundSchedule();
   }
 
   Future<void> setSkipCompletedOrDropped(bool value) async {

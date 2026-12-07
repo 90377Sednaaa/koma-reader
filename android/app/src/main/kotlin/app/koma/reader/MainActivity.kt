@@ -7,6 +7,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.StatFs
 import android.provider.Settings
 import android.util.Log
 import android.view.KeyEvent
@@ -29,6 +30,8 @@ class MainActivity : FlutterActivity() {
     private var securityChannel: MethodChannel? = null
     private var imageRegionChannel: MethodChannel? = null
     private var imageRegionHandler: NativeImageRegionChannel? = null
+    private var storageChannel: MethodChannel? = null
+    private var backgroundUpdatesChannel: MethodChannel? = null
 
     /// A `tachiyomi://add-repo` link that arrived before Dart was ready to
     /// consume it. Drained by `consumeInitialAddRepo`.
@@ -207,6 +210,68 @@ class MainActivity : FlutterActivity() {
         ).apply {
             setMethodCallHandler(imageRegionHandler)
         }
+        storageChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "koma/storage",
+        ).apply {
+            setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "getAvailableBytes" -> {
+                        val path = call.argument<String>("path")
+                        result.success(availableStorageBytes(path))
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+        }
+        backgroundUpdatesChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "koma/background_updates",
+        ).apply {
+            setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "schedule" -> {
+                        val interval = call.argument<String>("interval")
+                        val wifiOnly = call.argument<Boolean>("wifiOnly") ?: true
+                        val chargingOnly = call.argument<Boolean>("chargingOnly") ?: false
+                        val scheduled = BackgroundUpdateScheduler.schedule(
+                            context = applicationContext,
+                            intervalName = interval,
+                            wifiOnly = wifiOnly,
+                            chargingOnly = chargingOnly,
+                        )
+                        result.success(scheduled)
+                    }
+                    "cancel" -> {
+                        BackgroundUpdateScheduler.cancel(applicationContext)
+                        result.success(true)
+                    }
+                    "consumePendingTrigger" -> {
+                        result.success(
+                            BackgroundUpdateScheduler.consumePendingTrigger(applicationContext),
+                        )
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+        }
+        BackgroundUpdateScheduler.activeChannel = backgroundUpdatesChannel
+    }
+
+    /// Returns available bytes on the volume backing [path], or `-1L` when
+    /// unavailable (matching Mihon's `-1L` unknown-space convention so an
+    /// unreadable volume never blocks downloads).
+    private fun availableStorageBytes(path: String?): Long {
+        return try {
+            var target: File? = if (!path.isNullOrBlank()) File(path) else filesDir
+            while (target != null && !target.exists()) {
+                target = target.parentFile
+            }
+            val resolved = target ?: filesDir
+            StatFs(resolved.absolutePath).availableBytes
+        } catch (_: Throwable) {
+            -1L
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -273,6 +338,13 @@ class MainActivity : FlutterActivity() {
         imageRegionChannel = null
         imageRegionHandler?.dispose()
         imageRegionHandler = null
+        storageChannel?.setMethodCallHandler(null)
+        storageChannel = null
+        if (BackgroundUpdateScheduler.activeChannel === backgroundUpdatesChannel) {
+            BackgroundUpdateScheduler.activeChannel = null
+        }
+        backgroundUpdatesChannel?.setMethodCallHandler(null)
+        backgroundUpdatesChannel = null
         mihonChannel?.setMethodCallHandler(null)
         mihonHandler?.dispose()
         mihonHandler = null

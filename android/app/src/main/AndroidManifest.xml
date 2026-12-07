@@ -9,6 +9,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <application
         android:label="Koma"
@@ -69,10 +70,18 @@
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />
+        <!-- Monochrome Koma silhouette small icon for Android foreground/download notifications. -->
+        <meta-data
+            android:name="app.koma.reader.NOTIFICATION_ICON"
+            android:resource="@drawable/ic_stat_koma" />
 
         <service
             android:name="com.pravera.flutter_foreground_task.service.ForegroundService"
             android:foregroundServiceType="dataSync"
+            android:exported="false" />
+        <service
+            android:name=".BackgroundUpdateJobService"
+            android:permission="android.permission.BIND_JOB_SERVICE"
             android:exported="false" />
     </application>
     <!-- Required to query activities that can process text, see:

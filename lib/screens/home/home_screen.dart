@@ -14,6 +14,7 @@ import '../../providers/tracker_provider.dart';
 import '../../providers/updates_provider.dart';
 import '../../services/app_update_service.dart';
 import '../../services/app_version_service.dart';
+import '../../services/background_update_scheduler.dart';
 import '../../services/backup/auto_backup_service.dart';
 import '../../services/bookmark_source_entry.dart';
 import '../../services/metadata/manga_metadata_service.dart';
@@ -94,6 +95,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    BackgroundUpdateScheduler.instance.setOnBackgroundTick(
+      _onBackgroundUpdateTick,
+    );
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       // Bookmarks stream in from Firestore asynchronously -- the first
@@ -110,6 +114,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    BackgroundUpdateScheduler.instance.setOnBackgroundTick(null);
     WidgetsBinding.instance.removeObserver(this);
     _deferredMaintenanceTimer?.cancel();
     _bellOutOfView.dispose();
@@ -281,6 +286,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     });
   }
 
+  void _onBackgroundUpdateTick() {
+    if (!mounted) return;
+    unawaited(BackgroundUpdateScheduler.instance.consumePendingTrigger());
+    unawaited(_checkUpdates(triggeredByBackground: true));
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed && _deferredMaintenanceReady) {
@@ -291,6 +302,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Future<void> _checkUpdates({
     bool force = false,
     bool isStartup = false,
+    bool triggeredByBackground = false,
   }) async {
     if (!mounted) return;
     final bookmarks = context.read<BookmarkProvider>();
@@ -308,19 +320,29 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       } catch (_) {
         settings = UpdateSettingsStore.instance;
       }
+      final pendingBgTrigger = triggeredByBackground
+          ? DateTime.now()
+          : await BackgroundUpdateScheduler.instance.consumePendingTrigger();
       await Future.wait([
         if (!settings.loaded) settings.load(),
         updates.loadPersisted(),
       ]);
       if (!mounted) return;
-      if (!settings.shouldRunAutomaticUpdate(lastCheck: updates.lastCheck)) {
-        return;
-      }
-      if (settings.interval == AutoUpdateInterval.onLaunch) {
-        if (!isStartup || updates.hasRunLaunchCheck) {
+      if (pendingBgTrigger != null) {
+        if (settings.interval == AutoUpdateInterval.never) {
           return;
         }
         effectiveCooldown = null;
+      } else {
+        if (!settings.shouldRunAutomaticUpdate(lastCheck: updates.lastCheck)) {
+          return;
+        }
+        if (settings.interval == AutoUpdateInterval.onLaunch) {
+          if (!isStartup || updates.hasRunLaunchCheck) {
+            return;
+          }
+          effectiveCooldown = null;
+        }
       }
     }
 

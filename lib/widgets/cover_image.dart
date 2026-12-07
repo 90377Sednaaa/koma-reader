@@ -26,6 +26,7 @@ class CoverImage extends StatelessWidget {
     this.cacheManager,
     this.httpHeaders,
     this.nativeSourceId,
+    this.cacheVersion,
   });
 
   final String url;
@@ -49,6 +50,12 @@ class CoverImage extends StatelessWidget {
   /// [cacheManager] is injected, routes cover fetches through the native OkHttp
   /// cover pool (`150 MB` LRU) so extension headers/cookies apply natively.
   final String? nativeSourceId;
+
+  /// Optional version stamp (e.g. `lastModified` timestamp or revision token)
+  /// folded into the disk cache key (`"$url;$version"`, Mihon `MangaCoverKeyer`
+  /// pattern) so refreshed artwork at the same URL renders immediately without
+  /// clearing the entire cover cache.
+  final Object? cacheVersion;
 
   @override
   Widget build(BuildContext context) {
@@ -100,8 +107,14 @@ class CoverImage extends StatelessWidget {
         errorBuilder: (_, _, _) => buildError(),
       );
     } else {
+      final effectiveVersion =
+          cacheVersion ?? KomaImageCaches.coverVersionFor(url);
+      final cacheKey = effectiveVersion != null
+          ? KomaImageCaches.versionedCoverKey(url, version: effectiveVersion)
+          : null;
       image = CachedNetworkImage(
         imageUrl: url,
+        cacheKey: cacheKey,
         cacheManager: cacheManager ?? KomaImageCaches.covers,
         httpHeaders: headers,
         width: width,

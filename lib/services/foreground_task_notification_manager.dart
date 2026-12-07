@@ -47,6 +47,13 @@ class ForegroundTaskNotificationManager implements DownloadNotificationManager {
 
   bool _initialized = false;
 
+  static const String notificationIconMetaDataName =
+      'app.koma.reader.NOTIFICATION_ICON';
+
+  static const NotificationIcon _notificationIcon = NotificationIcon(
+    metaDataName: notificationIconMetaDataName,
+  );
+
   static const _activeButtons = [
     NotificationButton(id: 'btn_pause', text: 'Pause'),
     NotificationButton(id: 'btn_cancel', text: 'Cancel'),
@@ -152,6 +159,7 @@ class ForegroundTaskNotificationManager implements DownloadNotificationManager {
         serviceTypes: [ForegroundServiceTypes.dataSync],
         notificationTitle: title,
         notificationText: text,
+        notificationIcon: _notificationIcon,
         notificationButtons: isPaused ? _pausedButtons : _activeButtons,
         callback: komaDownloadTaskCallback,
       );
@@ -185,6 +193,7 @@ class ForegroundTaskNotificationManager implements DownloadNotificationManager {
       await FlutterForegroundTask.updateService(
         notificationTitle: title,
         notificationText: text,
+        notificationIcon: _notificationIcon,
         notificationButtons: isPaused ? _pausedButtons : _activeButtons,
       );
     } catch (e) {
@@ -223,6 +232,7 @@ class ForegroundTaskNotificationManager implements DownloadNotificationManager {
         serviceTypes: [ForegroundServiceTypes.shortService],
         notificationTitle: title,
         notificationText: text,
+        notificationIcon: _notificationIcon,
         notificationButtons: const [],
         callback: komaDownloadTaskCallback,
       );

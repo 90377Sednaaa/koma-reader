@@ -239,6 +239,72 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
+  String _concurrencyLabel(int pagesPerHost) => switch (pagesPerHost) {
+        1 => '1 page per host (Conservative)',
+        2 => '2 pages per host (Balanced)',
+        3 => '3 pages per host (Fast)',
+        _ => '$pagesPerHost pages per host',
+      };
+
+  Future<void> _showDownloadConcurrencySheet() async {
+    final prefs = DownloadCleanupPrefs.instance;
+    const options = <(int, String, String)>[
+      (
+        1,
+        '1 page per host (Default)',
+        'Conservative serial downloads. Safest for rate-limited sources.',
+      ),
+      (
+        2,
+        '2 pages per host',
+        'Faster chapter downloads while staying polite to image hosts.',
+      ),
+      (
+        3,
+        '3 pages per host',
+        'Fastest throughput using a 3-page per-host window with rate pacing.',
+      ),
+    ];
+    await showKomaGlassSheet<void>(
+      context: context,
+      title: 'Parallel page downloads',
+      builder: (sheetCtx) => RadioGroup<int>(
+        groupValue: prefs.maxConcurrentPagesPerHost,
+        onChanged: (value) {
+          if (value == null) return;
+          unawaited(prefs.setMaxConcurrentPagesPerHost(value));
+          Navigator.of(sheetCtx).pop();
+        },
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 6),
+              child: Text(
+                'Controls how many pages download at once per image host.',
+                style: sheetCtx.komaText.bodySmall,
+              ),
+            ),
+            for (final (count, title, desc) in options)
+              RadioListTile<int>(
+                value: count,
+                activeColor: sheetCtx.komaColors.primary,
+                title: Text(title, style: sheetCtx.komaText.bodyStrong),
+                subtitle: Text(
+                  desc,
+                  style: sheetCtx.komaText.bodySmall.copyWith(
+                    color: sheetCtx.komaColors.textMuted,
+                  ),
+                ),
+              ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+  }
+
   Future<void> _showSecureScreenSheet() async {
     final service = SecureScreenService.instance;
     await showKomaGlassSheet<void>(
@@ -622,6 +688,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                   ),
                                 ),
                               ],
+                              const ProfileListDivider(),
+                              ProfileListTile(
+                                icon: Icons.speed_rounded,
+                                title: 'Parallel page downloads',
+                                subtitle: _concurrencyLabel(
+                                  cleanup.maxConcurrentPagesPerHost,
+                                ),
+                                onTap: _showDownloadConcurrencySheet,
+                              ),
                             ],
                           );
                         },

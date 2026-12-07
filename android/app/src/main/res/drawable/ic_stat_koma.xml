@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="256"
+    android:viewportHeight="256">
+    <!-- Derived directly from assets/logo/koma_mark.svg (viewBox 86 308 226 158),
+         centered in a 256x256 square viewport as a pure white monochrome silhouette
+         on a transparent background for Android status-bar / notification small icons. -->
+    <group
+        android:translateX="-71"
+        android:translateY="-259">
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M 160,342 C 198,315 247,305 264,319 C 272,326 269,339 261,347 C 264,337 262,328 253,324 C 234,316 196,325 160,342 Z" />
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M 101,416 C 86,435 90,460 120,461 C 155,462 196,445 223,430 C 191,443 151,452 124,448 C 103,445 96,432 101,416 Z" />
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M 118,352 H 171 A 18,18 0 0 1 189,370 V 409 A 18,18 0 0 1 171,427 H 120 A 10.5,10.5 0 0 1 109.5,416.5 A 10.5,10.5 0 0 1 120,406 H 162 A 6,6 0 0 0 168,400 V 379 A 6,6 0 0 0 162,373 H 118 A 10.5,10.5 0 0 1 107.5,362.5 A 10.5,10.5 0 0 1 118,352 Z" />
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M 207,352 H 273 C 284.5,352 289.5,365 281.5,374 L 251.5,407.5 L 260,416 A 10.2,10.2 0 0 1 260,430.5 A 10.2,10.2 0 0 1 245.5,430.5 L 213.5,398.5 A 10.2,10.2 0 0 1 213.5,384 A 10.2,10.2 0 0 1 228,384 L 237,393 L 255,373 H 207 A 10.5,10.5 0 0 1 196.5,362.5 A 10.5,10.5 0 0 1 207,352 Z" />
+        <group
+            android:translateX="294"
+            android:translateY="344">
+            <path
+                android:fillColor="#FFFFFFFF"
+                android:pathData="M 0,-15 C 0.9,-3.8 3.8,-0.9 15,0 C 3.8,0.9 0.9,3.8 0,15 C -0.9,3.8 -3.8,0.9 -15,0 C -3.8,-0.9 -0.9,-3.8 0,-15 Z" />
+        </group>
+    </group>
+</vector>
