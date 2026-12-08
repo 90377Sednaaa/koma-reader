@@ -198,6 +198,27 @@ jobs:
 
           cat release_notes.md
 
+      # softprops/action-gh-release looks the release up by tag, and that API
+      # never returns drafts. On a re-cut (tag force-moved, workflow re-run) it
+      # therefore creates a second draft, notices the first one afterwards,
+      # deletes the draft it just made, and reuses the old release - so the
+      # body_path above never lands and the re-cut ships the first cut's notes.
+      # That is exactly what happened on v1.0.8: the release was rebuilt with
+      # the new APKs but still advertised the old changelog. Drop the stale
+      # draft up front so the publish step always creates a fresh one.
+      - name: Clear stale draft for this tag
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ github.event_name == 'workflow_dispatch' && github.event.inputs.tag || github.ref_name }}"
+          gh release list --limit 100 --json tagName,isDraft \
+            --jq '.[] | select(.isDraft) | .tagName' \
+            | grep -Fx -- "${TAG}" \
+            | while read -r stale; do
+                echo "Removing stale draft release for ${stale}"
+                gh release delete "${stale}" --yes
+              done
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
