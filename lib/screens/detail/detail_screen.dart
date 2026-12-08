@@ -2012,7 +2012,8 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
             prefix: activeSource.keyPrefix,
             key: activeEntry.key,
           );
-    final (bookmark, _) = context.select<BookmarkProvider, (Bookmark?, bool)>(
+    final (bookmark, isBookmarked) =
+        context.select<BookmarkProvider, (Bookmark?, bool)>(
       (b) => (b.progressFor(bookmarkKey), b.isBookmarkedKey(bookmarkKey)),
     );
     if (bookmarkKey.isNotEmpty && _chapterRecordsKey != bookmarkKey) {
@@ -2448,7 +2449,7 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
                       padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
                       child: Row(
                         children: [
-                          if (tracked) ...[
+                          if (tracked && isBookmarked) ...[
                             Container(
                               padding: const EdgeInsets.symmetric(
                                   horizontal: 10, vertical: 6),
