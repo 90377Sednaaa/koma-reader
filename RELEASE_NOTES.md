@@ -1,17 +1,15 @@
 ## What's Changed
 
-### Reader & Performance
-- **Smoother 60/120Hz page turns:** Added Smooth & Snappy page-turn feels with Mihon-style quintic glide physics, fixing snap-physics overrides and eliminating micro-stutter on swipes.
-- **Faster chapter opens & decoding:** Added cached cold-open, progressive image decode, native Android WebP/downscaled tall-strip tiling, and CPU-side border-crop detection (removing GPU readbacks).
-- **Better memory stability:** Enabled `largeHeap` on Android and added RAM-aware image cache sizing (`128–256 MB` by device RAM) to prevent background kills on 4–6 GB devices.
-- **Cleaner reader entry:** Chrome now stays hidden when opening a chapter for an immediate full-bleed view.
-- **Faster database & download queue:** Added SQLite WAL tuning, DB v6 normalized updates/metadata tables, orphan row cleanup, and lazy virtualization for large download queues.
+### Title Details
+- **Unified scrolling chapter list:** Removed the collapsible Chapters accordion and nested scroll trap so chapters scroll smoothly with the rest of the page.
+- **30-chapter pagination with top & bottom controls:** Capped chapter pages to 30 rows with matching page controls at both the top and bottom of the list.
+- **Streamlined Jump to Page sheet:** Removed the numeric chapter search bar so page ranges can be picked in a single tap without opening the keyboard.
+- **Single-line Genre chips & Tracker bar:** Converted genre chips and the Tracker / Status / Rate pills to single-line horizontally scrollable rows so items no longer orphan onto a second line, lifting the Chapters card cleanly above the FAB.
 
-### Library & Background Updates
-- **Background library updates:** Added scheduled background update checks with per-status filtering, hiatus backoff, VPN/battery constraints, and grouped OS notifications with the Koma icon.
-- **Host-windowed downloads & repo polish:** Improved download scheduling per host and refined the extension repository UI.
+### Library & Chapter Updates
+- **Consolidated update rules:** Removed the redundant **Skip On-Hold titles** toggle (now managed solely in **Statuses included in updates**), moved **Statuses included in updates** above **Smart Update Rules**, and narrowed **Skip finished or cancelled series** to publication status only so it never conflicts with user reading statuses.
+- **Sync status visibility:** Added a **Last updated** indicator directly inside the **Automatic Schedule** card showing when the last chapter update sweep ran.
 
-### Fixes
-- **Vertical mode previous-chapter swipe:** Fixed pulling down past the top of a chapter in vertical/manhwa mode snapping back instead of switching to the previous chapter.
-- **Reader reliability:** Fixed zoom, offline chapter handling, and chapter-index edge cases.
-- **AniList & Suggestions:** Cached AniList avatars locally and decoupled Suggestions from blocking core views.
+### Backup & Restore
+- **Cleaner settings controls:** Replaced the Export `FilterChip` wrap with a compact vertical checklist and replaced the Automatic local backups pill wraps with labeled full-width segmented controls for **Frequency** and **Format**.
+- **Consistent typography & snapshot rows:** Standardized headers, descriptions, and button labels onto `KomaText`, eliminated oversized inline `TextButton`s and `FittedBox`-shrunk text, and formatted local snapshots with human-readable timestamps and file sizes.

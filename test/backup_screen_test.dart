@@ -417,4 +417,33 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
   });
+
+  testWidgets(
+    'export checklist uses checkboxes (not FilterChips) and auto-backup uses segmented controls',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final provider = BookmarkProvider(uid: 'u1', store: _RecordingFirestore());
+
+      await tester.pumpWidget(MaterialApp(
+        home: ChangeNotifierProvider<BookmarkProvider>.value(
+          value: provider,
+          child: BackupScreen(fileIO: _FakeFileIO()),
+        ),
+      ));
+      await tester.pump();
+
+      expect(find.byType(FilterChip), findsNothing);
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('backup_export_selection')),
+          matching: find.byType(Checkbox),
+        ),
+        findsNWidgets(4),
+      );
+      expect(find.text('Frequency'), findsOneWidget);
+      expect(find.text('Format'), findsOneWidget);
+      expect(find.byKey(const ValueKey('auto_backup_format_tachibk')), findsOneWidget);
+      expect(find.byKey(const ValueKey('auto_backup_format_json')), findsOneWidget);
+    },
+  );
 }

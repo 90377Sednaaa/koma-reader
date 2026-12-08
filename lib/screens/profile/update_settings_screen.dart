@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../providers/bookmark_provider.dart';
+import '../../providers/updates_provider.dart';
 import '../../services/background_update_scheduler.dart';
 import '../../services/update_settings_store.dart';
 import '../../theme/app_theme.dart';
@@ -12,9 +13,16 @@ import '../../widgets/glass/glass.dart';
 /// Mihon-style Library & Chapter Updates settings screen: configures automatic
 /// update cadence, Smart Update skip rules, and global category exclusions.
 class UpdateSettingsScreen extends StatefulWidget {
-  const UpdateSettingsScreen({super.key, this.settingsStore});
+  const UpdateSettingsScreen({
+    super.key,
+    this.settingsStore,
+    this.lastCheckedAtOverride,
+  });
 
   final UpdateSettingsStore? settingsStore;
+
+  /// Optional timestamp override for tests or previews without [UpdatesProvider].
+  final DateTime? lastCheckedAtOverride;
 
   @override
   State<UpdateSettingsScreen> createState() => _UpdateSettingsScreenState();
@@ -148,6 +156,13 @@ class _UpdateSettingsScreenState extends State<UpdateSettingsScreen> {
       categories = context.watch<BookmarkProvider?>()?.categoryNames ?? const [];
     } catch (_) {}
 
+    DateTime? lastCheckedAt = widget.lastCheckedAtOverride;
+    if (lastCheckedAt == null) {
+      try {
+        lastCheckedAt = context.watch<UpdatesProvider?>()?.lastCheck;
+      } catch (_) {}
+    }
+
     return ListenableBuilder(
       listenable: store,
       builder: (context, _) {
@@ -204,6 +219,27 @@ class _UpdateSettingsScreenState extends State<UpdateSettingsScreen> {
                               ),
                               onTap: () => _pickInterval(context, store),
                             ),
+                            _RowDivider(),
+                            ListTile(
+                              key: const ValueKey('update_last_checked_row'),
+                              contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 18,
+                                vertical: 2,
+                              ),
+                              leading: Icon(
+                                Icons.history_rounded,
+                                size: 21,
+                                color: colors.textMuted,
+                              ),
+                              title: Text(
+                                'Last updated',
+                                style: context.komaText.bodyStrong,
+                              ),
+                              subtitle: Text(
+                                _formatLastUpdated(lastCheckedAt, DateTime.now()),
+                                style: context.komaText.bodySmall,
+                              ),
+                            ),
                             if (BackgroundUpdateScheduler
                                 .isPeriodicBackgroundInterval(
                               store.interval,
@@ -229,20 +265,46 @@ class _UpdateSettingsScreenState extends State<UpdateSettingsScreen> {
                         ),
                       ),
                       const SizedBox(height: 22),
+                      _SectionLabel('STATUSES INCLUDED IN UPDATES'),
+                      const SizedBox(height: 8),
+                      KomaGlassCard(
+                        padding: EdgeInsets.zero,
+                        child: ListTile(
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 18,
+                            vertical: 4,
+                          ),
+                          leading: Icon(
+                            Icons.filter_list_rounded,
+                            size: 21,
+                            color: colors.textMuted,
+                          ),
+                          title: Text(
+                            'Statuses included in updates',
+                            style: context.komaText.bodyStrong,
+                          ),
+                          subtitle: Text(
+                            store.includedStatusesSummary,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: context.komaText.bodySmall.copyWith(
+                              color: colors.textMuted,
+                            ),
+                          ),
+                          trailing: Icon(
+                            Icons.chevron_right_rounded,
+                            color: colors.textMuted,
+                          ),
+                          onTap: () => _pickIncludedStatuses(context, store),
+                        ),
+                      ),
+                      const SizedBox(height: 22),
                       _SectionLabel('SMART UPDATE RULES'),
                       const SizedBox(height: 8),
                       KomaGlassCard(
                         padding: EdgeInsets.zero,
                         child: Column(
                           children: [
-                            _SmartToggleRow(
-                              title: 'Skip On-Hold titles',
-                              subtitle:
-                                  'Pause update checks for manga marked On Hold',
-                              value: store.skipOnHold,
-                              onChanged: store.setSkipOnHold,
-                            ),
-                            _RowDivider(),
                             _SmartToggleRow(
                               title: 'Skip titles with unread chapters',
                               subtitle:
@@ -253,16 +315,18 @@ class _UpdateSettingsScreenState extends State<UpdateSettingsScreen> {
                             _RowDivider(),
                             _SmartToggleRow(
                               title: 'Skip not-started titles',
-                              subtitle:
-                                  'Skip saved series you have not started reading',
+                              subtitle: store.includedStatuses
+                                      .contains(UpdateEligibleStatus.planToRead)
+                                  ? 'Skip series with 0 chapters read (overrides Plan to Read)'
+                                  : 'Skip saved series you have not started reading',
                               value: store.skipNotStarted,
                               onChanged: store.setSkipNotStarted,
                             ),
                             _RowDivider(),
                             _SmartToggleRow(
-                              title: 'Skip completed or stopped titles',
+                              title: 'Skip finished or cancelled series',
                               subtitle:
-                                  'Exclude Completed, Dropped, Finished, and Cancelled series',
+                                  'Exclude series whose publication status is Finished or Cancelled',
                               value: store.skipCompletedOrDropped,
                               onChanged: store.setSkipCompletedOrDropped,
                             ),
@@ -319,40 +383,6 @@ class _UpdateSettingsScreenState extends State<UpdateSettingsScreen> {
                               ),
                             ],
                           ],
-                        ),
-                      ),
-                      const SizedBox(height: 22),
-                      _SectionLabel('STATUSES INCLUDED IN UPDATES'),
-                      const SizedBox(height: 8),
-                      KomaGlassCard(
-                        padding: EdgeInsets.zero,
-                        child: ListTile(
-                          contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 18,
-                            vertical: 4,
-                          ),
-                          leading: Icon(
-                            Icons.filter_list_rounded,
-                            size: 21,
-                            color: colors.textMuted,
-                          ),
-                          title: Text(
-                            'Statuses included in updates',
-                            style: context.komaText.bodyStrong,
-                          ),
-                          subtitle: Text(
-                            store.includedStatusesSummary,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: context.komaText.bodySmall.copyWith(
-                              color: colors.textMuted,
-                            ),
-                          ),
-                          trailing: Icon(
-                            Icons.chevron_right_rounded,
-                            color: colors.textMuted,
-                          ),
-                          onTap: () => _pickIncludedStatuses(context, store),
                         ),
                       ),
                       const SizedBox(height: 22),
@@ -452,4 +482,44 @@ class _RowDivider extends StatelessWidget {
       indent: 18,
     );
   }
+}
+
+String _formatLastUpdated(DateTime? lastCheck, DateTime now) {
+  if (lastCheck == null) return 'Never checked';
+  final local = lastCheck.toLocal();
+  final localNow = now.toLocal();
+  final diff = localNow.difference(local);
+  final timeStr = _formatClockTime(local);
+
+  if (diff.inSeconds < 60 && !diff.isNegative) {
+    return 'Just now · $timeStr';
+  }
+  if (diff.inMinutes < 60 && !diff.isNegative) {
+    return '${diff.inMinutes}m ago · $timeStr';
+  }
+  final today = DateTime(localNow.year, localNow.month, localNow.day);
+  final checkDay = DateTime(local.year, local.month, local.day);
+  final dayDelta = today.difference(checkDay).inDays;
+  if (dayDelta == 0) {
+    return 'Today, $timeStr';
+  }
+  if (dayDelta == 1) {
+    return 'Yesterday, $timeStr';
+  }
+  const months = [
+    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+  ];
+  final month = months[local.month - 1];
+  if (local.year == localNow.year) {
+    return '$month ${local.day}, $timeStr';
+  }
+  return '$month ${local.day}, ${local.year} · $timeStr';
+}
+
+String _formatClockTime(DateTime dt) {
+  final hour12 = dt.hour % 12 == 0 ? 12 : dt.hour % 12;
+  final minute = dt.minute.toString().padLeft(2, '0');
+  final period = dt.hour >= 12 ? 'PM' : 'AM';
+  return '$hour12:$minute $period';
 }

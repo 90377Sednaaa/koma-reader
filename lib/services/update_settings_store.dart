@@ -627,20 +627,9 @@ class UpdateSettingsStore extends ChangeNotifier {
   Future<void> setSkipCompletedOrDropped(bool value) async {
     if (_loaded && _skipCompletedOrDropped == value) return;
     _dirtyKeys.add(_skipCompletedKey);
-    _dirtyKeys.add(_includedStatusesKey);
     _skipCompletedOrDropped = value;
-    if (value) {
-      _includedStatuses
-        ..remove(UpdateEligibleStatus.completed)
-        ..remove(UpdateEligibleStatus.dropped);
-    } else {
-      _includedStatuses
-        ..add(UpdateEligibleStatus.completed)
-        ..add(UpdateEligibleStatus.dropped);
-    }
     notifyListeners();
     await _saveBool(_skipCompletedKey, value);
-    await _persistIncludedStatuses();
   }
 
   Future<void> setSkipOnHold(bool value) async {

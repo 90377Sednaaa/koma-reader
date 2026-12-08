@@ -3,7 +3,6 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart' show DateFormat;
 import 'package:provider/provider.dart';
@@ -45,7 +44,6 @@ import '../../services/download_cache_manager.dart';
 import '../../services/download_service.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/koma_typography.dart';
-import '../../theme/koma_motion.dart';
 import '../extensions/extensions_screen.dart';
 import 'widgets/match_source_sheet.dart';
 import '../../widgets/glass/glass.dart';
@@ -257,7 +255,6 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
   )..forward();
 
   bool _synopsisExpanded = false;
-  bool _chaptersExpanded = true;
 
   /// Chapter multi-select for batch downloads and status updates. State
   /// lives HERE so the action bar and top bar float above the scrolling page.
@@ -2442,19 +2439,18 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
                       )
                     else if (cardLoading)
                       const _SynopsisSkeleton(),
-                    const SizedBox(height: 22),
-                    Padding(
+                    const SizedBox(height: 18),
+                    SingleChildScrollView(
                       // Same 20dp horizontal inset as the surrounding blocks
                       // (_TitleBlock/_MetaChips/_DetailsCard/_ChaptersCard) so
-                      // the tracker + status + rating pills line up with the
-                      // chapters card instead of hugging the screen edge.
-                      padding: const EdgeInsets.fromLTRB(20, 10, 20, 0),
-                      child: Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        crossAxisAlignment: WrapCrossAlignment.center,
+                      // the tracker + status + rating pills stay on one clean
+                      // horizontal row and never orphan onto a second line.
+                      scrollDirection: Axis.horizontal,
+                      physics: const BouncingScrollPhysics(),
+                      padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
+                      child: Row(
                         children: [
-                          if (tracked)
+                          if (tracked) ...[
                             Container(
                               padding: const EdgeInsets.symmetric(
                                   horizontal: 10, vertical: 6),
@@ -2478,6 +2474,8 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
                                 ],
                               ),
                             ),
+                            const SizedBox(width: 8),
+                          ],
                           PressableScale(
                             onTap: () {
                               final tracker = context.read<TrackerProvider>();
@@ -2578,6 +2576,7 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
                               ),
                             ),
                           ),
+                          const SizedBox(width: 8),
                           PressableScale(
                             onTap: () {
                               final tracker = context.read<TrackerProvider>();
@@ -2701,7 +2700,6 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
                                 ),
                               )
                           : null,
-                      expanded: _chaptersExpanded,
                       viewOptions: chapterView,
                       onViewOptionsChanged: (next) {
                         _endChapterSelection();
@@ -2734,9 +2732,6 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
                           : (chapter) => _onRangeSelectChapter(
                               chapter, visibleChapters),
                       onClearChapterSelection: _endChapterSelection,
-                      onToggle: () => setState(
-                        () => _chaptersExpanded = !_chaptersExpanded,
-                      ),
                       onOpenChapter: activeEntry == null
                           ? null
                           : (chapter) {

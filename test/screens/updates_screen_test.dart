@@ -689,7 +689,7 @@ void main() {
     await settleFrames(tester);
 
     expect(find.text('Manual refresh only (Never)'), findsOneWidget);
-    expect(find.text('Skip On-Hold titles'), findsOneWidget);
+    expect(find.text('Skip titles with unread chapters'), findsOneWidget);
 
     await tester.tap(find.text('Automatic updates'));
     await settleFrames(tester);
@@ -697,9 +697,11 @@ void main() {
     await settleFrames(tester);
     expect(store.interval, AutoUpdateInterval.every12Hours);
 
-    await tester.tap(find.text('Skip On-Hold titles'));
+    await tester.ensureVisible(find.text('Skip titles with unread chapters'));
     await settleFrames(tester);
-    expect(store.skipOnHold, isFalse);
+    await tester.tap(find.text('Skip titles with unread chapters'));
+    await settleFrames(tester);
+    expect(store.skipWithUnread, isFalse);
 
     await tester.drag(find.byType(ListView), const Offset(0, -350));
     await settleFrames(tester);

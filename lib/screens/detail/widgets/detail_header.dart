@@ -141,32 +141,40 @@ class _MetaChips extends StatelessWidget {
   Widget build(BuildContext context) {
     if (manga.genres.isEmpty) return const SizedBox.shrink();
     return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
-      child: Wrap(
-        spacing: 8,
-        runSpacing: 8,
-        children: [
-          for (final genre in manga.genres.take(6))
-            Container(
-              padding:
-                  const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
-              decoration: BoxDecoration(
-                color: context.komaColors.surface,
-                borderRadius: BorderRadius.circular(20),
-                border: Border.all(
-                  color: context.komaHairline(
-                    Colors.white.withValues(alpha: 0.06),
+      padding: const EdgeInsets.only(top: 14),
+      child: SingleChildScrollView(
+        key: const ValueKey('detail_genre_chips_scroll'),
+        scrollDirection: Axis.horizontal,
+        physics: const BouncingScrollPhysics(),
+        padding: const EdgeInsets.symmetric(horizontal: 20),
+        child: Row(
+          children: [
+            for (var i = 0; i < manga.genres.length; i++) ...[
+              if (i > 0) const SizedBox(width: 6),
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                decoration: BoxDecoration(
+                  color: context.komaColors.surface,
+                  borderRadius: BorderRadius.circular(20),
+                  border: Border.all(
+                    color: context.komaHairline(
+                      Colors.white.withValues(alpha: 0.06),
+                    ),
+                  ),
+                ),
+                child: Text(
+                  manga.genres[i],
+                  maxLines: 1,
+                  softWrap: false,
+                  style: context.komaText.label.copyWith(
+                    fontWeight: FontWeight.w600,
                   ),
                 ),
               ),
-              child: Text(
-                genre,
-                style: context.komaText.label.copyWith(
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ),
-        ],
+            ],
+          ],
+        ),
       ),
     );
   }

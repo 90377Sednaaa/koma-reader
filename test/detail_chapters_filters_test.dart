@@ -231,14 +231,18 @@ void main() {
     expect(rowAfter, rowBefore);
   });
 
-  testWidgets('chapter list shows up to 15 rows without dead space',
+  testWidgets('chapter list renders flat up to 30 rows per page without nested scrolling',
       (tester) async {
-    // 120 chapters: the viewport caps at 15 rows (15 * 50px row pitch).
+    // 120 chapters: flat page shows 30 rows (30 * 60px) using NeverScrollableScrollPhysics.
     await pumpDetail(tester, chapterCount: 120);
     final listFinder = find.ancestor(
         of: find.text('Ch. 15'), matching: find.byType(ListView));
     expect(listFinder, findsOneWidget);
-    expect(tester.getRect(listFinder).height, closeTo(15 * 60.0, 1.0));
+    expect(tester.getRect(listFinder).height, closeTo(30 * 60.0, 1.0));
+    expect(
+      tester.widget<ListView>(listFinder).physics,
+      isA<NeverScrollableScrollPhysics>(),
+    );
   });
 
   testWidgets('short lists shrink instead of leaving dead space',
@@ -272,18 +276,18 @@ void main() {
   });
 
   testWidgets(
-      'chapter batch pager centers rangeLabel without dropdown arrow and opens picker',
+      'chapter batch pager renders top and bottom bars, centers rangeLabel, and opens picker',
       (tester) async {
     await pumpDetail(tester, chapterCount: 120);
 
     final leftChevron = find.byIcon(Icons.chevron_left_rounded);
     final rightChevron = find.byIcon(Icons.chevron_right_rounded);
-    expect(leftChevron, findsOneWidget);
-    expect(rightChevron, findsOneWidget);
+    expect(leftChevron, findsNWidgets(2));
+    expect(rightChevron, findsNWidgets(2));
     expect(find.byIcon(Icons.arrow_drop_down_rounded), findsNothing);
 
     final pagerRow = find.ancestor(
-      of: leftChevron,
+      of: leftChevron.first,
       matching: find.byType(Row),
     ).first;
     final pill = find.descendant(
@@ -307,7 +311,8 @@ void main() {
     await tester.tap(pill);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
-    expect(find.text('Jump to Chapter / Page'), findsOneWidget);
+    expect(find.text('Jump to Page'), findsOneWidget);
+    expect(find.byType(TextField), findsNothing);
   });
 
   testWidgets(

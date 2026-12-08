@@ -9,7 +9,7 @@ import '../models/chapter.dart';
 /// tests share one definition of a page.
 
 /// Rows shown per chapter page.
-const int chapterPageSize = 100;
+const int chapterPageSize = 30;
 
 int _normalizedPageSize(int pageSize) => pageSize < 1 ? 1 : pageSize;
 

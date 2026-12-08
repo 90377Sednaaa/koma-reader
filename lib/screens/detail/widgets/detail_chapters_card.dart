@@ -37,7 +37,6 @@ class _ChaptersCard extends StatefulWidget {
     required this.chapters,
     required this.loading,
     required this.error,
-    required this.expanded,
     required this.onRetry,
     this.onSearchAllSources,
     this.missingSource = false,
@@ -49,7 +48,6 @@ class _ChaptersCard extends StatefulWidget {
     required this.completedChapterIds,
     this.chapterRecords = const {},
     this.pinnedChapterId = '',
-    required this.onToggle,
     required this.onOpenChapter,
     this.onPinChapter,
     this.onClearPin,
@@ -70,7 +68,6 @@ class _ChaptersCard extends StatefulWidget {
   final List<Chapter>? chapters;
   final bool loading;
   final String? error;
-  final bool expanded;
   final VoidCallback onRetry;
   final VoidCallback? onSearchAllSources;
 
@@ -109,7 +106,6 @@ class _ChaptersCard extends StatefulWidget {
   /// Chapter pinned as the resume anchor ('' when none).
   final String pinnedChapterId;
 
-  final VoidCallback onToggle;
   final ValueChanged<Chapter>? onOpenChapter;
   final ValueChanged<Chapter>? onPinChapter;
 
@@ -165,10 +161,6 @@ class _ChaptersCardState extends State<_ChaptersCard> {
 
   /// Hide chapters already recorded in [completedChapterIds].
   bool get _unreadOnly => widget.viewOptions.unreadOnly;
-
-  /// The chapter list's scroll position. Order/filter/page changes reset
-  /// it - with a 15-row viewport a stale pixel offset lands mid-list.
-  final ScrollController _listScroll = ScrollController();
 
   /// Row count of the filtered view, refreshed each build (the pager's
   /// page count derives from it).
@@ -256,7 +248,6 @@ class _ChaptersCardState extends State<_ChaptersCard> {
     // the pager returns to the first page of the new view.
     if (widget.viewOptions != oldWidget.viewOptions) {
       _selectedPage = 1;
-      _resetListScroll();
     }
   }
 
@@ -323,17 +314,6 @@ class _ChaptersCardState extends State<_ChaptersCard> {
         DownloadTaskStatus.downloaded;
   }
 
-  @override
-  void dispose() {
-    _listScroll.dispose();
-    super.dispose();
-  }
-
-  void _resetListScroll() {
-    if (!_listScroll.hasClients) return;
-    _listScroll.jumpTo(0);
-  }
-
   /// Pushes a view-options change to the screen and resets the pager.
   ///
   /// The screen owns the options so the top-bar sheet and this row edit
@@ -342,7 +322,6 @@ class _ChaptersCardState extends State<_ChaptersCard> {
     widget.onClearChapterSelection?.call();
     setState(() {
       _selectedPage = 1;
-      _resetListScroll();
     });
     widget.onViewOptionsChanged?.call(options);
   }
@@ -357,7 +336,6 @@ class _ChaptersCardState extends State<_ChaptersCard> {
     if (clamped == _selectedPage) return;
     unawaited(HapticFeedback.selectionClick());
     setState(() => _selectedPage = clamped);
-    _resetListScroll();
   }
 
   void _openPagePicker(List<Chapter>? chapters, int currentPage, int totalPages) {
@@ -443,6 +421,7 @@ class _ChaptersCardState extends State<_ChaptersCard> {
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 0, 20, 0),
       child: Container(
+        key: const ValueKey('detail_chapters_card'),
         clipBehavior: Clip.antiAlias,
         decoration: BoxDecoration(
           color: colors.surface.withValues(alpha: 0.85),
@@ -459,19 +438,12 @@ class _ChaptersCardState extends State<_ChaptersCard> {
           clipBehavior: Clip.antiAlias,
           child: Column(
             children: [
-              InkWell(
-                onTap: widget.onToggle,
-                borderRadius: widget.expanded
-                    ? const BorderRadius.vertical(top: Radius.circular(20))
-                    : BorderRadius.circular(20),
-                splashColor: colors.primary.withValues(alpha: 0.08),
-                highlightColor: Colors.white.withValues(alpha: 0.04),
-                child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 13, 12, 13),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 14, 14, 10),
                 child: Row(
                   children: [
                     Icon(Icons.format_list_numbered_rounded,
-                        size: 17, color: colors.primary.withValues(alpha: .9)),
+                        size: 17, color: colors.textMuted),
                     const SizedBox(width: 10),
                     const Text(
                       'Chapters',
@@ -496,176 +468,149 @@ class _ChaptersCardState extends State<_ChaptersCard> {
                           ),
                         ),
                       ),
-                    AnimatedRotation(
-                      turns: widget.expanded ? 0.5 : 0,
-                      duration: KomaDurations.medium2,
-                      curve: KomaSpringCurves.expressiveDefaultSpatial,
-                      child: Icon(Icons.keyboard_arrow_down_rounded,
-                          size: 20, color: colors.textMuted),
-                    ),
                   ],
                 ),
               ),
-            ),
-            AnimatedCrossFade(
-              duration: KomaDurations.medium2,
-              sizeCurve: KomaSpringCurves.standardDefaultSpatial,
-              crossFadeState: widget.expanded
-                  ? CrossFadeState.showFirst
-                  : CrossFadeState.showSecond,
-              firstChild: widget.loading
-                  ? const _ChaptersCardSkeleton()
-                  : widget.missingSource
-                      ? _MissingSourceBlock(
-                          label: widget.missingSourceLabel,
-                          onOpenExtensions: widget.onOpenExtensions,
-                          onMatchSource: widget.onMatchSource,
-                        )
-                      : widget.error != null && chapters == null
-                      ? SizedBox(
-                          height: 340,
-                          child: Center(
-                            child: Padding(
-                              padding: const EdgeInsets.all(16),
-                              child: Column(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(Icons.cloud_off_rounded,
-                                      size: 34, color: colors.textMuted),
-                                  const SizedBox(height: 12),
-                                  Text(
-                                    widget.error!,
-                                    textAlign: TextAlign.center,
-                                    style: context.komaText.bodySmall,
-                                  ),
-                                  const SizedBox(height: 14),
-                                  Wrap(
-                                    spacing: 10,
-                                    runSpacing: 10,
-                                    alignment: WrapAlignment.center,
-                                    children: [
-                                      FilledButton.icon(
-                                        onPressed: widget.onRetry,
-                                        icon: const Icon(Icons.refresh_rounded,
-                                            size: 17),
-                                        label: const Text('Retry'),
-                                      ),
-                                      if (widget.onSearchAllSources != null)
-                                        OutlinedButton.icon(
-                                          onPressed: widget.onSearchAllSources,
-                                          icon: const Icon(Icons.search_rounded,
-                                              size: 17),
-                                          label: const Text('Search all sources'),
-                                        ),
-                                    ],
-                                  ),
-                                ],
-                              ),
-                            ),
+              if (widget.loading)
+                const _ChaptersCardSkeleton()
+              else if (widget.missingSource)
+                _MissingSourceBlock(
+                  label: widget.missingSourceLabel,
+                  onOpenExtensions: widget.onOpenExtensions,
+                  onMatchSource: widget.onMatchSource,
+                )
+              else if (widget.error != null && chapters == null)
+                SizedBox(
+                  height: 340,
+                  child: Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.cloud_off_rounded,
+                              size: 34, color: colors.textMuted),
+                          const SizedBox(height: 12),
+                          Text(
+                            widget.error!,
+                            textAlign: TextAlign.center,
+                            style: context.komaText.bodySmall,
                           ),
-                        )
-                      : Column(
-                            mainAxisSize: MainAxisSize.min,
+                          const SizedBox(height: 14),
+                          Wrap(
+                            spacing: 10,
+                            runSpacing: 10,
+                            alignment: WrapAlignment.center,
                             children: [
-                              if (chapters != null && chapters.isNotEmpty)
-                                Padding(
-                                  padding:
-                                      const EdgeInsets.fromLTRB(12, 8, 12, 4),
-                                  // Fixed-height row: the Reset button's
-                                  // appearance must never grow it and
-                                  // shift the rows below.
-                                  child: SizedBox(
-                                    height: 32,
-                                    child: Row(
-                                      children: [
-                                        _CardToggleButton(
-                                          tooltip: _ascending
-                                              ? 'Newest first'
-                                              : 'Oldest first',
-                                          icon: Icons.swap_vert_rounded,
-                                          active: _ascending,
-                                          onTap: () => _setView(
-                                            widget.viewOptions.copyWith(
-                                              ascending: !_ascending,
-                                            ),
-                                          ),
-                                        ),
-                                        const SizedBox(width: 8),
-                                        _CardToggleButton(
-                                          tooltip: 'Show unread chapters only',
-                                          label: 'Unread',
-                                          active: _unreadOnly,
-                                          onTap: () => _setView(
-                                            widget.viewOptions.copyWith(
-                                              unreadOnly: !_unreadOnly,
-                                            ),
-                                          ),
-                                        ),
-                                        const Spacer(),
-                                        if (_ascending ||
-                                            _unreadOnly ||
-                                            widget.viewOptions.downloadedOnly ||
-                                            widget
-                                                .viewOptions
-                                                .hiddenOrigins
-                                                .isNotEmpty)
-                                          TextButton(
-                                            onPressed: () => _setView(
-                                              widget.viewOptions.copyWith(
-                                                ascending: false,
-                                                unreadOnly: false,
-                                                downloadedOnly: false,
-                                                hiddenOrigins:
-                                                    const <String>{},
-                                              ),
-                                            ),
-                                            style: TextButton.styleFrom(
-                                              visualDensity:
-                                                  VisualDensity.compact,
-                                              tapTargetSize: MaterialTapTargetSize
-                                                  .shrinkWrap,
-                                              minimumSize:
-                                                  const Size(0, 30),
-                                              padding: const EdgeInsets
-                                                  .symmetric(horizontal: 8),
-                                            ),
-                                            child: Text(
-                                              'Reset',
-                                              style: context.komaText.label
-                                                  .copyWith(
-                                                fontWeight: FontWeight.w700,
-                                                color: colors.textMuted,
-                                              ),
-                                            ),
-                                          ),
-                                      ],
+                              FilledButton.icon(
+                                onPressed: widget.onRetry,
+                                icon: const Icon(Icons.refresh_rounded,
+                                    size: 17),
+                                label: const Text('Retry'),
+                              ),
+                              if (widget.onSearchAllSources != null)
+                                OutlinedButton.icon(
+                                  onPressed: widget.onSearchAllSources,
+                                  icon: const Icon(Icons.search_rounded,
+                                      size: 17),
+                                  label: const Text('Search all sources'),
+                                ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                )
+              else
+                Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (chapters != null && chapters.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+                        // Fixed-height row: the Reset button's
+                        // appearance must never grow it and
+                        // shift the rows below.
+                        child: SizedBox(
+                          height: 32,
+                          child: Row(
+                            children: [
+                              _CardToggleButton(
+                                tooltip: _ascending
+                                    ? 'Newest first'
+                                    : 'Oldest first',
+                                icon: Icons.swap_vert_rounded,
+                                active: _ascending,
+                                onTap: () => _setView(
+                                  widget.viewOptions.copyWith(
+                                    ascending: !_ascending,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              _CardToggleButton(
+                                tooltip: 'Show unread chapters only',
+                                label: 'Unread',
+                                active: _unreadOnly,
+                                onTap: () => _setView(
+                                  widget.viewOptions.copyWith(
+                                    unreadOnly: !_unreadOnly,
+                                  ),
+                                ),
+                              ),
+                              const Spacer(),
+                              if (_ascending ||
+                                  _unreadOnly ||
+                                  widget.viewOptions.downloadedOnly ||
+                                  widget.viewOptions.hiddenOrigins.isNotEmpty)
+                                TextButton(
+                                  onPressed: () => _setView(
+                                    widget.viewOptions.copyWith(
+                                      ascending: false,
+                                      unreadOnly: false,
+                                      downloadedOnly: false,
+                                      hiddenOrigins: const <String>{},
+                                    ),
+                                  ),
+                                  style: TextButton.styleFrom(
+                                    visualDensity: VisualDensity.compact,
+                                    tapTargetSize:
+                                        MaterialTapTargetSize.shrinkWrap,
+                                    minimumSize: const Size(0, 30),
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 8),
+                                  ),
+                                  child: Text(
+                                    'Reset',
+                                    style: context.komaText.label.copyWith(
+                                      fontWeight: FontWeight.w700,
+                                      color: colors.textMuted,
                                     ),
                                   ),
                                 ),
-                              if (pageCount > 1)
-                                _PageSelector(
-                                  page: safePage,
-                                  pageCount: pageCount,
-                                  rangeLabel: rangeLabel,
-                                  onPage: _goToPage,
-                                  onOpenPicker: () => _openPagePicker(visible, safePage, pageCount),
-                                ),
-                              if (visible != null && visible.isNotEmpty)
-                                SizedBox(
-                                  // 15-row viewport (see _chapterRowExtent);
-                                  // shorter lists shrink, no dead space.
-                                  height: visible.length.clamp(1, 15) *
-                                      _chapterRowExtent,
-                                  child: ListView.builder(
-                                    controller: _listScroll,
-                                    primary: false,
-                                    physics: const ClampingScrollPhysics(),
-                                    itemExtent: _chapterRowExtent,
-                                    scrollCacheExtent:
-                                        const ScrollCacheExtent.pixels(500),
-                                    padding: EdgeInsets.zero,
-                                    itemCount: rows.length,
-                                  itemBuilder: (context, i) {
+                            ],
+                          ),
+                        ),
+                      ),
+                    if (pageCount > 1)
+                      _PageSelector(
+                        page: safePage,
+                        pageCount: pageCount,
+                        rangeLabel: rangeLabel,
+                        onPage: _goToPage,
+                        onOpenPicker: () =>
+                            _openPagePicker(visible, safePage, pageCount),
+                      ),
+                    if (visible != null && visible.isNotEmpty)
+                      ListView.builder(
+                        shrinkWrap: true,
+                        primary: false,
+                        physics: const NeverScrollableScrollPhysics(),
+                        itemExtent: _chapterRowExtent,
+                        padding: EdgeInsets.zero,
+                        itemCount: rows.length,
+                        itemBuilder: (context, i) {
                                     final chapter = rows[i];
                                     final ascendingIndex =
                                         _ascendingIndexOf(chapter);
@@ -1006,12 +951,18 @@ class _ChaptersCardState extends State<_ChaptersCard> {
                                     );
                                   },
                                 ),
-                              ),
-                            ],
-                          ),
-              secondChild: const SizedBox(width: double.infinity),
-            ),
-          ],
+                      if (pageCount > 1 && rows.isNotEmpty)
+                        _PageSelector(
+                          page: safePage,
+                          pageCount: pageCount,
+                          rangeLabel: rangeLabel,
+                          onPage: _goToPage,
+                          onOpenPicker: () =>
+                              _openPagePicker(visible, safePage, pageCount),
+                        ),
+                  ],
+                ),
+            ],
           ),
         ),
       ),

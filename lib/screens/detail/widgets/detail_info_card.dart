@@ -284,7 +284,7 @@ class _DetailRow extends StatelessWidget {
             child: Icon(
               icon,
               size: 16,
-              color: colors.primary.withValues(alpha: 0.9),
+              color: colors.textMuted,
             ),
           ),
           const SizedBox(width: 10),

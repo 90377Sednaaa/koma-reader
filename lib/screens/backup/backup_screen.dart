@@ -1248,11 +1248,7 @@ class _BackupScreenState extends State<BackupScreen> {
             Text(
               'Your library lives on this device. Export it as a '
               'Mihon-compatible backup, or restore one you made earlier.',
-              style: TextStyle(
-                fontSize: 13,
-                height: 1.35,
-                color: colors.textMuted,
-              ),
+              style: context.komaText.bodySmall,
             ),
             const SizedBox(height: 16),
             _ExportCard(
@@ -1326,26 +1322,201 @@ ButtonStyle _backupPrimaryButtonStyle(KomaColors colors) =>
       // Readable on bright preset accents (Catppuccin lavender, Monochrome
       // silver) where hardcoded white dropped to ~1.5:1.
       foregroundColor: colors.onPrimary,
-      minimumSize: const Size(0, 46),
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      minimumSize: const Size(0, 44),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-      textStyle: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
+      textStyle: KomaText.bodyStrong,
     );
 
 ButtonStyle _backupSecondaryButtonStyle(BuildContext context, KomaColors colors) =>
     FilledButton.styleFrom(
       backgroundColor: colors.surfaceHigh,
       foregroundColor: colors.textPrimary,
-      minimumSize: const Size(0, 46),
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      minimumSize: const Size(0, 44),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(14),
         side: BorderSide(
           color: context.komaHairline(const Color(0x1FFFFFFF)),
         ),
       ),
-      textStyle: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+      textStyle: KomaText.bodyStrong,
     );
+
+ButtonStyle _backupInlineTextButtonStyle(KomaColors colors) =>
+    TextButton.styleFrom(
+      foregroundColor: colors.primary,
+      textStyle: KomaText.bodySmallStrong,
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      minimumSize: const Size(0, 36),
+    );
+
+String _formatBackupTimestamp(DateTime dt) {
+  final local = dt.toLocal();
+  const months = [
+    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+  ];
+  final hour12 = local.hour % 12 == 0 ? 12 : local.hour % 12;
+  final minute = local.minute.toString().padLeft(2, '0');
+  final period = local.hour >= 12 ? 'PM' : 'AM';
+  return '${months[local.month - 1]} ${local.day}, $hour12:$minute $period';
+}
+
+class _ExportChecklistTile extends StatelessWidget {
+  const _ExportChecklistTile({
+    required this.title,
+    required this.value,
+    required this.enabled,
+    required this.onChanged,
+  });
+
+  final String title;
+  final bool value;
+  final bool enabled;
+  final ValueChanged<bool> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.komaColors;
+    return InkWell(
+      onTap: enabled ? () => onChanged(!value) : null,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(
+                title,
+                style: context.komaText.bodySmallStrong.copyWith(
+                  color: enabled ? colors.textPrimary : colors.textMuted,
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            SizedBox(
+              width: 24,
+              height: 24,
+              child: Checkbox(
+                value: value,
+                activeColor: colors.primary,
+                checkColor: colors.onPrimary,
+                side: BorderSide(color: colors.textMuted, width: 1.5),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(5),
+                ),
+                visualDensity: VisualDensity.compact,
+                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                onChanged: enabled ? (v) => onChanged(v ?? false) : null,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _BackupSegmentOption<T> {
+  const _BackupSegmentOption({
+    required this.value,
+    required this.label,
+    this.key,
+  });
+
+  final T value;
+  final String label;
+  final Key? key;
+}
+
+class _BackupSegmentedControl<T> extends StatelessWidget {
+  const _BackupSegmentedControl({
+    required this.options,
+    required this.selected,
+    required this.onSelected,
+    this.enabled = true,
+  });
+
+  final List<_BackupSegmentOption<T>> options;
+  final T selected;
+  final ValueChanged<T> onSelected;
+  final bool enabled;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.komaColors;
+    return Container(
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: colors.surfaceHigh,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: context.komaHairline(const Color(0x14FFFFFF)),
+        ),
+      ),
+      child: Row(
+        children: [
+          for (final option in options)
+            Expanded(
+              child: _BackupSegmentCell(
+                key: option.key,
+                label: option.label,
+                selected: option.value == selected,
+                enabled: enabled,
+                onTap: () => onSelected(option.value),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _BackupSegmentCell extends StatelessWidget {
+  const _BackupSegmentCell({
+    super.key,
+    required this.label,
+    required this.selected,
+    required this.enabled,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final bool enabled;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.komaColors;
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(9),
+        onTap: enabled ? onTap : null,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 160),
+          curve: Curves.easeOutCubic,
+          height: 38,
+          alignment: Alignment.center,
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          decoration: BoxDecoration(
+            color: selected ? colors.primary : Colors.transparent,
+            borderRadius: BorderRadius.circular(9),
+          ),
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: context.komaText.bodySmallStrong.copyWith(
+              color: selected ? colors.onPrimary : colors.textMuted,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
 
 class _ExportCard extends StatelessWidget {
   const _ExportCard({
@@ -1376,6 +1547,11 @@ class _ExportCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = context.komaColors;
     final disabled = blocked || busyTachibk || busyJson;
+    final divider = Divider(
+      height: 1,
+      thickness: 1,
+      color: context.komaHairline(const Color(0x12FFFFFF)),
+    );
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
@@ -1388,11 +1564,11 @@ class _ExportCard extends StatelessWidget {
         children: [
           Row(
             children: [
-              Icon(Icons.ios_share_rounded, size: 18, color: colors.primary),
+              Icon(Icons.ios_share_rounded, size: 18, color: colors.textMuted),
               const SizedBox(width: 8),
-              const Text(
+              Text(
                 'Export',
-                style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700),
+                style: context.komaText.subtitle,
               ),
             ],
           ),
@@ -1400,55 +1576,66 @@ class _ExportCard extends StatelessWidget {
           Text(
             'Saves every title, reading position, category, repo URL and '
             'preference into a .tachibk (Mihon-compatible) or readable .json file.',
-            style: TextStyle(fontSize: 12, height: 1.3, color: colors.textMuted),
-          ),
-          const SizedBox(height: 10),
-          Wrap(
-            key: const ValueKey('backup_export_selection'),
-            spacing: 8,
-            runSpacing: 6,
-            children: [
-              FilterChip(
-                label: const Text('Local progress'),
-                selected: selection.includeLocalProgress,
-                onSelected: disabled
-                    ? null
-                    : (v) => onSelectionChanged(
-                        selection.copyWith(includeLocalProgress: v)),
-              ),
-              FilterChip(
-                label: const Text('History'),
-                selected: selection.includeHistory,
-                onSelected: disabled
-                    ? null
-                    : (v) => onSelectionChanged(
-                        selection.copyWith(includeHistory: v)),
-              ),
-              FilterChip(
-                label: const Text('Trackers'),
-                selected: selection.includeTrackers,
-                onSelected: disabled
-                    ? null
-                    : (v) => onSelectionChanged(
-                        selection.copyWith(includeTrackers: v)),
-              ),
-              FilterChip(
-                label: const Text('Extension settings'),
-                selected: selection.includeSourcePrefs,
-                onSelected: disabled
-                    ? null
-                    : (v) => onSelectionChanged(
-                        selection.copyWith(includeSourcePrefs: v)),
-              ),
-            ],
+            style: context.komaText.bodySmall,
           ),
           const SizedBox(height: 12),
+          Container(
+            key: const ValueKey('backup_export_selection'),
+            clipBehavior: Clip.antiAlias,
+            decoration: BoxDecoration(
+              color: colors.surfaceHigh,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(
+                color: context.komaHairline(const Color(0x14FFFFFF)),
+              ),
+            ),
+            child: Column(
+              children: [
+                _ExportChecklistTile(
+                  title: 'Local progress',
+                  value: selection.includeLocalProgress,
+                  enabled: !disabled,
+                  onChanged: (v) => onSelectionChanged(
+                    selection.copyWith(includeLocalProgress: v),
+                  ),
+                ),
+                divider,
+                _ExportChecklistTile(
+                  title: 'History',
+                  value: selection.includeHistory,
+                  enabled: !disabled,
+                  onChanged: (v) => onSelectionChanged(
+                    selection.copyWith(includeHistory: v),
+                  ),
+                ),
+                divider,
+                _ExportChecklistTile(
+                  title: 'Trackers',
+                  value: selection.includeTrackers,
+                  enabled: !disabled,
+                  onChanged: (v) => onSelectionChanged(
+                    selection.copyWith(includeTrackers: v),
+                  ),
+                ),
+                divider,
+                _ExportChecklistTile(
+                  title: 'Extension settings',
+                  value: selection.includeSourcePrefs,
+                  enabled: !disabled,
+                  onChanged: (v) => onSelectionChanged(
+                    selection.copyWith(includeSourcePrefs: v),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 14),
           Row(
             children: [
               Expanded(
                 flex: 3,
                 child: SizedBox(
-                  height: 46,
+                  height: 44,
                   child: FilledButton.icon(
                     key: const ValueKey('backup_create_button'),
                     style: _backupPrimaryButtonStyle(colors),
@@ -1459,14 +1646,11 @@ class _ExportCard extends StatelessWidget {
                             size: 16,
                             color: colors.onPrimary,
                           )
-                        : const Icon(Icons.save_alt_rounded, size: 18),
-                    label: const FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: Text(
-                        'Create backup',
-                        maxLines: 1,
-                        softWrap: false,
-                      ),
+                        : const Icon(Icons.save_alt_rounded, size: 17),
+                    label: const Text(
+                      'Create backup',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                     ),
                   ),
                 ),
@@ -1475,7 +1659,7 @@ class _ExportCard extends StatelessWidget {
               Expanded(
                 flex: 2,
                 child: SizedBox(
-                  height: 46,
+                  height: 44,
                   child: FilledButton.tonalIcon(
                     key: const ValueKey('backup_export_json_button'),
                     style: _backupSecondaryButtonStyle(context, colors),
@@ -1486,14 +1670,11 @@ class _ExportCard extends StatelessWidget {
                             size: 16,
                             color: colors.textPrimary,
                           )
-                        : const Icon(Icons.data_object_rounded, size: 18),
-                    label: const FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: Text(
-                        'JSON',
-                        maxLines: 1,
-                        softWrap: false,
-                      ),
+                        : const Icon(Icons.data_object_rounded, size: 17),
+                    label: const Text(
+                      'JSON',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                     ),
                   ),
                 ),
@@ -1535,6 +1716,7 @@ class _ImportCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.komaColors;
+    final disabled = busy || blocked;
     return Container(
       key: const ValueKey('backup_import_card'),
       padding: const EdgeInsets.all(16),
@@ -1548,60 +1730,99 @@ class _ImportCard extends StatelessWidget {
         children: [
           Row(
             children: [
-              Icon(Icons.restore_rounded, size: 18, color: colors.textPrimary),
+              Icon(Icons.restore_rounded, size: 18, color: colors.textMuted),
               const SizedBox(width: 8),
-              const Text(
+              Text(
                 'Import',
-                style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700),
+                style: context.komaText.subtitle,
               ),
             ],
           ),
           const SizedBox(height: 4),
           Text(
             'Restore a Koma or Mihon backup file into this device.',
-            style: TextStyle(fontSize: 12, height: 1.3, color: colors.textMuted),
+            style: context.komaText.bodySmall,
           ),
           const SizedBox(height: 14),
           SizedBox(
             width: double.infinity,
-            height: 46,
+            height: 44,
             child: FilledButton.icon(
               key: const ValueKey('backup_restore_button'),
               style: _backupPrimaryButtonStyle(colors),
-              onPressed: (busy || blocked) ? null : onRestore,
+              onPressed: disabled ? null : onRestore,
               icon: busy
                   ? KomaMorphingLoader(
                       key: const ValueKey('backup_restore_loader'),
                       size: 16,
                       color: colors.onPrimary,
                     )
-                  : const Icon(Icons.file_open_rounded, size: 18),
-              label: const FittedBox(
-                fit: BoxFit.scaleDown,
-                child: Text(
-                  'Restore backup',
-                  maxLines: 1,
-                  softWrap: false,
-                ),
+                  : const Icon(Icons.file_open_rounded, size: 17),
+              label: const Text(
+                'Restore backup',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
               ),
             ),
           ),
           if (latestSnapshot != null && onRestoreLatestSnapshot != null) ...[
-            const SizedBox(height: 8),
-            SizedBox(
-              width: double.infinity,
-              height: 42,
-              child: FilledButton.tonalIcon(
+            const SizedBox(height: 10),
+            Material(
+              color: colors.surfaceHigh,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
+                side: BorderSide(
+                  color: context.komaHairline(const Color(0x1FFFFFFF)),
+                ),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: InkWell(
                 key: const ValueKey('backup_restore_latest_button'),
-                style: _backupSecondaryButtonStyle(context, colors),
-                onPressed: (busy || blocked) ? null : onRestoreLatestSnapshot,
-                icon: const Icon(Icons.history_rounded, size: 17),
-                label: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: Text(
-                    'Restore latest snapshot (${latestSnapshot!.fileName})',
-                    maxLines: 1,
-                    softWrap: false,
+                onTap: disabled ? null : onRestoreLatestSnapshot,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 10,
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.history_rounded,
+                        size: 18,
+                        color: colors.textMuted,
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Restore latest snapshot',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: context.komaText.bodySmallStrong.copyWith(
+                                color: disabled
+                                    ? colors.textMuted
+                                    : colors.textPrimary,
+                              ),
+                            ),
+                            const SizedBox(height: 1),
+                            Text(
+                              '${_formatBackupTimestamp(latestSnapshot!.modifiedAt)} · ${formatDownloadBytes(latestSnapshot!.bytes)}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: context.komaText.meta,
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Icon(
+                        Icons.chevron_right_rounded,
+                        size: 18,
+                        color: colors.textMuted,
+                      ),
+                    ],
                   ),
                 ),
               ),
@@ -1836,12 +2057,12 @@ class _AutoBackupCard extends StatelessWidget {
         children: [
           Row(
             children: [
-              Icon(Icons.schedule_rounded, size: 18, color: colors.primary),
+              Icon(Icons.schedule_rounded, size: 18, color: colors.textMuted),
               const SizedBox(width: 8),
-              const Expanded(
+              Expanded(
                 child: Text(
                   'Automatic local backups',
-                  style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700),
+                  style: context.komaText.subtitle,
                 ),
               ),
               Switch.adaptive(
@@ -1853,39 +2074,39 @@ class _AutoBackupCard extends StatelessWidget {
           ),
           Text(
             'Periodically saves up to 5 $formatLabel snapshots in your backup folder.',
-            style: TextStyle(fontSize: 12, height: 1.3, color: colors.textMuted),
+            style: context.komaText.bodySmall,
           ),
           const SizedBox(height: 14),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
+          Text('Frequency', style: context.komaText.meta),
+          const SizedBox(height: 6),
+          _BackupSegmentedControl<int>(
+            options: [
               for (final option in _intervals)
-                KomaGlassPill(
-                  label: option.$1,
-                  selected: intervalHours == option.$2,
-                  onTap: () => onSelectInterval(option.$2),
-                ),
+                _BackupSegmentOption(value: option.$2, label: option.$1),
             ],
+            selected: intervalHours,
+            enabled: !disabled,
+            onSelected: onSelectInterval,
           ),
-          const SizedBox(height: 10),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              KomaGlassPill(
-                key: const ValueKey('auto_backup_format_tachibk'),
+          const SizedBox(height: 12),
+          Text('Format', style: context.komaText.meta),
+          const SizedBox(height: 6),
+          _BackupSegmentedControl<AutoBackupFormat>(
+            options: const [
+              _BackupSegmentOption(
+                key: ValueKey('auto_backup_format_tachibk'),
+                value: AutoBackupFormat.tachibk,
                 label: '.tachibk (Mihon)',
-                selected: format == AutoBackupFormat.tachibk,
-                onTap: () => onSelectFormat(AutoBackupFormat.tachibk),
               ),
-              KomaGlassPill(
-                key: const ValueKey('auto_backup_format_json'),
+              _BackupSegmentOption(
+                key: ValueKey('auto_backup_format_json'),
+                value: AutoBackupFormat.json,
                 label: 'JSON',
-                selected: format == AutoBackupFormat.json,
-                onTap: () => onSelectFormat(AutoBackupFormat.json),
               ),
             ],
+            selected: format,
+            enabled: !disabled,
+            onSelected: onSelectFormat,
           ),
           const SizedBox(height: 12),
           Container(
@@ -1907,20 +2128,13 @@ class _AutoBackupCard extends StatelessWidget {
                     children: [
                       Text(
                         'Backup folder',
-                        style: TextStyle(
-                          fontSize: 11,
-                          color: colors.textMuted,
-                        ),
+                        style: context.komaText.meta,
                       ),
                       Text(
                         _displayFolderLabel(),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w600,
-                          color: colors.textPrimary,
-                        ),
+                        style: context.komaText.bodySmallStrong,
                       ),
                     ],
                   ),
@@ -1938,6 +2152,7 @@ class _AutoBackupCard extends StatelessWidget {
                   ),
                 TextButton(
                   key: const ValueKey('auto_backup_pick_folder'),
+                  style: _backupInlineTextButtonStyle(colors),
                   onPressed: disabled ? null : onPickFolder,
                   child: folderBusy
                       ? KomaMorphingLoader(
@@ -1953,7 +2168,7 @@ class _AutoBackupCard extends StatelessWidget {
           const SizedBox(height: 12),
           SizedBox(
             width: double.infinity,
-            height: 46,
+            height: 44,
             child: FilledButton.tonalIcon(
               key: const ValueKey('auto_backup_now_button'),
               style: _backupSecondaryButtonStyle(context, colors),
@@ -1964,14 +2179,11 @@ class _AutoBackupCard extends StatelessWidget {
                       size: 16,
                       color: colors.textPrimary,
                     )
-                  : const Icon(Icons.backup_rounded, size: 18),
-              label: const FittedBox(
-                fit: BoxFit.scaleDown,
-                child: Text(
-                  'Back up now',
-                  maxLines: 1,
-                  softWrap: false,
-                ),
+                  : const Icon(Icons.backup_rounded, size: 17),
+              label: const Text(
+                'Back up now',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
               ),
             ),
           ),
@@ -1980,8 +2192,12 @@ class _AutoBackupCard extends StatelessWidget {
             blockedHint: blocked ? 'Available when the current task finishes.' : null,
           ),
           if (snapshots.isNotEmpty) ...[
-            const SizedBox(height: 8),
-            const Divider(height: 1, thickness: 0.5, color: Colors.white12),
+            const SizedBox(height: 12),
+            Divider(
+              height: 1,
+              thickness: 1,
+              color: context.komaHairline(const Color(0x14FFFFFF)),
+            ),
             const SizedBox(height: 6),
             for (final snap in snapshots.take(5))
               Padding(
@@ -1993,21 +2209,14 @@ class _AutoBackupCard extends StatelessWidget {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            snap.fileName,
+                            _formatBackupTimestamp(snap.modifiedAt),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w600,
-                              color: colors.textPrimary,
-                            ),
+                            style: context.komaText.bodySmallStrong,
                           ),
                           Text(
-                            formatDownloadBytes(snap.bytes),
-                            style: TextStyle(
-                              fontSize: 11,
-                              color: colors.textMuted,
-                            ),
+                            '${formatDownloadBytes(snap.bytes)} · ${snap.fileName.endsWith('.json') ? 'JSON' : '.tachibk'}',
+                            style: context.komaText.meta,
                           ),
                         ],
                       ),
@@ -2023,6 +2232,7 @@ class _AutoBackupCard extends StatelessWidget {
                           disabled ? null : () => onShareSnapshot(snap),
                     ),
                     TextButton(
+                      style: _backupInlineTextButtonStyle(colors),
                       onPressed:
                           disabled ? null : () => onRestoreSnapshot(snap),
                       child: const Text('Restore'),

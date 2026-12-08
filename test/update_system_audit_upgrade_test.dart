@@ -382,4 +382,43 @@ void main() {
       expect(calls.length, beforeDisabled);
     });
   });
+
+  group('UpdateSettingsScreen consolidated rules & last-updated indicator', () {
+    testWidgets(
+      'shows Last updated row, removes redundant Skip On-Hold toggle, and decouples publication status',
+      (tester) async {
+        SharedPreferences.setMockInitialValues({});
+        final store = UpdateSettingsStore();
+        await store.load();
+
+        // Toggling publication-status filter must not overwrite included reading statuses.
+        await store.toggleIncludedStatus(UpdateEligibleStatus.completed, true);
+        await store.setSkipCompletedOrDropped(true);
+        expect(
+          store.includedStatuses.contains(UpdateEligibleStatus.completed),
+          isTrue,
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.buildTheme(
+              preset: AppThemePreset.values.first,
+              brightness: Brightness.dark,
+            ),
+            home: UpdateSettingsScreen(
+              settingsStore: store,
+              lastCheckedAtOverride: DateTime(2026, 12, 8, 11, 5),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const ValueKey('update_last_checked_row')), findsOneWidget);
+        expect(find.text('Last updated'), findsOneWidget);
+        expect(find.textContaining('11:05 AM'), findsOneWidget);
+        expect(find.text('Skip On-Hold titles'), findsNothing);
+        expect(find.text('Skip finished or cancelled series'), findsOneWidget);
+      },
+    );
+  });
 }

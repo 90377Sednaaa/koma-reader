@@ -188,12 +188,7 @@ void main() {
     final trackerPill = _pillRect(tester, trackerText);
     final statusPill = _pillRect(tester, find.byKey(const Key('status-button')));
     final chaptersCard = _pillRect(
-        tester,
-        // The header InkWell is a direct child of the chapters card, which
-        // keeps the anchor unambiguous (the details card can also render a
-        // 'Chapters' label when metadata exists).
-        find.ancestor(
-            of: find.text('Chapters'), matching: find.byType(InkWell)));
+        tester, find.byKey(const ValueKey('detail_chapters_card')));
 
     // The pills share the chapters card's horizontal inset instead of
     // hugging the screen edge.
