@@ -15,6 +15,30 @@ const String kDefaultGithubRepo = String.fromEnvironment(
   defaultValue: '90377Sednaaa/koma-reader',
 );
 
+/// One parsed item inside a [ReleaseNoteSection], preserving inline Markdown
+/// (`**bold**` and `` `code` ``) and bullet nesting level.
+class ReleaseNoteItem {
+  const ReleaseNoteItem({
+    required this.markdown,
+    this.indentLevel = 0,
+  });
+
+  final String markdown;
+  final int indentLevel;
+}
+
+/// A grouped section of release notes (e.g. `Added`, `Improved`, `Fixed`).
+class ReleaseNoteSection {
+  const ReleaseNoteSection({
+    this.heading,
+    required this.items,
+  });
+
+  /// Section title, or null for ungrouped top-level bullets.
+  final String? heading;
+  final List<ReleaseNoteItem> items;
+}
+
 /// Metadata for a published GitHub release.
 class AppReleaseInfo {
   const AppReleaseInfo({
@@ -40,6 +64,10 @@ class AppReleaseInfo {
   /// Clean, user-facing bullet summary parsed from [body].
   List<String> get summarizedNotes =>
       AppUpdateService.summarizeReleaseNotes(body);
+
+  /// Grouped sections preserving headings, nested bullets, and inline Markdown.
+  List<ReleaseNoteSection> get parsedSections =>
+      AppUpdateService.parseReleaseNotes(body);
 }
 
 /// Outcome of handing a downloaded update APK to Android's package installer.
@@ -492,8 +520,9 @@ class AppUpdateService {
       var line = rawLine.trim();
       if (line.isEmpty) continue;
 
-      // Skip markdown horizontal rules and GitHub boilerplate headings.
+      // Skip markdown horizontal rules, callout blockquotes, and GitHub boilerplate headings.
       if (RegExp(r'^[-*_]{3,}$').hasMatch(line)) continue;
+      if (line.startsWith('>')) continue;
       if (line.startsWith('#')) {
         final heading = line.replaceFirst(RegExp(r'^#+\s*'), '').toLowerCase();
         inNewContributors = heading.contains('new contributor');
@@ -551,6 +580,119 @@ class AppUpdateService {
       }
     }
     return bullets;
+  }
+
+  /// Parses GitHub release Markdown into grouped [ReleaseNoteSection]s while
+  /// preserving section headings (`### Added`, `### Fixed`, etc.), nested
+  /// sub-bullets, and inline `**bold**` / `` `code` `` markup.
+  static List<ReleaseNoteSection> parseReleaseNotes(String rawBody) {
+    final trimmed = rawBody.trim();
+    if (trimmed.isEmpty) return const [];
+
+    final sections = <ReleaseNoteSection>[];
+    String? currentHeading;
+    var currentItems = <ReleaseNoteItem>[];
+    final seen = <String>{};
+    var inNewContributors = false;
+
+    void flushSection() {
+      if (currentItems.isNotEmpty) {
+        sections.add(
+          ReleaseNoteSection(
+            heading: currentHeading,
+            items: List<ReleaseNoteItem>.unmodifiable(currentItems),
+          ),
+        );
+        currentItems = <ReleaseNoteItem>[];
+      }
+    }
+
+    for (final rawLine in trimmed.split(RegExp(r'\r?\n'))) {
+      final line = rawLine.trim();
+      if (line.isEmpty) continue;
+
+      // Skip markdown horizontal rules and GitHub callout blocks (e.g. > [!TIP]).
+      if (RegExp(r'^[-*_]{3,}$').hasMatch(line)) continue;
+      if (line.startsWith('>')) continue;
+      if (line.toLowerCase().contains('full changelog')) continue;
+
+      if (line.startsWith('#')) {
+        final headingText = line.replaceFirst(RegExp(r'^#+\s*'), '').trim();
+        final lowerHeading = headingText.toLowerCase();
+        inNewContributors = lowerHeading.contains('new contributor');
+        if (inNewContributors ||
+            headingText.isEmpty ||
+            lowerHeading == "what's changed" ||
+            lowerHeading == 'whats changed' ||
+            lowerHeading == 'changelog') {
+          continue;
+        }
+        flushSection();
+        currentHeading = headingText;
+        continue;
+      }
+      if (inNewContributors) continue;
+
+      // Measure leading indentation (tabs count as 2 spaces) for sub-bullets.
+      final expandedLeading = rawLine.replaceAll('\t', '  ');
+      final leadingSpaces =
+          expandedLeading.length - expandedLeading.trimLeft().length;
+      final isBullet = RegExp(r'^(?:[-*•]|\d+\.)\s+').hasMatch(line);
+      final indentLevel = (isBullet && leadingSpaces >= 2) ? 1 : 0;
+
+      var text = line.replaceFirst(RegExp(r'^(?:[-*•]|\d+\.)\s+'), '');
+
+      // Strip GitHub auto-generated trailing "by @user in https://..." & PR links.
+      text = text.replaceAll(
+        RegExp(r'\s+by\s+@[\w-]+\s+in\s+https?://\S+\s*$',
+            caseSensitive: false),
+        '',
+      );
+      text = text.replaceAll(RegExp(r'\s*\(https?://\S+\)\s*$'), '');
+      text = text.replaceAll(RegExp(r'\s*https?://\S+\s*$'), '');
+      text = text.trim();
+      if (text.isEmpty) continue;
+
+      // Skip internal version-bump / handoff-only commits in auto notes.
+      final lower = text.toLowerCase();
+      if (lower.startsWith('chore(release):') ||
+          lower.startsWith('docs: phase') ||
+          lower.startsWith('merge pull request') ||
+          lower.startsWith('merge branch')) {
+        continue;
+      }
+
+      // Convert conventional commit prefix (`feat(backup): foo` -> `**Backup:** Foo`).
+      final conv = RegExp(
+        r'^(?:feat|fix|perf|refactor|style|docs|chore|build|ci)(?:\(([^)]+)\))?!?:\s*(.+)$',
+        caseSensitive: false,
+      ).firstMatch(text);
+      if (conv != null) {
+        final scope = conv.group(1)?.trim() ?? '';
+        var desc = conv.group(2)?.trim() ?? '';
+        if (desc.isEmpty) continue;
+        desc = desc[0].toUpperCase() + desc.substring(1);
+        if (scope.isNotEmpty) {
+          final cleanScope = scope[0].toUpperCase() + scope.substring(1);
+          text = '**$cleanScope:** $desc';
+        } else {
+          text = desc;
+        }
+      } else if (!text.startsWith('**') && !text.startsWith('`')) {
+        text = text[0].toUpperCase() + text.substring(1);
+      }
+
+      final dedupeKey =
+          text.replaceAll('**', '').replaceAll('`', '').toLowerCase();
+      if (seen.add(dedupeKey)) {
+        currentItems.add(
+          ReleaseNoteItem(markdown: text, indentLevel: indentLevel),
+        );
+      }
+    }
+
+    flushSection();
+    return sections;
   }
 
   static ({Uri url, int? sizeBytes})? _pickPreferredApk(

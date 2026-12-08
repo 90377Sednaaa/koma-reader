@@ -2,6 +2,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:koma/screens/profile/about_screen.dart';
 import 'package:koma/screens/profile/open_source_licenses_screen.dart';
@@ -231,5 +232,66 @@ void main() {
       expect(find.text('Your controls'), findsOneWidget);
       expect(find.text('Changes to this policy'), findsOneWidget);
     }
+  });
+
+  testWidgets('Full-screen update page renders grouped Markdown headings and Skip this version',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    tester.view.physicalSize = const Size(800, 1600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    final mockDio = Dio()
+      ..interceptors.add(InterceptorsWrapper(
+        onRequest: (options, handler) {
+          handler.resolve(Response<dynamic>(
+            requestOptions: options,
+            statusCode: 200,
+            data: {
+              'tag_name': 'v99.1.0',
+              'name': 'Koma v99.1.0',
+              'body': '## What\'s Changed\n\n### Added\n- **New reader** mode with `120Hz` glide\n\n### Fixed\n- Fixed crash on launch',
+              'html_url':
+                  'https://github.com/90377Sednaaa/koma/releases/tag/v99.1.0',
+              'published_at': '2026-12-08T00:00:00Z',
+              'assets': const [],
+            },
+          ));
+        },
+      ));
+
+    final updateService = AppUpdateService(
+      dio: mockDio,
+      repoSlug: '90377Sednaaa/koma',
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.pureDark,
+        home: AboutScreen(
+          updateService: updateService,
+          versionService: AppVersionService.instance,
+          launchExternalUrl: (_) async => true,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Check for updates'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Update available (v99.1.0)'), findsOneWidget);
+    expect(find.text('Added'), findsOneWidget);
+    expect(find.text('Fixed'), findsOneWidget);
+    expect(find.text('Fixed crash on launch'), findsOneWidget);
+    expect(find.byKey(const ValueKey('update_skip_version_button')), findsOneWidget);
+
+    // Tapping Skip this version opens confirmation dialog.
+    await tester.tap(find.byKey(const ValueKey('update_skip_version_button')));
+    await tester.pumpAndSettle();
+    expect(find.text('Skip v99.1.0?'), findsOneWidget);
+    await tester.tap(find.text('Skip version'));
+    await tester.pumpAndSettle();
+    expect(find.text('Update available (v99.1.0)'), findsNothing);
   });
 }

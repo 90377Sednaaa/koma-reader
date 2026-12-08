@@ -231,5 +231,40 @@ void main() {
       );
       expect(afterDismiss, isNull);
     });
+
+    test('parseReleaseNotes preserves headings, nested bullets, inline markdown, and skips TIP callouts',
+        () {
+      const raw = '''
+## What's Changed
+
+### Improved
+- **Title Details:** Flat `30`-chapter pagination.
+  - Removed the Jump search bar.
+
+### Fixed
+- Fixed swipe regression.
+
+> [!TIP]
+> **Which APK should I download?** Most phones use `arm64-v8a`.
+
+**Full Changelog**: https://github.com/90377Sednaaa/koma-reader/compare/v1.0.7...v1.0.8
+''';
+      final sections = AppUpdateService.parseReleaseNotes(raw);
+      expect(sections, hasLength(2));
+      expect(sections[0].heading, 'Improved');
+      expect(sections[0].items, hasLength(2));
+      expect(sections[0].items[0].markdown, '**Title Details:** Flat `30`-chapter pagination.');
+      expect(sections[0].items[0].indentLevel, 0);
+      expect(sections[0].items[1].markdown, 'Removed the Jump search bar.');
+      expect(sections[0].items[1].indentLevel, 1);
+
+      expect(sections[1].heading, 'Fixed');
+      expect(sections[1].items, hasLength(1));
+      expect(sections[1].items[0].markdown, 'Fixed swipe regression.');
+
+      // Flat summary also skips > [!TIP] lines.
+      final flat = AppUpdateService.summarizeReleaseNotes(raw);
+      expect(flat.any((b) => b.contains('Which APK')), isFalse);
+    });
   });
 }

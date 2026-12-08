@@ -1,0 +1,33 @@
+# Changelog
+
+All notable user-facing changes to Koma are documented in this file.
+
+## [Unreleased]
+
+### Improved
+- **In-app Update & What's New screens:** Promoted release notes from a cramped modal dialog to a dedicated full-screen page with sticky bottom actions, grouped Markdown section headings, bold/code formatting, nested sub-bullets, and a **Skip this version** option.
+- **GitHub release notes workflow:** Release CI now extracts curated version notes directly from `CHANGELOG.md` and appends an APK selection tip for `arm64-v8a` vs. `universal` builds.
+
+## [1.0.8] - 2026-12-08
+
+### Improved
+- **Title Details:** Removed the collapsible Chapters accordion and nested scroll trap so chapters scroll smoothly with the rest of the page, capped at 30 chapters per page with top and bottom pagination controls.
+  - Streamlined the **Jump to Page** sheet by removing the redundant chapter search input for instant 1-tap page switching.
+  - Converted Genre chips and the Tracker / Status / Rate bar into single-line horizontally scrollable rows so items never orphan onto a second line.
+- **Library & Chapter Updates:** Consolidated update filters by removing the redundant **Skip On-Hold titles** toggle (now managed solely in **Statuses included in updates**), narrowing **Skip finished or cancelled series** to publication status only, and adding a **Last updated** sync timestamp inside the **Automatic Schedule** card.
+- **Backup & Restore:** Replaced ragged Export `FilterChip`s with a compact vertical checklist, replaced Automatic local backups pills with labeled full-width segmented controls for **Frequency** and **Format**, standardized typography onto `KomaText`, and formatted snapshot rows with human-readable timestamps.
+
+## [1.0.7] - 2026-12-07
+
+### Added
+- **Background library updates:** Added scheduled background update checks with per-status filtering, hiatus backoff, VPN/battery constraints, and grouped OS notifications.
+- **Smoother 60/120Hz page turns:** Added Smooth & Snappy page-turn feels with quintic glide physics.
+
+### Improved
+- **Faster chapter opens & decoding:** Added cached cold-open, progressive image decode, native Android WebP/downscaled tall-strip tiling, and CPU-side border-crop detection.
+- **Memory & database stability:** Enabled `largeHeap` on Android, RAM-aware image cache sizing (`128–256 MB`), SQLite WAL tuning, and DB v6 normalized updates/metadata tables.
+- **Cleaner reader entry:** Chrome now stays hidden when opening a chapter for an immediate full-bleed view.
+
+### Fixed
+- **Vertical mode previous-chapter swipe:** Fixed pulling down past the top of a chapter in vertical/manhwa mode snapping back instead of switching to the previous chapter.
+- **Reader & AniList reliability:** Fixed zoom, offline chapter handling, chapter-index edge cases, and cached AniList avatars locally.

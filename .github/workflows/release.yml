@@ -124,6 +124,7 @@ jobs:
           if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
             TAG="${{ github.event.inputs.tag }}"
           fi
+          VERSION="${TAG#v}"
           # A manual run can name a tag that does not exist yet.
           if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
             END="${TAG}"
@@ -132,12 +133,30 @@ jobs:
           fi
           PREV="$(git describe --tags --abbrev=0 "${END}^" 2>/dev/null || true)"
 
-          if [ -s RELEASE_NOTES.md ]; then
-            cp RELEASE_NOTES.md release_notes.md
-            if [ -n "${PREV}" ] && ! grep -qi 'full changelog' release_notes.md; then
-              printf "\n**Full Changelog**: https://github.com/%s/compare/%s...%s\n" "${GITHUB_REPOSITORY}" "${PREV}" "${TAG}" >> release_notes.md
+          # 1. Prefer the matching version section from CHANGELOG.md.
+          rm -f release_notes.md
+          if [ -s CHANGELOG.md ]; then
+            awk -v ver="${VERSION}" '
+              $0 ~ "^## \\[v?" ver "\\]" { in_section = 1; next }
+              in_section && /^## \[/ { exit }
+              in_section { print }
+            ' CHANGELOG.md | sed -e '/./,$!d' > changelog_section.md || true
+            if [ -s changelog_section.md ]; then
+              {
+                echo "## What's Changed"
+                echo
+                cat changelog_section.md
+              } > release_notes.md
             fi
-          else
+          fi
+
+          # 2. Fall back to RELEASE_NOTES.md if CHANGELOG.md had no matching version block.
+          if [ ! -s release_notes.md ] && [ -s RELEASE_NOTES.md ]; then
+            cp RELEASE_NOTES.md release_notes.md
+          fi
+
+          # 3. Fall back to conventional commit subjects if neither curated source exists.
+          if [ ! -s release_notes.md ]; then
             if [ -n "${PREV}" ]; then RANGE="${PREV}..${END}"; else RANGE="${END}"; fi
 
             git log "${RANGE}" --no-merges --pretty=format:'%s' > commits.txt
@@ -156,9 +175,6 @@ jobs:
                   echo
                 fi
               done
-              if [ -n "${PREV}" ]; then
-                echo "**Full Changelog**: https://github.com/${GITHUB_REPOSITORY}/compare/${PREV}...${TAG}"
-              fi
             } > release_notes.md
 
             # Nothing user-facing in the range (docs/chore/test only).
@@ -166,6 +182,20 @@ jobs:
               printf "## What's Changed\n\n- Maintenance release: internal fixes and improvements.\n" > release_notes.md
             fi
           fi
+
+          # Append APK selection guidance for GitHub visitors (stripped in-app).
+          if ! grep -qi '\[!TIP\]' release_notes.md; then
+            {
+              echo
+              echo "> [!TIP]"
+              echo "> **Which APK should I download?** Most modern Android phones use \`koma-v${VERSION}-arm64-v8a.apk\`. If you're unsure, download \`koma-v${VERSION}-universal.apk\`."
+            } >> release_notes.md
+          fi
+
+          if [ -n "${PREV}" ] && ! grep -qi 'full changelog' release_notes.md; then
+            printf "\n**Full Changelog**: https://github.com/%s/compare/%s...%s\n" "${GITHUB_REPOSITORY}" "${PREV}" "${TAG}" >> release_notes.md
+          fi
+
           cat release_notes.md
 
       - name: Publish GitHub Release
