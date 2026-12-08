@@ -2163,6 +2163,14 @@ class ReaderScreenState extends State<ReaderScreen>
       _activePageGateTimer?.cancel();
       _prefetchQueue.setActivePageLoading(false, pageIndex: pageIndex);
     }
+    // The retried page reached a frame (or failed again): the placeholder can
+    // give way to whatever the image actually is now. Settling is reported
+    // from inside image builders, so the rebuild is deferred.
+    if (chapterIndex == _chapterIndex && _retryingPages.remove(pageIndex)) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) setState(() {});
+      });
+    }
   }
 
   /// Resolves a lazily-deferred Mihon page URL on demand and updates chapter
@@ -2422,13 +2430,18 @@ class ReaderScreenState extends State<ReaderScreen>
     return _pageChunks[page];
   }
 
-  /// Reloads ONE page: drop its cached copy, then bump the page's reload
-  /// generation so its image re-resolves (and rotate CDN mirrors via
-  /// [_source.fallbackPageUrl] if supported). Position, zoom and the other
-  /// pages are untouched. The fresh `#retry$gen` key never reads the old
-  /// disk entry, so even a corrupt cached file cannot serve the reloaded
-  /// page; the eviction itself is best-effort (the new key alone already
-  /// forces a re-download).
+  /// Reloads ONE page: bump the page's reload generation so its image
+  /// re-resolves (and rotate CDN mirrors via [_source.fallbackPageUrl] if
+  /// supported), then drop the failed cached copy in the background.
+  /// Position, zoom and the other pages are untouched.
+  ///
+  /// The generation bump is published FIRST, before anything is awaited: it
+  /// is what swaps the failed tile for the loading placeholder, so the tap
+  /// has to paint a spinner on that same frame. Eviction is housekeeping for
+  /// later plain reads - the fresh `#retry$gen` cache key never reads the old
+  /// disk entry, so a corrupt cached file cannot serve the reloaded page
+  /// either way. Awaiting it first left a dead window where Retry looked
+  /// like a no-op even though the reload was already running.
   Future<void> _retryPage(int page) async {
     if (page < 0 || page >= _pages.length) return;
     final currentUrl = _pages[page];
@@ -2441,20 +2454,22 @@ class ReaderScreenState extends State<ReaderScreen>
     }
     final nextGen = (_pageRetryGen[page] ?? 0) + 1;
     final nextUrl = _source.fallbackPageUrl(currentUrl, nextGen);
-    try {
-      // Every chunk of the page has to go: a stacked page is only whole
-      // when all of its chunks are.
-      for (final chunk in _chunksOf(page)) {
-        await CachedNetworkImage.evictFromCache(chunk,
-            cacheManager: _pageManager);
-      }
-      if (nextUrl != currentUrl) {
+    // Every chunk of the page has to go: a stacked page is only whole when
+    // all of its chunks are.
+    final staleChunks = _chunksOf(page);
+    // A rotated mirror is a DIFFERENT url, so its stale copy has to leave the
+    // cache before the reload starts or the retry would serve the old
+    // failure. The plain (non-rotating) case has nothing to wait for.
+    if (nextUrl != currentUrl) {
+      try {
         await CachedNetworkImage.evictFromCache(nextUrl,
             cacheManager: _pageManager);
-      }
-    } catch (_) {}
-    if (!mounted) return;
+      } catch (_) {}
+      if (!mounted) return;
+    }
     setState(() {
+      _pageErrors.remove(page);
+      _retryingPages.add(page);
       _pageRetryGen[page] = nextGen;
       if (nextUrl != currentUrl) {
         final updatedPages = List<String>.from(_pages);
@@ -2469,6 +2484,70 @@ class ReaderScreenState extends State<ReaderScreen>
         _pageChunks = updatedChunks;
       }
     });
+    unawaited(_evictFailedPageCopies(staleChunks));
+  }
+
+  /// Drops the failed copies of [chunks] so a later plain read cannot serve
+  /// them again. Best-effort and deliberately not awaited: the retried page
+  /// already loads under a fresh `#retry$gen` cache key.
+  Future<void> _evictFailedPageCopies(List<String> chunks) async {
+    for (final chunk in chunks) {
+      try {
+        await CachedNetworkImage.evictFromCache(chunk,
+            cacheManager: _pageManager);
+      } catch (_) {}
+    }
+  }
+
+  /// Pages whose Retry tap is in flight.
+  ///
+  /// `Image` keeps its `_lastException` (and therefore its error widget) until
+  /// a new frame actually decodes, so bumping the generation alone left the
+  /// failed panel on screen for the whole reload. The reader reads this set to
+  /// paint the loading placeholder instead - the tap has to look like it did
+  /// something, because it did.
+  final Set<int> _retryingPages = {};
+
+  /// Retry for the full-screen page-list error ("This chapter is taking too
+  /// long to load. Tap to retry.").
+  ///
+  /// The error panel has to give way to the loading canvas on the same frame
+  /// as the tap. [_openChapter] only publishes `_loadingPages` after its
+  /// pre-flight work, so without this the reader sat on a dead panel that
+  /// looked like it ignored the tap while the page list was already being
+  /// fetched again.
+  void _retryChapterPages() {
+    final chapters = _chapters;
+    if (chapters == null || chapters.isEmpty) {
+      _retryChapters();
+      return;
+    }
+    setState(() {
+      _pageError = null;
+      _pageErrorTitle = null;
+      _pageErrorIsOffline = false;
+      // `_pageError` only ever exists with an empty page list, so this is the
+      // full-screen loading canvas rather than a blanked page.
+      if (_pages.isEmpty) _loadingPages = true;
+    });
+    unawaited(_openChapter(_chapterIndex));
+  }
+
+  /// Retry for the full-screen chapter-list error.
+  ///
+  /// Clears the error up front so the loading canvas appears immediately;
+  /// [_loadChapters] runs from scratch and republishes either the list or a
+  /// fresh error when it settles.
+  void _retryChapters() {
+    if (mounted) {
+      setState(() {
+        _error = null;
+        _errorTitle = null;
+        _errorIsOffline = false;
+        if (_pages.isEmpty) _loadingPages = true;
+      });
+    }
+    unawaited(_loadChapters());
   }
 
   /// Index of [id] in the CURRENT chapter list, or [fallback] when it is gone.
@@ -2730,6 +2809,7 @@ class ReaderScreenState extends State<ReaderScreen>
       _pageNotifier.value = _pageIndex;
       _pageRetryGen.clear();
       _pageErrors.clear();
+      _retryingPages.clear();
       _splitSpreadPages.clear();
       _clearPagedStepTarget();
       _prefetchQueue.clearPending();
@@ -4387,9 +4467,9 @@ class ReaderScreenState extends State<ReaderScreen>
         return;
       }
       if (_error != null) {
-        _loadChapters();
+        _retryChapters();
       } else {
-        _openChapter(_chapterIndex);
+        _retryChapterPages();
       }
       return;
     }
@@ -4884,6 +4964,11 @@ class ReaderScreenState extends State<ReaderScreen>
             errorBuilder: (_, _, _) {
               if (item.chapterIndex == _chapterIndex) {
                 _recordPageError(item.pageIndex);
+                // A retry in flight owns this tile: show the loader, not the
+                // panel the reader just tapped away from.
+                if (_retryingPages.contains(item.pageIndex)) {
+                  return _buildPagedLoading(context, null);
+                }
               }
               return ReaderPageRetryView(
                 buttonKey: ValueKey(
@@ -5070,6 +5155,8 @@ class ReaderScreenState extends State<ReaderScreen>
                             generation: item.chapterIndex == _chapterIndex
                                 ? (_pageRetryGen[item.pageIndex] ?? 0)
                                 : 0,
+                            suppressError: item.chapterIndex == _chapterIndex &&
+                                _retryingPages.contains(item.pageIndex),
                             onPageError: () {
                               if (item.chapterIndex == _chapterIndex) {
                                 _recordPageError(item.pageIndex);

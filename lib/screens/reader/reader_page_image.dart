@@ -106,6 +106,7 @@ class ReaderPageImage extends StatelessWidget {
     this.colorFilter,
     this.onPageError,
     this.onPageSettled,
+    this.suppressError = false,
     required this.retryButtonKey,
     this.retryContainerKey,
   });
@@ -146,6 +147,14 @@ class ReaderPageImage extends StatelessWidget {
   /// Chunk-1 prefetch priority to release background slots.
   final VoidCallback? onPageSettled;
 
+  /// While true the failure body is replaced by the loading placeholder.
+  ///
+  /// `Image` keeps its last error until a new frame decodes, so a retried page
+  /// would otherwise keep showing "Page failed to load" for the whole reload -
+  /// the retry tap looking like it did nothing. The reader sets this for pages
+  /// whose retry is in flight.
+  final bool suppressError;
+
   final Key retryButtonKey;
   final GlobalKey? retryContainerKey;
 
@@ -156,6 +165,20 @@ class ReaderPageImage extends StatelessWidget {
       key: const ValueKey('reader_color_filter_layer'),
       colorFilter: filter,
       child: child,
+    );
+  }
+
+  /// The body shown when the image fails - or the loader, while a retry the
+  /// reader just asked for is still in flight.
+  Widget _failureBody(double? aspectRatio) {
+    if (suppressError) return _PagePlaceholder(aspectRatio: aspectRatio);
+    return SizedBox(
+      width: double.infinity,
+      height: 300,
+      child: ReaderPageRetryView(
+        buttonKey: retryButtonKey,
+        containerKey: retryContainerKey,
+      ),
     );
   }
 
@@ -189,14 +212,7 @@ class ReaderPageImage extends StatelessWidget {
         errorBuilder: (context, error, stack) {
           onPageError?.call();
           onPageSettled?.call();
-          return SizedBox(
-            width: double.infinity,
-            height: 300,
-            child: ReaderPageRetryView(
-              buttonKey: retryButtonKey,
-              containerKey: retryContainerKey,
-            ),
-          );
+          return _failureBody(knownAspectRatio);
         },
       ));
     }
@@ -230,14 +246,7 @@ class ReaderPageImage extends StatelessWidget {
         errorBuilder: (context, error, stack) {
           onPageError?.call();
           onPageSettled?.call();
-          return SizedBox(
-            width: double.infinity,
-            height: 300,
-            child: ReaderPageRetryView(
-              buttonKey: retryButtonKey,
-              containerKey: retryContainerKey,
-            ),
-          );
+          return _failureBody(knownAspectRatio);
         },
       );
     } else if (canUseNativeMihonImageFetch(nativeSourceId, url)) {
@@ -266,14 +275,7 @@ class ReaderPageImage extends StatelessWidget {
         errorBuilder: (context, error, stack) {
           onPageError?.call();
           onPageSettled?.call();
-          return SizedBox(
-            width: double.infinity,
-            height: 300,
-            child: ReaderPageRetryView(
-              buttonKey: retryButtonKey,
-              containerKey: retryContainerKey,
-            ),
-          );
+          return _failureBody(knownAspectRatio);
         },
       );
     } else {
@@ -304,14 +306,7 @@ class ReaderPageImage extends StatelessWidget {
         errorWidget: (_, _, _) {
           onPageError?.call();
           onPageSettled?.call();
-          return SizedBox(
-            width: double.infinity,
-            height: 300,
-            child: ReaderPageRetryView(
-              buttonKey: retryButtonKey,
-              containerKey: retryContainerKey,
-            ),
-          );
+          return _failureBody(knownAspectRatio);
         },
       );
     }

@@ -18,6 +18,7 @@ import '../../models/detail_args.dart';
 import '../../models/manga.dart';
 import '../../models/unified_manga_metadata.dart';
 import '../../services/metadata/manga_metadata_service.dart';
+import '../../services/metadata/suggestion_match_store.dart';
 import '../../services/metadata/suggestions_service.dart';
 import '../../services/title_normalizer.dart';
 import '../../tracker/matching/title_matcher.dart';
@@ -46,6 +47,7 @@ import '../../theme/app_theme.dart';
 import '../../theme/koma_typography.dart';
 import '../extensions/extensions_screen.dart';
 import 'widgets/match_source_sheet.dart';
+import 'widgets/near_miss_sheet.dart';
 import '../../widgets/glass/glass.dart';
 import '../../tracker/tracker_status.dart';
 import '../../widgets/koma_extended_fab.dart';
@@ -106,6 +108,11 @@ const Set<String> _kSequelMarkers = {
   'remake',
   'reboot',
 };
+
+/// How many refused search hits a source contributes to the manual picker.
+/// The list is ordered by the source's own relevance, so the head is what a
+/// reader recognises.
+const int _kMaxNearMisses = 12;
 
 String? _stripSubtitlePrefix(String raw) {
   final idx = raw.indexOf(_kSubtitleSplitPattern);
@@ -237,6 +244,25 @@ SourceEntry? matchSuggestionSearchHit(
     }
   }
   return bestHit;
+}
+
+/// The installed source with [id], or null once it is no longer registered.
+ChapterSource? _sourceForId(List<ChapterSource> sources, String id) {
+  for (final source in sources) {
+    if (source.id == id) return source;
+  }
+  return null;
+}
+
+/// Reader-facing summary of the near misses, e.g. "3 similar titles on
+/// MangaDex and MangaFire — pick the one that matches."
+String _nearMissHint(List<NearMissCandidate> candidates) {
+  final names = <String>{for (final c in candidates) c.source.name};
+  final listed = names.take(2).join(' and ');
+  final extra = names.length > 2 ? ' and ${names.length - 2} more' : '';
+  final count = candidates.length;
+  return '$count similar ${count == 1 ? 'title' : 'titles'} on $listed$extra '
+      '— pick the one that matches.';
 }
 
 /// Full title page: metadata, synopsis and the chapter browser.
@@ -627,6 +653,17 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
   bool _suggestionsLoading = false;
   String? _suggestionsKey;
 
+  /// Search hits per source that the title matcher refused.
+  ///
+  /// A non-empty map means "this source does know something close, nobody
+  /// could confirm which one" - a different state from "no source carries
+  /// this title", and the one the screen used to misreport.
+  final Map<String, List<SourceEntry>> _nearMissHits = {};
+
+  /// Entries the reader picked by hand for a title whose automatic match
+  /// failed, so the pick survives the next visit.
+  final SuggestionMatchStore _manualMatches = SuggestionMatchStore.instance;
+
   // Details enrichment - separate from chapters so the card can show a
   // loader until the enriched entry (authors/genres/status) lands.
   bool _detailsLoading = true;
@@ -950,7 +987,12 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
       });
     } catch (_) {
       if (!mounted || _suggestionsKey != key) return;
-      setState(() => _suggestionsLoading = false);
+      setState(() {
+        // Publish the failure instead of leaving a null bundle: the section
+        // has to stay on screen with a Retry rather than vanish.
+        _suggestionsBundle = const MangaSuggestionsBundle.empty(hasError: true);
+        _suggestionsLoading = false;
+      });
     }
   }
 
@@ -1146,6 +1188,7 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
         _chaptersBySource = {};
         _entriesBySource = {};
         _selectedSourceId = null;
+        _nearMissHits.clear();
       });
     }
 
@@ -1162,10 +1205,20 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
           !MihonExtensionService.instance.isIncludedInGlobalSearch(s.sourceId)) {
         return (s, null);
       }
+      // A pick the reader made by hand outranks any search: they already told
+      // us which entry this title is on this source.
+      final remembered = await _rememberedEntryFor(s, manga!);
+      if (remembered != null) return (s, remembered);
       // Generic fallback: search by displayTitle first, then Romaji fallback
       // when displayTitle is English, then top clean synonym from metadata.
+      //
+      // Every hit a query returns is kept: when nothing passes the matcher the
+      // screen needs them to tell "no exact match" apart from "this source has
+      // never heard of it", and to offer them for a manual pick.
+      final hits = <SourceEntry>[];
       try {
-        final primaryHits = await s.search(manga!.displayTitle);
+        final primaryHits = await s.search(manga.displayTitle);
+        hits.addAll(primaryHits);
         var match = matchSuggestionSearchHit(
           primaryHits,
           manga: manga,
@@ -1178,6 +1231,7 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
           final romajiNorm = normalizeTitleForMatch(manga.title);
           if (romajiNorm.isNotEmpty && searchedNorms.add(romajiNorm)) {
             final romajiHits = await s.search(manga.title);
+            hits.addAll(romajiHits);
             match = matchSuggestionSearchHit(
               romajiHits,
               manga: manga,
@@ -1194,6 +1248,7 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
           for (final syn in fallbackSynonyms) {
             searchedNorms.add(normalizeTitleForMatch(syn));
             final synonymHits = await s.search(syn);
+            hits.addAll(synonymHits);
             match = matchSuggestionSearchHit(
               synonymHits,
               manga: manga,
@@ -1213,6 +1268,7 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
             if (shortQuery != null &&
                 searchedNorms.add(normalizeTitleForMatch(shortQuery))) {
               final shortHits = await s.search(shortQuery);
+              hits.addAll(shortHits);
               match = matchSuggestionSearchHit(
                 shortHits,
                 manga: manga,
@@ -1226,6 +1282,9 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
           if (err != null && err.isNotEmpty) {
             preferredSearchError ??= err;
           }
+        }
+        if (match == null) {
+          _recordNearMisses(s.id, hits);
         }
         return (s, match);
       } catch (e) {
@@ -1495,6 +1554,126 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
         _chaptersError = _friendlyChapterError(e);
         _chaptersLoading = false;
         _detailsLoading = false;
+      });
+    }
+  }
+
+  /// Titles a suggestion can be recognised by on a source: the translations
+  /// the screen renders plus, when available, the AniList synonyms.
+  List<String> _matchTitleCandidates(Manga manga, {bool withSynonyms = true}) {
+    final titles = <String>[
+      manga.displayTitle,
+      manga.title,
+      if (manga.titleEnglish != null) manga.titleEnglish!,
+      if (_metadata != null) ...[
+        _metadata!.titleEnglish,
+        _metadata!.titleRomaji,
+        _metadata!.titleUserPreferred,
+        if (withSynonyms) ..._metadata!.synonyms,
+      ],
+    ];
+    final out = <String>[];
+    final seen = <String>{};
+    for (final raw in titles) {
+      final title = raw.trim();
+      if (title.isEmpty || !seen.add(normalizeTitleForMatch(title))) continue;
+      out.add(title);
+    }
+    return out;
+  }
+
+  /// The entry the reader picked by hand for this title on [source], if any.
+  Future<SourceEntry?> _rememberedEntryFor(
+    ChapterSource source,
+    Manga manga,
+  ) async {
+    await _manualMatches.ensureLoaded();
+    for (final title in _matchTitleCandidates(manga)) {
+      final match = _manualMatches.lookup(sourceId: source.id, title: title);
+      if (match == null) continue;
+      return SourceEntry(
+        sourceId: source.id,
+        key: match.key,
+        title: match.title.isNotEmpty ? match.title : title,
+        coverUrl: manga.coverUrl,
+      );
+    }
+    return null;
+  }
+
+  /// Keeps the hits [sourceId] returned when no title match was confirmed.
+  void _recordNearMisses(String sourceId, List<SourceEntry> hits) {
+    if (hits.isEmpty) return;
+    final seen = <String>{};
+    final kept = <SourceEntry>[];
+    for (final hit in hits) {
+      if (hit.key.isEmpty || !seen.add(hit.key)) continue;
+      kept.add(hit);
+      if (kept.length == _kMaxNearMisses) break;
+    }
+    if (kept.isNotEmpty) _nearMissHits[sourceId] = kept;
+  }
+
+  /// Offers the refused search hits so the reader can name the right entry.
+  Future<void> _openNearMissPicker({
+    required String title,
+    required List<NearMissCandidate> candidates,
+    required List<String> matchTitles,
+  }) async {
+    if (candidates.isEmpty) return;
+    final picked = await showNearMissSheet(
+      context: context,
+      title: title,
+      candidates: candidates,
+    );
+    if (picked == null || !mounted) return;
+    await _adoptNearMiss(picked.source, picked.entry, titles: matchTitles);
+  }
+
+  /// Loads the entry the reader picked by hand and remembers it, so the next
+  /// visit resolves it before searching at all.
+  Future<void> _adoptNearMiss(
+    ChapterSource source,
+    SourceEntry hit, {
+    required List<String> titles,
+  }) async {
+    setState(() {
+      _chaptersLoading = true;
+      _chaptersError = null;
+      _selectedSourceId = source.id;
+      _entriesBySource = {..._entriesBySource, source.id: hit};
+      _chaptersBySource = {..._chaptersBySource, source.id: const <Chapter>[]};
+      _nearMissHits.clear();
+    });
+    try {
+      final chapters = await source.chapters(hit);
+      if (!mounted) return;
+      if (chapters.isEmpty) {
+        setState(() {
+          _chaptersLoading = false;
+          _chaptersError = '${source.name} lists this title without chapters.';
+        });
+        return;
+      }
+      // Only remember an entry that actually opens: a stale hit would send the
+      // next visit down the same dead end with no way to pick again.
+      await _manualMatches.rememberForTitles(
+        sourceId: source.id,
+        titles: titles,
+        entryKey: hit.key,
+        entryTitle: hit.title,
+      );
+      if (!mounted) return;
+      setState(() {
+        _chaptersBySource = {..._chaptersBySource, source.id: chapters};
+        _chaptersLoading = false;
+        _chaptersError = null;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _chaptersLoading = false;
+        _chaptersError = _friendlyChapterError(e);
       });
     }
   }
@@ -1864,6 +2043,23 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
       }
     }
     final activeEntry = candidateEntry;
+
+    // Search hits the matcher refused, in the order their sources rank them.
+    // They are what turns "no source carries this title" into a pick the
+    // reader can act on.
+    final nearMissCandidates = <NearMissCandidate>[];
+    for (final nearMiss in _nearMissHits.entries) {
+      final nearMissSource = _sourceForId(sources, nearMiss.key);
+      if (nearMissSource == null) continue;
+      for (final hit in nearMiss.value) {
+        nearMissCandidates.add(
+          NearMissCandidate(source: nearMissSource, entry: hit),
+        );
+      }
+    }
+    final matchTitles = manga == null
+        ? const <String>[]
+        : _matchTitleCandidates(manga, withSynonyms: false);
 
     // Similar series is source-native and best-effort. Gate post-frame
     // scheduling by key so scrolling/selection rebuilds don't queue no-ops.
@@ -2691,9 +2887,27 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
                           : () => _matchToAnotherSource(
                                 missingSourceBookmarkKey,
                               ),
-                      error: _chaptersError ?? (activeEntry == null
-                          ? 'No source carries this title yet.'
-                          : null),
+                      error: _chaptersError ??
+                          (activeEntry == null
+                              ? (nearMissCandidates.isEmpty
+                                  ? 'No source carries this title yet.'
+                                  : 'No exact match found.')
+                              : null),
+                      errorHint: activeEntry == null &&
+                              _chaptersError == null &&
+                              nearMissCandidates.isNotEmpty
+                          ? _nearMissHint(nearMissCandidates)
+                          : null,
+                      errorActionLabel: nearMissCandidates.isEmpty
+                          ? null
+                          : 'Choose the right title',
+                      onErrorAction: nearMissCandidates.isEmpty
+                          ? null
+                          : () => _openNearMissPicker(
+                                title: display.displayTitle,
+                                candidates: nearMissCandidates,
+                                matchTitles: matchTitles,
+                              ),
                       onRetry: _retryChapters,
                       onSearchAllSources: activeEntry == null && !_chaptersLoading
                           ? () => Navigator.of(context).push(
@@ -2827,31 +3041,51 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
                       const SectionHeader(title: 'Suggestions'),
                       const SizedBox(height: 14),
                       const _SimilarSeriesSkeleton(),
-                    ] else if (_suggestionsBundle != null &&
-                        _suggestionsBundle!.isNotEmpty) ...[
+                    ] else if (_suggestionsBundle != null) ...[
                       const SizedBox(height: 28),
                       SectionHeader(
                         title: 'Suggestions',
-                        actionLabel: 'See all',
-                        onAction: () => Navigator.of(context).push(
-                          MaterialPageRoute<void>(
-                            builder: (_) => SuggestionsScreen(
-                              baseTitle: display.displayTitle,
-                              initialBundle: _suggestionsBundle,
-                              anilistId: _suggestionsBundle!.anilistId > 0
-                                  ? _suggestionsBundle!.anilistId
-                                  : null,
-                              preferredSourceId: activeSource.id,
-                              sourceEntry: activeEntry,
-                            ),
-                          ),
-                        ),
+                        actionLabel:
+                            _suggestionsBundle!.isNotEmpty ? 'See all' : null,
+                        onAction: _suggestionsBundle!.isNotEmpty
+                            ? () => Navigator.of(context).push(
+                                  MaterialPageRoute<void>(
+                                    builder: (_) => SuggestionsScreen(
+                                      baseTitle: display.displayTitle,
+                                      initialBundle: _suggestionsBundle,
+                                      anilistId:
+                                          _suggestionsBundle!.anilistId > 0
+                                              ? _suggestionsBundle!.anilistId
+                                              : null,
+                                      preferredSourceId: activeSource.id,
+                                      sourceEntry: activeEntry,
+                                    ),
+                                  ),
+                                )
+                            : null,
                       ),
                       const SizedBox(height: 14),
-                      _SuggestionsRail(
-                        suggestions: _suggestionsBundle!.allMerged,
-                        preferredSourceId: activeSource.id,
-                      ),
+                      if (_suggestionsBundle!.isNotEmpty)
+                        _SuggestionsRail(
+                          suggestions: _suggestionsBundle!.allMerged,
+                          preferredSourceId: activeSource.id,
+                        )
+                      else
+                        // An empty or failed lookup keeps its section: a title
+                        // with no AniList neighbours today may have them next
+                        // week, and a timeout has to be retryable in place.
+                        _SuggestionsEmptyCard(
+                          hasError: _suggestionsBundle!.hasError,
+                          onRetry: () => _loadSuggestions(
+                            activeSource,
+                            activeEntry,
+                            (_metadata?.displayTitle().isNotEmpty ?? false)
+                                ? _metadata!.displayTitle()
+                                : (activeEntry?.title ?? display.displayTitle),
+                            anilistId: resolvedAnilistId,
+                            forceRefresh: true,
+                          ),
+                        ),
                     ],
                     ]),
                   ),
@@ -3364,6 +3598,98 @@ void _showRatingSheet(
       },
     ),
   );
+}
+
+/// Empty or failed Suggestions rail.
+///
+/// The section keeps its place on the page instead of disappearing: "nothing
+/// recommended yet" and "the lookup didn't finish" are both states a reader
+/// can act on, and a vanished section reads as a missing feature. One muted
+/// icon, one sentence, one action - no error colour, nothing failed on the
+/// device.
+class _SuggestionsEmptyCard extends StatelessWidget {
+  const _SuggestionsEmptyCard({
+    required this.hasError,
+    required this.onRetry,
+  });
+
+  final bool hasError;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.komaColors;
+    final headline =
+        hasError ? "Suggestions didn't load" : 'No suggestions for this title';
+    final supporting = hasError
+        ? 'The lookup timed out or the service is unreachable. Your library '
+            'and chapters are unaffected.'
+        : 'AniList lists nothing recommended or related for it yet.';
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 20),
+      child: Container(
+        key: const ValueKey('suggestions_empty'),
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 14),
+        decoration: BoxDecoration(
+          color: colors.surface.withValues(alpha: 0.85),
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(
+            color: context.komaHairline(
+              Colors.white.withValues(alpha: 0.05),
+            ),
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(
+                  hasError
+                      ? Icons.cloud_off_rounded
+                      : Icons.explore_off_outlined,
+                  size: 20,
+                  color: colors.textMuted,
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        headline,
+                        style: context.komaText.bodySmallStrong.copyWith(
+                          color: colors.textPrimary,
+                        ),
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        supporting,
+                        style: context.komaText.meta.copyWith(
+                          color: colors.textMuted,
+                          height: 1.45,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            OutlinedButton.icon(
+              key: const ValueKey('suggestions_empty_retry'),
+              onPressed: onRetry,
+              icon: const Icon(Icons.refresh_rounded, size: 17),
+              label: const Text('Check again'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 class _SuggestionsRail extends StatelessWidget {

@@ -218,6 +218,11 @@ void main() {
     expect(_retryButton(0, 0), findsOneWidget);
 
     await tester.tap(_retryButton(0, 0));
+    // The panel the reader tapped leaves on the first frame - the reload
+    // publishes its loading state before it starts - and only comes back
+    // (under the new generation) once the retried image has settled again.
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(_retryButton(0, 0), findsNothing);
     await tester.pump(const Duration(milliseconds: 100));
     await tester.pump(const Duration(milliseconds: 100));
     expect(_retryButton(0, 1), findsOneWidget);
@@ -237,6 +242,7 @@ void main() {
     expect(_retryButton(1, 0), findsOneWidget);
 
     await tester.tap(_retryButton(1, 0));
+    await tester.pump(const Duration(milliseconds: 100));
     await tester.pump(const Duration(milliseconds: 100));
     await tester.pump(const Duration(milliseconds: 100));
 
@@ -291,6 +297,76 @@ void main() {
       findsOneWidget,
     );
   });
+
+  testWidgets('tapping Retry swaps the failed panel for a spinner immediately',
+      (tester) async {
+    tester.view.physicalSize = const Size(800, 1600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    SharedPreferences.setMockInitialValues({});
+    final bookmarks = BookmarkProvider(
+        uid: 'u',
+        store: _FakeFirestore(),
+        localProgress: LocalProgressStore());
+    await tester.pumpWidget(MultiProvider(
+      providers: [
+        ChangeNotifierProvider<BookmarkProvider>.value(value: bookmarks),
+      ],
+      child: MaterialApp(
+        home: ReaderScreen(
+          source: _PageSource(),
+          entry: _entry,
+          pageCacheManager: _SlowRetryCacheManager(),
+        ),
+      ),
+    ));
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+
+    expect(find.text('Page failed to load'), findsOneWidget);
+
+    // One frame after the tap the failure panel is gone and the page is
+    // visibly loading - the cache eviction it used to wait on takes 300ms,
+    // so this can only pass when the reload is published first.
+    await tester.tap(_retryButton(0, 0));
+    await tester.pump();
+    expect(find.text('Page failed to load'), findsNothing);
+    expect(
+      find.byKey(const ValueKey('reader_page_loading')),
+      findsOneWidget,
+    );
+
+    // The reload itself still runs to completion.
+    for (var i = 0; i < 5; i++) {
+      await tester.pump(const Duration(milliseconds: 200));
+    }
+    expect(_retryButton(0, 1), findsOneWidget);
+  });
+}
+
+/// Keeps the retried page in flight long enough to see the loading state, and
+/// takes its time dropping the failed copy - the exact window where a Retry
+/// tap used to look like it did nothing.
+class _SlowRetryCacheManager extends _FailingCacheManager {
+  static const _loadDelay = Duration(milliseconds: 600);
+  static const _evictDelay = Duration(milliseconds: 300);
+
+  @override
+  Stream<FileResponse> getFileStream(
+    String url, {
+    String? key,
+    Map<String, String>? headers,
+    bool withProgress = false,
+  }) async* {
+    await Future<void>.delayed(_loadDelay);
+    throw Exception('test: slow page failure');
+  }
+
+  @override
+  Future<void> removeFile(String key) async {
+    await Future<void>.delayed(_evictDelay);
+  }
 }
 
 class _PageSourceWithFallback extends _PageSource {

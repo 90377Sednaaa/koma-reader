@@ -10,7 +10,7 @@ class AppVersionService {
   // frame before `init()` resolves). Keep these in sync with `version:` in
   // pubspec.yaml - profile_about_test asserts they match.
   String _version = '1.0.8';
-  String _buildNumber = '9';
+  String _buildNumber = '10';
 
   /// Optional build timestamp embedded via `--dart-define=KOMA_BUILD_TIME=...`.
   static const String _buildTimeDefine = String.fromEnvironment('KOMA_BUILD_TIME');

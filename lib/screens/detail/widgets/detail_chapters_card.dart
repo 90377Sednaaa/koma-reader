@@ -39,6 +39,9 @@ class _ChaptersCard extends StatefulWidget {
     required this.error,
     required this.onRetry,
     this.onSearchAllSources,
+    this.errorHint,
+    this.errorActionLabel,
+    this.onErrorAction,
     this.missingSource = false,
     this.missingSourceLabel = '',
     this.onOpenExtensions,
@@ -70,6 +73,17 @@ class _ChaptersCard extends StatefulWidget {
   final String? error;
   final VoidCallback onRetry;
   final VoidCallback? onSearchAllSources;
+
+  /// Supporting line under [error] - says what the failure actually means
+  /// when the headline alone would be misleading ("No exact match found."
+  /// on a source that does carry something close).
+  final String? errorHint;
+
+  /// Primary action offered instead of a bare Retry when the screen has
+  /// something better than another identical attempt - e.g. the search hits
+  /// that no title match confirmed.
+  final String? errorActionLabel;
+  final VoidCallback? onErrorAction;
 
   /// The title's source extension is not installed on this device.
   ///
@@ -488,32 +502,67 @@ class _ChaptersCardState extends State<_ChaptersCard> {
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Icon(Icons.cloud_off_rounded,
-                              size: 34, color: colors.textMuted),
+                          Icon(
+                            widget.onErrorAction != null
+                                ? Icons.manage_search_rounded
+                                : Icons.cloud_off_rounded,
+                            size: 34,
+                            color: colors.textMuted,
+                          ),
                           const SizedBox(height: 12),
                           Text(
                             widget.error!,
                             textAlign: TextAlign.center,
                             style: context.komaText.bodySmall,
                           ),
+                          if (widget.errorHint != null) ...[
+                            const SizedBox(height: 6),
+                            ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 300),
+                              child: Text(
+                                widget.errorHint!,
+                                textAlign: TextAlign.center,
+                                style: context.komaText.meta.copyWith(
+                                  color: colors.textMuted,
+                                  height: 1.45,
+                                ),
+                              ),
+                            ),
+                          ],
                           const SizedBox(height: 14),
                           Wrap(
                             spacing: 10,
                             runSpacing: 10,
                             alignment: WrapAlignment.center,
                             children: [
-                              FilledButton.icon(
-                                onPressed: widget.onRetry,
-                                icon: const Icon(Icons.refresh_rounded,
-                                    size: 17),
-                                label: const Text('Retry'),
-                              ),
+                              if (widget.onErrorAction != null)
+                                FilledButton.icon(
+                                  key: const ValueKey('chapters_pick_match'),
+                                  onPressed: widget.onErrorAction,
+                                  icon: const Icon(
+                                      Icons.manage_search_rounded,
+                                      size: 17),
+                                  label: Text(widget.errorActionLabel ??
+                                      'Choose the right title'),
+                                )
+                              else
+                                FilledButton.icon(
+                                  onPressed: widget.onRetry,
+                                  icon: const Icon(Icons.refresh_rounded,
+                                      size: 17),
+                                  label: const Text('Retry'),
+                                ),
                               if (widget.onSearchAllSources != null)
                                 OutlinedButton.icon(
                                   onPressed: widget.onSearchAllSources,
                                   icon: const Icon(Icons.search_rounded,
                                       size: 17),
                                   label: const Text('Search all sources'),
+                                ),
+                              if (widget.onErrorAction != null)
+                                TextButton(
+                                  onPressed: widget.onRetry,
+                                  child: const Text('Retry'),
                                 ),
                             ],
                           ),
