@@ -173,6 +173,10 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     await _pump(tester);
 
+    // Chrome starts hidden on chapter open; tap center to reveal it first.
+    await tester.tap(find.byKey(const ValueKey('reader_gesture_catcher')));
+    await tester.pump(const Duration(milliseconds: 300));
+
     // ONE bottom-bar button opens the united sheet, landing on Mode.
     await tester.tap(find.byType(ReaderModeIcon));
     await tester.pump(const Duration(milliseconds: 400));

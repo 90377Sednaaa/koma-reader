@@ -103,6 +103,9 @@ String _toggleAsset(WidgetTester tester) =>
         .assetName;
 
 Future<void> _openModeSheet(WidgetTester tester) async {
+  // Chrome starts hidden on chapter open; tap center to reveal it first.
+  await tester.tap(find.byKey(const ValueKey('reader_gesture_catcher')));
+  await tester.pump(const Duration(milliseconds: 300));
   await tester.tap(find.byType(ReaderModeIcon));
   await tester.pump(const Duration(milliseconds: 400));
   // The sheet entrance starts ticking one frame after the push; without
