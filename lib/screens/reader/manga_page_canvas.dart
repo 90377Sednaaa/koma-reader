@@ -7,6 +7,7 @@ import 'package:flutter/physics.dart';
 import '../../models/reader_scale_type.dart';
 import '../../models/reader_spread_mode.dart';
 import 'manga_page_controller.dart';
+import '../../services/mihon/mihon_native_image_provider.dart';
 import 'reader_border_crop.dart';
 
 typedef MangaPageLoadingBuilder = Widget Function(
@@ -141,6 +142,16 @@ class _MangaPageCanvasState extends State<MangaPageCanvas>
     if (p is FileImage) return true;
     if (p is ResizeImage && p.imageProvider is FileImage) return true;
     return false;
+  }
+
+  static String? _localFilePathFor(ImageProvider provider) {
+    final unwrapped =
+        provider is ResizeImage ? provider.imageProvider : provider;
+    if (unwrapped is FileImage) return unwrapped.file.path;
+    if (unwrapped is MihonNativeImageProvider) {
+      return MihonNativeImageProvider.resolvedFilePathFor(unwrapped);
+    }
+    return null;
   }
 
   bool get _canPan =>
@@ -283,6 +294,7 @@ class _MangaPageCanvasState extends State<MangaPageCanvas>
               return ReaderBorderCropCache.analyze(
                 retainedImage,
                 cacheKey: providerAtResolve,
+                filePath: _localFilePathFor(providerAtResolve),
               ).whenComplete(retainedImage.dispose);
             }).then((insets) {
               if (insets == null ||

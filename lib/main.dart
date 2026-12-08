@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
 
@@ -46,6 +47,34 @@ import 'theme/app_theme.dart';
 /// anyway (the in-flight load still applies whenever it resolves).
 const _themeLoadTimeout = Duration(milliseconds: 150);
 
+const MethodChannel _kStorageChannel = MethodChannel('koma/storage');
+
+/// Scales Flutter's decoded bitmap cache budget by device total RAM so
+/// 4–6 GB devices avoid Android LMK background kills while >=8 GB devices keep
+/// the full 11-page reader working set warm.
+@visibleForTesting
+int recommendedImageCacheBytes(int totalRamBytes) {
+  const gb = 1024 * 1024 * 1024;
+  if (totalRamBytes <= 0) return 192 << 20;
+  if (totalRamBytes <= 4 * gb) return 128 << 20;
+  if (totalRamBytes <= 6 * gb) return 192 << 20;
+  return 256 << 20;
+}
+
+Future<void> _tuneImageCacheForDeviceRam() async {
+  if (kIsWeb || !Platform.isAndroid) return;
+  try {
+    final totalRam =
+        await _kStorageChannel.invokeMethod<int>('getTotalRamBytes');
+    if (totalRam != null && totalRam > 0) {
+      PaintingBinding.instance.imageCache.maximumSizeBytes =
+          recommendedImageCacheBytes(totalRam);
+    }
+  } catch (_) {
+    // Non-fatal: keep the startup default budget.
+  }
+}
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
@@ -59,11 +88,11 @@ Future<void> main() async {
     return true;
   };
 
-  // Right-size Flutter's decoded bitmap cache (256 MB / 800 entries) so the
-  // reader's 11-page working set fits on high-DPR displays without LRU
-  // eviction thrashing; didHaveMemoryPressure trims caches under OS pressure.
-  PaintingBinding.instance.imageCache.maximumSizeBytes = 256 << 20;
+  // Right-size Flutter's decoded bitmap cache (scaled by device RAM on Android;
+  // didHaveMemoryPressure trims caches under OS pressure).
+  PaintingBinding.instance.imageCache.maximumSizeBytes = 192 << 20;
   PaintingBinding.instance.imageCache.maximumSize = 800;
+  unawaited(_tuneImageCacheForDeviceRam());
 
   final theme = ThemeProvider();
   final mangaPrefs = MangaPreferencesStore();

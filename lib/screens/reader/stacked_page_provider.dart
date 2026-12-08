@@ -195,7 +195,7 @@ Future<ui.Image> stackImages(
       image,
       source,
       ui.Rect.fromLTWH(0, y, dstW, dstH),
-      ui.Paint()..filterQuality = ui.FilterQuality.high,
+      ui.Paint()..filterQuality = ui.FilterQuality.medium,
     );
     y += dstH;
   }

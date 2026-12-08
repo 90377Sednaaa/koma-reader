@@ -1,5 +1,6 @@
 package app.koma.reader
 
+import android.app.ActivityManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -18,6 +19,7 @@ import app.koma.reader.mihon.MihonMethodChannelHandler
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import io.flutter.plugin.common.StandardMethodCodec
 import java.io.File
 
 class MainActivity : FlutterActivity() {
@@ -213,9 +215,13 @@ class MainActivity : FlutterActivity() {
             }
         }
         imageRegionHandler = NativeImageRegionChannel(applicationContext)
+        val imageRegionTaskQueue =
+            flutterEngine.dartExecutor.binaryMessenger.makeBackgroundTaskQueue()
         imageRegionChannel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             "koma/image_region",
+            StandardMethodCodec.INSTANCE,
+            imageRegionTaskQueue,
         ).apply {
             setMethodCallHandler(imageRegionHandler)
         }
@@ -228,6 +234,12 @@ class MainActivity : FlutterActivity() {
                     "getAvailableBytes" -> {
                         val path = call.argument<String>("path")
                         result.success(availableStorageBytes(path))
+                    }
+                    "getTotalRamBytes" -> {
+                        val am = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+                        val info = ActivityManager.MemoryInfo()
+                        am?.getMemoryInfo(info)
+                        result.success(info.totalMem)
                     }
                     else -> result.notImplemented()
                 }

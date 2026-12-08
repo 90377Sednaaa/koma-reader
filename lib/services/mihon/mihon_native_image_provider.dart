@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -50,6 +51,25 @@ class MihonNativeImageProvider
   /// cached files (`forceRefresh: true`) and changes Flutter's `ImageCache`
   /// identity so the image re-downloads cleanly.
   final int generation;
+
+  static const int _maxTrackedPaths = 256;
+  static final LinkedHashMap<String, String> _resolvedPaths =
+      LinkedHashMap<String, String>();
+
+  /// Returns the most recently resolved on-disk cache path for [provider], if
+  /// known, so native helpers (e.g. border-crop thumbnail scanning) can read
+  /// the disk file directly without a GPU texture readback.
+  static String? resolvedFilePathFor(MihonNativeImageProvider provider) =>
+      _resolvedPaths['${provider.sourceId}|${provider.pool}|${provider.url}'];
+
+  static void _rememberResolvedPath(MihonNativeImageProvider key, String path) {
+    final k = '${key.sourceId}|${key.pool}|${key.url}';
+    _resolvedPaths.remove(k);
+    _resolvedPaths[k] = path;
+    while (_resolvedPaths.length > _maxTrackedPaths) {
+      _resolvedPaths.remove(_resolvedPaths.keys.first);
+    }
+  }
 
   /// Optional maximum decoded width in physical pixels.
   final int? maxWidth;
@@ -114,15 +134,17 @@ class MihonNativeImageProvider
       file = File(path);
     }
 
-    if (!await file.exists()) {
-      throw StateError('Native image file does not exist: ${file.path}');
+    final ui.ImmutableBuffer buffer;
+    try {
+      buffer = await ui.ImmutableBuffer.fromFilePath(file.path);
+    } on FileSystemException catch (e) {
+      throw StateError('Native image file does not exist: ${file.path} ($e)');
     }
-    final length = await file.length();
-    if (length == 0) {
+    if (buffer.length == 0) {
+      buffer.dispose();
       throw StateError('Native image file is empty: ${file.path}');
     }
-
-    final buffer = await ui.ImmutableBuffer.fromFilePath(file.path);
+    _rememberResolvedPath(key, file.path);
     final targetWidth = key.maxWidth;
     if (targetWidth == null || targetWidth <= 0) {
       return decode(buffer);

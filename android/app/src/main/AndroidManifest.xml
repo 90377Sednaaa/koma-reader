@@ -16,6 +16,7 @@
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
+        android:largeHeap="true"
         android:requestLegacyExternalStorage="true">
         <!-- Exposes cached/downloaded page images to clipboard readers. -->
         <provider

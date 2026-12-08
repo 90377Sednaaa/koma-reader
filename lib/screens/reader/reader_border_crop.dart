@@ -1,10 +1,11 @@
 import 'dart:collection';
 import 'dart:isolate';
 import 'dart:math' as math;
-import 'dart:typed_data';
 import 'dart:ui' as ui;
 
-import 'package:flutter/painting.dart';
+import 'package:flutter/services.dart';
+
+import '../../services/mihon/mihon_extension_service.dart';
 
 /// Minimum width / height aspect ratio to classify a page as a double-page spread.
 const double kDoublePageSpreadAspectRatio = 1.15;
@@ -202,10 +203,45 @@ Future<BorderCropInsets> analyzeRgbaBordersAsync(
   );
 }
 
+const MethodChannel _kBorderRegionChannel = MethodChannel('koma/image_region');
+
+/// Uses Android's native `koma/image_region` channel (`detectBorders`) to scan
+/// a downsampled `RGB_565` thumbnail directly on `Dispatchers.IO`, avoiding
+/// GPU-to-CPU `toByteData()` readbacks.
+///
+/// Returns `null` on non-Android hosts or if the file cannot be decoded natively.
+Future<BorderCropInsets?> detectBordersNative(
+  String path, {
+  double maxTrimFraction = kMaxBorderTrimFraction,
+  MethodChannel? channel,
+}) async {
+  if (path.isEmpty || !MihonExtensionService.isNativeAndroidHost) {
+    return null;
+  }
+  try {
+    final raw = await (channel ?? _kBorderRegionChannel)
+        .invokeListMethod<num>('detectBorders', <String, dynamic>{
+      'path': path,
+      'maxTrimFraction': maxTrimFraction,
+    });
+    if (raw == null || raw.length < 4) return null;
+    return BorderCropInsets(
+      left: raw[0].toDouble().clamp(0.0, maxTrimFraction),
+      top: raw[1].toDouble().clamp(0.0, maxTrimFraction),
+      right: raw[2].toDouble().clamp(0.0, maxTrimFraction),
+      bottom: raw[3].toDouble().clamp(0.0, maxTrimFraction),
+    );
+  } catch (_) {
+    return null;
+  }
+}
+
 /// LRU-cached asynchronous border analyzer for decoded [ui.Image] pages.
 ///
-/// Downscales the image to at most 96px on the long edge before reading RGBA
-/// pixels so border detection completes in < 2ms with negligible RAM overhead.
+/// On Android with a known on-disk [filePath], delegates to [detectBordersNative]
+/// so no GPU-to-CPU texture readback occurs. Otherwise falls back to downscaling
+/// the decoded [ui.Image] to at most 96px on the long edge and scanning RGBA on
+/// a worker isolate.
 class ReaderBorderCropCache {
   ReaderBorderCropCache._();
 
@@ -217,12 +253,29 @@ class ReaderBorderCropCache {
 
   static void clear() => _cache.clear();
 
+  static void _store(Object cacheKey, BorderCropInsets insets) {
+    _cache.remove(cacheKey);
+    _cache[cacheKey] = insets;
+    while (_cache.length > _maxEntries) {
+      _cache.remove(_cache.keys.first);
+    }
+  }
+
   static Future<BorderCropInsets> analyze(
     ui.Image image, {
     required Object cacheKey,
+    String? filePath,
   }) async {
     final existing = _cache[cacheKey];
     if (existing != null) return existing;
+
+    if (filePath != null && filePath.isNotEmpty) {
+      final nativeInsets = await detectBordersNative(filePath);
+      if (nativeInsets != null) {
+        _store(cacheKey, nativeInsets);
+        return nativeInsets;
+      }
+    }
 
     final maxDim = math.max(image.width, image.height);
     if (maxDim <= 0) return BorderCropInsets.zero;
@@ -249,11 +302,7 @@ class ReaderBorderCropCache {
         sampleW,
         sampleH,
       );
-      _cache.remove(cacheKey);
-      _cache[cacheKey] = insets;
-      while (_cache.length > _maxEntries) {
-        _cache.remove(_cache.keys.first);
-      }
+      _store(cacheKey, insets);
       return insets;
     } catch (_) {
       return BorderCropInsets.zero;

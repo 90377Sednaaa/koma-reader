@@ -6,6 +6,8 @@ import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:koma/models/chapter.dart';
 import 'package:koma/screens/reader/reader_prefetch_queue.dart';
+import 'package:koma/main.dart' show recommendedImageCacheBytes;
+import 'package:koma/screens/reader/reader_border_crop.dart';
 import 'package:koma/screens/reader/tall_strip_splitter.dart';
 import 'package:koma/services/download_cache_manager.dart';
 import 'package:koma/services/download_store.dart';
@@ -249,6 +251,60 @@ void main() {
       MihonExtensionService.debugMockAndroid = false;
       final tiles = await sliceTallImageNative('/cache/tall.jpg');
       expect(tiles, isNull);
+    });
+  });
+
+  group('Part B4: RAM-scaled ImageCache budget', () {
+    test('recommendedImageCacheBytes scales across 4GB, 6GB, and 8GB+ tiers', () {
+      const gb = 1024 * 1024 * 1024;
+      expect(recommendedImageCacheBytes(0), 192 << 20);
+      expect(recommendedImageCacheBytes(3 * gb), 128 << 20);
+      expect(recommendedImageCacheBytes(4 * gb), 128 << 20);
+      expect(recommendedImageCacheBytes(6 * gb), 192 << 20);
+      expect(recommendedImageCacheBytes(8 * gb), 256 << 20);
+      expect(recommendedImageCacheBytes(12 * gb), 256 << 20);
+    });
+  });
+
+  group('Part B5: Native border-crop detection', () {
+    test('detectBordersNative invokes koma/image_region and clamps insets', () async {
+      MihonExtensionService.debugMockAndroid = true;
+      const testChannel = MethodChannel('koma/image_region_border_test');
+      Map<dynamic, dynamic>? receivedArgs;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(testChannel, (call) async {
+        expect(call.method, 'detectBorders');
+        receivedArgs = call.arguments as Map<dynamic, dynamic>;
+        return [0.05, 0.10, 0.08, 0.25];
+      });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(testChannel, null);
+      });
+
+      final insets = await detectBordersNative(
+        '/cache/page.jpg',
+        channel: testChannel,
+      );
+      expect(receivedArgs, {
+        'path': '/cache/page.jpg',
+        'maxTrimFraction': kMaxBorderTrimFraction,
+      });
+      expect(
+        insets,
+        const BorderCropInsets(
+          left: 0.05,
+          top: 0.10,
+          right: 0.08,
+          bottom: kMaxBorderTrimFraction,
+        ),
+      );
+    });
+
+    test('detectBordersNative returns null on non-Android hosts', () async {
+      MihonExtensionService.debugMockAndroid = false;
+      final insets = await detectBordersNative('/cache/page.jpg');
+      expect(insets, isNull);
     });
   });
 }

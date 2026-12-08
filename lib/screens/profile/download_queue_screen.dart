@@ -216,55 +216,62 @@ class DownloadQueueScreen extends StatelessWidget {
     final queue = downloads.queueItems;
     final isPaused = downloads.isPaused;
 
-    return ListView(
-      padding: const EdgeInsets.only(top: 8, bottom: 32),
-      children: [
-        if (active != null) ...[
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 8, 20, 8),
-            child: Text(
-              'Now Downloading',
-              style: TextStyle(
-                fontSize: 12.5,
-                fontWeight: FontWeight.w700,
-                letterSpacing: 0.5,
-                color: context.komaColors.primary,
-              ),
-            ),
-          ),
-          _ActiveDownloadCard(
-            item: active,
-            isPaused: isPaused,
-            onCancel: () => downloads.cancel(active.key, active.chapterId),
-          ),
-        ],
-        if (queue.isNotEmpty) ...[
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 20, 20, 8),
-            child: Row(
+    return CustomScrollView(
+      slivers: [
+        const SliverPadding(padding: EdgeInsets.only(top: 8)),
+        if (active != null)
+          SliverToBoxAdapter(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  'Upcoming (${queue.length})',
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w700,
-                    color: context.komaColors.textPrimary,
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 8, 20, 8),
+                  child: Text(
+                    'Now Downloading',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 0.5,
+                      color: context.komaColors.primary,
+                    ),
                   ),
                 ),
-                const Spacer(),
-                Text(
-                  'Drag to prioritize',
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    color: context.komaColors.textMuted,
-                  ),
+                _ActiveDownloadCard(
+                  item: active,
+                  isPaused: isPaused,
+                  onCancel: () =>
+                      downloads.cancel(active.key, active.chapterId),
                 ),
               ],
             ),
           ),
-          ReorderableListView.builder(
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
+        if (queue.isNotEmpty) ...[
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(20, 20, 20, 8),
+              child: Row(
+                children: [
+                  Text(
+                    'Upcoming (${queue.length})',
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      color: context.komaColors.textPrimary,
+                    ),
+                  ),
+                  const Spacer(),
+                  Text(
+                    'Drag to prioritize',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      color: context.komaColors.textMuted,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          SliverReorderableList(
             itemCount: queue.length,
             // ignore: deprecated_member_use
             onReorder: (oldIndex, newIndex) {
@@ -282,6 +289,7 @@ class DownloadQueueScreen extends StatelessWidget {
             },
           ),
         ],
+        const SliverPadding(padding: EdgeInsets.only(bottom: 32)),
       ],
     );
   }

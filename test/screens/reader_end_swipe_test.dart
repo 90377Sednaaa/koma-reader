@@ -725,6 +725,60 @@ void main() {
     expect(state.debugChapterIndex, equals(1));
   });
 
+  testWidgets('pulling down on prevInfo switches to previous chapter (Vertical)',
+      (tester) async {
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    SharedPreferences.setMockInitialValues({'reader_mode': 'vertical'});
+    final bookmarks = BookmarkProvider(
+      uid: 'u',
+      store: _FakeFirestore(),
+      localProgress: LocalProgressStore(),
+    );
+    await tester.pumpWidget(MultiProvider(
+      providers: [
+        ChangeNotifierProvider<BookmarkProvider>.value(value: bookmarks),
+      ],
+      child: MaterialApp(
+        home: ReaderScreen(
+          entry: const SourceEntry(
+            sourceId: 'source_beta',
+            key: 'title-1',
+            title: 'Test Title',
+            coverUrl: '',
+          ),
+          source: _TwoChapterSource(),
+          initialChapterIndex: 1, // Start on Chapter 2
+        ),
+      ),
+    ));
+
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+
+    final state = tester.state<ReaderScreenState>(find.byType(ReaderScreen));
+    expect(state.debugChapterIndex, equals(1));
+
+    // Scroll up onto prevInfo (offset 800 -> ~200) without overscrolling yet.
+    await tester.drag(find.byType(ReaderScreen), const Offset(0, 600));
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+
+    expect(find.text('PREVIOUS'), findsOneWidget);
+    expect(state.debugChapterIndex, equals(1));
+
+    // Now pull down past the top edge to switch to Chapter 1
+    await tester.drag(find.byType(ReaderScreen), const Offset(0, 400));
+    for (var i = 0; i < 20; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+
+    expect(state.debugChapterIndex, equals(0));
+  });
+
   testWidgets(
       'transition tile shows Next with title forward, and flips to PREVIOUS / Current when swiping back from next chapter',
       (tester) async {

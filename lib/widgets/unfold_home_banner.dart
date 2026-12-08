@@ -44,18 +44,15 @@ class UnfoldHomeBanner extends StatelessWidget {
           color: palette.background,
           child: Stack(
             children: [
-              // Optimized dynamic-color Iridescence shader strictly clipped inside card
+              // Optimized dynamic-color Iridescence shader (clipped by outer ClipRRect)
               Positioned.fill(
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(20),
-                  child: IgnorePointer(
-                    child: UnfoldAmbientGlow(
-                      palette: palette,
-                      intensity: 0.82,
-                      motionScale: 2.6,
-                      style: UnfoldGlowStyle.iridescence,
-                      isPaused: isPaused,
-                    ),
+                child: IgnorePointer(
+                  child: UnfoldAmbientGlow(
+                    palette: palette,
+                    intensity: 0.82,
+                    motionScale: 2.6,
+                    style: UnfoldGlowStyle.iridescence,
+                    isPaused: isPaused,
                   ),
                 ),
               ),

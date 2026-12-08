@@ -3661,10 +3661,10 @@ class ReaderScreenState extends State<ReaderScreen>
           }
         }
       } else if (_mode == ReaderMode.vertical &&
-          _verticalController.hasClients &&
-          _hasNextChapter) {
+          _verticalController.hasClients) {
         final position = _verticalController.position;
-        if (position.maxScrollExtent > 0 &&
+        if (_hasNextChapter &&
+            position.maxScrollExtent > 0 &&
             position.pixels >= position.maxScrollExtent - 1) {
           final isPullUp = (notification is OverscrollNotification &&
                   notification.overscroll > 0) ||
@@ -3681,6 +3681,25 @@ class ReaderScreenState extends State<ReaderScreen>
               _edgeOverscroll = 0;
               unawaited(HapticFeedback.lightImpact());
               unawaited(_switchChapter(1));
+            }
+          }
+        } else if (_hasPrevChapter &&
+            position.pixels <= position.minScrollExtent + 1) {
+          final isPullDown = (notification is OverscrollNotification &&
+                  notification.overscroll < 0) ||
+              (notification is ScrollUpdateNotification &&
+                  notification.dragDetails != null &&
+                  (notification.scrollDelta ?? 0) < 0);
+          if (isPullDown) {
+            final delta = notification is OverscrollNotification
+                ? notification.overscroll.abs()
+                : (notification as ScrollUpdateNotification).scrollDelta!.abs();
+            _edgeOverscroll += delta;
+            if (_edgeOverscroll > 20) {
+              _edgeFired = true;
+              _edgeOverscroll = 0;
+              unawaited(HapticFeedback.lightImpact());
+              unawaited(_switchChapter(-1));
             }
           }
         }
