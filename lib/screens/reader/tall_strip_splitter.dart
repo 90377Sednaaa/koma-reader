@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:image/image.dart' as img;
 
+import 'reader_image_decode.dart';
 import '../../services/download_cache_manager.dart';
 import '../../services/mihon/mihon_extension_service.dart';
 import '../../services/mihon/mihon_native_image_provider.dart';
@@ -109,7 +110,7 @@ List<Uint8List>? splitTallStripBytes(
 class TallStripCache {
   TallStripCache._();
 
-  static const int _maxEntries = 16;
+  static const int _maxEntries = 64;
   static final LinkedHashMap<String, List<Uint8List>?> _cache =
       LinkedHashMap<String, List<Uint8List>?>();
   static final LinkedHashMap<String, List<String>?> _fileCache =
@@ -250,8 +251,8 @@ class _TallStripAwareImageState extends State<TallStripAwareImage> {
   Future<String?> _resolveLocalFilePath() async {
     final manager = widget.cacheManager ?? DownloadAwareCacheManager.instance;
     if (manager is DownloadAwareCacheManager) {
-      final offline = manager.localFileForUrl(widget.url);
-      if (offline != null && await offline.exists()) {
+      final offline = await manager.localFileForUrlAsync(widget.url);
+      if (offline != null) {
         return offline.path;
       }
     }
@@ -316,6 +317,7 @@ class _TallStripAwareImageState extends State<TallStripAwareImage> {
 
   @override
   Widget build(BuildContext context) {
+    final decodeWidth = readerDecodeWidth(context);
     final tileFiles = _tileFiles;
     if (tileFiles != null && tileFiles.isNotEmpty) {
       return Column(
@@ -325,6 +327,7 @@ class _TallStripAwareImageState extends State<TallStripAwareImage> {
             Image.file(
               File(tileFiles[i]),
               key: ValueKey('${widget.url}#filetile$i'),
+              cacheWidth: decodeWidth,
               fit: BoxFit.fitWidth,
               width: double.infinity,
               gaplessPlayback: true,
@@ -351,6 +354,7 @@ class _TallStripAwareImageState extends State<TallStripAwareImage> {
           Image.memory(
             tiles[i],
             key: ValueKey('${widget.url}#tile$i'),
+            cacheWidth: decodeWidth,
             fit: BoxFit.fitWidth,
             width: double.infinity,
             gaplessPlayback: true,

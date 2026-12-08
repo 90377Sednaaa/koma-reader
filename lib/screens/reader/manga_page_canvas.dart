@@ -8,7 +8,6 @@ import '../../models/reader_scale_type.dart';
 import '../../models/reader_spread_mode.dart';
 import 'manga_page_controller.dart';
 import 'reader_border_crop.dart';
-import 'reader_image_decode.dart';
 
 typedef MangaPageLoadingBuilder = Widget Function(
   BuildContext context,
@@ -136,9 +135,13 @@ class _MangaPageCanvasState extends State<MangaPageCanvas>
   bool _smartSpreadApplied = false;
   bool _spreadReported = false;
   double _devicePixelRatio = 1.0;
-  late ImageProvider? _previewImageProvider =
-      buildReaderPreviewImageProvider(widget.imageProvider);
-  bool _fullFrameFadeComplete = false;
+
+  bool get _isLocalFileProvider {
+    final p = widget.imageProvider;
+    if (p is FileImage) return true;
+    if (p is ResizeImage && p.imageProvider is FileImage) return true;
+    return false;
+  }
 
   bool get _canPan =>
       widget.controller.isZoomed || widget.controller.canPan(_viewportSize);
@@ -213,9 +216,6 @@ class _MangaPageCanvasState extends State<MangaPageCanvas>
       _borderCrop = BorderCropInsets.zero;
       _smartSpreadApplied = false;
       _spreadReported = false;
-      _previewImageProvider =
-          buildReaderPreviewImageProvider(widget.imageProvider);
-      _fullFrameFadeComplete = false;
       _resolveImageSize();
     } else if (oldWidget.scaleType != widget.scaleType ||
         oldWidget.controller != widget.controller ||
@@ -690,7 +690,7 @@ class _MangaPageCanvasState extends State<MangaPageCanvas>
             _syncGeometryAndSpread();
           }
           Widget buildImage(BoxFit fit) {
-            final previewProvider = _previewImageProvider;
+            final isLocal = _isLocalFileProvider;
             Widget img = Image(
               image: widget.imageProvider,
               fit: fit,
@@ -703,45 +703,26 @@ class _MangaPageCanvasState extends State<MangaPageCanvas>
               filterQuality: FilterQuality.medium,
               gaplessPlayback: true,
               frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
-                if (wasSynchronouslyLoaded ||
-                    (frame != null && _fullFrameFadeComplete)) {
+                // Paint decoded frames directly without an offscreen
+                // AnimatedOpacity `saveLayer` or a redundant 200px preview
+                // double-decode so 60Hz swipes stay within frame budget.
+                if (wasSynchronouslyLoaded || frame != null) {
                   return child;
                 }
-                final loaded = frame != null;
-                return Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    if (!loaded)
-                      widget.loadingBuilder?.call(context, null) ??
-                          const SizedBox.shrink(),
-                    if (previewProvider != null)
-                      Image(
-                        image: previewProvider,
-                        fit: fit,
-                        alignment: Alignment.center,
-                        filterQuality: FilterQuality.low,
-                        gaplessPlayback: true,
-                        errorBuilder: (_, _, _) => const SizedBox.shrink(),
-                      ),
-                    AnimatedOpacity(
-                      opacity: loaded ? 1.0 : 0.0,
-                      duration: kReaderPageRevealDuration,
-                      curve: Curves.easeOut,
-                      onEnd: () {
-                        if (loaded && mounted && !_fullFrameFadeComplete) {
-                          setState(() => _fullFrameFadeComplete = true);
-                        }
-                      },
-                      child: child,
-                    ),
-                  ],
-                );
+                // Local/downloaded files decode in milliseconds; never flash
+                // the network loading indicator while disk decode completes.
+                if (isLocal) return const SizedBox.shrink();
+                return widget.loadingBuilder?.call(context, null) ??
+                    const SizedBox.shrink();
               },
-              loadingBuilder: (context, child, loadingProgress) {
-                if (loadingProgress == null) return child;
-                return widget.loadingBuilder?.call(context, loadingProgress) ??
-                    child;
-              },
+              loadingBuilder: isLocal
+                  ? null
+                  : (context, child, loadingProgress) {
+                      if (loadingProgress == null) return child;
+                      return widget.loadingBuilder
+                              ?.call(context, loadingProgress) ??
+                          child;
+                    },
               errorBuilder: widget.errorBuilder,
             );
             final filter = widget.colorFilter;

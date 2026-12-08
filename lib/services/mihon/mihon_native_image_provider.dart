@@ -95,7 +95,7 @@ class MihonNativeImageProvider
     if (key.generation == 0) {
       final manager = key.cacheManager ?? DownloadAwareCacheManager.instance;
       if (manager is DownloadAwareCacheManager) {
-        file = manager.localFileForUrl(key.url);
+        file = await manager.localFileForUrlAsync(key.url);
       }
     }
 

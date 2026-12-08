@@ -11,6 +11,7 @@ class MarqueeText extends StatefulWidget {
     this.velocity = 30.0,
     this.pauseDuration = const Duration(milliseconds: 1500),
     this.textAlign = TextAlign.start,
+    this.animate = true,
   });
 
   final String text;
@@ -18,6 +19,7 @@ class MarqueeText extends StatefulWidget {
   final double velocity;
   final Duration pauseDuration;
   final TextAlign textAlign;
+  final bool animate;
 
   @override
   State<MarqueeText> createState() => _MarqueeTextState();
@@ -34,14 +36,17 @@ class _MarqueeTextState extends State<MarqueeText> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.text != widget.text ||
         oldWidget.style != widget.style ||
-        oldWidget.velocity != widget.velocity) {
+        oldWidget.velocity != widget.velocity ||
+        oldWidget.animate != widget.animate) {
       _stopAnimation();
       if (_scrollController.hasClients) {
         _scrollController.jumpTo(0.0);
       }
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!_disposed && mounted) _checkOverflowAndAnimate();
-      });
+      if (widget.animate) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!_disposed && mounted) _checkOverflowAndAnimate();
+        });
+      }
     }
   }
 
@@ -81,7 +86,7 @@ class _MarqueeTextState extends State<MarqueeText> {
   }
 
   void _checkOverflowAndAnimate() {
-    if (_disposed || !mounted || _isAnimating) return;
+    if (_disposed || !mounted || _isAnimating || !widget.animate) return;
     if (!_scrollController.hasClients) return;
 
     final maxScroll = _scrollController.position.maxScrollExtent;

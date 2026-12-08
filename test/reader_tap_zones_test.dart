@@ -121,17 +121,17 @@ void main() {
       (tester) async {
     await _pump(tester, {'reader_tap_paging': true});
 
-    // Fresh reader: chrome visible, counter hidden.
-    expect(_counterOpacity(tester), 0);
-
-    await tester.tapAt(const Offset(400, 800));
-    await tester.pump(const Duration(milliseconds: 300));
-    expect(find.text('1/3'), findsOneWidget);
+    // Fresh reader: chrome starts hidden, counter visible.
     expect(_counterOpacity(tester), 1);
 
     await tester.tapAt(const Offset(400, 800));
     await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('1/3'), findsOneWidget);
     expect(_counterOpacity(tester), 0);
+
+    await tester.tapAt(const Offset(400, 800));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(_counterOpacity(tester), 1);
   });
 
   testWidgets('tap zones stay off by default', (tester) async {
@@ -187,13 +187,13 @@ void main() {
     await _pump(tester,
         {'reader_tap_paging': true, 'reader_mode': 'vertical'});
 
-    // Fresh reader: chrome visible, counter hidden.
-    expect(_counterOpacity(tester), 0);
+    // Fresh reader: chrome starts hidden, counter visible.
+    expect(_counterOpacity(tester), 1);
 
     // Edge tap behaves like any other tap: chrome toggle, no paging.
     await tester.tapAt(const Offset(130, 800));
     await tester.pump(const Duration(milliseconds: 300));
-    expect(_counterOpacity(tester), 1);
+    expect(_counterOpacity(tester), 0);
   });
 
   test('Edge layout matches Mihon: left/right = Next, bottom-center = Prev, top/center = Menu',
@@ -232,6 +232,10 @@ void main() {
       'tap zone overlay stays visible behind settings sheet and fades out only after sheet closes',
       (tester) async {
     await _pump(tester, {});
+
+    // Reveal chrome first (starts hidden on open), then open Reader Settings.
+    await tester.tapAt(const Offset(400, 800));
+    await tester.pump(const Duration(milliseconds: 300));
 
     // Open Reader Settings sheet from the bottom dock.
     await tester.tap(find.byKey(const ValueKey('reader_settings_btn')));

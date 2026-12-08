@@ -391,6 +391,12 @@ void main() {
     testWidgets('BackdropFilter unmounts after reader chrome fades out',
         (tester) async {
       await _pumpReader(tester, {'reader_mode': 'ltr'});
+      // Chrome starts hidden on chapter open: zero BackdropFilters mounted.
+      expect(find.byType(BackdropFilter), findsNothing);
+
+      // Tap center to reveal chrome -> mounts both top/bottom BackdropFilters.
+      await tester.tapAt(const Offset(200, 400));
+      await tester.pump(const Duration(milliseconds: 300));
       expect(find.byType(BackdropFilter), findsNWidgets(2));
 
       // Let 3s auto-hide timer + fade-out animation complete.

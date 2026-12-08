@@ -132,21 +132,9 @@ void main() {
           find.ancestor(of: counter, matching: find.byType(AnimatedOpacity)).first,
         ).opacity;
 
-    // Fresh reader: the overlay starts visible (initState _showOverlay).
-    // The pill is in the tree but fully faded out while the bars are up.
+    // Fresh reader: chrome starts hidden so the counter pill is immediately visible.
     expect(counter, findsOneWidget);
-    expect(counterOpacity(), 0);
-
-    // Tap anywhere - the full-screen catcher toggles the overlay.
-    await tester.tap(find.byKey(const ValueKey('reader_gesture_catcher')));
-    await tester.pump(const Duration(milliseconds: 300));
-
-    // Chrome faded OUT, so the pill takes over as the page indicator.
-    expect(find.text('1 / 3'), findsOneWidget);
     expect(counterOpacity(), 1);
-
-    // The chrome is really gone (AnimatedOpacity keeps widgets in the
-    // tree at opacity 0, so assert the back-button's fade ancestor).
     final backBtn = find.byIcon(Icons.arrow_back_rounded);
     expect(backBtn, findsOneWidget);
     double chromeOpacity() => tester.widget<AnimatedOpacity>(
@@ -154,11 +142,18 @@ void main() {
         ).opacity;
     expect(chromeOpacity(), 0);
 
-    // Tap again - the bars return and the pill fades back out.
+    // Tap anywhere - the full-screen catcher reveals the chrome and hides the pill.
     await tester.tap(find.byKey(const ValueKey('reader_gesture_catcher')));
     await tester.pump(const Duration(milliseconds: 300));
     expect(counterOpacity(), 0);
     expect(chromeOpacity(), 1);
+
+    // Tap again - chrome fades back OUT and the pill returns as the page indicator.
+    await tester.tap(find.byKey(const ValueKey('reader_gesture_catcher')));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('1 / 3'), findsOneWidget);
+    expect(counterOpacity(), 1);
+    expect(chromeOpacity(), 0);
   });
 
   testWidgets('counter renders in vertical scroll mode too', (tester) async {
@@ -188,6 +183,10 @@ void main() {
           .assetName,
       'assets/logo/SVG_ICONS/Vertical.svg',
     );
+
+    // Reveal chrome first (starts hidden on chapter open), then open the sheet.
+    await tester.tap(find.byKey(const ValueKey('reader_gesture_catcher')));
+    await tester.pump(const Duration(milliseconds: 300));
 
     // Open the reading-mode sheet: one SVG per mode row - plus the
     // bottom-bar toggle still alive under the modal route (4 total).

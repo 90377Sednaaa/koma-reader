@@ -332,13 +332,26 @@ class ReaderScreenState extends State<ReaderScreen>
     return _chainLayout.resolve(raw).isPage;
   }
 
-  void _syncPagedZoomLock() {
+  void _syncPagedZoomLock({bool allowLockWhileScrolling = false}) {
     final half = _activeSpreadHalf;
     final locked = _isDisplayedSlotPage
         ? (_pagedControllers[(_chapterIndex, _pageIndex, half)]
                 ?.isInteractionLocked ??
             false)
         : false;
+    // Never flip `_pagedZoomActive` from false -> true mid-swipe (when
+    // `onPageChanged` fires at the 50% midpoint of a drag/ballistic back onto
+    // a previously zoomed page): defer locking until the pager settles on the
+    // target page so the in-flight snap completes cleanly without skipping it.
+    if (locked && !_pagerIdle && !allowLockWhileScrolling) {
+      _whenPagerIdle(
+        () {
+          if (mounted) _syncPagedZoomLock(allowLockWhileScrolling: true);
+        },
+        coalesce: false,
+      );
+      return;
+    }
     if (_pagedZoomActive.value != locked) {
       _pagedZoomActive.value = locked;
     }
@@ -516,6 +529,17 @@ class ReaderScreenState extends State<ReaderScreen>
     maxConcurrency: 2,
   );
   bool _nextChapterPrefetched = false;
+  DateTime? _lastContinuousPrefetchAt;
+  Size _cachedViewportSize = Size.zero;
+
+  @override
+  void didHaveMemoryPressure() {
+    super.didHaveMemoryPressure();
+    // Flutter's ImageCache was trimmed under OS memory pressure; clear our
+    // prefetch tracking so evicted pages can be re-prefetched on demand.
+    _prefetchedImageUrls.clear();
+    _prefetchQueue.resetAll();
+  }
 
   @visibleForTesting
   bool get nextChapterPrefetched => _nextChapterPrefetched;
@@ -592,13 +616,13 @@ class ReaderScreenState extends State<ReaderScreen>
   @visibleForTesting
   bool get debugOverlayVisible => _overlayVisibleNotifier.value;
 
-  final ValueNotifier<bool> _overlayVisibleNotifier = ValueNotifier<bool>(true);
+  final ValueNotifier<bool> _overlayVisibleNotifier = ValueNotifier<bool>(false);
   bool get _overlayVisible => _overlayVisibleNotifier.value;
 
   /// Keeps `BackdropFilter` mounted only while the top/bottom chrome is
   /// visible or fading out, avoiding two GPU Gaussian blur passes over every
   /// page frame during distraction-free reading.
-  final ValueNotifier<bool> _chromeBlurMounted = ValueNotifier<bool>(true);
+  final ValueNotifier<bool> _chromeBlurMounted = ValueNotifier<bool>(false);
   Timer? _overlayTimer;
   DateTime _lastSave = DateTime.now();
 
@@ -737,7 +761,6 @@ class ReaderScreenState extends State<ReaderScreen>
     _loadSavedMode();
     _loadDisplayPrefs();
     _loadChapters();
-    _showOverlay();
     WidgetsBinding.instance.addObserver(this);
     _readStopwatch.start();
   }
@@ -1682,13 +1705,62 @@ class ReaderScreenState extends State<ReaderScreen>
       final offlineChapters = _filterReadingChapters(offlineRaw);
       if (offlineChapters.isNotEmpty) {
         if (!mounted) return;
+        // When opened offline with a full-catalog `initialChapterIndex` and no
+        // `initialChapters`, resolve the target chapter ID from the cached
+        // full catalog first so `_resolveStartIndex` maps to the exact
+        // downloaded chapter instead of clamping into the smaller subset.
+        if (_initialTargetChapterId == null &&
+            widget.initialChapterIndex != null) {
+          final catalog = downloadStore?.catalogChaptersFor(_bookmarkKey) ??
+              const <Chapter>[];
+          final idx = widget.initialChapterIndex!;
+          if (idx >= 0 && idx < catalog.length) {
+            _initialTargetChapterId = catalog[idx].id;
+          }
+        }
         setState(() {
+          final openId = _chapters != null &&
+                  _chapterIndex >= 0 &&
+                  _chapterIndex < _chapters!.length
+              ? _chapters![_chapterIndex].id
+              : _initialTargetChapterId;
+          final previousIndex = _chapterIndex;
+          final remapped = openId != null
+              ? offlineChapters.indexWhere((c) => c.id == openId)
+              : -1;
+          final listChanged = _chapters == null ||
+              _chapters!.length != offlineChapters.length ||
+              (remapped >= 0 && remapped != previousIndex);
           _allChapters ??= offlineRaw;
           _chapters = offlineChapters;
           _loadedOffline = true;
           _error = null;
           _errorTitle = null;
           _errorIsOffline = false;
+          if (remapped >= 0) {
+            _chapterIndex = remapped;
+            if (_baseChapterIndex == previousIndex ||
+                _baseChapterIndex >= offlineChapters.length) {
+              _baseChapterIndex = remapped;
+            }
+          } else if (_chapterIndex >= offlineChapters.length) {
+            _chapterIndex = offlineChapters.length - 1;
+            _baseChapterIndex = _chapterIndex;
+          }
+          // Index-keyed caches must be invalidated and re-seeded whenever
+          // chapter indices shift (e.g. full catalog collapsing to the
+          // downloaded-only subset), otherwise `_chunksFor` misses on Page 1
+          // and `_chainChapters` clamps `_baseChapterIndex` onto the wrong
+          // chapter.
+          if (listChanged) {
+            _neighborUrls.clear();
+            _chapterPageLoads.clear();
+            if (_pageChunks.isNotEmpty &&
+                _chapterIndex >= 0 &&
+                _chapterIndex < offlineChapters.length) {
+              _neighborUrls[_chapterIndex] = _pageChunks;
+            }
+          }
         });
       } else if (offlineRaw.isNotEmpty) {
         if (!mounted) return;
@@ -1739,6 +1811,20 @@ class ReaderScreenState extends State<ReaderScreen>
           downloadStore?.chaptersFor(_bookmarkKey) ?? const <Chapter>[];
       final offlineChapters = _filterReadingChapters(offlineRaw);
       if (offlineChapters.isNotEmpty) {
+        // When opened with a full-catalog `initialChapterIndex` and no
+        // `initialChapters`, resolve the target chapter ID from the cached
+        // full catalog first so `_resolveStartIndex` maps to the exact
+        // downloaded chapter instead of indexing a catalog offset into the
+        // smaller downloaded-only list.
+        if (_initialTargetChapterId == null &&
+            widget.initialChapterIndex != null) {
+          final catalog = downloadStore?.catalogChaptersFor(_bookmarkKey) ??
+              const <Chapter>[];
+          final idx = widget.initialChapterIndex!;
+          if (idx >= 0 && idx < catalog.length) {
+            _initialTargetChapterId = catalog[idx].id;
+          }
+        }
         setState(() {
           _allChapters ??= offlineRaw;
           _chapters = offlineChapters;
@@ -2445,18 +2531,26 @@ class ReaderScreenState extends State<ReaderScreen>
 
     _enterAtEnd = enterAtEnd;
     final cached = _neighborUrls[safeIndex];
+    final downloadedPages = (cached != null && cached.isNotEmpty)
+        ? null
+        : _resolveDownloadStore()?.pageGroupsFor(_bookmarkKey, openedId);
+    final immediatePages =
+        (cached != null && cached.isNotEmpty) ? cached : downloadedPages;
 
     _baseChapterIndex = safeIndex;
     _chapterIndex = safeIndex;
 
-    if (isChapterSwitch && cached != null && cached.isNotEmpty) {
-      // Warm data is instant, but the leaving chapter's write must still
-      // land before _applyPages writes the new one or a slow response could
-      // put the old chapter back on the server.
-      await exitSave;
-      if (!mounted || generation != _openGeneration) return;
+    if (immediatePages != null && immediatePages.isNotEmpty) {
+      _neighborUrls[safeIndex] = immediatePages;
+      if (isChapterSwitch) {
+        // Warm data is instant, but the leaving chapter's write must still
+        // land before _applyPages writes the new one or a slow response could
+        // put the old chapter back on the server.
+        await exitSave;
+        if (!mounted || generation != _openGeneration) return;
+      }
       _chapterIndex = _indexOfChapterId(openedId, safeIndex);
-      _applyPages(cached, enterAtEnd: enterAtEnd);
+      _applyPages(immediatePages, enterAtEnd: enterAtEnd);
       return;
     }
 
@@ -2694,6 +2788,26 @@ class ReaderScreenState extends State<ReaderScreen>
     int generation = 0,
     int? chapterIndex,
   }) {
+    if (generation == 0) {
+      if (url.startsWith('file://')) {
+        try {
+          return wrapReaderImageProvider(
+            FileImage(File.fromUri(Uri.parse(url))),
+            maxWidth: decodeWidth,
+          );
+        } catch (_) {}
+      }
+      final manager = _pageManager;
+      if (manager is DownloadAwareCacheManager) {
+        final localFile = manager.localFileForUrl(url);
+        if (localFile != null) {
+          return wrapReaderImageProvider(
+            FileImage(localFile),
+            maxWidth: decodeWidth,
+          );
+        }
+      }
+    }
     final nativeId = _nativeMihonSourceId;
     if (canUseNativeMihonImageFetch(nativeId, url)) {
       return MihonNativeImageProvider(
@@ -2847,9 +2961,12 @@ class ReaderScreenState extends State<ReaderScreen>
       // The url list itself is already warm (that is what makes the switch
       // instant); decoding a whole chapter of full-resolution pages would
       // overrun the image cache and evict the pages being read right now.
-      await _precacheWithHeaders(prebufferImageHead([
-        for (final page in pages) ...page,
-      ]));
+      await _precacheWithHeaders(
+        prebufferImageHead([
+          for (final page in pages) ...page,
+        ]),
+        chapterIndex: nextIndex,
+      );
     } catch (_) {
       // Best-effort pre-buffering.
     }
@@ -2973,10 +3090,12 @@ class ReaderScreenState extends State<ReaderScreen>
         final pages = await _chapterPageList(j);
         if (!mounted || pages.isEmpty) continue;
         if (j == index + 1) {
-          await _precacheWithHeaders([
-            for (final page in pages.take(2)) ...page,
-          ]);
-          if (mounted) setState(() {});
+          await _precacheWithHeaders(
+            [
+              for (final page in pages.take(2)) ...page,
+            ],
+            chapterIndex: j,
+          );
         }
       } catch (_) {
         // Preloading is best-effort.
@@ -3415,6 +3534,20 @@ class ReaderScreenState extends State<ReaderScreen>
         _syncPagedZoomLock();
         // Keep the outgoing page's zoom matrix intact within the ±3 page window
         // so returning to a zoomed page preserves the user's zoom.
+        // In vertical webtoon mode, continuous scrolling can keep resetting
+        // `_whenPagerIdle`'s 600ms timer, so trigger a throttled prefetch right
+        // away. In paged mode, preserve Mihon's settle-first rule so prefetch
+        // never competes with the snap animation.
+        if (_mode == ReaderMode.vertical) {
+          final now = DateTime.now();
+          if (_lastContinuousPrefetchAt == null ||
+              now.difference(_lastContinuousPrefetchAt!) >=
+                  const Duration(milliseconds: 250)) {
+            _lastContinuousPrefetchAt = now;
+            _prefetchAheadImages();
+            _checkSmartNextChapterBuffering();
+          }
+        }
         _whenPagerIdle(() {
           if (!mounted) return;
           _evictDistantPagedControllers();
@@ -3665,7 +3798,9 @@ class ReaderScreenState extends State<ReaderScreen>
   /// unwind all the accumulated off-screen offset before anything moved.
   Offset _clampVerticalOffset(Offset offset) {
     if (_verticalZoom <= 1.01) return Offset.zero;
-    final size = MediaQuery.sizeOf(context);
+    final size = _cachedViewportSize.isEmpty
+        ? MediaQuery.sizeOf(context)
+        : _cachedViewportSize;
     return Offset(
       offset.dx.clamp((1.0 - _verticalZoom) * size.width, 0.0),
       offset.dy.clamp((1.0 - _verticalZoom) * size.height, 0.0),
@@ -3675,10 +3810,13 @@ class ReaderScreenState extends State<ReaderScreen>
   void _applyVerticalOffset(Offset offset) {
     final clamped = _clampVerticalOffset(offset);
     _verticalOffset = clamped;
+    final size = _cachedViewportSize.isEmpty
+        ? MediaQuery.sizeOf(context)
+        : _cachedViewportSize;
     _verticalMatrixNotifier.value = _buildVerticalMatrix(
       _verticalZoom,
       clamped,
-      MediaQuery.sizeOf(context),
+      size,
     );
   }
 
@@ -4362,6 +4500,7 @@ class ReaderScreenState extends State<ReaderScreen>
 
   @override
   Widget build(BuildContext context) {
+    _cachedViewportSize = MediaQuery.sizeOf(context);
     // canPop:false funnels every exit (top-bar button + system gesture)
     // through [_handlePop], which flushes progress before popping.
     return PopScope(
@@ -4506,7 +4645,7 @@ class ReaderScreenState extends State<ReaderScreen>
                         opacity: visible ? 0 : 1,
                         child: child,
                       ),
-                      child: _pageCounter(),
+                      child: RepaintBoundary(child: _pageCounter()),
                     ),
                   ),
                 ),
@@ -4965,6 +5104,7 @@ class ReaderScreenState extends State<ReaderScreen>
               children: [
                 MarqueeText(
                   text: _title,
+                  animate: visible,
                   style: const TextStyle(
                     fontWeight: FontWeight.w700,
                     fontSize: 14,

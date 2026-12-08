@@ -234,12 +234,8 @@ void main() {
     final state = tester.state<ReaderScreenState>(find.byType(ReaderScreen));
     expect(state.isPageZoomed(0), isFalse);
 
-    // Hide the opening overlay first so we can verify double-tap never flashes it back.
+    // Chrome starts hidden on chapter open so we can verify double-tap never flashes it.
     final center = tester.getCenter(find.byType(MangaPagedViewer));
-    await tester.tapAt(center);
-    for (var i = 0; i < 6; i++) {
-      await tester.pump(const Duration(milliseconds: 100));
-    }
     expect(state.debugOverlayVisible, isFalse);
 
     // Double tap 1 at an off-center corner (180ms human spacing): 1x -> zoomed
@@ -408,11 +404,7 @@ void main() {
     final state = tester.state<ReaderScreenState>(find.byType(ReaderScreen));
     final center = tester.getCenter(find.byType(MangaPagedViewer));
 
-    // Hide opening chrome first so we prove drag-zoom never flashes bars back.
-    await tester.tapAt(center);
-    for (var i = 0; i < 6; i++) {
-      await tester.pump(const Duration(milliseconds: 100));
-    }
+    // Chrome starts hidden on chapter open so we prove drag-zoom never flashes bars.
     expect(state.debugOverlayVisible, isFalse);
 
     // Tap 1 (quick tap)

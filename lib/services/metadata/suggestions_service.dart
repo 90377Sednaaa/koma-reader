@@ -166,19 +166,20 @@ class SuggestionsService {
     var resolvedId = (anilistId != null && anilistId > 0) ? anilistId : 0;
     var hadLookupError = false;
     if (resolvedId <= 0 && entry != null) {
-      final cached = forceRefresh ? null : _metadata.getCachedForEntry(entry);
-      if (cached != null && cached.id > 0) {
-        resolvedId = cached.id;
+      final cachedId =
+          forceRefresh ? null : _metadata.getCachedAniListIdForEntry(entry);
+      if (cachedId != null && cachedId > 0) {
+        resolvedId = cachedId;
       } else {
         _metadata.cancelPrefetch();
         try {
-          final meta = await _metadata.resolveMetadata(
+          final id = await _metadata.resolveAniListId(
             entry,
             priority: true,
             rethrowNetworkError: true,
-            bypassFallbackCache: true,
+            forceRefresh: forceRefresh,
           );
-          if (meta.id > 0) resolvedId = meta.id;
+          if (id != null && id > 0) resolvedId = id;
         } catch (_) {
           hadLookupError = true;
         }
@@ -199,13 +200,13 @@ class SuggestionsService {
       );
       _metadata.cancelPrefetch();
       try {
-        final meta = await _metadata.resolveMetadata(
+        final id = await _metadata.resolveAniListId(
           synthetic,
           priority: true,
           rethrowNetworkError: true,
-          bypassFallbackCache: true,
+          forceRefresh: forceRefresh,
         );
-        if (meta.id > 0) resolvedId = meta.id;
+        if (id != null && id > 0) resolvedId = id;
       } catch (_) {
         hadLookupError = true;
       }

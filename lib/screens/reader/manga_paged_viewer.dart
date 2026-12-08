@@ -379,8 +379,9 @@ class _MangaPagedViewerState extends State<MangaPagedViewer> {
         onPageChanged: widget.onPageChanged,
         itemCount: widget.itemCount,
         allowImplicitScrolling: widget.allowImplicitScrolling,
-        physics:
-            locked ? const NeverScrollableScrollPhysics() : _effectivePhysics,
+        physics: locked
+            ? NeverScrollableScrollPhysics(parent: _effectivePhysics)
+            : _effectivePhysics,
         itemBuilder: (context, index) => RepaintBoundary(
           child: widget.itemBuilder(context, index),
         ),

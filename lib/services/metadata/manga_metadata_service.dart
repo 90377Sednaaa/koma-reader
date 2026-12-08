@@ -53,6 +53,7 @@ class MangaMetadataService extends ChangeNotifier {
     cancelPrefetch();
     _memoryCache.clear();
     _titleCache.clear();
+    _resolvedAniListIds.clear();
     _negativeTitleCache.clear();
     _inFlightNormTitles.clear();
     _inFlightResolve.clear();
@@ -60,6 +61,11 @@ class MangaMetadataService extends ChangeNotifier {
     _useAniListMetadata = true;
     _prefs = null;
   }
+
+  /// Lightweight AniList media ID cache used by features decoupled from
+  /// metadata enrichment (such as Suggestions) when `_useAniListMetadata` is
+  /// disabled. Never exposes full metadata or triggers UI rebuilds.
+  final Map<String, int> _resolvedAniListIds = {};
 
   static const String _legacyStorageKey = 'unified_manga_metadata_cache_v1';
   static const String _storageKey = 'unified_manga_metadata_cache_v2';
@@ -213,6 +219,108 @@ class MangaMetadataService extends ChangeNotifier {
       }
     }
     return direct ?? titleFallback;
+  }
+
+  /// Synchronous AniList media ID lookup for [entry] that works regardless of
+  /// [useAniListMetadata], so features like Suggestions remain functional even
+  /// when AniList metadata enrichment is disabled.
+  int? getCachedAniListIdForEntry(SourceEntry entry) {
+    final extId = int.tryParse(entry.externalIds['al'] ?? '');
+    if (extId != null && extId > 0) return extId;
+
+    final directKey = '${entry.sourceId}:${entry.key}';
+    final directMeta = _memoryCache[directKey];
+    if (directMeta != null &&
+        !_isNovelMetadata(directMeta) &&
+        directMeta.id > 0) {
+      return directMeta.id;
+    }
+    final directId = _resolvedAniListIds[directKey];
+    if (directId != null && directId > 0) return directId;
+
+    for (final title in [entry.title, ...entry.altTitles]) {
+      final norm = normalizeTitleForMatch(title);
+      if (norm.isEmpty) continue;
+      final hit = _titleCache[norm];
+      if (hit != null && !_isNovelMetadata(hit) && hit.id > 0) {
+        return hit.id;
+      }
+      final idHit = _resolvedAniListIds[norm];
+      if (idHit != null && idHit > 0) return idHit;
+    }
+    return null;
+  }
+
+  /// Resolves the AniList media ID for [entry] even when [useAniListMetadata]
+  /// is `false`. When metadata enrichment is disabled, only the integer ID is
+  /// retained in memory — full AniList metadata is never written to L1/L2
+  /// display caches and [notifyListeners] is never called.
+  Future<int?> resolveAniListId(
+    SourceEntry entry, {
+    bool priority = true,
+    bool rethrowNetworkError = false,
+    bool forceRefresh = false,
+  }) async {
+    final extId = int.tryParse(entry.externalIds['al'] ?? '');
+    if (extId != null && extId > 0) return extId;
+
+    if (!forceRefresh) {
+      final cachedId = getCachedAniListIdForEntry(entry);
+      if (cachedId != null && cachedId > 0) return cachedId;
+    }
+
+    if (!_preloaded) {
+      await preload();
+      if (!forceRefresh) {
+        final hydratedId = getCachedAniListIdForEntry(entry);
+        if (hydratedId != null && hydratedId > 0) return hydratedId;
+      }
+    }
+
+    if (_useAniListMetadata) {
+      final meta = await resolveMetadata(
+        entry,
+        priority: priority,
+        rethrowNetworkError: rethrowNetworkError,
+        bypassFallbackCache: true,
+      );
+      return meta.id > 0 ? meta.id : null;
+    }
+
+    // Metadata enrichment is disabled: resolve only the AniList ID for
+    // suggestions without populating display metadata caches.
+    Object? lastNetworkError;
+    final titlesToSearch = <String>{
+      entry.title,
+      ...entry.altTitles,
+    }.where((t) => t.trim().isNotEmpty).toList();
+
+    for (final titleQuery in titlesToSearch) {
+      try {
+        final candidates = _resolveRemoteOverride != null
+            ? await _resolveRemoteOverride(titleQuery)
+            : await _defaultResolveRemote(titleQuery, priority: priority);
+        if (candidates.isNotEmpty) {
+          final matched = _findBestMatch(entry, candidates);
+          if (matched != null && matched.id > 0) {
+            final directKey = '${entry.sourceId}:${entry.key}';
+            _resolvedAniListIds[directKey] = matched.id;
+            final norm = normalizeTitleForMatch(entry.title);
+            if (norm.isNotEmpty) {
+              _resolvedAniListIds[norm] = matched.id;
+            }
+            return matched.id;
+          }
+        }
+      } catch (e) {
+        lastNetworkError = e;
+      }
+    }
+
+    if (lastNetworkError != null && rethrowNetworkError) {
+      throw lastNetworkError;
+    }
+    return null;
   }
 
   /// Updates memory cache and disk cache with enriched scraped metadata

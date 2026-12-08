@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:cached_network_image/cached_network_image.dart';
@@ -5,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 
 import '../../models/reader_scale_type.dart';
+import '../../services/download_cache_manager.dart';
 import '../../services/mihon/mihon_native_image_provider.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/koma_expressive_progress.dart';
@@ -175,15 +177,12 @@ class ReaderPageImage extends StatelessWidget {
           maxWidth: memCacheWidth,
         ),
         fit: fit,
+        gaplessPlayback: true,
         filterQuality: FilterQuality.medium,
         frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
-          if (wasSynchronouslyLoaded) {
+          if (wasSynchronouslyLoaded || frame != null) {
             onPageSettled?.call();
             return child;
-          }
-          if (frame != null) {
-            onPageSettled?.call();
-            return _SmoothImageReveal(child: child);
           }
           return _PagePlaceholder(aspectRatio: knownAspectRatio);
         },
@@ -202,8 +201,46 @@ class ReaderPageImage extends StatelessWidget {
       ));
     }
     final url = urls.first;
+    final File? localFile = _resolveLocalFile(url, cacheManager);
     final Widget imageWidget;
-    if (canUseNativeMihonImageFetch(nativeSourceId, url)) {
+    if (localFile != null) {
+      // Offline / downloaded page: decode directly from disk via FileImage
+      // without triggering network providers, preview double-decodes, or a
+      // loading spinner.
+      final provider = wrapReaderImageProvider(
+        FileImage(localFile),
+        maxWidth: memCacheWidth,
+      );
+      imageWidget = Image(
+        key: ValueKey('$url#$generation'),
+        image: provider,
+        fit: fit,
+        gaplessPlayback: true,
+        filterQuality: FilterQuality.medium,
+        frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
+          if (wasSynchronouslyLoaded || frame != null) {
+            onPageSettled?.call();
+            return child;
+          }
+          return SizedBox(
+            width: double.infinity,
+            height: _PagePlaceholder.resolvedHeight(context, knownAspectRatio),
+          );
+        },
+        errorBuilder: (context, error, stack) {
+          onPageError?.call();
+          onPageSettled?.call();
+          return SizedBox(
+            width: double.infinity,
+            height: 300,
+            child: ReaderPageRetryView(
+              buttonKey: retryButtonKey,
+              containerKey: retryContainerKey,
+            ),
+          );
+        },
+      );
+    } else if (canUseNativeMihonImageFetch(nativeSourceId, url)) {
       final provider = MihonNativeImageProvider(
         sourceId: nativeSourceId!,
         url: url,
@@ -213,30 +250,18 @@ class ReaderPageImage extends StatelessWidget {
         fetchTag: fetchTag,
         cacheManager: cacheManager,
       );
-      final previewProvider = buildReaderPreviewImageProvider(provider);
       imageWidget = Image(
         key: ValueKey('$url#$generation'),
         image: provider,
         fit: fit,
+        gaplessPlayback: true,
         filterQuality: FilterQuality.medium,
         frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
-          if (wasSynchronouslyLoaded) {
+          if (wasSynchronouslyLoaded || frame != null) {
             onPageSettled?.call();
             return child;
           }
-          if (frame != null) {
-            onPageSettled?.call();
-            return _SmoothImageReveal(
-              previewProvider: previewProvider,
-              fit: fit,
-              child: child,
-            );
-          }
-          return _VerticalPreviewPlaceholder(
-            aspectRatio: knownAspectRatio,
-            previewProvider: previewProvider,
-            fit: fit,
-          );
+          return _PagePlaceholder(aspectRatio: knownAspectRatio);
         },
         errorBuilder: (context, error, stack) {
           onPageError?.call();
@@ -261,13 +286,14 @@ class ReaderPageImage extends StatelessWidget {
         memCacheWidth: memCacheWidth,
         fit: fit,
         filterQuality: FilterQuality.medium,
-        fadeInDuration: kReaderPageRevealDuration,
-        fadeInCurve: Curves.easeOut,
+        fadeInDuration: Duration.zero,
+        fadeOutDuration: Duration.zero,
         imageBuilder: (_, imageProvider) {
           onPageSettled?.call();
           return Image(
             image: imageProvider,
             fit: fit,
+            gaplessPlayback: true,
             filterQuality: FilterQuality.medium,
           );
         },
@@ -388,108 +414,20 @@ class _PagePlaceholder extends StatelessWidget {
   }
 }
 
-/// Vertical-mode placeholder that paints a fast low-res preview decode under
-/// the spinner while the full-resolution page finishes decoding.
-class _VerticalPreviewPlaceholder extends StatelessWidget {
-  const _VerticalPreviewPlaceholder({
-    this.aspectRatio,
-    this.previewProvider,
-    this.fit = BoxFit.contain,
-  });
-
-  final double? aspectRatio;
-  final ImageProvider? previewProvider;
-  final BoxFit fit;
-
-  @override
-  Widget build(BuildContext context) {
-    final provider = previewProvider;
-    if (provider == null) {
-      return _PagePlaceholder(aspectRatio: aspectRatio);
+File? _resolveLocalFile(String url, BaseCacheManager? cacheManager) {
+  if (url.startsWith('file://')) {
+    try {
+      final file = File.fromUri(Uri.parse(url));
+      return file;
+    } catch (_) {
+      return null;
     }
-    final height = _PagePlaceholder.resolvedHeight(context, aspectRatio);
-    return SizedBox(
-      width: double.infinity,
-      height: height,
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          _PagePlaceholder(aspectRatio: aspectRatio),
-          Image(
-            image: provider,
-            fit: fit,
-            filterQuality: FilterQuality.low,
-            gaplessPlayback: true,
-            errorBuilder: (_, _, _) => const SizedBox.shrink(),
-          ),
-        ],
-      ),
-    );
   }
-}
-
-/// One-shot smooth opacity reveal for asynchronously decoded vertical images.
-class _SmoothImageReveal extends StatefulWidget {
-  const _SmoothImageReveal({
-    required this.child,
-    this.previewProvider,
-    this.fit = BoxFit.contain,
-  });
-
-  final Widget child;
-  final ImageProvider? previewProvider;
-  final BoxFit fit;
-
-  @override
-  State<_SmoothImageReveal> createState() => _SmoothImageRevealState();
-}
-
-class _SmoothImageRevealState extends State<_SmoothImageReveal> {
-  bool _visible = false;
-  bool _completed = false;
-
-  @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && !_visible) {
-        setState(() => _visible = true);
-      }
-    });
+  final manager = cacheManager ?? DownloadAwareCacheManager.instance;
+  if (manager is DownloadAwareCacheManager) {
+    return manager.localFileForUrl(url);
   }
-
-  @override
-  Widget build(BuildContext context) {
-    if (_completed) return widget.child;
-    final preview = widget.previewProvider;
-    final animated = AnimatedOpacity(
-      opacity: _visible ? 1.0 : 0.0,
-      duration: kReaderPageRevealDuration,
-      curve: Curves.easeOut,
-      onEnd: () {
-        if (mounted && !_completed) {
-          setState(() => _completed = true);
-        }
-      },
-      child: widget.child,
-    );
-    if (preview == null) return animated;
-    return Stack(
-      alignment: Alignment.center,
-      children: [
-        Positioned.fill(
-          child: Image(
-            image: preview,
-            fit: widget.fit,
-            filterQuality: FilterQuality.low,
-            gaplessPlayback: true,
-            errorBuilder: (_, _, _) => const SizedBox.shrink(),
-          ),
-        ),
-        animated,
-      ],
-    );
-  }
+  return null;
 }
 
 /// Shared failed-page body: icon, message and the Retry pill (both reader

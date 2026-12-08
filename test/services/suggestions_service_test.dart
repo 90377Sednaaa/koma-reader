@@ -475,4 +475,101 @@ void main() {
     );
     expect(hit?.key, '/jp-frieren');
   });
+
+  test(
+    'loadSuggestions remains active when Use AniList metadata is disabled without leaking display metadata',
+    () async {
+      var suggestionCalls = 0;
+      final mockClient = MockClient((request) async {
+        final body = jsonDecode(request.body) as Map<String, dynamic>;
+        final query = body['query'] as String? ?? '';
+        if (query.contains('recommendations(')) {
+          suggestionCalls++;
+          return http.Response(
+            jsonEncode({
+              'data': {
+                'Media': {
+                  'id': 105398,
+                  'relations': {'edges': []},
+                  'recommendations': {
+                    'nodes': [
+                      {
+                        'rating': 42,
+                        'mediaRecommendation': {
+                          'id': 119257,
+                          'type': 'MANGA',
+                          'format': 'MANGA',
+                          'title': {'english': 'Omniscient Reader'},
+                          'coverImage': {'large': 'https://img/orv.jpg'},
+                        },
+                      },
+                    ],
+                  },
+                },
+              },
+            }),
+            200,
+          );
+        }
+        return http.Response(
+          jsonEncode({
+            'data': {
+              'Page': {
+                'media': [
+                  {
+                    'id': 105398,
+                    'format': 'MANGA',
+                    'countryOfOrigin': 'KR',
+                    'title': {
+                      'english': 'Solo Leveling',
+                      'userPreferred': 'Solo Leveling',
+                    },
+                    'description': 'AniList synopsis that must not leak',
+                    'coverImage': {'large': 'https://img.test/sl.jpg'},
+                  },
+                ],
+              },
+            },
+          }),
+          200,
+        );
+      });
+      final api = AniListApiClient(
+        client: mockClient,
+        minInterval: Duration.zero,
+      );
+      final metadata = MangaMetadataService(apiClient: api);
+      await metadata.setUseAniListMetadata(false);
+
+      var metadataNotifications = 0;
+      metadata.addListener(() => metadataNotifications++);
+
+      final service = SuggestionsService(
+        metadataService: metadata,
+        apiClient: api,
+      );
+      const entry = SourceEntry(
+        sourceId: 'ext_src',
+        key: 'solo-leveling',
+        title: 'Solo Leveling',
+        coverUrl: '',
+      );
+
+      final bundle = await service.loadSuggestions(
+        title: 'Solo Leveling',
+        entry: entry,
+      );
+
+      expect(bundle.recommended, hasLength(1));
+      expect(bundle.recommended.first.title, 'Omniscient Reader');
+      expect(suggestionCalls, 1);
+
+      // Metadata enrichment stays strictly off: no L1 cache leak, no fallback
+      // override, and no listener notifications triggered by Suggestions.
+      expect(metadata.getCachedForEntry(entry), isNull);
+      final resolved = await metadata.resolveMetadata(entry);
+      expect(resolved.id, lessThanOrEqualTo(0));
+      expect(metadataNotifications, 0);
+    },
+  );
 }

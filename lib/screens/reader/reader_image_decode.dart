@@ -122,7 +122,7 @@ ImageProvider wrapReaderImageProvider(
 /// Returns `null` for in-memory images, retry generations (to avoid duplicate
 /// forced network requests), or providers already at or below preview width.
 ImageProvider? buildReaderPreviewImageProvider(ImageProvider provider) {
-  if (provider is MemoryImage) return null;
+  if (provider is MemoryImage || provider is FileImage) return null;
   if (provider is MihonNativeImageProvider) {
     if (provider.generation > 0) return null;
     final currentMax = provider.maxWidth;
@@ -144,7 +144,7 @@ ImageProvider? buildReaderPreviewImageProvider(ImageProvider provider) {
     final w = provider.width;
     if (w != null && w <= kReaderPreviewDecodeWidth) return null;
     final inner = provider.imageProvider;
-    if (inner is MemoryImage) return null;
+    if (inner is MemoryImage || inner is FileImage) return null;
     if (inner is CachedNetworkImageProvider && inner.cacheKey != null) {
       return null;
     }

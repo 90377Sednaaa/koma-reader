@@ -48,9 +48,12 @@ class DownloadAwareCacheManager implements BaseCacheManager {
   static const _farFuture = Duration(days: 3650);
   static const _fs = LocalFileSystem();
 
-  FileInfo? _localInfo(String url) {
-    final ioFile = localFileForUrl(url);
-    if (ioFile == null) return null;
+  /// Bounded in-memory cache of local file paths already verified to exist on
+  /// disk so repeated page builds avoid synchronous `File.existsSync()` syscalls
+  /// on the UI isolate.
+  final Set<String> _verifiedLocalPaths = <String>{};
+
+  FileInfo _wrapLocalFile(File ioFile, String url) {
     // FileInfo's File type is the `file` package's interface, not
     // dart:io's - wrap the local path so consumers stay type-consistent.
     final pkg_file.File wrapped = _fs.file(ioFile.path);
@@ -58,42 +61,82 @@ class DownloadAwareCacheManager implements BaseCacheManager {
         DateTime.now().add(_farFuture), url);
   }
 
+  Future<FileInfo?> _localInfoAsync(String url) async {
+    final ioFile = await localFileForUrlAsync(url);
+    if (ioFile == null) return null;
+    return _wrapLocalFile(ioFile, url);
+  }
+
+  /// Resolves [url] to a downloaded local file on disk without blocking the UI
+  /// thread on a synchronous `stat()` call.
+  Future<File?> localFileForUrlAsync(String url) async {
+    final dir = root;
+    if (dir == null) return null;
+    final relative = store.pathForUrl(url);
+    if (relative == null) return null;
+    final fullPath = '${dir.path}/$relative';
+    final ioFile = File(fullPath);
+    if (_verifiedLocalPaths.contains(fullPath)) return ioFile;
+    if (!await ioFile.exists()) return null;
+    if (_verifiedLocalPaths.length > 2000) _verifiedLocalPaths.clear();
+    _verifiedLocalPaths.add(fullPath);
+    return ioFile;
+  }
+
   /// Synchronously resolves [url] to a downloaded local file on disk, or null
   /// when the URL is not part of an offline download.
+  ///
+  /// Uses [_verifiedLocalPaths] so once a file's existence is confirmed,
+  /// subsequent builds perform zero synchronous disk I/O.
   File? localFileForUrl(String url) {
     final dir = root;
     if (dir == null) return null;
     final relative = store.pathForUrl(url);
     if (relative == null) return null;
-    final ioFile = File('${dir.path}/$relative');
+    final fullPath = '${dir.path}/$relative';
+    final ioFile = File(fullPath);
+    if (_verifiedLocalPaths.contains(fullPath)) return ioFile;
     if (!ioFile.existsSync()) return null;
+    if (_verifiedLocalPaths.length > 2000) _verifiedLocalPaths.clear();
+    _verifiedLocalPaths.add(fullPath);
     return ioFile;
+  }
+
+  /// Evicts a path from the verified-existence cache if a file read fails
+  /// (e.g. deleted externally or by download cleanup).
+  void invalidateVerifiedPath(String path) {
+    _verifiedLocalPaths.remove(path);
   }
 
   @override
   Future<FileInfo?> getFileFromCache(String key,
           {bool ignoreMemCache = false}) async =>
-      _localInfo(key) ??
-      _fallback.getFileFromCache(key, ignoreMemCache: ignoreMemCache);
+      await _localInfoAsync(key) ??
+      await _fallback.getFileFromCache(key, ignoreMemCache: ignoreMemCache);
 
   @override
   Future<FileInfo?> getFileFromMemory(String key) async =>
-      _localInfo(key) ?? _fallback.getFileFromMemory(key);
+      await _localInfoAsync(key) ?? await _fallback.getFileFromMemory(key);
 
   @override
   Stream<FileInfo> getFile(
     String url, {
     String? key,
     Map<String, String>? headers,
-  }) {
-    final local = _localInfo(url);
-    if (local != null) return Stream<FileInfo>.value(local);
-    return _fallback.getFileStream(
-      url,
-      key: key,
-      headers: headers,
-      withProgress: false,
-    ).cast<FileInfo>();
+  }) async* {
+    final local = await _localInfoAsync(url);
+    if (local != null) {
+      yield local;
+      return;
+    }
+    yield* _fallback
+        .getFileStream(
+          url,
+          key: key,
+          headers: headers,
+          withProgress: false,
+        )
+        .cast<FileInfo>();
   }
 
   @override
@@ -102,10 +145,13 @@ class DownloadAwareCacheManager implements BaseCacheManager {
     String? key,
     Map<String, String>? headers,
     bool withProgress = false,
-  }) {
-    final local = _localInfo(url);
-    if (local != null) return Stream<FileResponse>.value(local);
-    return _fallback.getFileStream(
+  }) async* {
+    final local = await _localInfoAsync(url);
+    if (local != null) {
+      yield local;
+      return;
+    }
+    yield* _fallback.getFileStream(
       url,
       key: key,
       headers: headers,
@@ -119,7 +165,7 @@ class DownloadAwareCacheManager implements BaseCacheManager {
     String? key,
     Map<String, String>? headers,
   }) async {
-    final local = _localInfo(url);
+    final local = await _localInfoAsync(url);
     if (local != null) return local.file;
     return _fallback.getSingleFile(
       url,

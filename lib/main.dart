@@ -59,10 +59,10 @@ Future<void> main() async {
     return true;
   };
 
-  // Right-size Flutter's decoded bitmap cache (180 MB / 800 entries) so
-  // catalogs and reader pages stay smooth without spiking Android LMK pressure
-  // on 3-4 GB devices; didHaveMemoryPressure trims caches under OS pressure.
-  PaintingBinding.instance.imageCache.maximumSizeBytes = 180 << 20;
+  // Right-size Flutter's decoded bitmap cache (256 MB / 800 entries) so the
+  // reader's 11-page working set fits on high-DPR displays without LRU
+  // eviction thrashing; didHaveMemoryPressure trims caches under OS pressure.
+  PaintingBinding.instance.imageCache.maximumSizeBytes = 256 << 20;
   PaintingBinding.instance.imageCache.maximumSize = 800;
 
   final theme = ThemeProvider();

@@ -112,6 +112,10 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     await tester.pump(const Duration(milliseconds: 300));
 
+    // Chrome starts hidden on chapter open; tap center to reveal it first.
+    await tester.tap(find.byKey(const ValueKey('reader_gesture_catcher')));
+    await tester.pump(const Duration(milliseconds: 300));
+
     await tester.tap(find.byKey(const ValueKey('reader_chapters_btn')));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));

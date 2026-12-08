@@ -294,10 +294,7 @@ void main() {
     }
 
     final state = tester.state<ReaderScreenState>(find.byType(ReaderScreen));
-    expect(state.debugOverlayVisible, isTrue);
-
-    // Wait for initial overlay to auto-hide
-    await tester.pump(const Duration(seconds: 4));
+    // Chrome starts hidden when opening a chapter.
     expect(state.debugOverlayVisible, isFalse);
 
     // Tap canvas to reveal overlay
