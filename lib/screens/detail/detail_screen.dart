@@ -2440,13 +2440,11 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
                     else if (cardLoading)
                       const _SynopsisSkeleton(),
                     const SizedBox(height: 18),
-                    SingleChildScrollView(
+                    Padding(
                       // Same 20dp horizontal inset as the surrounding blocks
                       // (_TitleBlock/_MetaChips/_DetailsCard/_ChaptersCard) so
                       // the tracker + status + rating pills stay on one clean
-                      // horizontal row and never orphan onto a second line.
-                      scrollDirection: Axis.horizontal,
-                      physics: const BouncingScrollPhysics(),
+                      // row without overflowing or pushing Rate off-screen.
                       padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
                       child: Row(
                         children: [
@@ -2464,20 +2462,21 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
                                   ClipRRect(
                                     borderRadius: BorderRadius.circular(4),
                                     child: Image.asset(anilistLogoAsset,
-                                        width: 18, height: 18),
+                                        width: 16, height: 16),
                                   ),
-                                  const SizedBox(width: 8),
+                                  const SizedBox(width: 6),
                                   const Text(
-                                    'Tracker: AniList',
+                                    'AniList',
                                     style: KomaText.label,
                                   ),
                                 ],
                               ),
                             ),
-                            const SizedBox(width: 8),
+                            const SizedBox(width: 6),
                           ],
-                          PressableScale(
-                            onTap: () {
+                          Flexible(
+                            child: PressableScale(
+                              onTap: () {
                               final tracker = context.read<TrackerProvider>();
                               _showStatusSheet(
                                   context,
@@ -2541,7 +2540,7 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
                             child: Container(
                               key: const Key('status-button'),
                               padding: const EdgeInsets.symmetric(
-                                  horizontal: 12, vertical: 6),
+                                  horizontal: 10, vertical: 6),
                               decoration: BoxDecoration(
                                 color: currentStatus.isEmpty
                                     ? colors.surfaceHigh
@@ -2552,23 +2551,26 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
                               child: Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  Text(
-                                    pillStatus == null
-                                        ? 'Set status'
-                                        : trackerStatusLabel(pillStatus),
-                                    style: context.komaText.label.copyWith(
-                                      color: pillStatus == null
-                                          ? colors.textMuted
-                                          : colors.primary,
+                                  Flexible(
+                                    child: Text(
+                                      pillStatus == null
+                                          ? 'Set status'
+                                          : trackerStatusLabel(pillStatus),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: context.komaText.label.copyWith(
+                                        color: pillStatus == null
+                                            ? colors.textMuted
+                                            : colors.primary,
+                                      ),
                                     ),
                                   ),
-                                  const SizedBox(width: 4),
+                                  const SizedBox(width: 3),
                                   Icon(Icons.keyboard_arrow_down_rounded,
-                                      // 18dp matches the AniList mark in the
-                                      // tracker pill beside it, so both pills
-                                      // share one height instead of the row
-                                      // stepping by 2dp.
-                                      size: 18,
+                                      // 16dp matches the AniList mark and rating
+                                      // star beside it so all three pills share
+                                      // one height cleanly.
+                                      size: 16,
                                       color: pillStatus == null
                                           ? colors.textMuted
                                           : colors.primary),
@@ -2576,7 +2578,8 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
                               ),
                             ),
                           ),
-                          const SizedBox(width: 8),
+                          ),
+                          const SizedBox(width: 6),
                           PressableScale(
                             onTap: () {
                               final tracker = context.read<TrackerProvider>();
@@ -2639,7 +2642,7 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
                             child: Container(
                               key: const Key('rating-button'),
                               padding: const EdgeInsets.symmetric(
-                                  horizontal: 12, vertical: 6),
+                                  horizontal: 10, vertical: 6),
                               decoration: BoxDecoration(
                                 color: currentScore100 > 0
                                     ? AppColors.warning.withValues(alpha: 0.14)
@@ -2653,12 +2656,12 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
                                     currentScore100 > 0
                                         ? Icons.star_rounded
                                         : Icons.star_outline_rounded,
-                                    size: 18,
+                                    size: 16,
                                     color: currentScore100 > 0
                                         ? AppColors.warning
                                         : colors.textMuted,
                                   ),
-                                  const SizedBox(width: 5),
+                                  const SizedBox(width: 4),
                                   Text(
                                     _formatRatingLabel(currentScore100),
                                     style: context.komaText.label.copyWith(

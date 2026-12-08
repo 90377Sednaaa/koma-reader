@@ -148,7 +148,7 @@ void main() {
     );
     tracker.startListening();
 
-    tester.view.physicalSize = const Size(800, 1600);
+    tester.view.physicalSize = const Size(360, 800);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
 
@@ -182,7 +182,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 60));
     }
 
-    final trackerText = find.text('Tracker: AniList');
+    final trackerText = find.text('AniList');
     expect(trackerText, findsOneWidget,
         reason: 'seeded mapping should render the tracker pill');
     final trackerPill = _pillRect(tester, trackerText);
@@ -201,10 +201,12 @@ void main() {
     expect(trackerPill.height, statusPill.height);
     expect(trackerPill.center.dy, statusPill.center.dy);
 
-    // Rating pill aligns on the exact same row and height.
+    // Rating pill aligns on the exact same row and height, and fits inside a
+    // compact 360dp phone width without overflowing past the chapters card.
     final ratingPill =
         _pillRect(tester, find.byKey(const Key('rating-button')));
     expect(ratingPill.left, greaterThanOrEqualTo(statusPill.right));
+    expect(ratingPill.right, lessThanOrEqualTo(chaptersCard.right));
     expect(ratingPill.height, statusPill.height);
     expect(ratingPill.center.dy, statusPill.center.dy);
     expect(find.text('Rate'), findsOneWidget);
@@ -239,7 +241,7 @@ void main() {
     );
     tracker.startListening();
 
-    tester.view.physicalSize = const Size(800, 1600);
+    tester.view.physicalSize = const Size(360, 800);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
 
