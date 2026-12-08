@@ -118,7 +118,7 @@ jobs:
           cp build/app/outputs/flutter-apk/app-release.apk "release_assets/koma-v${VERSION}-universal.apk"
           (cd release_assets && sha256sum *.apk > SHA256SUMS.txt)
 
-      - name: Build release notes from commits
+      - name: Build release notes
         run: |
           TAG="${GITHUB_REF_NAME}"
           if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
@@ -131,32 +131,40 @@ jobs:
             END="HEAD"
           fi
           PREV="$(git describe --tags --abbrev=0 "${END}^" 2>/dev/null || true)"
-          if [ -n "${PREV}" ]; then RANGE="${PREV}..${END}"; else RANGE="${END}"; fi
 
-          git log "${RANGE}" --no-merges --pretty=format:'%s' > commits.txt
-
-          {
-            echo "## What's Changed"
-            echo
-            for spec in "New|feat" "Fixes|fix" "Performance|perf"; do
-              title="${spec%%|*}"
-              type="${spec#*|}"
-              items="$(grep -E "^${type}(\\(|!|:)" commits.txt \
-                | sed -E 's/^[a-z]+\(([^)]+)\)!?: /\1: /; t cap; s/^[a-z]+!?: //; :cap; s/^./\U&/' || true)"
-              if [ -n "${items}" ]; then
-                echo "### ${title}"
-                echo "${items}" | sed 's/^/- /'
-                echo
-              fi
-            done
-            if [ -n "${PREV}" ]; then
-              echo "**Full Changelog**: https://github.com/${GITHUB_REPOSITORY}/compare/${PREV}...${TAG}"
+          if [ -s RELEASE_NOTES.md ]; then
+            cp RELEASE_NOTES.md release_notes.md
+            if [ -n "${PREV}" ] && ! grep -qi 'full changelog' release_notes.md; then
+              printf "\n**Full Changelog**: https://github.com/%s/compare/%s...%s\n" "${GITHUB_REPOSITORY}" "${PREV}" "${TAG}" >> release_notes.md
             fi
-          } > release_notes.md
+          else
+            if [ -n "${PREV}" ]; then RANGE="${PREV}..${END}"; else RANGE="${END}"; fi
 
-          # Nothing user-facing in the range (docs/chore/test only).
-          if ! grep -q '^- ' release_notes.md; then
-            printf "## What's Changed\n\n- Maintenance release: internal fixes and improvements.\n" > release_notes.md
+            git log "${RANGE}" --no-merges --pretty=format:'%s' > commits.txt
+
+            {
+              echo "## What's Changed"
+              echo
+              for spec in "New|feat" "Fixes|fix" "Performance|perf"; do
+                title="${spec%%|*}"
+                type="${spec#*|}"
+                items="$(grep -E "^${type}(\\(|!|:)" commits.txt \
+                  | sed -E 's/^[a-z]+\(([^)]+)\)!?: /\1: /; t cap; s/^[a-z]+!?: //; :cap; s/^./\U&/' || true)"
+                if [ -n "${items}" ]; then
+                  echo "### ${title}"
+                  echo "${items}" | sed 's/^/- /'
+                  echo
+                fi
+              done
+              if [ -n "${PREV}" ]; then
+                echo "**Full Changelog**: https://github.com/${GITHUB_REPOSITORY}/compare/${PREV}...${TAG}"
+              fi
+            } > release_notes.md
+
+            # Nothing user-facing in the range (docs/chore/test only).
+            if ! grep -q '^- ' release_notes.md; then
+              printf "## What's Changed\n\n- Maintenance release: internal fixes and improvements.\n" > release_notes.md
+            fi
           fi
           cat release_notes.md
 
