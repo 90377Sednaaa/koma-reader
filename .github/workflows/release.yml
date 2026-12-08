@@ -192,6 +192,10 @@ jobs:
             } >> release_notes.md
           fi
 
+          if ! grep -qi 'koma-site.sedna90377.workers.dev' release_notes.md; then
+            printf "\n**Website:** https://koma-site.sedna90377.workers.dev\n" >> release_notes.md
+          fi
+
           if [ -n "${PREV}" ] && ! grep -qi 'full changelog' release_notes.md; then
             printf "\n**Full Changelog**: https://github.com/%s/compare/%s...%s\n" "${GITHUB_REPOSITORY}" "${PREV}" "${TAG}" >> release_notes.md
           fi
