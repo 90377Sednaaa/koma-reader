@@ -863,6 +863,122 @@ void main() {
     expect(state.debugChapterIndex, equals(1));
     expect(state.debugPageIndex, equals(0));
   });
+
+  testWidgets(
+      'swiping backward on prevInfo switches immediately even while next-chapter image warm-up hangs',
+      (tester) async {
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    SharedPreferences.setMockInitialValues({'reader_mode': 'ltr'});
+    final bookmarks = BookmarkProvider(
+      uid: 'u',
+      store: _FakeFirestore(),
+      localProgress: LocalProgressStore(),
+    );
+    await tester.pumpWidget(MultiProvider(
+      providers: [
+        ChangeNotifierProvider<BookmarkProvider>.value(value: bookmarks),
+      ],
+      child: MaterialApp(
+        home: ReaderScreen(
+          entry: const SourceEntry(
+            sourceId: 'source_beta',
+            key: 'title-prev-hang',
+            title: 'Test Title',
+            coverUrl: '',
+          ),
+          source: _ThreeChapterSource(),
+          initialChapterIndex: 1, // Middle chapter so both next & prev exist
+          pageCacheManager: _HangingCacheManager(),
+        ),
+      ),
+    ));
+
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+
+    final state = tester.state<ReaderScreenState>(find.byType(ReaderScreen));
+    expect(state.debugChapterIndex, equals(1));
+
+    // Swipe right onto prevInfo (raw index 0).
+    await tester.drag(find.byType(ReaderScreen), const Offset(300, 0));
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(find.text('PREVIOUS'), findsOneWidget);
+
+    // Swipe right again on prevInfo -> switches straight to Chapter 1.
+    await tester.drag(find.byType(ReaderScreen), const Offset(300, 0));
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(state.debugChapterIndex, equals(0));
+  });
+
+  testWidgets(
+      'initial chapter open never flashes START OF BOOK or PREVIOUS on Frame 1',
+      (tester) async {
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    for (final (mode, chapterIdx, forbidden) in const [
+      ('ltr', 0, 'START OF BOOK'),
+      ('ltr', 1, 'PREVIOUS'),
+      ('vertical', 1, 'PREVIOUS'),
+    ]) {
+      SharedPreferences.setMockInitialValues({'reader_mode': mode});
+      final bookmarks = BookmarkProvider(
+        uid: 'u',
+        store: _FakeFirestore(),
+        localProgress: LocalProgressStore(),
+      );
+      await tester.pumpWidget(MultiProvider(
+        providers: [
+          ChangeNotifierProvider<BookmarkProvider>.value(value: bookmarks),
+        ],
+        child: MaterialApp(
+          home: ReaderScreen(
+            key: ValueKey('open_${mode}_$chapterIdx'),
+            entry: const SourceEntry(
+              sourceId: 'source_beta',
+              key: 'title-no-flash',
+              title: 'Test Title',
+              coverUrl: '',
+            ),
+            source: _TwoChapterSource(),
+            initialChapterIndex: chapterIdx,
+          ),
+        ),
+      ));
+
+      // Pump one frame at a time and assert the backward transition tile is
+      // never visible on ANY frame (including the very first frame the pager
+      // or vertical list mounts).
+      for (var i = 0; i < 8; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+        expect(
+          find.text(forbidden, skipOffstage: true),
+          findsNothing,
+          reason: '$mode ch $chapterIdx flashed $forbidden on frame $i',
+        );
+      }
+      final state = tester.state<ReaderScreenState>(find.byType(ReaderScreen));
+      expect(state.debugChapterIndex, equals(chapterIdx));
+      expect(state.debugPageIndex, equals(0));
+    }
+  });
+}
+
+class _ThreeChapterSource extends _TwoChapterSource {
+  @override
+  Future<List<Chapter>> chapters(SourceEntry entry) async => [
+        Chapter(id: 'c1', number: 1.0, title: 'Chapter 1'),
+        Chapter(id: 'c2', number: 2.0, title: 'Chapter 2'),
+        Chapter(id: 'c3', number: 3.0, title: 'Chapter 3'),
+      ];
 }
 
 /// Never finishes a download: page images stay loading forever, so the

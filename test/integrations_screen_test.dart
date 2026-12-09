@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'package:koma/providers/catalog_provider.dart';
 import 'package:koma/providers/tracker_provider.dart';
@@ -334,11 +335,19 @@ void main() {
       await pumpReporting(tester, _detailReport());
 
       expect(find.text('Sync results'), findsOneWidget);
-      expect(find.text('Tap a number for titles'), findsOneWidget);
+      expect(find.text('Tap a number for titles'), findsNothing);
       expect(find.byKey(const Key('sync_stat_synced')), findsOneWidget);
       expect(find.byKey(const Key('sync_stat_updated')), findsOneWidget);
       expect(find.byKey(const Key('sync_stat_unmatched')), findsOneWidget);
       expect(find.byKey(const Key('sync_stat_orphaned')), findsOneWidget);
+      // No colored status dots inside the stat cells.
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('sync_stat_synced')),
+          matching: find.byType(Container),
+        ),
+        findsNothing,
+      );
     });
 
     testWidgets('hides the tap hint when no stat carries title data',
@@ -434,6 +443,40 @@ void main() {
 
       expect(find.text('1 orphaned this sync'), findsOneWidget);
       expect(find.text('Vanished Title'), findsOneWidget);
+    });
+
+    testWidgets('long-pressing a title in the detail sheet copies it',
+        (tester) async {
+      String? copiedText;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') {
+          copiedText = (call.arguments as Map)['text'] as String?;
+        }
+        return null;
+      });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(SystemChannels.platform, null);
+      });
+
+      await pumpReporting(tester, _detailReport());
+
+      await tester.tap(find.byKey(const Key('sync_stat_synced')));
+      await tester.pumpAndSettle();
+
+      await tester.longPress(find.text('Berserk of Gluttony'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+
+      expect(copiedText, equals('Berserk of Gluttony'));
+      expect(
+        find.text('Copied "Berserk of Gluttony" to clipboard'),
+        findsOneWidget,
+      );
+      // Let the toast timer dismiss cleanly before test teardown.
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pumpAndSettle();
     });
 
     testWidgets('a stat whose category carries no titles stays inert',

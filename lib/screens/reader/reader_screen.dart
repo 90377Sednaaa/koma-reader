@@ -156,8 +156,27 @@ class ReaderScreenState extends State<ReaderScreen>
 
   /// keepPage:false - a stale restored position must never win over our
   /// explicit chapter-start jumps.
-  final PageController _pageController = PageController(keepPage: false);
-  final ScrollController _verticalController = ScrollController();
+  PageController _pageController =
+      PageController(initialPage: 1, keepPage: false);
+  ScrollController _verticalController = ScrollController();
+  int _chapterMountGen = 0;
+
+  void _replacePageController(int initialPage) {
+    final old = _pageController;
+    _pageController = PageController(
+      initialPage: initialPage,
+      keepPage: false,
+    );
+    WidgetsBinding.instance.addPostFrameCallback((_) => old.dispose());
+  }
+
+  void _replaceVerticalController(double initialScrollOffset) {
+    final old = _verticalController;
+    _verticalController = ScrollController(
+      initialScrollOffset: initialScrollOffset,
+    );
+    WidgetsBinding.instance.addPostFrameCallback((_) => old.dispose());
+  }
 
   List<Chapter>? _chapters;
   List<Chapter>? _allChapters;
@@ -434,7 +453,6 @@ class ReaderScreenState extends State<ReaderScreen>
 
   /// Enter the newly opened chapter at its LAST page (used when stepping
   /// back from chapter N to N-1, matching manga conventions).
-  bool _enterAtEnd = false;
 
   /// Warm cache of page-image lists fetched ahead of time. One entry per
   /// logical page, holding that page's image chunks.
@@ -789,7 +807,7 @@ class ReaderScreenState extends State<ReaderScreen>
     super.didChangeDependencies();
     if (!_mascotsPrecached) {
       _mascotsPrecached = true;
-      if (KomaExpressions.enabled(context)) {
+      if (KomaExpressions.enabledRead(context)) {
         final dpr = MediaQuery.devicePixelRatioOf(context);
         final cachePx = (160 * dpr).round().clamp(160, 640);
         for (final asset in KomaExpressions.transitionAssets) {
@@ -994,6 +1012,18 @@ class ReaderScreenState extends State<ReaderScreen>
       _verticalOffset = Offset.zero;
       _verticalZoomActive.value = false;
       _verticalMatrixNotifier.value = Matrix4.identity();
+    }
+    if (_pages.isNotEmpty) {
+      final targetRaw =
+          _chainLayout.rawIndexForPage(_chapterIndex, logicalBefore) ??
+              ((_chainLayout.startRawIndexForChapter(_chapterIndex) ?? 1) +
+                  logicalBefore);
+      if (mode == ReaderMode.vertical) {
+        _replaceVerticalController(_verticalLayout.itemTop(targetRaw));
+      } else {
+        _replacePageController(targetRaw);
+      }
+      _displayedRawIndex = targetRaw;
     }
     setState(() => _mode = mode);
 
@@ -2607,7 +2637,6 @@ class ReaderScreenState extends State<ReaderScreen>
       ).timeout(const Duration(milliseconds: 1500)).catchError((Object _) {});
     }
 
-    _enterAtEnd = enterAtEnd;
     final cached = _neighborUrls[safeIndex];
     final downloadedPages = (cached != null && cached.isNotEmpty)
         ? null
@@ -2620,15 +2649,12 @@ class ReaderScreenState extends State<ReaderScreen>
 
     if (immediatePages != null && immediatePages.isNotEmpty) {
       _neighborUrls[safeIndex] = immediatePages;
-      if (isChapterSwitch) {
-        // Warm data is instant, but the leaving chapter's write must still
-        // land before _applyPages writes the new one or a slow response could
-        // put the old chapter back on the server.
-        await exitSave;
-        if (!mounted || generation != _openGeneration) return;
-      }
       _chapterIndex = _indexOfChapterId(openedId, safeIndex);
-      _applyPages(immediatePages, enterAtEnd: enterAtEnd);
+      _applyPages(
+        immediatePages,
+        enterAtEnd: enterAtEnd,
+        afterSave: isChapterSwitch ? exitSave : null,
+      );
       return;
     }
 
@@ -2794,8 +2820,49 @@ class ReaderScreenState extends State<ReaderScreen>
     );
   }
 
-  void _applyPages(List<List<String>> pages, {bool enterAtEnd = false}) {
-    _enterAtEnd = enterAtEnd;
+  int _resolveInitialPageForApply(
+    int pageCount, {
+    required bool enterAtEnd,
+  }) {
+    if (pageCount <= 0) return 0;
+    if (!_resumeAttempted) {
+      _resumeAttempted = true;
+      var target = 0;
+      final chapters = _chapters ?? const <Chapter>[];
+      final currentId =
+          chapters.isNotEmpty &&
+                  _chapterIndex >= 0 &&
+                  _chapterIndex < chapters.length
+              ? chapters[_chapterIndex].id
+              : '';
+      if (widget.initialChapterIndex == _chapterIndex &&
+          widget.resumePage > 0) {
+        target = widget.resumePage;
+      } else {
+        final bookmark =
+            context.read<BookmarkProvider>().progressFor(_bookmarkKey);
+        if (bookmark != null &&
+            bookmark.lastChapterId.isNotEmpty &&
+            bookmark.lastChapterId == currentId) {
+          target = bookmark.page;
+        }
+      }
+      if (target > 0 && target < pageCount) {
+        return target;
+      }
+    }
+    return enterAtEnd ? pageCount - 1 : 0;
+  }
+
+  void _applyPages(
+    List<List<String>> pages, {
+    bool enterAtEnd = false,
+    Future<void>? afterSave,
+  }) {
+    final targetPage = _resolveInitialPageForApply(
+      pages.length,
+      enterAtEnd: enterAtEnd,
+    );
     setState(() {
       _baseChapterIndex = _chapterIndex;
       _pageChunks = pages;
@@ -2804,7 +2871,7 @@ class ReaderScreenState extends State<ReaderScreen>
       _pageError = null;
       _pageErrorTitle = null;
       _pageErrorIsOffline = false;
-      _pageIndex = enterAtEnd ? _pages.length - 1 : 0;
+      _pageIndex = targetPage;
       _pageNotifier.value = _pageIndex;
       _pageRetryGen.clear();
       _pageErrors.clear();
@@ -2825,19 +2892,28 @@ class ReaderScreenState extends State<ReaderScreen>
       _pagedZoomAnim?.stop();
       _pagedZoomActive.value = false;
       _verticalZoom = 1.0;
+
+      // Mount the pager / vertical list directly on the target page's raw slot
+      // so Frame 1 never flashes rawIndex 0 (PREVIOUS or START OF BOOK) while
+      // waiting for a post-frame jump.
+      final targetRaw = _chainLayout.rawIndexForPage(
+            _chapterIndex,
+            targetPage,
+          ) ??
+          ((_chainLayout.startRawIndexForChapter(_chapterIndex) ?? 1) +
+              targetPage);
+      _displayedRawIndex = targetRaw;
+      _chapterMountGen++;
+      _replacePageController(targetRaw);
+      _replaceVerticalController(_verticalLayout.itemTop(targetRaw));
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _evictDistantPagedControllers();
+      if (mounted) {
+        _evictDistantPagedControllers();
+        _syncPagedZoomLock();
+      }
     });
 
-    if (!_resumeAttempted) {
-      // First open of this session - honour the saved position.
-      _maybeResumePosition();
-    } else {
-      // Chapter switch via swipe/sheet - land on the first page (or the
-      // last one when stepping backwards).
-      _scheduleStartJump();
-    }
     // Record the active chapter BEFORE saving progress so auto-delete after
     // reading defers unlinking files while this chapter is still on screen
     // (even for 1-page chapters that complete immediately on open).
@@ -2851,11 +2927,23 @@ class ReaderScreenState extends State<ReaderScreen>
         chapterId: activeChapters[_chapterIndex].id,
       );
     }
-    // Record the new chapter position immediately.
+    // Record the new chapter position immediately, serialized after any
+    // in-flight outgoing-chapter save so local progress writes stay ordered
+    // without blocking the visual chapter transition.
     _updateActiveFetchTag(_chapterIndex);
     _armActivePageGate(_chapterIndex, _pageIndex);
-    unawaited(_saveProgress(force: true));
-    _prefetchAheadImages();
+    if (afterSave != null) {
+      unawaited(afterSave.whenComplete(() {
+        if (mounted) unawaited(_saveProgress(force: true));
+      }));
+    } else {
+      unawaited(_saveProgress(force: true));
+    }
+    if (enterAtEnd) {
+      _prefetchBehindImages(anchor: _currentPageCount - 1);
+    } else {
+      _prefetchAheadImages(anchor: targetPage);
+    }
     _checkSmartNextChapterBuffering();
     unawaited(_preloadNeighbors(_chapterIndex));
   }
@@ -3051,131 +3139,39 @@ class ReaderScreenState extends State<ReaderScreen>
     }
   }
 
-  void _scheduleStartJump({int attempt = 0}) {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      final start = _chainLayout.startRawIndexForChapter(_chapterIndex) ?? 1;
-      final targetPage = _enterAtEnd ? _currentPageCount - 1 : 0;
-      final targetRaw = start + targetPage;
-
-      if (_mode == ReaderMode.vertical) {
-        if (_verticalController.hasClients) {
-          final layout = _verticalLayout;
-          _verticalController.jumpTo(layout.itemTop(targetRaw));
-          _displayedRawIndex = targetRaw;
-        } else if (attempt < 3) {
-          _scheduleStartJump(attempt: attempt + 1);
-        }
-        return;
-      }
-      if (_pageController.hasClients && _pages.isNotEmpty) {
-        final targetRaw =
-            _chainLayout.rawIndexForPage(_chapterIndex, targetPage) ??
-                ((_chainLayout.startRawIndexForChapter(_chapterIndex) ?? 1) +
-                    targetPage);
-        // Raw display index = start of chapter + logical page (accounting for splits).
-        _pageController.jumpToPage(targetRaw);
-        _displayedRawIndex = targetRaw;
-        _clearPagedStepTarget();
-        _syncPagedZoomLock();
-        // Landing at the end of a chapter (stepping back) means the reader
-        // turns to the PREVIOUS pages - warm the window that matches where
-        // the reader actually is.
-        if (_enterAtEnd) {
-          _prefetchBehindImages(anchor: _currentPageCount - 1);
-        } else {
-          _prefetchAheadImages(anchor: 0);
-        }
-      } else if (attempt < 3) {
-        // The gallery may not have attached yet on this frame.
-        _scheduleStartJump(attempt: attempt + 1);
-      }
-    });
-  }
-
-  void _maybeResumePosition() {
-    if (_resumeAttempted) return;
-    _resumeAttempted = true;
-
-    var target = 0;
-    final chapters = _chapters ?? const <Chapter>[];
-    final currentId =
-        chapters.isNotEmpty ? chapters[_chapterIndex].id : '';
-
-    if (widget.initialChapterIndex == _chapterIndex && widget.resumePage > 0) {
-      // Explicit deep link (continue reading / chapter list).
-      target = widget.resumePage;
-    } else {
-      final bookmark =
-          context.read<BookmarkProvider>().progressFor(_bookmarkKey);
-      if (bookmark != null &&
-          bookmark.lastChapterId.isNotEmpty &&
-          bookmark.lastChapterId == currentId) {
-        target = bookmark.page;
-      }
-    }
-
-    if (target <= 0 || target >= _pages.length) {
-      // No saved spot (or out of range): still anchor on the start
-      // page's slot. Offset 0 rests inside the prevTrigger band whenever
-      // a previous chapter exists, and the viewport-centre probe stays
-      // there through the first screenful - so an unanchored vertical
-      // cold start would switch chapters on the first scroll.
-      _scheduleStartJump();
-      return;
-    }
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      final start = _chainLayout.startRawIndexForChapter(_chapterIndex) ?? 1;
-      final targetRaw = start + target;
-      if (_mode == ReaderMode.vertical) {
-        if (_verticalController.hasClients) {
-          final layout = _verticalLayout;
-          _verticalController
-              .jumpTo(layout.itemTop(targetRaw));
-          _displayedRawIndex = targetRaw;
-          _pageNotifier.value = target;
-          setState(() => _pageIndex = target);
-          // The window that was warmed while _pageIndex still pointed at
-          // page 0 is the WRONG one after a resume - warm the pages the
-          // reader actually turns to next, or the first swipe of the
-          // session lands on an undecoded image.
-          _prefetchAheadImages();
-          _checkSmartNextChapterBuffering();
-        }
-      } else if (_pageController.hasClients) {
-        _pageController.jumpToPage(targetRaw);
-        _displayedRawIndex = targetRaw;
-        _syncPagedZoomLock();
-        _pageNotifier.value = target;
-        setState(() => _pageIndex = target);
-        _prefetchAheadImages();
-        _checkSmartNextChapterBuffering();
-      }
-    });
-  }
-
   /// Fetch adjacent chapter url lists early and decode the next couple of
   /// images so flipping ahead is instant.
   Future<void> _preloadNeighbors(int index) async {
     final chapters = _chapters;
     if (chapters == null) return;
+    List<List<String>>? nextPages;
     // Sequential on purpose: many sources throttle page-list requests, so
-    // never issue two at once against the same source.
+    // never issue two at once against the same source. Resolve both neighbor
+    // page lists BEFORE precaching images so a slow next-chapter image fetch
+    // never stalls warming the previous chapter's page list.
     for (final j in [index + 1, index - 1]) {
       if (j < 0 || j >= chapters.length) continue;
-      if (_neighborUrls.containsKey(j)) continue;
+      final existing = _neighborUrls[j];
+      if (existing != null) {
+        if (j == index + 1) nextPages = existing;
+        continue;
+      }
       try {
         final pages = await _chapterPageList(j);
         if (!mounted || pages.isEmpty) continue;
-        if (j == index + 1) {
-          await _precacheWithHeaders(
-            [
-              for (final page in pages.take(2)) ...page,
-            ],
-            chapterIndex: j,
-          );
-        }
+        if (j == index + 1) nextPages = pages;
+      } catch (_) {
+        // Preloading is best-effort.
+      }
+    }
+    if (mounted && nextPages != null && nextPages.isNotEmpty) {
+      try {
+        await _precacheWithHeaders(
+          [
+            for (final page in nextPages.take(2)) ...page,
+          ],
+          chapterIndex: index + 1,
+        );
       } catch (_) {
         // Preloading is best-effort.
       }
@@ -4891,6 +4887,7 @@ class ReaderScreenState extends State<ReaderScreen>
         return false;
       },
       child: MangaPagedViewer(
+        key: ValueKey('paged_$_chapterMountGen'),
         itemCount: _chainLayout.itemCount,
         pageController: _pageController,
         onPageChanged: _handleDisplayIndex,
@@ -5052,7 +5049,7 @@ class ReaderScreenState extends State<ReaderScreen>
     // logical page i - _backwardSlotCount, identical to the gallery.
     final layout = _verticalLayout;
     return NotificationListener<ScrollNotification>(
-      key: const ValueKey('vertical'),
+      key: ValueKey('vertical_$_chapterMountGen'),
       onNotification: (n) {
         if (n is ScrollUpdateNotification) _onVerticalScroll();
         // The scroll can stop between two 24 px steps; settle the mapping on

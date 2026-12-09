@@ -54,4 +54,10 @@ class KomaExpressions {
   /// previews and widget tests keep showing the artwork.
   static bool enabled(BuildContext context) =>
       context.watch<ThemeProvider?>()?.komaExpressionsEnabled ?? true;
+
+  /// Non-listening variant of [enabled] for one-shot setup hooks such as
+  /// `didChangeDependencies` so the whole screen does not subscribe to
+  /// unrelated [ThemeProvider] updates.
+  static bool enabledRead(BuildContext context) =>
+      context.read<ThemeProvider?>()?.komaExpressionsEnabled ?? true;
 }

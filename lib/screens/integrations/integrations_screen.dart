@@ -2,9 +2,11 @@
 /// point, and per-device sync preferences (spec section "UI States").
 library;
 
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 
@@ -22,6 +24,7 @@ import '../../tracker/tracker_settings_store.dart';
 import '../../widgets/form_notice.dart';
 import '../../widgets/glass/glass.dart';
 import '../../widgets/glass/koma_segmented_control.dart';
+import '../../widgets/koma_toast.dart';
 import '../../widgets/source_logo.dart';
 import '../../widgets/tracker_badge.dart' show anilistLogoAsset;
 import 'anilist_import_screen.dart';
@@ -530,7 +533,6 @@ class _SyncSummaryCard extends StatelessWidget {
         id: 'synced',
         label: 'Synced',
         count: report.syncedCount,
-        color: AppColors.success,
         onTap: report.syncedTitles.isEmpty
             ? null
             : () => _showStatDetails(
@@ -546,7 +548,6 @@ class _SyncSummaryCard extends StatelessWidget {
         id: 'updated',
         label: 'Updated',
         count: report.updatedCount,
-        color: colors.primary,
         onTap: report.updatedTitles.isEmpty
             ? null
             : () => _showStatDetails(
@@ -563,7 +564,6 @@ class _SyncSummaryCard extends StatelessWidget {
           id: 'unmatched',
           label: 'Unmatched',
           count: report.unmatchedCount,
-          color: AppColors.warning,
           onTap: unmatchedTitles.isEmpty
               ? null
               : () => _showStatDetails(
@@ -580,7 +580,6 @@ class _SyncSummaryCard extends StatelessWidget {
           id: 'orphaned',
           label: 'Orphaned',
           count: report.orphanedCount,
-          color: AppColors.danger,
           onTap: report.orphanedTitles.isEmpty
               ? null
               : () => _showStatDetails(
@@ -596,7 +595,6 @@ class _SyncSummaryCard extends StatelessWidget {
     final divider = context.komaHairline(
       Colors.white.withValues(alpha: 0.08),
     );
-    final hasDetails = stats.any((stat) => stat.onTap != null);
 
     return Material(
       color: colors.surface,
@@ -610,32 +608,13 @@ class _SyncSummaryCard extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    'Sync results',
-                    style: TextStyle(
-                      color: colors.textPrimary,
-                      fontSize: 13,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ),
-                if (hasDetails)
-                  Flexible(
-                    child: Text(
-                      'Tap a number for titles',
-                      textAlign: TextAlign.right,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: colors.textMuted,
-                        fontSize: 11,
-                      ),
-                    ),
-                  ),
-              ],
+            Text(
+              'Sync results',
+              style: TextStyle(
+                color: colors.textPrimary,
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+              ),
             ),
             const SizedBox(height: 7),
             Row(
@@ -658,14 +637,12 @@ class _SyncStat {
     required this.id,
     required this.label,
     required this.count,
-    required this.color,
     required this.onTap,
   });
 
   final String id;
   final String label;
   final int count;
-  final Color color;
 
   /// Non-null only when the category carries title data; null keeps the
   /// cell purely informational (no ink, no semantics hint of action).
@@ -685,33 +662,17 @@ class _SyncStatCell extends StatelessWidget {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                width: 5,
-                height: 5,
-                decoration: BoxDecoration(
-                  color: stat.color,
-                  shape: BoxShape.circle,
-                ),
-              ),
-              const SizedBox(width: 5),
-              Flexible(
-                child: Text(
-                  '${stat.count}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: colors.textPrimary,
-                    fontSize: 19,
-                    fontWeight: FontWeight.w700,
-                    height: 1.15,
-                  ),
-                ),
-              ),
-            ],
+          Text(
+            '${stat.count}',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              color: colors.textPrimary,
+              fontSize: 19,
+              fontWeight: FontWeight.w700,
+              height: 1.15,
+            ),
           ),
           const SizedBox(height: 2),
           Text(
@@ -769,14 +730,26 @@ Future<void> _showStatDetails(
             itemExtent: rowExtent,
             padding: const EdgeInsets.only(bottom: 12),
             itemCount: titles.length,
-            itemBuilder: (_, index) => ListTile(
-              title: Text(
-                titles[index],
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: sheetContext.komaText.bodyStrong,
-              ),
-            ),
+            itemBuilder: (_, index) {
+              final title = titles[index];
+              return ListTile(
+                onLongPress: () {
+                  unawaited(Clipboard.setData(ClipboardData(text: title)));
+                  unawaited(HapticFeedback.mediumImpact());
+                  showKomaToast(
+                    sheetContext,
+                    message: 'Copied "$title" to clipboard',
+                    icon: Icons.copy_rounded,
+                  );
+                },
+                title: Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: sheetContext.komaText.bodyStrong,
+                ),
+              );
+            },
           ),
         );
       },
