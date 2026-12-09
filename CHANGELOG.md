@@ -4,6 +4,15 @@ All notable user-facing changes to Koma are documented in this file.
 
 ## [Unreleased]
 
+## [1.0.10] - 2026-12-09
+
+### Improved
+- **Integrations sync results:** Removed the colored status dots and `"Tap a number for titles"` hint from the **Sync results** card for a cleaner layout, and added long-press to copy any comic title in the details bottom sheet.
+
+### Fixed
+- **Reader Previous / Finished panel swipe delays:** Resolved previous-chapter page lists before downloading next-chapter preview images and stopped blocking warm chapter switches on progress writes, so navigating back and forth across **PREVIOUS** and **FINISHED** panels stays immediate.
+- **Chapter open blink on Frame 1:** Anchored paged and vertical scroll controllers directly onto the opening/resumed page before mounting so opening a chapter no longer briefly flashes the **PREVIOUS** or **START OF BOOK** screen.
+
 ## [1.0.9] - 2026-12-09
 
 ### Added

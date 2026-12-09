@@ -9,8 +9,8 @@ class AppVersionService {
   // Fallback used when the platform channel is unavailable (tests, first
   // frame before `init()` resolves). Keep these in sync with `version:` in
   // pubspec.yaml - profile_about_test asserts they match.
-  String _version = '1.0.9';
-  String _buildNumber = '11';
+  String _version = '1.0.10';
+  String _buildNumber = '12';
 
   /// Optional build timestamp embedded via `--dart-define=KOMA_BUILD_TIME=...`.
   static const String _buildTimeDefine = String.fromEnvironment('KOMA_BUILD_TIME');
