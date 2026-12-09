@@ -160,6 +160,8 @@ class ReaderScreenState extends State<ReaderScreen>
       PageController(initialPage: 1, keepPage: false);
   ScrollController _verticalController = ScrollController();
   int _chapterMountGen = 0;
+  bool _dependenciesReady = false;
+  int? _pendingVerticalInitialRaw;
 
   void _replacePageController(int initialPage) {
     final old = _pageController;
@@ -805,6 +807,14 @@ class ReaderScreenState extends State<ReaderScreen>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    _dependenciesReady = true;
+    final pendingVerticalRaw = _pendingVerticalInitialRaw;
+    if (pendingVerticalRaw != null) {
+      _pendingVerticalInitialRaw = null;
+      if (_mode == ReaderMode.vertical) {
+        _replaceVerticalController(_verticalLayout.itemTop(pendingVerticalRaw));
+      }
+    }
     if (!_mascotsPrecached) {
       _mascotsPrecached = true;
       if (KomaExpressions.enabledRead(context)) {
@@ -2905,7 +2915,15 @@ class ReaderScreenState extends State<ReaderScreen>
       _displayedRawIndex = targetRaw;
       _chapterMountGen++;
       _replacePageController(targetRaw);
-      _replaceVerticalController(_verticalLayout.itemTop(targetRaw));
+      if (_mode == ReaderMode.vertical) {
+        if (_dependenciesReady) {
+          _replaceVerticalController(_verticalLayout.itemTop(targetRaw));
+        } else {
+          _pendingVerticalInitialRaw = targetRaw;
+        }
+      } else {
+        _pendingVerticalInitialRaw = null;
+      }
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {

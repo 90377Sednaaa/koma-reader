@@ -362,10 +362,21 @@ void main() {
     expect(
       state.prefetchedImageUrls,
       containsAll(<String>[
-        'https://example.com/p7.jpg',
+        'https://example.com/p5.jpg',
         'https://example.com/p8.jpg',
       ]),
-      reason: 'the pages after the resume point must be warm before the first swipe',
+      reason: 'the window around the resume point (p5 behind, p8 beyond the '
+          'pager-held adjacent p7) must be warm before the first swipe',
+    );
+    expect(
+      state.prefetchedImageUrls,
+      isNot(contains('https://example.com/p7.jpg')),
+      reason: 'the adjacent page held by the pager must not be fetched twice',
+    );
+    expect(
+      state.prefetchedImageUrls,
+      isNot(contains('https://example.com/p3.jpg')),
+      reason: 'opening directly at the resume point must not warm page 0',
     );
   });
 
