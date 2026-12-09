@@ -38,6 +38,7 @@ import '../../services/download_cache_manager.dart';
 import '../../services/download_cleanup_prefs.dart';
 import '../../services/download_service.dart';
 import '../../services/download_store.dart';
+import '../../services/koma_expressions.dart';
 import '../../services/koma_image_caches.dart';
 import '../../services/local_source.dart';
 import '../../services/reader_prefetch.dart';
@@ -788,19 +789,17 @@ class ReaderScreenState extends State<ReaderScreen>
     super.didChangeDependencies();
     if (!_mascotsPrecached) {
       _mascotsPrecached = true;
-      final dpr = MediaQuery.devicePixelRatioOf(context);
-      final cachePx = (160 * dpr).round().clamp(160, 640);
-      for (final asset in const [
-        'assets/reader/ending_page_1.png',
-        'assets/reader/starting_page.png',
-        'assets/reader/ending_page_2.png',
-      ]) {
-        unawaited(
-          precacheImage(
-            ResizeImage(AssetImage(asset), width: cachePx, height: cachePx),
-            context,
-          ).catchError((_) {}),
-        );
+      if (KomaExpressions.enabled(context)) {
+        final dpr = MediaQuery.devicePixelRatioOf(context);
+        final cachePx = (160 * dpr).round().clamp(160, 640);
+        for (final asset in KomaExpressions.transitionAssets) {
+          unawaited(
+            precacheImage(
+              ResizeImage(AssetImage(asset), width: cachePx, height: cachePx),
+              context,
+            ).catchError((_) {}),
+          );
+        }
       }
     }
     if (!_connectivityBound) {

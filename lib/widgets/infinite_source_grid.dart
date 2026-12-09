@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 
 import '../providers/catalog_provider.dart';
 import '../services/chapter_source.dart';
+import '../services/koma_expressions.dart';
 import '../services/manga_preferences.dart';
 import '../services/metadata/manga_metadata_service.dart';
 import '../theme/app_theme.dart';
@@ -250,13 +251,15 @@ class _InfiniteSourceGridState extends State<InfiniteSourceGrid> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Image.asset(
-                'assets/stickers/disconnected.png',
-                width: 130,
-                height: 130,
-                fit: BoxFit.contain,
-              ),
-              const SizedBox(height: 18),
+              if (KomaExpressions.enabled(context)) ...[
+                Image.asset(
+                  'assets/stickers/disconnected.png',
+                  width: 130,
+                  height: 130,
+                  fit: BoxFit.contain,
+                ),
+                const SizedBox(height: 18),
+              ],
               Text(
                 _error!,
                 textAlign: TextAlign.center,

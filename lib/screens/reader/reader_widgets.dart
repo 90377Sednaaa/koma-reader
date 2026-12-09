@@ -189,13 +189,15 @@ class _ReaderError extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Image.asset(
-              'assets/stickers/disconnected.png',
-              width: 124,
-              height: 124,
-              fit: BoxFit.contain,
-            ),
-            const SizedBox(height: 16),
+            if (KomaExpressions.enabled(context)) ...[
+              Image.asset(
+                'assets/stickers/disconnected.png',
+                width: 124,
+                height: 124,
+                fit: BoxFit.contain,
+              ),
+              const SizedBox(height: 16),
+            ],
             if (title != null && title!.isNotEmpty) ...[
               Text(
                 title!,

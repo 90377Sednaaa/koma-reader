@@ -41,6 +41,14 @@ void main() {
     await tester.pumpAndSettle();
     expect(themeProvider.preset, AppThemePreset.nord);
 
+    // Koma expressions switch hides expression artwork and persists.
+    expect(find.text('Koma expressions'), findsOneWidget);
+    await tester.ensureVisible(find.text('Koma expressions'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Koma expressions'));
+    await tester.pumpAndSettle();
+    expect(themeProvider.komaExpressionsEnabled, isFalse);
+
     // Tapping Date format opens the modal bottom sheet
     await tester.ensureVisible(find.text('Date format'));
     await tester.pumpAndSettle();

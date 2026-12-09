@@ -270,13 +270,15 @@ class _LibraryGridState extends State<_LibraryGrid> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Image.asset(
-                  'assets/stickers/library_no_match.png',
-                  width: 130,
-                  height: 130,
-                  fit: BoxFit.contain,
-                ),
-                const SizedBox(height: 18),
+                if (KomaExpressions.enabled(context)) ...[
+                  Image.asset(
+                    'assets/stickers/library_no_match.png',
+                    width: 130,
+                    height: 130,
+                    fit: BoxFit.contain,
+                  ),
+                  const SizedBox(height: 18),
+                ],
                 Text(
                   'No titles match',
                   style: context.komaText.subtitle,

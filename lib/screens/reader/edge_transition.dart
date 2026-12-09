@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../services/koma_expressions.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/pressable.dart';
 import 'edge_slots.dart';
@@ -108,16 +109,23 @@ class EdgeTransition extends StatelessWidget {
   }
 
   Widget _buildMascot(BuildContext context, String assetPath) {
+    if (!KomaExpressions.enabled(context)) {
+      return const SizedBox.shrink();
+    }
     final dpr = MediaQuery.devicePixelRatioOf(context);
     final cachePx = (160 * dpr).round().clamp(160, 640);
-    return Image.asset(
-      assetPath,
-      width: 160,
-      height: 160,
-      cacheWidth: cachePx,
-      cacheHeight: cachePx,
-      gaplessPlayback: true,
-      fit: BoxFit.contain,
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 20),
+      child: Image.asset(
+        assetPath,
+        key: const Key('koma_expression_mascot'),
+        width: 160,
+        height: 160,
+        cacheWidth: cachePx,
+        cacheHeight: cachePx,
+        gaplessPlayback: true,
+        fit: BoxFit.contain,
+      ),
     );
   }
 
@@ -130,8 +138,7 @@ class EdgeTransition extends StatelessWidget {
       child: Column(
         children: [
           const Spacer(),
-          _buildMascot(context, 'assets/reader/ending_page_1.png'),
-          const SizedBox(height: 20),
+          _buildMascot(context, KomaExpressions.finishedChapterAsset),
           Text(
             'FINISHED',
             style: TextStyle(
@@ -185,8 +192,7 @@ class EdgeTransition extends StatelessWidget {
       child: Column(
         children: [
           const Spacer(),
-          _buildMascot(context, 'assets/reader/starting_page.png'),
-          const SizedBox(height: 20),
+          _buildMascot(context, KomaExpressions.previousChapterAsset),
           Text(
             'PREVIOUS',
             style: TextStyle(
@@ -236,8 +242,8 @@ class EdgeTransition extends StatelessWidget {
     final isBackward = deadEndHeading.toUpperCase().contains('START');
     final heading = isBackward ? 'START OF BOOK' : deadEndHeading;
     final mascotAsset = isBackward
-        ? 'assets/reader/starting_page.png'
-        : 'assets/reader/ending_page_2.png';
+        ? KomaExpressions.backwardDeadEndAsset
+        : KomaExpressions.forwardDeadEndAsset;
 
     return Container(
       color: Colors.black,
@@ -247,7 +253,6 @@ class EdgeTransition extends StatelessWidget {
         children: [
           const Spacer(),
           _buildMascot(context, mascotAsset),
-          const SizedBox(height: 20),
           Text(
             heading,
             style: TextStyle(

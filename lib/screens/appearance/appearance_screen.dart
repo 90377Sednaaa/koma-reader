@@ -166,6 +166,28 @@ class AppearanceScreen extends StatelessWidget {
                         onTap: () => _showDateFormatSheet(context, theme),
                       ),
                     ),
+                    const SizedBox(height: 12),
+                    // Koma expression artwork (loading, chapter, and edge art)
+                    KomaGlassCard(
+                      child: SwitchListTile(
+                        key: const Key('appearance_koma_expressions_toggle'),
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 2,
+                        ),
+                        title: Text(
+                          'Koma expressions',
+                          style: context.komaText.bodyStrong,
+                        ),
+                        subtitle: Text(
+                          "Show Koma's expression art across the app",
+                          style: context.komaText.bodySmall,
+                        ),
+                        value: theme.komaExpressionsEnabled,
+                        onChanged: (val) =>
+                            theme.setKomaExpressionsEnabled(val),
+                      ),
+                    ),
                     const SizedBox(height: 24),
                   ],
                 ),

@@ -317,7 +317,7 @@ void main() {
     expect(find.text('Last sync: 3h ago'), findsOneWidget);
   });
 
-  group('summary pill details', () {
+  group('sync summary details', () {
     Future<void> pumpReporting(WidgetTester tester, SyncReport report) =>
         pump(
           tester,
@@ -329,53 +329,114 @@ void main() {
           ),
         );
 
-    testWidgets('synced pill lists every title in the library batch',
+    testWidgets('renders one compact results card with tappable stats',
         (tester) async {
       await pumpReporting(tester, _detailReport());
 
-      await tester.tap(find.text('3 synced'));
+      expect(find.text('Sync results'), findsOneWidget);
+      expect(find.text('Tap a number for titles'), findsOneWidget);
+      expect(find.byKey(const Key('sync_stat_synced')), findsOneWidget);
+      expect(find.byKey(const Key('sync_stat_updated')), findsOneWidget);
+      expect(find.byKey(const Key('sync_stat_unmatched')), findsOneWidget);
+      expect(find.byKey(const Key('sync_stat_orphaned')), findsOneWidget);
+    });
+
+    testWidgets('hides the tap hint when no stat carries title data',
+        (tester) async {
+      const report = SyncReport(
+        syncedCount: 0,
+        updatedCount: 0,
+        unmatchedCount: 0,
+        orphanedCount: 0,
+        positionAppliedCount: 0,
+        unmatched: [],
+        errors: [],
+      );
+      await pumpReporting(tester, report);
+
+      expect(find.text('Sync results'), findsOneWidget);
+      expect(find.text('Tap a number for titles'), findsNothing);
+      expect(find.byKey(const Key('sync_stat_unmatched')), findsNothing);
+      expect(find.byKey(const Key('sync_stat_orphaned')), findsNothing);
+      // The two always-present counters stay so the card never collapses
+      // into an empty shell after a quiet sync.
+      expect(find.text('Synced'), findsOneWidget);
+      expect(find.text('Updated'), findsOneWidget);
+      expect(find.text('0'), findsNWidgets(2));
+    });
+
+    testWidgets('results card fits the smallest phone with four-digit counts',
+        (tester) async {
+      tester.view.physicalSize = const Size(320, 640);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      const report = SyncReport(
+        syncedCount: 1234,
+        updatedCount: 567,
+        unmatchedCount: 89,
+        orphanedCount: 7,
+        positionAppliedCount: 0,
+        syncedTitles: ['A'],
+        updatedTitles: ['B'],
+        orphanedTitles: ['C'],
+        unmatched: [],
+        errors: [],
+      );
+      await pumpReporting(tester, report);
+
+      expect(tester.takeException(), isNull);
+      expect(find.text('1234'), findsOneWidget);
+      expect(find.byKey(const Key('sync_stat_orphaned')), findsOneWidget);
+    });
+
+    testWidgets('synced stat lists every title in the library batch',
+        (tester) async {
+      await pumpReporting(tester, _detailReport());
+
+      await tester.tap(find.byKey(const Key('sync_stat_synced')));
       await tester.pumpAndSettle();
 
-      expect(find.text('Synced'), findsOneWidget);
+      expect(find.text('3 synced this sync'), findsOneWidget);
       expect(find.text('One Piece'), findsOneWidget);
       expect(find.text('Berserk of Gluttony'), findsOneWidget);
       expect(find.text('Hikikomari Kyoukai no Mononoke-hime'), findsOneWidget);
     });
 
-    testWidgets('updated pill lists the titles whose cache changed',
+    testWidgets('updated stat lists the titles whose cache changed',
         (tester) async {
       await pumpReporting(tester, _detailReport());
 
-      await tester.tap(find.text('1 updated'));
+      await tester.tap(find.byKey(const Key('sync_stat_updated')));
       await tester.pumpAndSettle();
 
-      expect(find.text('Updated'), findsOneWidget);
+      expect(find.text('1 updated this sync'), findsOneWidget);
       expect(find.text('One Piece'), findsOneWidget);
       expect(find.text('Berserk of Gluttony'), findsNothing);
     });
 
-    testWidgets('unmatched pill lists the AniList titles with no mapping',
+    testWidgets('unmatched stat lists the AniList titles with no mapping',
         (tester) async {
       await pumpReporting(tester, _detailReport());
 
-      await tester.tap(find.text('1 unmatched'));
+      await tester.tap(find.byKey(const Key('sync_stat_unmatched')));
       await tester.pumpAndSettle();
 
-      expect(find.text('Unmatched'), findsOneWidget);
+      expect(find.text('1 unmatched this sync'), findsOneWidget);
       expect(find.text('Unmatched Title'), findsOneWidget);
     });
 
-    testWidgets('orphaned pill lists the vanished mappings', (tester) async {
+    testWidgets('orphaned stat lists the vanished mappings', (tester) async {
       await pumpReporting(tester, _detailReport());
 
-      await tester.tap(find.text('1 orphaned'));
+      await tester.tap(find.byKey(const Key('sync_stat_orphaned')));
       await tester.pumpAndSettle();
 
-      expect(find.text('Orphaned'), findsOneWidget);
+      expect(find.text('1 orphaned this sync'), findsOneWidget);
       expect(find.text('Vanished Title'), findsOneWidget);
     });
 
-    testWidgets('a pill whose category carries no titles stays inert',
+    testWidgets('a stat whose category carries no titles stays inert',
         (tester) async {
       const report = SyncReport(
         syncedCount: 0,
@@ -389,10 +450,10 @@ void main() {
       );
       await pumpReporting(tester, report);
 
-      await tester.tap(find.text('1 orphaned'));
+      await tester.tap(find.byKey(const Key('sync_stat_orphaned')));
       await tester.pumpAndSettle();
 
-      expect(find.text('Orphaned'), findsNothing,
+      expect(find.text('1 orphaned this sync'), findsNothing,
           reason: 'no detail data -> no empty sheet');
     });
   });

@@ -48,7 +48,7 @@ class IntegrationsScreen extends StatelessWidget {
               child: tracker.lastReport != null
                   ? Padding(
                       padding: const EdgeInsets.only(top: 12),
-                      child: _SyncSummaryLine(report: tracker.lastReport!),
+                      child: _SyncSummaryCard(report: tracker.lastReport!),
                     )
                   : const SizedBox.shrink(),
             ),
@@ -412,11 +412,15 @@ class _AniListCard extends StatelessWidget {
 
   Widget _statusChip(BuildContext context, _CardState state) {
     final (color, label) = _statusVisual(context, state);
+    final koma = context.komaColors;
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.14),
+        color: koma.surfaceHigh,
         borderRadius: BorderRadius.circular(999),
+        border: Border.all(
+          color: context.komaHairline(Colors.white.withValues(alpha: 0.06)),
+        ),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -424,18 +428,15 @@ class _AniListCard extends StatelessWidget {
           Container(
             width: 6,
             height: 6,
-            decoration: BoxDecoration(
-              color: color,
-              borderRadius: BorderRadius.circular(999),
-            ),
+            decoration: BoxDecoration(color: color, shape: BoxShape.circle),
           ),
           const SizedBox(width: 6),
           Text(
             label,
             style: TextStyle(
-              color: color,
-              fontSize: 11.5,
-              fontWeight: FontWeight.w700,
+              color: koma.textPrimary,
+              fontSize: 11,
+              fontWeight: FontWeight.w600,
             ),
           ),
         ],
@@ -508,95 +509,242 @@ class _AniListCard extends StatelessWidget {
   }
 }
 
-/// Post-sync outcome as tinted stat pills. Only metrics that carry
-/// information render (orphaned only when non-zero).
-class _SyncSummaryLine extends StatelessWidget {
-  const _SyncSummaryLine({required this.report});
+/// Post-sync outcome as one compact results card. Counts are the scan
+/// target; labels stay muted, and a stat with title data opens its list.
+class _SyncSummaryCard extends StatelessWidget {
+  const _SyncSummaryCard({required this.report});
 
   final SyncReport report;
 
   @override
   Widget build(BuildContext context) {
+    final colors = context.komaColors;
     // Detail rows read straight off the report; unmatched has no cached
     // title list so its rows derive from the entries themselves.
     final unmatchedTitles = [
       for (final e in report.unmatched)
         if (e.media.titleUserPreferred.isNotEmpty) e.media.titleUserPreferred,
     ];
-    return Wrap(
-      spacing: 8,
-      runSpacing: 8,
-      children: [
-        _StatChip(
-          icon: Icons.check_circle_rounded,
-          color: AppColors.success,
-          label: '${report.syncedCount} synced',
-          onTap: report.syncedTitles.isEmpty
+    final stats = <_SyncStat>[
+      _SyncStat(
+        id: 'synced',
+        label: 'Synced',
+        count: report.syncedCount,
+        color: AppColors.success,
+        onTap: report.syncedTitles.isEmpty
+            ? null
+            : () => _showStatDetails(
+                  context,
+                  category: 'Synced',
+                  icon: Icons.check_circle_rounded,
+                  color: AppColors.success,
+                  count: report.syncedCount,
+                  titles: report.syncedTitles,
+                ),
+      ),
+      _SyncStat(
+        id: 'updated',
+        label: 'Updated',
+        count: report.updatedCount,
+        color: colors.primary,
+        onTap: report.updatedTitles.isEmpty
+            ? null
+            : () => _showStatDetails(
+                  context,
+                  category: 'Updated',
+                  icon: Icons.trending_up_rounded,
+                  color: colors.primary,
+                  count: report.updatedCount,
+                  titles: report.updatedTitles,
+                ),
+      ),
+      if (report.unmatchedCount > 0)
+        _SyncStat(
+          id: 'unmatched',
+          label: 'Unmatched',
+          count: report.unmatchedCount,
+          color: AppColors.warning,
+          onTap: unmatchedTitles.isEmpty
               ? null
-              : () => _showPillDetails(
+              : () => _showStatDetails(
                     context,
-                    category: 'Synced',
-                    icon: Icons.check_circle_rounded,
-                    color: AppColors.success,
-                    count: report.syncedCount,
-                    titles: report.syncedTitles,
+                    category: 'Unmatched',
+                    icon: Icons.help_outline_rounded,
+                    color: AppColors.warning,
+                    count: report.unmatchedCount,
+                    titles: unmatchedTitles,
                   ),
         ),
-        _StatChip(
-          icon: Icons.trending_up_rounded,
-          color: context.komaColors.primary,
-          label: '${report.updatedCount} updated',
-          onTap: report.updatedTitles.isEmpty
+      if (report.orphanedCount > 0)
+        _SyncStat(
+          id: 'orphaned',
+          label: 'Orphaned',
+          count: report.orphanedCount,
+          color: AppColors.danger,
+          onTap: report.orphanedTitles.isEmpty
               ? null
-              : () => _showPillDetails(
+              : () => _showStatDetails(
                     context,
-                    category: 'Updated',
-                    icon: Icons.trending_up_rounded,
-                    color: context.komaColors.primary,
-                    count: report.updatedCount,
-                    titles: report.updatedTitles,
+                    category: 'Orphaned',
+                    icon: Icons.link_off_rounded,
+                    color: AppColors.danger,
+                    count: report.orphanedCount,
+                    titles: report.orphanedTitles,
                   ),
         ),
-        if (report.unmatchedCount > 0)
-          _StatChip(
-            icon: Icons.help_outline_rounded,
-            color: AppColors.warning,
-            label: '${report.unmatchedCount} unmatched',
-            onTap: unmatchedTitles.isEmpty
-                ? null
-                : () => _showPillDetails(
-                      context,
-                      category: 'Unmatched',
-                      icon: Icons.help_outline_rounded,
-                      color: AppColors.warning,
-                      count: report.unmatchedCount,
-                      titles: unmatchedTitles,
+    ];
+    final divider = context.komaHairline(
+      Colors.white.withValues(alpha: 0.08),
+    );
+    final hasDetails = stats.any((stat) => stat.onTap != null);
+
+    return Material(
+      color: colors.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: BorderSide(color: divider),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    'Sync results',
+                    style: TextStyle(
+                      color: colors.textPrimary,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
                     ),
-          ),
-        if (report.orphanedCount > 0)
-          _StatChip(
-            icon: Icons.link_off_rounded,
-            color: AppColors.danger,
-            label: '${report.orphanedCount} orphaned',
-            onTap: report.orphanedTitles.isEmpty
-                ? null
-                : () => _showPillDetails(
-                      context,
-                      category: 'Orphaned',
-                      icon: Icons.link_off_rounded,
-                      color: AppColors.danger,
-                      count: report.orphanedCount,
-                      titles: report.orphanedTitles,
+                  ),
+                ),
+                if (hasDetails)
+                  Flexible(
+                    child: Text(
+                      'Tap a number for titles',
+                      textAlign: TextAlign.right,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: colors.textMuted,
+                        fontSize: 11,
+                      ),
                     ),
-          ),
-      ],
+                  ),
+              ],
+            ),
+            const SizedBox(height: 7),
+            Row(
+              children: [
+                for (var i = 0; i < stats.length; i++) ...[
+                  if (i > 0) Container(width: 1, height: 32, color: divider),
+                  Expanded(child: _SyncStatCell(stat: stats[i])),
+                ],
+              ],
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
 
-/// Bottom sheet listing which titles sit behind one summary pill. Styled
+class _SyncStat {
+  const _SyncStat({
+    required this.id,
+    required this.label,
+    required this.count,
+    required this.color,
+    required this.onTap,
+  });
+
+  final String id;
+  final String label;
+  final int count;
+  final Color color;
+
+  /// Non-null only when the category carries title data; null keeps the
+  /// cell purely informational (no ink, no semantics hint of action).
+  final VoidCallback? onTap;
+}
+
+class _SyncStatCell extends StatelessWidget {
+  const _SyncStatCell({required this.stat});
+
+  final _SyncStat stat;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.komaColors;
+    final content = Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 5,
+                height: 5,
+                decoration: BoxDecoration(
+                  color: stat.color,
+                  shape: BoxShape.circle,
+                ),
+              ),
+              const SizedBox(width: 5),
+              Flexible(
+                child: Text(
+                  '${stat.count}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: colors.textPrimary,
+                    fontSize: 19,
+                    fontWeight: FontWeight.w700,
+                    height: 1.15,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 2),
+          Text(
+            stat.label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              color: colors.textMuted,
+              fontSize: 10.5,
+              fontWeight: FontWeight.w600,
+              height: 1.2,
+            ),
+          ),
+        ],
+      ),
+    );
+    return Semantics(
+      button: stat.onTap != null,
+      label: '${stat.count} ${stat.label}',
+      child: InkWell(
+        key: Key('sync_stat_${stat.id}'),
+        onTap: stat.onTap,
+        borderRadius: BorderRadius.circular(10),
+        child: content,
+      ),
+    );
+  }
+}
+
+/// Bottom sheet listing which titles sit behind one summary stat. Styled
 /// like the screen's source picker; scrolls when a library batch is long.
-Future<void> _showPillDetails(
+Future<void> _showStatDetails(
   BuildContext context, {
   required String category,
   required IconData icon,
@@ -634,58 +782,6 @@ Future<void> _showPillDetails(
       },
     ),
   );
-}
-
-class _StatChip extends StatelessWidget {
-  const _StatChip({
-    required this.icon,
-    required this.color,
-    required this.label,
-    this.onTap,
-  });
-
-  final IconData icon;
-  final Color color;
-  final String label;
-
-  /// Non-null only when the pill has detail data; null keeps the chip
-  /// purely informational (no ink, no semantics hint of action).
-  final VoidCallback? onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final chip = Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.12),
-        borderRadius: BorderRadius.circular(999),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 13, color: color),
-          const SizedBox(width: 5),
-          Text(
-            label,
-            style: TextStyle(
-              color: color,
-              fontSize: 12,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-        ],
-      ),
-    );
-    if (onTap == null) return chip;
-    return Material(
-      type: MaterialType.transparency,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(999),
-        onTap: onTap,
-        child: chip,
-      ),
-    );
-  }
 }
 
 /// Per-device sync preferences. The settings store is NOT a

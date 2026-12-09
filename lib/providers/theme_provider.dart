@@ -29,6 +29,7 @@ class ThemeProvider extends ChangeNotifier {
   static const customPrimaryColorKey = 'custom_primary_color';
   static const pureBlackKey = 'pure_black_dark_mode';
   static const dateFormatKey = 'date_format';
+  static const komaExpressionsKey = 'koma_expressions_enabled';
 
   late final Future<void> _ready;
 
@@ -37,6 +38,7 @@ class ThemeProvider extends ChangeNotifier {
   Color _customPrimary = AppColors.primary;
   bool _pureBlack = false;
   AppDateFormat _dateFormat = AppDateFormat.relative;
+  bool _komaExpressions = true;
 
   /// Current theme mode (system, light, or dark).
   ThemeModeOption get mode => _mode;
@@ -56,6 +58,9 @@ class ThemeProvider extends ChangeNotifier {
 
   /// Current display date formatting preference.
   AppDateFormat get dateFormat => _dateFormat;
+
+  /// Whether Koma's expression artwork is shown in the reader and Updates.
+  bool get komaExpressionsEnabled => _komaExpressions;
 
   /// Legacy option getter mapping current mode and amoled state.
   AppThemeOption get option {
@@ -120,6 +125,16 @@ class ThemeProvider extends ChangeNotifier {
     await prefs.setBool(pureBlackKey, pureBlack);
   }
 
+  /// Updates and persists whether Koma expression artwork is shown.
+  Future<void> setKomaExpressionsEnabled(bool enabled) async {
+    await _ready;
+    if (enabled == _komaExpressions) return;
+    _komaExpressions = enabled;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(komaExpressionsKey, enabled);
+  }
+
   /// Updates and persists the [AppDateFormat].
   Future<void> setDateFormat(AppDateFormat dateFormat) async {
     await _ready;
@@ -163,6 +178,7 @@ class ThemeProvider extends ChangeNotifier {
     final storedCustomColor = prefs.getInt(customPrimaryColorKey);
     final storedPureBlack = prefs.getBool(pureBlackKey);
     final storedDateFormat = prefs.getString(dateFormatKey);
+    final storedKomaExpressions = prefs.getBool(komaExpressionsKey);
 
     // Read new keys if available
     if (storedMode != null) {
@@ -216,6 +232,10 @@ class ThemeProvider extends ChangeNotifier {
           break;
         }
       }
+    }
+
+    if (storedKomaExpressions != null) {
+      _komaExpressions = storedKomaExpressions;
     }
 
     notifyListeners();

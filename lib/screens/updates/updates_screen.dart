@@ -12,6 +12,7 @@ import '../../providers/bookmark_provider.dart';
 import '../../providers/catalog_provider.dart';
 import '../../providers/updates_provider.dart';
 import '../../services/chapter_source.dart';
+import '../../services/koma_expressions.dart';
 import '../../services/mihon/mihon_extension_service.dart';
 import '../../services/update_notification_service.dart';
 import '../../services/update_settings_store.dart';
@@ -21,7 +22,6 @@ import '../../widgets/cover_image.dart';
 import '../../widgets/koma_expressive_progress.dart';
 import '../../widgets/koma_snackbar.dart';
 import '../profile/update_settings_screen.dart';
-import '../reader/reader_screen.dart';
 
 /// Chapter updates for every followed title - opened from the app-bar bell.
 class UpdatesScreen extends StatefulWidget {
@@ -307,34 +307,7 @@ class _UpdatesScreenState extends State<UpdatesScreen> {
                                 child: Dismissible(
                                   key: ValueKey(updates.readKeyOf(update)),
                                   direction: DismissDirection.endToStart,
-                                  background: Container(
-                                    alignment: Alignment.centerRight,
-                                    padding:
-                                        const EdgeInsets.only(right: 22),
-                                    color: Color.alphaBlend(
-                                      AppColors.success.withValues(alpha: 0.18),
-                                      context.komaColors.surface,
-                                    ),
-                                    child: const Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        Text(
-                                          'Mark read',
-                                          style: TextStyle(
-                                            fontSize: 13,
-                                            fontWeight: FontWeight.w700,
-                                            color: AppColors.success,
-                                          ),
-                                        ),
-                                        SizedBox(width: 8),
-                                        Icon(
-                                          Icons.check_circle_rounded,
-                                          size: 20,
-                                          color: AppColors.success,
-                                        ),
-                                      ],
-                                    ),
-                                  ),
+                                  background: const _MarkReadReveal(),
                                   onDismissed: (_) {
                                     final prov =
                                         context.read<UpdatesProvider>();
@@ -439,8 +412,8 @@ class _UpdateCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final hasNew = !muted && update.newCount > 0;
 
-    // Source-backed updates open the reader on the stored source; legacy
-    // Jikan-era updates keep the external source auto-resolution route.
+    // Source-backed updates open the title details on the stored source;
+    // legacy Jikan-era updates keep the external source auto-resolution route.
     final entry = update.sourceId.isEmpty || update.sourceKey.isEmpty
         ? null
         : SourceEntry(
@@ -449,9 +422,6 @@ class _UpdateCard extends StatelessWidget {
             title: update.title,
             coverUrl: update.coverUrl,
           );
-    final source = entry == null
-        ? null
-        : context.read<CatalogProvider>().sourceFor(entry.sourceId);
 
     final timeStr = _formatRelativeTime(update.checkedAt, dateFormat);
     final baseStatus = update.started
@@ -572,45 +542,54 @@ class _UpdateCard extends StatelessWidget {
                   Icons.notifications_off_rounded,
                   size: 20,
                   color: context.komaColors.textMuted,
-                )
-              else
-                IconButton(
-                  tooltip: 'Read ${update.latestLabel}',
-                  icon: Icon(
-                    hasNew
-                        ? Icons.play_circle_outline_rounded
-                        : Icons.menu_book_rounded,
-                    size: 24,
-                    color: hasNew
-                        ? context.komaColors.secondary
-                        : context.komaColors.textMuted,
-                  ),
-                  onPressed: () {
-                    // Jumping straight into the new chapter also consumes
-                    // the notification - otherwise the row would still be
-                    // waiting after the reader closes.
-                    context.read<UpdatesProvider>().markRead(update);
-                    Navigator.of(context).push(MaterialPageRoute<void>(
-                      builder: (_) => entry != null && source != null
-                          ? ReaderScreen(
-                              source: source,
-                              entry: entry,
-                              initialChapterIndex: update.latestIndex,
-                            )
-                          : ReaderScreen(
-                              manga: Manga(
-                                id: update.malId,
-                                title: update.title,
-                                coverUrl: update.coverUrl,
-                              ),
-                              initialChapterIndex: update.latestIndex,
-                            ),
-                    ));
-                  },
                 ),
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// Swipe-to-read reveal. The fill is an opaque, success-tinted surface (not a
+/// faint tint over the page background) so the action never reads as an empty
+/// black gap while the card is dragged, and the label keeps full contrast.
+class _MarkReadReveal extends StatelessWidget {
+  const _MarkReadReveal();
+
+  @override
+  Widget build(BuildContext context) {
+    final koma = context.komaColors;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final background = Color.alphaBlend(
+      AppColors.success.withValues(alpha: isDark ? 0.26 : 0.16),
+      isDark ? koma.surfaceHigh : Colors.white,
+    );
+    final foreground = isDark ? koma.textPrimary : const Color(0xFF14532D);
+
+    return Container(
+      key: const Key('updates_mark_read_reveal'),
+      alignment: Alignment.centerRight,
+      padding: const EdgeInsets.only(right: 20),
+      color: background,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            'Mark read',
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w700,
+              color: foreground,
+            ),
+          ),
+          const SizedBox(width: 8),
+          Icon(
+            Icons.check_circle_rounded,
+            size: 20,
+            color: foreground,
+          ),
+        ],
       ),
     );
   }
@@ -648,13 +627,15 @@ class _EmptyUpdates extends StatelessWidget {
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Image.asset(
-                      'assets/stickers/updates_caught_up.png',
-                      width: 130,
-                      height: 130,
-                      fit: BoxFit.contain,
-                    ),
-                    const SizedBox(height: 18),
+                    if (KomaExpressions.enabled(context)) ...[
+                      Image.asset(
+                        'assets/stickers/updates_caught_up.png',
+                        width: 130,
+                        height: 130,
+                        fit: BoxFit.contain,
+                      ),
+                      const SizedBox(height: 18),
+                    ],
                     Text(
                       title,
                       style: const TextStyle(
@@ -705,22 +686,13 @@ class _CheckingView extends StatefulWidget {
   State<_CheckingView> createState() => _CheckingViewState();
 }
 
-class _CheckingViewState extends State<_CheckingView>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _breathe = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 1600),
-  )..repeat(reverse: true);
-
-  @override
-  void dispose() {
-    _breathe.dispose();
-    super.dispose();
-  }
+class _CheckingViewState extends State<_CheckingView> {
+  late final String _expressionAsset = KomaExpressions.randomLoadingAsset();
 
   @override
   Widget build(BuildContext context) {
     final progress = widget.total > 0 ? widget.checked / widget.total : null;
+    final showExpressions = KomaExpressions.enabled(context);
     return LayoutBuilder(
       builder: (context, constraints) {
         return SingleChildScrollView(
@@ -733,22 +705,17 @@ class _CheckingViewState extends State<_CheckingView>
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    ScaleTransition(
-                      scale: Tween<double>(begin: 0.97, end: 1.03).animate(
-                        CurvedAnimation(
-                          parent: _breathe,
-                          curve: Curves.easeInOut,
-                        ),
-                      ),
-                      child: Image.asset(
-                        'assets/reader/loading_manga.png',
+                    if (showExpressions) ...[
+                      Image.asset(
+                        _expressionAsset,
                         key: const Key('updates_checking_mascot'),
                         width: 148,
                         height: 148,
                         fit: BoxFit.contain,
+                        gaplessPlayback: true,
                       ),
-                    ),
-                    const SizedBox(height: 8),
+                      const SizedBox(height: 8),
+                    ],
                     const Text(
                       'Checking for updates',
                       style: TextStyle(

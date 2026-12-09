@@ -18,6 +18,7 @@ void main() {
     expect(provider.preset, AppThemePreset.defaultViolet);
     expect(provider.pureBlack, isFalse);
     expect(provider.dateFormat, AppDateFormat.relative);
+    expect(provider.komaExpressionsEnabled, isTrue);
     expect(provider.themeMode, ThemeMode.system);
   });
 
@@ -47,7 +48,7 @@ void main() {
     expect(provider.themeMode, ThemeMode.light);
   });
 
-  test('updates and persists mode, preset, pureBlack, and dateFormat', () async {
+  test('updates and persists mode, preset, pureBlack, dateFormat, and expressions', () async {
     final provider = ThemeProvider();
     await provider.load();
 
@@ -64,11 +65,19 @@ void main() {
     await provider.setDateFormat(AppDateFormat.iso);
     expect(provider.dateFormat, AppDateFormat.iso);
 
+    await provider.setKomaExpressionsEnabled(false);
+    expect(provider.komaExpressionsEnabled, isFalse);
+
     final prefs = await SharedPreferences.getInstance();
     expect(prefs.getString('theme_mode'), 'dark');
     expect(prefs.getString('theme_preset'), 'catppuccin');
     expect(prefs.getBool('pure_black_dark_mode'), isTrue);
     expect(prefs.getString('date_format'), 'iso');
+    expect(prefs.getBool('koma_expressions_enabled'), isFalse);
+
+    final reloaded = ThemeProvider();
+    await reloaded.load();
+    expect(reloaded.komaExpressionsEnabled, isFalse);
   });
 
   test('maintains backwards compatibility for option getter', () async {

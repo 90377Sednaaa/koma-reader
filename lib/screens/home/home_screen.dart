@@ -17,6 +17,7 @@ import '../../services/app_version_service.dart';
 import '../../services/background_update_scheduler.dart';
 import '../../services/backup/auto_backup_service.dart';
 import '../../services/bookmark_source_entry.dart';
+import '../../services/koma_expressions.dart';
 import '../../services/metadata/manga_metadata_service.dart';
 import '../../services/mihon/mihon_extension_service.dart';
 import '../../services/read_event_store.dart' show ReadEventEntry;
@@ -1380,13 +1381,15 @@ class _ErrorPanel extends StatelessWidget {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Image.asset(
-                    'assets/stickers/disconnected.png',
-                    width: 130,
-                    height: 130,
-                    fit: BoxFit.contain,
-                  ),
-                  const SizedBox(height: 18),
+                  if (KomaExpressions.enabled(context)) ...[
+                    Image.asset(
+                      'assets/stickers/disconnected.png',
+                      width: 130,
+                      height: 130,
+                      fit: BoxFit.contain,
+                    ),
+                    const SizedBox(height: 18),
+                  ],
                   const Text(
                     'Could not load the shelf',
                     style: KomaText.title,

@@ -225,9 +225,9 @@ void main() {
     // Verify relative timestamp is shown ('15m ago')
     expect(find.textContaining('15m ago'), findsOneWidget);
 
-    // Verify direct reader button exists on the card
-    final playBtn = find.byIcon(Icons.play_circle_outline_rounded);
-    expect(playBtn, findsOneWidget);
+    // The row itself is the only read affordance; the old floating play
+    // shortcut was removed to keep the card calm.
+    expect(find.byIcon(Icons.play_circle_outline_rounded), findsNothing);
 
     // Tapping mark all read button dismisses all and shows SnackBar
     await tester.tap(markAllBtn);

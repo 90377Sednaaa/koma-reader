@@ -16,6 +16,7 @@ import '../../providers/updates_provider.dart';
 import '../../services/bookmark_source_entry.dart';
 import '../../services/chapter_source.dart';
 import '../../services/download_service.dart';
+import '../../services/koma_expressions.dart';
 import '../../services/mihon/mihon_extension_model.dart';
 import '../../services/mihon/mihon_extension_service.dart';
 import '../../theme/app_theme.dart';
