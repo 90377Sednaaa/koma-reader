@@ -4,6 +4,20 @@ All notable user-facing changes to Koma are documented in this file.
 
 ## [Unreleased]
 
+## [1.0.9] - 2026-12-09
+
+### Added
+- **Koma Expressions:** New loading, finishing, and previous-chapter artwork, including three randomly chosen static loading illustrations. Added an **Appearance → Koma expressions** toggle that hides reader and empty-state mascots while keeping the Koma brand mark.
+- **Sync results details:** The Integrations summary now opens a title list when you tap a stat, so you can see exactly which series synced, updated, or lost their mapping.
+
+### Improved
+- **Integrations sync summary:** Replaced the floating stat pills with one compact **Sync results** card, and toned the connection status chip down to a neutral pill with a semantic dot.
+- **Reader artwork size:** Replaced the heavyweight source PNGs with compressed WebP assets (roughly 8 MB down to under 0.5 MB).
+- **Updates tiles:** Removed the trailing play shortcut so the row itself is the only tap target for opening a title.
+
+### Fixed
+- **Updates swipe reveal:** Swiping an update now shows an opaque, high-contrast green **Mark read** action instead of a dark gap that read as a black background.
+
 ## [1.0.8] - 2026-12-08
 
 ### Improved
