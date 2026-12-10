@@ -173,4 +173,101 @@ void main() {
     expect(find.text('Famous Author'), findsOneWidget);
     expect(find.text('This is the loaded synopsis description.'), findsOneWidget);
   });
+
+  testWidgets('Genre chips wrap to the next line when they overflow',
+      (tester) async {
+    tester.view.physicalSize = const Size(320, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    SharedPreferences.setMockInitialValues({});
+    final completer = Completer<SourceEntry>();
+    final stub = _DelayedSource(id: 'delayed', name: 'Delayed', completer: completer);
+    final catalog = CatalogProvider(chapterSources: [stub]);
+    final bookmarks = BookmarkProvider(
+      uid: 'u1',
+      store: _FakeFirestore(),
+      localProgress: _FakeLocalProgressStore(),
+    );
+    final tracker = TrackerProvider(
+      uid: 'u1',
+      bookmarks: bookmarks,
+      repository: _MemRepo(),
+      tokenStore: TrackerTokenStore(
+        read: (_) async => null,
+        write: (_, _) async {},
+        delete: (_) async {},
+      ),
+    );
+
+    const initialEntry = SourceEntry(
+      sourceId: 'delayed',
+      key: 'k1',
+      title: 'Delayed Title',
+      coverUrl: '',
+    );
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider.value(value: catalog),
+          ChangeNotifierProvider.value(value: bookmarks),
+          ChangeNotifierProvider.value(value: tracker),
+        ],
+        child: MaterialApp(
+          routes: {
+            '/detail': (_) => const MangaDetailScreen(),
+          },
+          home: Builder(
+            builder: (ctx) => TextButton(
+              onPressed: () => Navigator.of(ctx).pushNamed('/detail', arguments: initialEntry),
+              child: const Text('Open Detail'),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('Open Detail'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+
+    const genres = [
+      'Action',
+      'Adventure',
+      'Comedy',
+      'Drama',
+      'Fantasy',
+      'Horror',
+      'Romance',
+      'Sci-Fi',
+      'Slice of Life',
+      'Supernatural',
+    ];
+    completer.complete(const SourceEntry(
+      sourceId: 'delayed',
+      key: 'k1',
+      title: 'Delayed Title',
+      coverUrl: '',
+      genres: genres,
+    ));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+
+    final chips = find.byKey(const Key('detail_genre_chips'));
+    expect(chips, findsOneWidget);
+    expect(tester.widget(chips), isA<Wrap>());
+    expect(find.byKey(const Key('detail_genre_chips_scroll')), findsNothing,
+        reason: 'chips must wrap, not hide overflow behind a sideways scroll');
+
+    for (final genre in genres) {
+      expect(find.text(genre), findsOneWidget, reason: '$genre stays visible');
+    }
+
+    // At 320dp wide the long genre list cannot fit on one line: the last
+    // chip must sit on a lower row than the first.
+    final firstTop = tester.getTopLeft(find.text('Action')).dy;
+    final lastTop = tester.getTopLeft(find.text('Supernatural')).dy;
+    expect(lastTop, greaterThan(firstTop),
+        reason: 'overflowing chips move to the next line');
+  });
 }
