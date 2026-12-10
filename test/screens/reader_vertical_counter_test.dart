@@ -111,4 +111,75 @@ void main() {
     // Expect page counter to have advanced past page 0
     expect(state.debugPageNotifier.value, greaterThan(0));
   });
+
+  testWidgets(
+      'resting on PREVIOUS in vertical mode reports the first page',
+      (tester) async {
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    SharedPreferences.setMockInitialValues({'reader_mode': 'vertical'});
+    final bookmarks = BookmarkProvider(
+      uid: 'u',
+      store: _FakeFirestore(),
+      localProgress: LocalProgressStore(),
+    );
+    await tester.pumpWidget(MultiProvider(
+      providers: [
+        ChangeNotifierProvider<BookmarkProvider>.value(value: bookmarks),
+      ],
+      child: MaterialApp(
+        home: ReaderScreen(
+          entry: const SourceEntry(
+            sourceId: 'source_beta',
+            key: 'title-2',
+            title: 'Test Title',
+            coverUrl: '',
+          ),
+          source: _TwoChapterMultiPageSource(),
+          initialChapterIndex: 1, // Chapter 2, so PREVIOUS exists.
+        ),
+      ),
+    ));
+
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    final state = tester.state<ReaderScreenState>(find.byType(ReaderScreen));
+    expect(state.debugChapterIndex, equals(1));
+    expect(state.debugPageIndex, equals(0));
+
+    // Scroll down into the chapter: the counter must advance.
+    await tester.drag(find.byType(ReaderScreen), const Offset(0, -900));
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(state.debugPageIndex, greaterThan(0));
+
+    // Scroll back up onto the PREVIOUS tile: the counter must go back to
+    // the first page instead of keeping the stale mid-chapter page (which
+    // made the vertical current/total indicator wrong over the panel).
+    await tester.drag(find.byType(ReaderScreen), const Offset(0, 1400));
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(find.text('PREVIOUS'), findsOneWidget);
+    expect(state.debugChapterIndex, equals(1));
+    expect(state.debugPageIndex, equals(0));
+    expect(state.debugPageNotifier.value, equals(0));
+  });
+}
+
+class _TwoChapterMultiPageSource extends _MultiPageSource {
+  @override
+  Future<List<Chapter>> chapters(SourceEntry entry) async => [
+        Chapter(id: 'c1', number: 1.0, title: 'Chapter 1'),
+        Chapter(id: 'c2', number: 2.0, title: 'Chapter 2'),
+      ];
+
+  @override
+  Future<List<String>> pages(Chapter chapter) async => [
+        for (var i = 1; i <= 6; i++)
+          'https://example.com/${chapter.id}_p$i.jpg',
+      ];
 }

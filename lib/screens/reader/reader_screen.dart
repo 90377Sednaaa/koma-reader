@@ -2715,9 +2715,9 @@ class ReaderScreenState extends State<ReaderScreen>
     }
 
     // Warm data beats the network and duplicate taps share one request:
-    // everything funnels through the in-flight map. Kicking the fetch off
-    // before waiting for the pager is deliberate -- only APPLYING the pages
-    // has to wait for a settled pager (Mihon's rule against mid-settle jumps).
+    // everything funnels through the in-flight map. Applying never waits
+    // for the pager to settle: [_applyPages] mounts a fresh pager/list on
+    // the target page.
     try {
       final Future<List<List<String>>> pending = _chapterPageList(safeIndex);
       final pages = await pending.timeout(
@@ -2745,14 +2745,16 @@ class ReaderScreenState extends State<ReaderScreen>
         }
         return;
       }
-      // The fetch and the leaving chapter's write ran concurrently. Await
-      // the write here (usually already done) so progress cannot be clobbered.
-      await exitSave;
-      if (!mounted || generation != _openGeneration) return;
-      await _waitForPagerIdle();
       if (!mounted || generation != _openGeneration) return;
       _chapterIndex = _indexOfChapterId(openedId, safeIndex);
-      _applyPages(pages, enterAtEnd: enterAtEnd);
+      // Apply immediately, exactly like the warm path above: the leaving
+      // chapter's write is serialized AFTER the visual switch via
+      // [afterSave], so a slow save (bounded at 1.5s) or a still-settling
+      // pager (bounded at 800ms) can no longer freeze the reader on the
+      // transition panel while swipes are swallowed by [_switchingChapter].
+      // [_applyPages] remounts the pager/list directly on the target page,
+      // so swapping contents mid-settle no longer jumps.
+      _applyPages(pages, enterAtEnd: enterAtEnd, afterSave: exitSave);
     } catch (e) {
       if (!mounted || generation != _openGeneration) return;
       if (e is TimeoutException) unawaited(_chapterPageLoads.remove(safeIndex));
@@ -3157,41 +3159,60 @@ class ReaderScreenState extends State<ReaderScreen>
     }
   }
 
-  /// Fetch adjacent chapter url lists early and decode the next couple of
-  /// images so flipping ahead is instant.
+  /// Starts warming one chapter's page list in the background (deduped
+  /// through [_chapterPageList]). Mihon requests the destination chapter
+  /// the moment its transition becomes active (`onTransitionSelected`) --
+  /// [_handleDisplayIndex] does the same for PREVIOUS/FINISHED, so the
+  /// confirming swipe never starts the fetch cold.
+  void _preloadChapterPages(int index) {
+    final chapters = _chapters;
+    if (chapters == null || index < 0 || index >= chapters.length) return;
+    if (_neighborUrls[index] != null) return;
+    unawaited(() async {
+      try {
+        await _chapterPageList(index);
+      } catch (_) {
+        // Preloading is best-effort.
+      }
+    }());
+  }
+
+  /// Fetch the next chapter's url list early and decode its first couple
+  /// of images so flipping ahead is instant.
+  ///
+  /// Mihon-chain notes: the NEXT chapter preloads in the background once the
+  /// current one is open, while the PREVIOUS chapter is only requested when
+  /// the reader actually heads back (landing on PREVIOUS, or pulling up in
+  /// vertical mode -- both surface here as [_handleDisplayIndex] seeing
+  /// `prevInfo`). The old code fetched next-then-previous sequentially at
+  /// open, so swiping back to PREVIOUS right after opening queued behind
+  /// the unrelated next-chapter fetch and the panel felt locked for as
+  /// long as that fetch took.
   Future<void> _preloadNeighbors(int index) async {
     final chapters = _chapters;
     if (chapters == null) return;
-    List<List<String>>? nextPages;
-    // Sequential on purpose: many sources throttle page-list requests, so
-    // never issue two at once against the same source. Resolve both neighbor
-    // page lists BEFORE precaching images so a slow next-chapter image fetch
-    // never stalls warming the previous chapter's page list.
-    for (final j in [index + 1, index - 1]) {
-      if (j < 0 || j >= chapters.length) continue;
-      final existing = _neighborUrls[j];
-      if (existing != null) {
-        if (j == index + 1) nextPages = existing;
-        continue;
+    final nextIndex = index + 1;
+    if (nextIndex < chapters.length) {
+      List<List<String>>? nextPages = _neighborUrls[nextIndex];
+      if (nextPages == null) {
+        try {
+          nextPages = await _chapterPageList(nextIndex);
+        } catch (_) {
+          // Preloading is best-effort.
+          nextPages = null;
+        }
       }
-      try {
-        final pages = await _chapterPageList(j);
-        if (!mounted || pages.isEmpty) continue;
-        if (j == index + 1) nextPages = pages;
-      } catch (_) {
-        // Preloading is best-effort.
-      }
-    }
-    if (mounted && nextPages != null && nextPages.isNotEmpty) {
-      try {
-        await _precacheWithHeaders(
-          [
-            for (final page in nextPages.take(2)) ...page,
-          ],
-          chapterIndex: index + 1,
-        );
-      } catch (_) {
-        // Preloading is best-effort.
+      if (mounted && nextPages != null && nextPages.isNotEmpty) {
+        try {
+          await _precacheWithHeaders(
+            [
+              for (final page in nextPages.take(2)) ...page,
+            ],
+            chapterIndex: nextIndex,
+          );
+        } catch (_) {
+          // Preloading is best-effort.
+        }
       }
     }
     await _maybeAutoDownloadNextChapter(index);
@@ -3660,12 +3681,37 @@ class ReaderScreenState extends State<ReaderScreen>
             _pageNotifier.value = _pageIndex;
           }
           _checkSmartNextChapterBuffering();
+          // Mihon `onTransitionSelected`: becoming active on the transition
+          // requests the destination chapter right away, so the confirming
+          // swipe that follows does not start the page-list fetch cold.
+          _preloadChapterPages(item.chapterIndex + 1);
         }
         _syncPagedZoomLock();
         break;
 
       case EdgeSlotKind.prevInfo:
+        // Resting on PREVIOUS means the reader is back at the first page of
+        // the current chapter: report page 0 instead of whichever page the
+        // reader scrolled up from (vertical mode made this visible as a
+        // stale mid-chapter counter over the PREVIOUS panel).
+        if (_pages.isNotEmpty) {
+          _pageIndex = 0;
+          _pageNotifier.value = 0;
+        }
+        _preloadChapterPages(_chapterIndex - 1);
+        _syncPagedZoomLock();
+        break;
+
       case EdgeSlotKind.deadEnd:
+        if (_pages.isNotEmpty) {
+          final target =
+              displayIndex <= 0 ? 0 : _currentPageCount - 1;
+          _pageIndex = target;
+          _pageNotifier.value = target;
+        }
+        _syncPagedZoomLock();
+        break;
+
       case EdgeSlotKind.nextChapterPreview:
       case EdgeSlotKind.prevChapterPreview:
         _syncPagedZoomLock();

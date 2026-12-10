@@ -970,6 +970,63 @@ void main() {
       expect(state.debugPageIndex, equals(0));
     }
   });
+
+  testWidgets(
+      'landing on PREVIOUS requests previous chapter pages even while the '
+      'next-chapter page list hangs (fast swipe right after open)',
+      (tester) async {
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    SharedPreferences.setMockInitialValues({'reader_mode': 'ltr'});
+    final bookmarks = BookmarkProvider(
+      uid: 'u',
+      store: _FakeFirestore(),
+      localProgress: LocalProgressStore(),
+    );
+    final source = _HangingNextPageListSource();
+    addTearDown(source.releaseNext);
+    await tester.pumpWidget(MultiProvider(
+      providers: [
+        ChangeNotifierProvider<BookmarkProvider>.value(value: bookmarks),
+      ],
+      child: MaterialApp(
+        home: ReaderScreen(
+          entry: const SourceEntry(
+            sourceId: 'source_beta',
+            key: 'title-prev-kick',
+            title: 'Test Title',
+            coverUrl: '',
+          ),
+          source: source,
+          initialChapterIndex: 1,
+        ),
+      ),
+    ));
+
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    final state = tester.state<ReaderScreenState>(find.byType(ReaderScreen));
+    expect(state.debugChapterIndex, equals(1));
+    expect(source.pageCalls, contains('c3'),
+        reason: 'next chapter preload started at open');
+
+    // One fast swipe back lands on PREVIOUS...
+    await tester.drag(find.byType(ReaderScreen), const Offset(300, 0));
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(find.text('PREVIOUS'), findsOneWidget);
+
+    // ...and the destination page list must already be in flight: Mihon
+    // requests it from `onTransitionSelected`, so the confirming swipe does
+    // not start the fetch cold and the reader never feels locked on the
+    // panel while an unrelated next-chapter fetch hangs.
+    expect(source.pageCalls, contains('c1'),
+        reason: 'PREVIOUS landing must request the previous chapter pages '
+            'immediately, without waiting for the next-chapter fetch');
+  });
 }
 
 class _ThreeChapterSource extends _TwoChapterSource {
@@ -979,6 +1036,24 @@ class _ThreeChapterSource extends _TwoChapterSource {
         Chapter(id: 'c2', number: 2.0, title: 'Chapter 2'),
         Chapter(id: 'c3', number: 3.0, title: 'Chapter 3'),
       ];
+}
+
+/// The NEXT chapter's page list never resolves until [releaseNext]; records
+/// every `pages()` call so tests can assert which fetches have started.
+class _HangingNextPageListSource extends _ThreeChapterSource {
+  final List<String> pageCalls = [];
+  final Completer<void> _release = Completer<void>();
+
+  void releaseNext() {
+    if (!_release.isCompleted) _release.complete();
+  }
+
+  @override
+  Future<List<String>> pages(Chapter chapter) async {
+    pageCalls.add(chapter.id);
+    if (chapter.id == 'c3') await _release.future;
+    return super.pages(chapter);
+  }
 }
 
 /// Never finishes a download: page images stay loading forever, so the
