@@ -7,6 +7,7 @@ All notable user-facing changes to Koma are documented in this file.
 ## [1.0.11] - 2026-12-10
 
 ### Fixed
+- **Fast flicks snapping back on any page:** Measured fling distance from raw `PointerDown → PointerUp` travel (matching AndroidX `ViewPager` / Mihon `DirectionalViewPager`) instead of post-touch-slop scroll delta, so very fast 1–2 frame flicks right after opening a chapter no longer get rejected and snapped back.
 - **Fast swipes right after opening a chapter & Page 1 → Page 2 stalls:** Fixed front-chain insertion so a background previous-chapter load no longer invalidates the active layout mid-swipe, cancels an active drag with a post-frame jump, or traps a reader resting on **PREVIOUS** onto `START OF BOOK`. Deferred idle fallback rebuilds while a finger drag is active.
 - **Mihon-style 2-page transition hysteresis:** The **FINISHED** / **PREVIOUS** panel between chapters now holds its orientation across immediate edge bounce-backs and only flips after advancing 2 pages into the destination chapter (or 2 pages back into the previous chapter), giving chapter boundaries room to breathe without flip-flopping on Page 1.
 - **Fast back-and-forth between chapters:** When the previous chapter is already loaded, its pages join the reader's swipe chain directly in front of the current chapter — crossing between chapters pages through one continuous list (like Mihon) instead of remounting the reader on every crossing. Both neighbour page lists start warming the moment a chapter opens.

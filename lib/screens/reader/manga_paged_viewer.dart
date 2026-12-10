@@ -88,6 +88,7 @@ class FastPageScrollPhysics extends PageScrollPhysics {
     this.feel = ReaderPageTurnFeel.smooth,
     this.dragStartPageProvider,
     this.dragStartPixelsProvider,
+    this.dragPointerTravelProvider,
   });
 
   /// Minimum release velocity (logical px/s) to commit a page turn before
@@ -120,14 +121,25 @@ class FastPageScrollPhysics extends PageScrollPhysics {
   final int? Function()? dragStartPageProvider;
 
   /// Optional provider returning the scroll offset (logical px) at which the
-  /// active drag started, enabling Mihon's 25 dp minimum fling-distance gate.
+  /// active drag started, enabling Mihon's 25 dp minimum fling-distance gate
+  /// when raw pointer travel is unavailable.
   final double? Function()? dragStartPixelsProvider;
+
+  /// Optional provider returning total raw horizontal finger travel (logical
+  /// px from `PointerDown` to release). On fast flicks, Flutter's
+  /// `HorizontalDragGestureRecognizer` consumes the first `PointerMove` that
+  /// crosses `kTouchSlop` (18 dp) before updating `position.pixels`, so a fast
+  /// 60 dp flick can finish with only 0–6 dp of post-slop scroll delta.
+  /// Measuring from `PointerDown` matches AndroidX `ViewPager`'s
+  /// `|mLastMotionX - mInitialMotionX| > 25 dp` check accurately.
+  final double? Function()? dragPointerTravelProvider;
 
   /// Returns a copy wired to live drag-start tracking providers while
   /// preserving [parent] and [feel].
   FastPageScrollPhysics withDragStartProviders({
     int? Function()? dragStartPageProvider,
     double? Function()? dragStartPixelsProvider,
+    double? Function()? dragPointerTravelProvider,
   }) {
     return FastPageScrollPhysics(
       parent: parent,
@@ -136,6 +148,8 @@ class FastPageScrollPhysics extends PageScrollPhysics {
           dragStartPageProvider ?? this.dragStartPageProvider,
       dragStartPixelsProvider:
           dragStartPixelsProvider ?? this.dragStartPixelsProvider,
+      dragPointerTravelProvider:
+          dragPointerTravelProvider ?? this.dragPointerTravelProvider,
     );
   }
 
@@ -194,6 +208,7 @@ class FastPageScrollPhysics extends PageScrollPhysics {
       feel: feel,
       dragStartPageProvider: dragStartPageProvider,
       dragStartPixelsProvider: dragStartPixelsProvider,
+      dragPointerTravelProvider: dragPointerTravelProvider,
     );
   }
 
@@ -211,16 +226,21 @@ class FastPageScrollPhysics extends PageScrollPhysics {
     final pageOffset = exactPage - currentPage;
     final anchorPage = dragStartPageProvider?.call();
     final dragStartPixels = dragStartPixelsProvider?.call();
+    final pointerTravel = dragPointerTravelProvider?.call();
 
-    // `DirectionalViewPager` checks `|totalDelta| > 25dp` from ACTION_DOWN
-    // (which includes touch slop). Flutter's drag offset begins moving after
-    // `kTouchSlop` (18dp), so discount `kTouchSlop` from the scroll delta.
+    // `DirectionalViewPager` checks `|totalDelta| > 25dp` from ACTION_DOWN.
+    // Prefer raw pointer travel (exact ACTION_DOWN -> ACTION_UP distance) so a
+    // fast 1-2 frame flick whose initial move crossed `kTouchSlop` (18dp) in
+    // one jump is never rejected for having < 7dp of post-slop scroll delta.
     final minScrollDelta = (minFlingCommitDistance - kTouchSlop).clamp(
       0.0,
       minFlingCommitDistance,
     );
-    final hasFlingDistance = dragStartPixels == null ||
-        (position.pixels - dragStartPixels).abs() > minScrollDelta;
+    final hasFlingDistance = pointerTravel != null
+        ? pointerTravel.abs() > minFlingCommitDistance
+        : (dragStartPixels == null ||
+            (position.pixels - dragStartPixels).abs() > minScrollDelta ||
+            velocity.abs() >= minFlingCommitVelocity * 2.0);
 
     double targetPage;
     if (hasFlingDistance && velocity < -minFlingCommitVelocity) {
@@ -326,15 +346,20 @@ class MangaPagedViewer extends StatefulWidget {
 class _MangaPagedViewerState extends State<MangaPagedViewer> {
   int? _dragStartPage;
   double? _dragStartPixels;
+  int? _activePointer;
+  double? _pointerDownX;
+  double? _lastPointerTravelX;
   late ScrollPhysics _effectivePhysics = _bindPhysics(widget.scrollPhysics);
 
   ScrollPhysics _bindPhysics(ScrollPhysics base) {
     if (base is FastPageScrollPhysics &&
         base.dragStartPageProvider == null &&
-        base.dragStartPixelsProvider == null) {
+        base.dragStartPixelsProvider == null &&
+        base.dragPointerTravelProvider == null) {
       return base.withDragStartProviders(
         dragStartPageProvider: () => _dragStartPage,
         dragStartPixelsProvider: () => _dragStartPixels,
+        dragPointerTravelProvider: () => _lastPointerTravelX,
       );
     }
     return base;
@@ -348,6 +373,27 @@ class _MangaPagedViewerState extends State<MangaPagedViewer> {
     }
   }
 
+  void _onPointerDown(PointerDownEvent event) {
+    if (_activePointer != null) return;
+    _activePointer = event.pointer;
+    _pointerDownX = event.position.dx;
+    _lastPointerTravelX = 0.0;
+  }
+
+  void _onPointerMove(PointerMoveEvent event) {
+    if (event.pointer != _activePointer || _pointerDownX == null) return;
+    _lastPointerTravelX = (event.position.dx - _pointerDownX!).abs();
+  }
+
+  void _onPointerUpOrCancel(PointerEvent event) {
+    if (event.pointer != _activePointer) return;
+    if (_pointerDownX != null) {
+      _lastPointerTravelX = (event.position.dx - _pointerDownX!).abs();
+    }
+    _activePointer = null;
+    _pointerDownX = null;
+  }
+
   bool _onScrollNotification(ScrollNotification notification) {
     if (notification is ScrollStartNotification &&
         notification.dragDetails != null) {
@@ -358,32 +404,42 @@ class _MangaPagedViewerState extends State<MangaPagedViewer> {
     } else if (notification is ScrollEndNotification) {
       _dragStartPage = null;
       _dragStartPixels = null;
+      if (_activePointer == null) {
+        _lastPointerTravelX = null;
+      }
     }
     return false;
   }
 
   Widget _buildPageView(bool locked) {
-    return NotificationListener<ScrollNotification>(
-      onNotification: _onScrollNotification,
-      child: PageView.builder(
-        controller: widget.pageController,
-        reverse: widget.reverse,
-        padEnds: false,
-        // CRITICAL: Flutter's PageView wraps `physics` inside its stock
-        // `_kPagePhysics.applyTo(physics)` whenever `pageSnapping` is true,
-        // which intercepts `createBallisticSimulation` with Flutter's default
-        // spring and silently bypasses `FastPageScrollPhysics`! Keeping
-        // `pageSnapping: false` hands full page-snapping control to
-        // `_effectivePhysics` (`FastPageScrollPhysics`).
-        pageSnapping: false,
-        onPageChanged: widget.onPageChanged,
-        itemCount: widget.itemCount,
-        allowImplicitScrolling: widget.allowImplicitScrolling,
-        physics: locked
-            ? NeverScrollableScrollPhysics(parent: _effectivePhysics)
-            : _effectivePhysics,
-        itemBuilder: (context, index) => RepaintBoundary(
-          child: widget.itemBuilder(context, index),
+    return Listener(
+      behavior: HitTestBehavior.translucent,
+      onPointerDown: _onPointerDown,
+      onPointerMove: _onPointerMove,
+      onPointerUp: _onPointerUpOrCancel,
+      onPointerCancel: _onPointerUpOrCancel,
+      child: NotificationListener<ScrollNotification>(
+        onNotification: _onScrollNotification,
+        child: PageView.builder(
+          controller: widget.pageController,
+          reverse: widget.reverse,
+          padEnds: false,
+          // CRITICAL: Flutter's PageView wraps `physics` inside its stock
+          // `_kPagePhysics.applyTo(physics)` whenever `pageSnapping` is true,
+          // which intercepts `createBallisticSimulation` with Flutter's default
+          // spring and silently bypasses `FastPageScrollPhysics`! Keeping
+          // `pageSnapping: false` hands full page-snapping control to
+          // `_effectivePhysics` (`FastPageScrollPhysics`).
+          pageSnapping: false,
+          onPageChanged: widget.onPageChanged,
+          itemCount: widget.itemCount,
+          allowImplicitScrolling: widget.allowImplicitScrolling,
+          physics: locked
+              ? NeverScrollableScrollPhysics(parent: _effectivePhysics)
+              : _effectivePhysics,
+          itemBuilder: (context, index) => RepaintBoundary(
+            child: widget.itemBuilder(context, index),
+          ),
         ),
       ),
     );

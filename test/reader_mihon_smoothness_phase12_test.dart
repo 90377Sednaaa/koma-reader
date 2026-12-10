@@ -219,6 +219,39 @@ void main() {
         500.0,
       )! as ViewPagerQuinticSimulation;
       expect(genuineFlick.end, closeTo(800.0, 1e-6));
+
+      // Fast 1-2 frame flick: finger moved 60dp from PointerDown (> 25dp),
+      // even though post-touch-slop scroll pixels only moved 3dp -> MUST commit!
+      final fastFlickPhysics = FastPageScrollPhysics(
+        parent: const ClampingScrollPhysics(),
+        dragStartPageProvider: () => 1,
+        dragStartPixelsProvider: () => 400.0,
+        dragPointerTravelProvider: () => 60.0,
+      );
+      final fastForward = fastFlickPhysics.createBallisticSimulation(
+        metricsAt(403.0),
+        1200.0,
+      )! as ViewPagerQuinticSimulation;
+      expect(fastForward.end, closeTo(800.0, 1e-6));
+
+      final fastBackward = fastFlickPhysics.createBallisticSimulation(
+        metricsAt(397.0),
+        -1200.0,
+      )! as ViewPagerQuinticSimulation;
+      expect(fastBackward.end, closeTo(0.0, 1e-6));
+
+      // True micro-nudge (12dp total pointer travel < 25dp) still snaps back.
+      final tinyNudgePhysics = FastPageScrollPhysics(
+        parent: const ClampingScrollPhysics(),
+        dragStartPageProvider: () => 1,
+        dragStartPixelsProvider: () => 400.0,
+        dragPointerTravelProvider: () => 12.0,
+      );
+      final tinyNudge = tinyNudgePhysics.createBallisticSimulation(
+        metricsAt(403.0),
+        500.0,
+      )! as ViewPagerQuinticSimulation;
+      expect(tinyNudge.end, closeTo(400.0, 1e-6));
     });
   });
 
