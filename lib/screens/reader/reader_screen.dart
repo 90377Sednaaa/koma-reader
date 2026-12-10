@@ -610,6 +610,11 @@ class ReaderScreenState extends State<ReaderScreen>
   @visibleForTesting
   bool get debugSwitchingMode => _switchingMode;
 
+  /// How many times [_applyPages] has remounted the pager/list (test hook:
+  /// chain crossings between already-loaded chapters must NOT remount).
+  @visibleForTesting
+  int get debugChapterMountGen => _chapterMountGen;
+
   /// Label of the chapter whose page list is currently being fetched, or
   /// null when no chapter load is in flight.
   @visibleForTesting
@@ -1526,8 +1531,26 @@ class ReaderScreenState extends State<ReaderScreen>
       pageExtent: extent,
       slotExtent: _verticalSlotExtent,
       pageExtents: _verticalPageHeights,
-      chainPageExtent: (chIndex, pIndex) =>
-          _verticalChainHeights[(chIndex, pIndex)] ?? extent,
+      chainPageExtent: (chIndex, pIndex) {
+        final measured = _verticalChainHeights[(chIndex, pIndex)];
+        if (measured != null && measured > 0) return measured;
+        // Unmeasured pages (never laid out in this session -- e.g. the
+        // pages above a resume point, or an entire previous chapter that
+        // just joined the front of the chain) fall back to the persisted
+        // per-URL aspect ratio, the same estimate the tile placeholder
+        // itself uses, instead of the median page height. Median estimates
+        // drift badly on tall strips and made the vertical indicator jump
+        // chapters/pages after back-and-forth crossings.
+        final chunks = _chunksFor(chIndex, pIndex);
+        if (chunks.isNotEmpty && chunks.first.isNotEmpty) {
+          final ratio = ReaderPageAspectRatioCache.peek(chunks.first);
+          final width = MediaQuery.maybeSizeOf(context)?.width ?? 0;
+          if (ratio != null && ratio.isFinite && ratio > 0 && width > 0) {
+            return width * ratio + _verticalPageGap;
+          }
+        }
+        return extent;
+      },
     );
   }
 
@@ -1554,17 +1577,42 @@ class ReaderScreenState extends State<ReaderScreen>
         }
       }
     }
+    var changed = false;
     if (_verticalChainHeights[(chapterIndex, pageIndex)] != height) {
       _verticalChainHeights[(chapterIndex, pageIndex)] = height;
       _invalidateVerticalExtent();
+      changed = true;
     }
-    if (chapterIndex != _chapterIndex) return;
+    if (chapterIndex != _chapterIndex) {
+      if (changed) _scheduleVerticalIndicatorReeval();
+      return;
+    }
     while (_verticalPageHeights.length <= pageIndex) {
       _verticalPageHeights.add(0);
     }
-    if (_verticalPageHeights[pageIndex] == height) return;
+    if (_verticalPageHeights[pageIndex] == height) {
+      if (changed) _scheduleVerticalIndicatorReeval();
+      return;
+    }
     _verticalPageHeights[pageIndex] = height;
     _invalidateVerticalExtent();
+    _scheduleVerticalIndicatorReeval();
+  }
+
+  bool _verticalReevalScheduled = false;
+
+  /// Re-maps the current scroll offset once tile heights change. Images
+  /// decode asynchronously, so a tile can resize (placeholder -> real
+  /// aspect height) while the reader is stationary: without this the
+  /// X/X indicator kept reporting the page mapped from the OLD geometry
+  /// until the next scroll. Coalesced to one evaluation per frame.
+  void _scheduleVerticalIndicatorReeval() {
+    if (_mode != ReaderMode.vertical || _verticalReevalScheduled) return;
+    _verticalReevalScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _verticalReevalScheduled = false;
+      if (mounted) _onVerticalScroll(force: true);
+    });
   }
 
   /// Approximate logical page for scroll mode: whatever tile starts at the
@@ -2054,17 +2102,82 @@ class ReaderScreenState extends State<ReaderScreen>
     );
   }
 
+  bool _chainShiftPending = false;
+  bool _suppressVerticalEvalAfterChainJump = false;
+
   /// Triggers a lightweight rebuild when a neighbouring chapter is added to
   /// [_neighborUrls] so `PageView` / `ListView` `itemCount` never lags behind
   /// [_chainLayout].
+  ///
+  /// When the PREVIOUS chapter joins the front of the chain, every following
+  /// raw index shifts by its page count (+ transition). Rebuilding naively
+  /// would leave the pager/list at the same pixels showing a different item
+  /// (the visible jump Mihon avoids by holding chapter updates until idle
+  /// and remapping to the same item, `PagerItems.setChapters`). So a front
+  /// shift rebuilds only once the pager is at rest, then jumps back to the
+  /// item that was on screen -- the same pattern [_onSpreadDetected] uses
+  /// for split-page insertion.
   void _notifyChapterChainUpdated() {
     if (!mounted) return;
-    if (SchedulerBinding.instance.schedulerPhase != SchedulerPhase.idle) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) setState(() {});
-      });
-    } else {
+    final oldLayout = _cachedChainLayout;
+    final oldStart = oldLayout?.startRawIndexForChapter(_chapterIndex);
+    final newStart = _chainLayout.startRawIndexForChapter(_chapterIndex);
+    final shifted = oldLayout != null &&
+        oldStart != null &&
+        newStart != null &&
+        newStart != oldStart;
+    if (!shifted) {
+      if (SchedulerBinding.instance.schedulerPhase != SchedulerPhase.idle) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) setState(() {});
+        });
+      } else {
+        setState(() {});
+      }
+      return;
+    }
+    if (_chainShiftPending) return;
+    _chainShiftPending = true;
+
+    void applyShift() {
+      _chainShiftPending = false;
+      if (!mounted) return;
+      final displayedRaw = _displayedRawIndex ??
+          oldLayout.rawIndexForPage(_chapterIndex, _pageIndex) ??
+          0;
+      final item = oldLayout.resolve(displayedRaw);
       setState(() {});
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final layout = _chainLayout;
+        final newRaw = item.isPage
+            ? layout.rawIndexForPage(
+                item.chapterIndex,
+                item.pageIndex,
+                spreadHalf: item.spreadHalf ?? 0,
+              )
+            : layout.rawIndexForSlotKind(item.slotKind, item.chapterIndex);
+        if (newRaw == null) return;
+        if (_mode == ReaderMode.vertical) {
+          if (_verticalController.hasClients) {
+            _suppressVerticalEvalAfterChainJump = true;
+            _verticalController.jumpTo(_verticalLayout.itemTop(newRaw));
+            WidgetsBinding.instance.addPostFrameCallback(
+                (_) => _suppressVerticalEvalAfterChainJump = false);
+          }
+        } else if (_pageController.hasClients) {
+          _pageController.jumpToPage(newRaw);
+          _clearPagedStepTarget();
+        }
+        _displayedRawIndex = newRaw;
+        _syncPagedZoomLock();
+      });
+    }
+
+    if (_pagerIdle && !_switchingChapter && !_switchingMode) {
+      applyShift();
+    } else {
+      _whenPagerIdle(applyShift, coalesce: false);
     }
   }
 
@@ -3181,16 +3294,19 @@ class ReaderScreenState extends State<ReaderScreen>
   /// of images so flipping ahead is instant.
   ///
   /// Mihon-chain notes: the NEXT chapter preloads in the background once the
-  /// current one is open, while the PREVIOUS chapter is only requested when
-  /// the reader actually heads back (landing on PREVIOUS, or pulling up in
-  /// vertical mode -- both surface here as [_handleDisplayIndex] seeing
-  /// `prevInfo`). The old code fetched next-then-previous sequentially at
-  /// open, so swiping back to PREVIOUS right after opening queued behind
-  /// the unrelated next-chapter fetch and the panel felt locked for as
-  /// long as that fetch took.
+  /// current one is open, and the previous chapter's page list is requested
+  /// the moment PREVIOUS becomes active (`onTransitionSelected`; here
+  /// [_handleDisplayIndex] seeing `prevInfo`). The previous list is ALSO
+  /// kicked off here at open (fire-and-forget, deduped -- never queued
+  /// behind the next fetch): Koma's backward crossing needs the list to
+  /// join the chain, and readers routinely swipe back immediately after
+  /// opening. The old code fetched next-then-previous *sequentially* at
+  /// open, so that backward swipe queued behind the unrelated
+  /// next-chapter fetch and the panel felt locked for as long as it took.
   Future<void> _preloadNeighbors(int index) async {
     final chapters = _chapters;
     if (chapters == null) return;
+    _preloadChapterPages(index - 1);
     final nextIndex = index + 1;
     if (nextIndex < chapters.length) {
       List<List<String>>? nextPages = _neighborUrls[nextIndex];
@@ -3280,6 +3396,23 @@ class ReaderScreenState extends State<ReaderScreen>
         for (final pair in _splitSpreadPages)
           if (pair.$1 == chapterIdx) pair.$2,
       };
+    }
+
+    // Mihon parity: when the previous chapter's page list is already
+    // loaded, its pages join the chain BEFORE the opened chapter (with the
+    // usual transition slot between them), so swiping back-and-forth across
+    // chapters pages through one continuous list instead of remounting the
+    // pager through the edge-trigger chapter switch on every crossing.
+    final prevIndex = base - 1;
+    if (prevIndex >= 0) {
+      final prevPages = _neighborUrls[prevIndex];
+      if (prevPages != null && prevPages.isNotEmpty) {
+        list.add(ChainChapter(
+          chapterIndex: prevIndex,
+          pageCount: prevPages.length,
+          splitPages: splitsFor(prevIndex),
+        ));
+      }
     }
 
     final baseCount = base == _chapterIndex && _pages.isNotEmpty
@@ -3382,14 +3515,29 @@ class ReaderScreenState extends State<ReaderScreen>
       _alwaysShowChapterTransition,
     );
     if (totalChapters > 0) {
-      for (var i = base; i < totalChapters; i++) {
+      // The previous chapter joins the front of the chain once loaded
+      // (mirrors [_chainChapters]); its presence/count must turn over or
+      // the cached layout would keep the old forward-only shape.
+      final prevIndex = base - 1;
+      final firstIncluded = prevIndex >= 0 &&
+              (_neighborUrls[prevIndex]?.isNotEmpty ?? false)
+          ? prevIndex
+          : base;
+      for (var i = firstIncluded; i < totalChapters; i++) {
         final int count;
         if (i == _chapterIndex && _pages.isNotEmpty) {
           count = _pages.length;
         } else {
           final neighbor = _neighborUrls[i];
-          if (i > base && (neighbor == null || neighbor.isEmpty)) break;
-          count = neighbor?.length ?? (i == base ? _pages.length : 0);
+          if (neighbor == null || neighbor.isEmpty) {
+            if (i == base) {
+              count = _pages.length;
+            } else {
+              break;
+            }
+          } else {
+            count = neighbor.length;
+          }
         }
         sig = Object.hash(sig, i, count);
       }
@@ -3685,6 +3833,15 @@ class ReaderScreenState extends State<ReaderScreen>
           // requests the destination chapter right away, so the confirming
           // swipe that follows does not start the page-list fetch cold.
           _preloadChapterPages(item.chapterIndex + 1);
+        } else if (item.chapterIndex >= 0 &&
+            item.chapterIndex < _chapterIndex &&
+            _pages.isNotEmpty) {
+          // The flipped PREVIOUS tile of an earlier chapter (it sits right
+          // before the current chapter's first page): resting on it means
+          // the reader is at the current chapter's start, not on whichever
+          // page they scrolled up from.
+          _pageIndex = 0;
+          _pageNotifier.value = 0;
         }
         _syncPagedZoomLock();
         break;
@@ -4189,6 +4346,10 @@ class ReaderScreenState extends State<ReaderScreen>
   void _onVerticalScroll({bool force = false}) {
     final controller = _verticalController;
     if (!controller.hasClients || _pages.isEmpty) return;
+    // A chain-front-insertion jump just repositioned the list onto the
+    // item that was already on screen; the jump's own scroll update must
+    // not re-map (estimated heights could resolve it to a neighbour).
+    if (_suppressVerticalEvalAfterChainJump) return;
 
     final position = controller.position;
     final atEnd = position.maxScrollExtent > 0 &&

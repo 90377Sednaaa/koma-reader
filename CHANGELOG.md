@@ -8,7 +8,9 @@ All notable user-facing changes to Koma are documented in this file.
 
 ### Fixed
 - **Fast swipes right after opening a chapter:** Landing on the **PREVIOUS** or **FINISHED** panel now starts fetching the destination chapter immediately (matching Mihon), instead of queueing the previous chapter behind the next-chapter warm-up fetch. Cold chapter switches also no longer wait on the outgoing progress save or pager settling before showing the new chapter, so the confirming swipe across the panel is no longer swallowed for a beat in LTR, RTL, and vertical modes.
+- **Fast back-and-forth between chapters:** When the previous chapter is already loaded, its pages now join the reader's swipe chain directly in front of the current chapter — crossing between chapters pages through one continuous list (like Mihon) instead of remounting the reader on every crossing, so rapid **PREVIOUS**/**FINISHED** back-and-forth no longer stalls or shows the panel details late. Both neighbour page lists also start warming the moment a chapter opens.
 - **Vertical mode page counter on transition panels:** Resting on the **PREVIOUS** panel in vertical mode now reports the first page again, instead of keeping the stale mid-chapter page you scrolled up from.
+- **Vertical indicator after going to the previous chapter and back:** Page heights are no longer wiped on chapter crossings, unmeasured pages reuse their cached aspect ratios, and the indicator re-maps when tiles resize after decoding — the counter no longer jumps to a wrong page (10+) after a back-and-forth trip.
 
 ## [1.0.10] - 2026-12-09
 

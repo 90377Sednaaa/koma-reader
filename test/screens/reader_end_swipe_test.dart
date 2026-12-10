@@ -918,6 +918,122 @@ void main() {
   });
 
   testWidgets(
+      'previous chapter page list is requested at open even while the '
+      'next-chapter page list hangs',
+      (tester) async {
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    SharedPreferences.setMockInitialValues({'reader_mode': 'ltr'});
+    final bookmarks = BookmarkProvider(
+      uid: 'u',
+      store: _FakeFirestore(),
+      localProgress: LocalProgressStore(),
+    );
+    final source = _HangingNextPageListSource();
+    addTearDown(source.releaseNext);
+    await tester.pumpWidget(MultiProvider(
+      providers: [
+        ChangeNotifierProvider<BookmarkProvider>.value(value: bookmarks),
+      ],
+      child: MaterialApp(
+        home: ReaderScreen(
+          entry: const SourceEntry(
+            sourceId: 'source_beta',
+            key: 'title-prev-at-open',
+            title: 'Test Title',
+            coverUrl: '',
+          ),
+          source: source,
+          initialChapterIndex: 1,
+        ),
+      ),
+    ));
+
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    final state = tester.state<ReaderScreenState>(find.byType(ReaderScreen));
+    expect(state.debugChapterIndex, equals(1));
+    expect(source.pageCalls, containsAll(<String>['c3', 'c1']),
+        reason: 'both neighbour page lists must start at open so a fast '
+            'swipe in either direction right after opening is already warm');
+  });
+
+  testWidgets(
+      'fast back-and-forth across PREVIOUS/FINISHED crosses chapters by '
+      'paging without remounting the pager (LTR)',
+      (tester) async {
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    SharedPreferences.setMockInitialValues({'reader_mode': 'ltr'});
+    final bookmarks = BookmarkProvider(
+      uid: 'u',
+      store: _FakeFirestore(),
+      localProgress: LocalProgressStore(),
+    );
+    await tester.pumpWidget(MultiProvider(
+      providers: [
+        ChangeNotifierProvider<BookmarkProvider>.value(value: bookmarks),
+      ],
+      child: MaterialApp(
+        home: ReaderScreen(
+          entry: const SourceEntry(
+            sourceId: 'source_beta',
+            key: 'title-back-forth',
+            title: 'Test Title',
+            coverUrl: '',
+          ),
+          source: _ThreeChapterSource(),
+          initialChapterIndex: 1,
+        ),
+      ),
+    ));
+
+    Future<void> settle() async {
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+    }
+
+    Future<void> swipe(Offset delta) async {
+      await tester.drag(find.byType(ReaderScreen), delta);
+      await settle();
+    }
+
+    await settle();
+    final state = tester.state<ReaderScreenState>(find.byType(ReaderScreen));
+    expect(state.debugChapterIndex, equals(1));
+    final mountGenAtOpen = state.debugChapterMountGen;
+
+    // Back onto PREVIOUS, then back again into Chapter 1's last page.
+    await swipe(const Offset(300, 0));
+    expect(find.text('PREVIOUS'), findsOneWidget);
+    await swipe(const Offset(300, 0));
+    expect(state.debugChapterIndex, equals(0));
+    expect(state.debugPageIndex, equals(1),
+        reason: 'stepping back lands on the previous chapter last page');
+
+    // Forward through FINISHED back into Chapter 2 page 0.
+    await swipe(const Offset(-300, 0));
+    expect(find.text('FINISHED'), findsOneWidget);
+    await swipe(const Offset(-300, 0));
+    expect(state.debugChapterIndex, equals(1));
+    expect(state.debugPageIndex, equals(0));
+
+    // And back once more, fast.
+    await swipe(const Offset(300, 0));
+    await swipe(const Offset(300, 0));
+    expect(state.debugChapterIndex, equals(0));
+
+    expect(state.debugChapterMountGen, equals(mountGenAtOpen),
+        reason: 'crossing between already-loaded chapters must page '
+            'through the chain (Mihon-style), not remount the pager via '
+            'the edge-trigger chapter switch');
+  });
+
+  testWidgets(
       'initial chapter open never flashes START OF BOOK or PREVIOUS on Frame 1',
       (tester) async {
     tester.view.physicalSize = const Size(400, 800);

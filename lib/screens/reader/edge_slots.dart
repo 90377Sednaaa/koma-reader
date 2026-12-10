@@ -203,6 +203,22 @@ class ChapterChainLayout {
     return null;
   }
 
+  /// Raw index of the transition/dead-end slot identified by ([kind],
+  /// [chapterIndex]) -- the slot half of "stay on the same item" remapping
+  /// when the chain grows in front of the reader (see
+  /// `rawIndexForPage` for pages). Null when no such slot exists.
+  int? rawIndexForSlotKind(EdgeSlotKind kind, int chapterIndex) {
+    for (var raw = 0; raw < itemCount; raw++) {
+      final item = resolve(raw);
+      if (!item.isPage &&
+          item.slotKind == kind &&
+          item.chapterIndex == chapterIndex) {
+        return raw;
+      }
+    }
+    return null;
+  }
+
   /// Resolves any [rawIndex] to its [ChainItem].
   ChainItem resolve(int rawIndex) {
     if (rawIndex <= 0) {

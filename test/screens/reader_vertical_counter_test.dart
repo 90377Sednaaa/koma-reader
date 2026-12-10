@@ -168,6 +168,75 @@ void main() {
     expect(state.debugPageIndex, equals(0));
     expect(state.debugPageNotifier.value, equals(0));
   });
+
+  testWidgets(
+      'vertical back-and-forth across chapters keeps the X/X indicator '
+      'on the visible chapter',
+      (tester) async {
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    SharedPreferences.setMockInitialValues({'reader_mode': 'vertical'});
+    final bookmarks = BookmarkProvider(
+      uid: 'u',
+      store: _FakeFirestore(),
+      localProgress: LocalProgressStore(),
+    );
+    await tester.pumpWidget(MultiProvider(
+      providers: [
+        ChangeNotifierProvider<BookmarkProvider>.value(value: bookmarks),
+      ],
+      child: MaterialApp(
+        home: ReaderScreen(
+          entry: const SourceEntry(
+            sourceId: 'source_beta',
+            key: 'title-3',
+            title: 'Test Title',
+            coverUrl: '',
+          ),
+          source: _TwoChapterMultiPageSource(),
+          initialChapterIndex: 1, // Chapter 2 of 2.
+        ),
+      ),
+    ));
+
+    Future<void> settle() async {
+      for (var i = 0; i < 6; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+    }
+
+    await settle();
+    final state = tester.state<ReaderScreenState>(find.byType(ReaderScreen));
+    expect(state.debugChapterIndex, equals(1));
+    expect(find.text('1/6'), findsOneWidget);
+    final mountGenAtOpen = state.debugChapterMountGen;
+
+    // Scroll up (finger down) in steps until the previous chapter becomes
+    // active, like a reader flicking back through the strip.
+    for (var i = 0; i < 40 && state.debugChapterIndex != 0; i++) {
+      await tester.drag(find.byType(ReaderScreen), const Offset(0, 300));
+      await settle();
+    }
+    expect(state.debugChapterIndex, equals(0),
+        reason: 'scrolling up must cross into the previous chapter');
+
+    // Scroll back down into Chapter 2's first page.
+    for (var i = 0; i < 60; i++) {
+      if (state.debugChapterIndex == 1 && state.debugPageIndex == 0) break;
+      await tester.drag(find.byType(ReaderScreen), const Offset(0, -300));
+      await settle();
+    }
+    expect(state.debugChapterIndex, equals(1));
+    expect(state.debugPageIndex, equals(0),
+        reason: 'returning to Chapter 2 must report its first page, not a '
+            'stale/jumped page number');
+    expect(find.text('1/6'), findsOneWidget);
+    expect(state.debugChapterMountGen, equals(mountGenAtOpen),
+        reason: 'vertical chapter crossings between loaded chapters must '
+            'scroll through the chain, not remount via a chapter switch '
+            '(which wipes measured heights and jumps the indicator)');
+  });
 }
 
 class _TwoChapterMultiPageSource extends _MultiPageSource {

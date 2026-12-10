@@ -284,6 +284,45 @@ void main() {
       expect(withGap.resolve(4).slotKind, EdgeSlotKind.finishedInfo);
     });
 
+    test(
+        'ChapterChainLayout with previous chapter loaded resolves prev pages '
+        'before the current chapter and finds slots by kind+chapter', () {
+      // Mihon viewerItems order: [prev pages][prev transition][curr pages]
+      // with Koma's single leading slot (for the chapter before prev) in
+      // front: raw0 prevInfo -> prev p0,p1 -> finishedInfo(prev) -> curr...
+      const layout = ChapterChainLayout(
+        chapters: [
+          ChainChapter(chapterIndex: 1, pageCount: 2),
+          ChainChapter(chapterIndex: 2, pageCount: 3),
+        ],
+        hasPrev: true,
+        prevLabel: 'Ch. 1',
+        hasNext: false,
+        nextLabel: null,
+        alwaysShowChapterTransition: true,
+      );
+
+      expect(layout.itemCount, 1 + (2 + 1) + (3 + 1));
+      expect(layout.resolve(0).slotKind, EdgeSlotKind.prevInfo);
+      expect(layout.resolve(0).neighborLabel, 'Ch. 1');
+      expect(layout.resolve(1).isPage, isTrue);
+      expect(layout.resolve(1).chapterIndex, 1);
+      expect(layout.resolve(1).pageIndex, 0);
+      expect(layout.resolve(2).pageIndex, 1);
+      expect(layout.resolve(3).slotKind, EdgeSlotKind.finishedInfo);
+      expect(layout.resolve(3).chapterIndex, 1);
+      expect(layout.startRawIndexForChapter(2), 4);
+      expect(layout.resolve(4).chapterIndex, 2);
+      expect(layout.resolve(4).pageIndex, 0);
+
+      expect(layout.rawIndexForSlotKind(EdgeSlotKind.prevInfo, -1), 0);
+      expect(layout.rawIndexForSlotKind(EdgeSlotKind.finishedInfo, 1), 3);
+      // No next chapter: the current chapter's trailing slot is the
+      // dead-end, not a finishedInfo.
+      expect(layout.rawIndexForSlotKind(EdgeSlotKind.finishedInfo, 2), isNull);
+      expect(layout.rawIndexForSlotKind(EdgeSlotKind.deadEnd, 2), 7);
+    });
+
     test('ReaderPrefsStore defaults and persists pageTransitions and alwaysShowChapterTransition', () async {
       final store = ReaderPrefsStore();
       await store.load();

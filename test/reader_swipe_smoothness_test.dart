@@ -454,4 +454,78 @@ void main() {
     expect(state.debugPagerPage, closeTo(3.0, 0.05),
         reason: 'rapid consecutive swipes must advance without dropping gestures');
   });
+
+  testWidgets(
+      'interrupting a settle with a fast reverse swipe returns to the '
+      'previous page (mid-chapter, no zoom)',
+      (tester) async {
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final bookmarks = BookmarkProvider(
+      uid: 'u',
+      store: _FakeFirestore(),
+      localProgress: LocalProgressStore(),
+    );
+
+    await tester.pumpWidget(_harness(bookmarks: bookmarks));
+    for (var i = 0; i < 6; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    final state = tester.state<ReaderScreenState>(find.byType(ReaderScreen));
+    expect(state.debugPageIndex, equals(0));
+
+    // Fling forward, then interrupt the ballistic settle after 100ms with
+    // a fast reverse flick: the new drag must take over from the fractional
+    // position (anchor re-captured on drag start) and land back on page 0,
+    // not snap forward to the interrupted settle target.
+    await tester.fling(
+        find.byType(MangaPagedViewer), const Offset(-300, 0), 1200);
+    await tester.pump(const Duration(milliseconds: 100));
+    // 200px of reverse travel from the fractional settle position lands
+    // back in logical page 0's slot (a 300px flick would overshoot into
+    // the backward transition slot, which is also correct paging).
+    await tester.fling(find.byType(MangaPagedViewer), const Offset(200, 0), 1200);
+    for (var i = 0; i < 12; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+
+    expect(state.debugPageIndex, equals(0),
+        reason: 'interrupting a settle with a reverse fling must turn back');
+    expect(state.debugPagerPage, closeTo(1.0, 0.05));
+  });
+
+  testWidgets('rapid tap paging advances mid-chapter without dropping taps',
+      (tester) async {
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    SharedPreferences.setMockInitialValues({
+      'reader_mode_title-1': ReaderMode.ltr.name,
+      'reader_tap_paging': true,
+    });
+    final bookmarks = BookmarkProvider(
+      uid: 'u',
+      store: _FakeFirestore(),
+      localProgress: LocalProgressStore(),
+    );
+
+    await tester.pumpWidget(_harness(bookmarks: bookmarks));
+    for (var i = 0; i < 6; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    final state = tester.state<ReaderScreenState>(find.byType(ReaderScreen));
+    expect(state.debugPageIndex, equals(0));
+
+    for (var i = 0; i < 4; i++) {
+      await tester.tapAt(const Offset(350, 400));
+      await tester.pump(const Duration(milliseconds: 60));
+    }
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+
+    expect(state.debugPageIndex, equals(4),
+        reason: 'every rapid tap must advance one page (step retargeting)');
+  });
 }
