@@ -69,6 +69,52 @@ class _ReaderVerticalTileState extends State<ReaderVerticalTile> {
   }
 }
 
+/// Registers a mounted vertical `ListView` item's [BuildContext] by its
+/// `rawIndex` so the reader can inspect real laid-out viewport bounds instead
+/// of guessing the active page from cumulative estimated heights.
+class _VerticalSlotTracker extends StatefulWidget {
+  const _VerticalSlotTracker({
+    required this.rawIndex,
+    required this.onMount,
+    required this.onUnmount,
+    required this.child,
+  });
+
+  final int rawIndex;
+  final void Function(int rawIndex, BuildContext context) onMount;
+  final void Function(int rawIndex, BuildContext context) onUnmount;
+  final Widget child;
+
+  @override
+  State<_VerticalSlotTracker> createState() => _VerticalSlotTrackerState();
+}
+
+class _VerticalSlotTrackerState extends State<_VerticalSlotTracker> {
+  @override
+  void initState() {
+    super.initState();
+    widget.onMount(widget.rawIndex, context);
+  }
+
+  @override
+  void didUpdateWidget(covariant _VerticalSlotTracker oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.rawIndex != widget.rawIndex) {
+      widget.onUnmount(oldWidget.rawIndex, context);
+      widget.onMount(widget.rawIndex, context);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.onUnmount(widget.rawIndex, context);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
+}
+
 class _RoundIconButton extends StatelessWidget {
   const _RoundIconButton({super.key, this.icon, required this.onTap, this.child})
       : assert(icon != null || child != null,

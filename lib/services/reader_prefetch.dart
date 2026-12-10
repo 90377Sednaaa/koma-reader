@@ -68,6 +68,33 @@ List<String> prebufferImageHead(List<String> urls, {int maxImages = 3}) {
   return List.unmodifiable(urls.take(maxImages));
 }
 
+/// The tail of [urls] that may be decoded ahead of a BACKWARD chapter
+/// switch: the previous chapter's last pages, which are exactly the pages
+/// the reader lands on and then swipes back through. Mirrors
+/// [prebufferImageHead] and shares the same cache budget reasoning.
+List<String> prebufferPrevTail(List<String> urls, {int maxImages = 3}) {
+  if (urls.isEmpty) return const [];
+  if (urls.length <= maxImages) return List.unmodifiable(urls);
+  return List.unmodifiable(urls.sublist(urls.length - maxImages));
+}
+
+/// Decides whether the reader is close enough to the START of the active
+/// chapter to pre-buffer the previous chapter's tail. Mirror of
+/// [shouldPrebufferNextChapter]: within the first [thresholdTail] pages
+/// or before [thresholdRatio] of the chapter's total page count.
+bool shouldPrebufferPrevChapter({
+  required int pageIndex,
+  required int totalPages,
+  int thresholdTail = 5,
+  double thresholdRatio = 0.2,
+}) {
+  if (totalPages <= 0 || pageIndex < 0 || pageIndex >= totalPages) {
+    return false;
+  }
+  if (pageIndex < thresholdTail) return true;
+  return (pageIndex / totalPages) < thresholdRatio;
+}
+
 /// Decides whether the reader has progressed far enough into the active
 /// chapter to pre-buffer the complete next chapter.
 ///

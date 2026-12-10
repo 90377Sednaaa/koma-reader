@@ -152,6 +152,33 @@ void main() {
     expect(shouldPrebufferNextChapter(pageIndex: 0, totalPages: 0), isFalse);
   });
 
+  test('shouldPrebufferPrevChapter returns true within first 5 pages or < 20%', () {
+    expect(shouldPrebufferPrevChapter(pageIndex: 0, totalPages: 10), isTrue);
+    expect(shouldPrebufferPrevChapter(pageIndex: 4, totalPages: 10), isTrue);
+    expect(shouldPrebufferPrevChapter(pageIndex: 5, totalPages: 20), isFalse,
+        reason: 'index 5 is the sixth page: outside the first-5 tail and '
+            'at 25% depth, past the 20% ratio');
+    expect(shouldPrebufferPrevChapter(pageIndex: 6, totalPages: 20), isFalse);
+    expect(shouldPrebufferPrevChapter(pageIndex: 9, totalPages: 10), isFalse);
+    // Short chapter: page 0 is always within the first tail.
+    expect(shouldPrebufferPrevChapter(pageIndex: 0, totalPages: 4), isTrue);
+    // Boundary and invalid checks
+    expect(shouldPrebufferPrevChapter(pageIndex: -1, totalPages: 10), isFalse);
+    expect(shouldPrebufferPrevChapter(pageIndex: 0, totalPages: 0), isFalse);
+    expect(shouldPrebufferPrevChapter(pageIndex: 10, totalPages: 10), isFalse);
+  });
+
+  test('pre-buffer prev tail keeps only the last pages (landing spot)', () {
+    final long = List.generate(10, (i) => 'https://img.example.com/p$i.jpg');
+    final tail = prebufferPrevTail(long);
+    expect(tail.length, 3);
+    expect(tail.first, 'https://img.example.com/p7.jpg');
+    expect(tail.last, 'https://img.example.com/p9.jpg');
+    expect(tail, isNot(contains('https://img.example.com/p0.jpg')));
+    expect(prebufferPrevTail(long.take(2).toList()).length, 2);
+    expect(prebufferPrevTail(const []), isEmpty);
+  });
+
   testWidgets('initial page 0 only precaches two neighbor pages of next chapter',
       (tester) async {
     tester.view.physicalSize = const Size(800, 1600);
@@ -305,6 +332,64 @@ void main() {
       state.prefetchedImageUrls
           .contains('https://img.example.com/c3_p29.jpg'),
       isFalse,
+    );
+  });
+
+  testWidgets('opening near chapter start pre-buffers the previous chapter tail',
+      (tester) async {
+    tester.view.physicalSize = const Size(800, 1600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    final source = _PrecacheTrackingSource();
+    final entry = SourceEntry(
+      sourceId: 'source_beta',
+      key: 'S1',
+      title: 'Soloist',
+      coverUrl: '',
+    );
+    final bookmarks = BookmarkProvider(
+      uid: 'u',
+      store: _FakeFirestore(),
+      localProgress: LocalProgressStore(),
+    );
+
+    await tester.pumpWidget(MultiProvider(
+      providers: [
+        ChangeNotifierProvider<BookmarkProvider>.value(value: bookmarks),
+      ],
+      child: MaterialApp(
+        home: ReaderScreen(
+          source: source,
+          entry: entry,
+          // Chapter 2 at its first page: swiping back lands on Chapter 1's
+          // last page, so its tail must already be warm (the breathing
+          // room Mihon's last-5-pages preload gives the forward direction).
+          initialChapterIndex: 1,
+        ),
+      ),
+    ));
+
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+
+    final state = tester.state<ReaderScreenState>(find.byType(ReaderScreen));
+    expect(state.prevChapterPrefetched, isTrue);
+    // c1 has 10 pages: only the last three (the backward landing window)
+    // are decoded ahead, mirroring the next-chapter head budget.
+    for (var i = 7; i < 10; i++) {
+      expect(
+        state.prefetchedImageUrls
+            .contains('https://img.example.com/c1_p$i.jpg'),
+        isTrue,
+        reason: 'Page $i of previous chapter should be pre-buffered',
+      );
+    }
+    expect(
+      state.prefetchedImageUrls.contains('https://img.example.com/c1_p0.jpg'),
+      isFalse,
+      reason: 'previous chapter head is not the backward landing spot',
     );
   });
 }

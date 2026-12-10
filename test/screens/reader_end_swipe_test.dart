@@ -11,6 +11,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:koma/models/bookmark.dart';
 import 'package:koma/models/chapter.dart';
 import 'package:koma/providers/bookmark_provider.dart';
+import 'package:koma/screens/reader/manga_paged_viewer.dart';
 import 'package:koma/screens/reader/reader_screen.dart';
 import 'package:koma/services/chapter_source.dart';
 import 'package:koma/services/bookmark_store.dart';
@@ -770,8 +771,12 @@ void main() {
     expect(find.text('PREVIOUS'), findsOneWidget);
     expect(state.debugChapterIndex, equals(1));
 
-    // Now pull down past the top edge to switch to Chapter 1
-    await tester.drag(find.byType(ReaderScreen), const Offset(0, 400));
+    // Now scroll past the 800px PREVIOUS tile into Chapter 1
+    await tester.drag(find.byType(ReaderScreen), const Offset(0, 500));
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    await tester.drag(find.byType(ReaderScreen), const Offset(0, 500));
     for (var i = 0; i < 20; i++) {
       await tester.pump(const Duration(milliseconds: 50));
     }
@@ -1015,9 +1020,10 @@ void main() {
     expect(state.debugPageIndex, equals(1),
         reason: 'stepping back lands on the previous chapter last page');
 
-    // Forward through FINISHED back into Chapter 2 page 0.
+    // Immediate forward bounce from Chapter 1's last page keeps PREVIOUS
+    // (2-page hysteresis), then crosses back into Chapter 2 page 0.
     await swipe(const Offset(-300, 0));
-    expect(find.text('FINISHED'), findsOneWidget);
+    expect(find.text('PREVIOUS'), findsOneWidget);
     await swipe(const Offset(-300, 0));
     expect(state.debugChapterIndex, equals(1));
     expect(state.debugPageIndex, equals(0));
@@ -1142,6 +1148,269 @@ void main() {
     expect(source.pageCalls, contains('c1'),
         reason: 'PREVIOUS landing must request the previous chapter pages '
             'immediately, without waiting for the next-chapter fetch');
+  });
+
+  // Pumps frame-by-frame until the pager is mounted on the opened chapter,
+  // then returns WITHOUT extra settle pumps -- the fast first swipe a
+  // reader makes right after opening/landing.
+  Future<ReaderScreenState> openImmediate(
+    WidgetTester tester, {
+    required String mode,
+    required int chapter,
+  }) async {
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    SharedPreferences.setMockInitialValues({'reader_mode': mode});
+    final bookmarks = BookmarkProvider(
+      uid: 'u',
+      store: _FakeFirestore(),
+      localProgress: LocalProgressStore(),
+    );
+    await tester.pumpWidget(MultiProvider(
+      providers: [
+        ChangeNotifierProvider<BookmarkProvider>.value(value: bookmarks),
+      ],
+      child: MaterialApp(
+        home: ReaderScreen(
+          key: ValueKey('open-immediate-$mode-$chapter'),
+          entry: const SourceEntry(
+            sourceId: 'source_beta',
+            key: 'title-immediate',
+            title: 'Test Title',
+            coverUrl: '',
+          ),
+          source: _TwoChapterSource(),
+          initialChapterIndex: chapter,
+        ),
+      ),
+    ));
+    ReaderScreenState? state;
+    for (var i = 0; i < 40; i++) {
+      await tester.pump(const Duration(milliseconds: 16));
+      if (find.byType(MangaPagedViewer).evaluate().isNotEmpty) {
+        state = tester.state<ReaderScreenState>(find.byType(ReaderScreen));
+        if (state.debugPagerPage != null) break;
+      }
+    }
+    return state!;
+  }
+
+  Future<void> frames(WidgetTester tester, int n) async {
+    for (var i = 0; i < n; i++) {
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+  }
+
+  testWidgets('immediate back-swipe after open lands on PREVIOUS (LTR+RTL)',
+      (tester) async {
+    for (final mode in ['ltr', 'rtl']) {
+      final back = Offset(mode == 'rtl' ? -300 : 300, 0);
+      final state = await openImmediate(tester, mode: mode, chapter: 1);
+      expect(state.debugChapterIndex, equals(1));
+      expect(state.debugPageIndex, equals(0));
+
+      // No settle pumps since the chapter applied: the very first swipe
+      // back must already page to the PREVIOUS tile.
+      await tester.drag(find.byType(ReaderScreen), back);
+      await frames(tester, 40);
+      expect(find.text('PREVIOUS'), findsOneWidget,
+          reason: '$mode: first swipe back after open must reach PREVIOUS');
+      expect(state.debugPageIndex, equals(0));
+    }
+  });
+
+  testWidgets(
+      'immediate next-swipe after crossing to next chapter page 1 '
+      'reaches page 2', (tester) async {
+    final state = await openImmediate(tester, mode: 'ltr', chapter: 0);
+    await frames(tester, 40);
+
+    // Last page of Ch1, FINISHED, then Ch2 page 1 (settled crossings).
+    await tester.fling(
+        find.byType(ReaderScreen), const Offset(-300, 0), 1200);
+    await frames(tester, 40);
+    expect(state.debugPageIndex, equals(1));
+    await tester.drag(find.byType(ReaderScreen), const Offset(-300, 0));
+    await frames(tester, 40);
+    expect(find.text('FINISHED'), findsOneWidget);
+    await tester.drag(find.byType(ReaderScreen), const Offset(-300, 0));
+    await frames(tester, 40);
+    expect(state.debugChapterIndex, equals(1));
+    expect(state.debugPageIndex, equals(0));
+
+    // The reported failure: the first swipe toward page 2 right after
+    // landing on page 1 must move (no swallowed first swipe).
+    await tester.drag(find.byType(ReaderScreen), const Offset(-300, 0));
+    await frames(tester, 40);
+    expect(state.debugPageIndex, equals(1),
+        reason: 'first swipe after landing on next chapter page 1 must '
+            'reach page 2');
+  });
+
+  testWidgets(
+      'transition panel uses 2-page hysteresis (FINISHED stays until Ch 2 page 2; PREVIOUS stays until Ch 1 second-to-last page)',
+      (tester) async {
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    SharedPreferences.setMockInitialValues({'reader_mode': 'ltr'});
+    final bookmarks = BookmarkProvider(
+      uid: 'u',
+      store: _FakeFirestore(),
+      localProgress: LocalProgressStore(),
+    );
+    await tester.pumpWidget(MultiProvider(
+      providers: [
+        ChangeNotifierProvider<BookmarkProvider>.value(value: bookmarks),
+      ],
+      child: MaterialApp(
+        home: ReaderScreen(
+          entry: const SourceEntry(
+            sourceId: 'source_beta',
+            key: 'title-hysteresis',
+            title: 'Test Title',
+            coverUrl: '',
+          ),
+          source: _MultiPageTwoChapterSource(),
+        ),
+      ),
+    ));
+
+    Future<void> settle() async {
+      for (var i = 0; i < 15; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+    }
+
+    Future<void> swipe(Offset delta) async {
+      await tester.drag(find.byType(ReaderScreen), delta);
+      await settle();
+    }
+
+    await settle();
+    final state = tester.state<ReaderScreenState>(find.byType(ReaderScreen));
+    expect(state.debugChapterIndex, equals(0));
+    expect(state.debugPageIndex, equals(0));
+
+    // Ch 1 (1/3 -> 2/3 -> 3/3 -> [FINISHED])
+    await swipe(const Offset(-300, 0));
+    await swipe(const Offset(-300, 0));
+    expect(state.debugPageIndex, equals(2));
+    await swipe(const Offset(-300, 0));
+    expect(find.text('FINISHED'), findsOneWidget);
+
+    // [FINISHED] -> Ch 2 (1/3)
+    await swipe(const Offset(-300, 0));
+    expect(state.debugChapterIndex, equals(1));
+    expect(state.debugPageIndex, equals(0));
+
+    // Swiping back from Ch 2 (1/3) still shows FINISHED (not PREVIOUS yet)
+    await swipe(const Offset(300, 0));
+    expect(find.text('FINISHED'), findsOneWidget);
+    expect(find.text('PREVIOUS'), findsNothing);
+
+    // Back to Ch 1 (3/3), forward to transition -> still FINISHED -> Ch 2 (1/3)
+    await swipe(const Offset(300, 0));
+    expect(state.debugChapterIndex, equals(0));
+    expect(state.debugPageIndex, equals(2));
+    await swipe(const Offset(-300, 0));
+    expect(find.text('FINISHED'), findsOneWidget);
+    await swipe(const Offset(-300, 0));
+    expect(state.debugChapterIndex, equals(1));
+    expect(state.debugPageIndex, equals(0));
+
+    // Advance to Ch 2 (2/3) -> commits forward, flipping transition to PREVIOUS
+    await swipe(const Offset(-300, 0));
+    expect(state.debugPageIndex, equals(1));
+
+    // 2 swipes back: Ch 2 (2/3) -> Ch 2 (1/3) -> [PREVIOUS]
+    await swipe(const Offset(300, 0));
+    expect(state.debugPageIndex, equals(0));
+    await swipe(const Offset(300, 0));
+    expect(find.text('PREVIOUS'), findsOneWidget);
+    expect(find.text('FINISHED'), findsNothing);
+
+    // Back into Ch 1 (3/3): immediate swipe next still shows PREVIOUS
+    await swipe(const Offset(300, 0));
+    expect(state.debugChapterIndex, equals(0));
+    expect(state.debugPageIndex, equals(2));
+    await swipe(const Offset(-300, 0));
+    expect(find.text('PREVIOUS'), findsOneWidget);
+
+    // Back to Ch 1 (3/3) -> Ch 1 (2/3) commits backward -> flips back to FINISHED
+    await swipe(const Offset(300, 0));
+    await swipe(const Offset(300, 0));
+    expect(state.debugChapterIndex, equals(0));
+    expect(state.debugPageIndex, equals(1));
+
+    // 2 swipes next: Ch 1 (2/3) -> Ch 1 (3/3) -> [FINISHED]
+    await swipe(const Offset(-300, 0));
+    await swipe(const Offset(-300, 0));
+    expect(find.text('FINISHED'), findsOneWidget);
+    expect(find.text('PREVIOUS'), findsNothing);
+  });
+
+  testWidgets(
+      'previous chapter finishing while resting on PREVIOUS remaps onto Ch 1/Ch 2 transition instead of START OF BOOK',
+      (tester) async {
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    SharedPreferences.setMockInitialValues({'reader_mode': 'ltr'});
+    final source = _DelayedPrevChapterSource();
+    final bookmarks = BookmarkProvider(
+      uid: 'u',
+      store: _FakeFirestore(),
+      localProgress: LocalProgressStore(),
+    );
+    await tester.pumpWidget(MultiProvider(
+      providers: [
+        ChangeNotifierProvider<BookmarkProvider>.value(value: bookmarks),
+      ],
+      child: MaterialApp(
+        home: ReaderScreen(
+          entry: const SourceEntry(
+            sourceId: 'source_beta',
+            key: 'title-delayed-prev',
+            title: 'Test Title',
+            coverUrl: '',
+          ),
+          source: source,
+          initialChapterIndex: 1,
+        ),
+      ),
+    ));
+
+    Future<void> settle() async {
+      for (var i = 0; i < 12; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+    }
+
+    await settle();
+    final state = tester.state<ReaderScreenState>(find.byType(ReaderScreen));
+    expect(state.debugChapterIndex, equals(1));
+    expect(state.debugPageIndex, equals(0));
+
+    // Swipe back to PREVIOUS (raw 0) BEFORE Ch 1's page list finishes loading.
+    await tester.drag(find.byType(ReaderScreen), const Offset(300, 0));
+    await settle();
+    expect(find.text('PREVIOUS'), findsOneWidget);
+
+    // Now Ch 1 finishes loading and joins the front of the chain.
+    source.releasePrev();
+    await settle();
+
+    // Must still be on PREVIOUS (NOT trapped on START OF BOOK at raw 0!).
+    expect(find.text('PREVIOUS'), findsOneWidget);
+    expect(find.text('START OF BOOK'), findsNothing);
+
+    // One swipe back now lands on Chapter 1's last page without blocking.
+    await tester.drag(find.byType(ReaderScreen), const Offset(300, 0));
+    await settle();
+    expect(state.debugChapterIndex, equals(0));
+    expect(state.debugPageIndex, equals(1));
   });
 }
 
@@ -1285,4 +1554,27 @@ class _TitledTwoChapterSource extends _TwoChapterSource {
         Chapter(id: 'c113', number: 113.0, title: 'Chapter 113'),
         Chapter(id: 'c114', number: 114.0, title: 'The Arrival'),
       ];
+}
+
+class _MultiPageTwoChapterSource extends _TwoChapterSource {
+  @override
+  Future<List<String>> pages(Chapter chapter) async => [
+        'https://example.com/${chapter.id}_p1.jpg',
+        'https://example.com/${chapter.id}_p2.jpg',
+        'https://example.com/${chapter.id}_p3.jpg',
+      ];
+}
+
+class _DelayedPrevChapterSource extends _TwoChapterSource {
+  final Completer<void> _releasePrev = Completer<void>();
+
+  void releasePrev() {
+    if (!_releasePrev.isCompleted) _releasePrev.complete();
+  }
+
+  @override
+  Future<List<String>> pages(Chapter chapter) async {
+    if (chapter.id == 'c1') await _releasePrev.future;
+    return super.pages(chapter);
+  }
 }

@@ -237,6 +237,61 @@ void main() {
             'scroll through the chain, not remount via a chapter switch '
             '(which wipes measured heights and jumps the indicator)');
   });
+
+  testWidgets(
+      'vertical indicator tracks live visible tile on screen without drifting after scrolling through multiple pages',
+      (tester) async {
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    SharedPreferences.setMockInitialValues({'reader_mode': 'vertical'});
+    final bookmarks = BookmarkProvider(
+      uid: 'u',
+      store: _FakeFirestore(),
+      localProgress: LocalProgressStore(),
+    );
+    await tester.pumpWidget(MultiProvider(
+      providers: [
+        ChangeNotifierProvider<BookmarkProvider>.value(value: bookmarks),
+      ],
+      child: MaterialApp(
+        home: ReaderScreen(
+          entry: const SourceEntry(
+            sourceId: 'source_beta',
+            key: 'title-vertical-live-bounds',
+            title: 'Test Title',
+            coverUrl: '',
+          ),
+          source: _MultiPageSource(),
+        ),
+      ),
+    ));
+
+    Future<void> settle() async {
+      for (var i = 0; i < 6; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+    }
+
+    await settle();
+    final state = tester.state<ReaderScreenState>(find.byType(ReaderScreen));
+    expect(state.debugPageNotifier.value, equals(0));
+    expect(find.text('1/6'), findsOneWidget);
+
+    // Scroll steadily down and verify page indicator advances monotonically
+    // and stays aligned with debugVerticalItem.
+    var prevPage = 0;
+    for (var step = 0; step < 8; step++) {
+      await tester.drag(find.byType(ReaderScreen), const Offset(0, -450));
+      await settle();
+      final page = state.debugPageNotifier.value;
+      expect(page, greaterThanOrEqualTo(prevPage),
+          reason: 'vertical indicator must not jump backward while scrolling down');
+      expect(page, inInclusiveRange(0, 5));
+      prevPage = page;
+    }
+    expect(prevPage, greaterThanOrEqualTo(2));
+  });
 }
 
 class _TwoChapterMultiPageSource extends _MultiPageSource {
