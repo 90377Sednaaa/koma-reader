@@ -3,6 +3,9 @@ name: Notify site about new release
 on:
   release:
     types: [published]
+  # Manual re-send, for when the secret is added or rotated after a release
+  # has already gone out. Nothing else about the job changes.
+  workflow_dispatch:
 
 jobs:
   dispatch:
