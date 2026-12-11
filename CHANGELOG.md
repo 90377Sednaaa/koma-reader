@@ -4,6 +4,9 @@ All notable user-facing changes to Koma are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- **Chapter picked from the chapter list opening the wrong chapter:** While a chapter opened from the in-reader chapter list was still fetching its pages, the outgoing page stayed on screen and its transient swipe indices were still processed. A swipe that landed on a chapter trigger could start a second open and discard the chapter that was picked. The reader now ignores those indices for both entry paths (chapter list and edge swipe), using the same loading signal that every open clears.
+
 ## [1.0.12] - 2026-12-11
 
 ### Improved

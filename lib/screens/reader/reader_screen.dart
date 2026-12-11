@@ -3917,6 +3917,14 @@ class ReaderScreenState extends State<ReaderScreen>
     // Same for a mode switch: the pager is being rebuilt and its transient
     // index must not be read as a chapter trigger.
     if (_switchingMode) return;
+    // A chapter opened from the chapter list keeps the OUTGOING page on screen
+    // while its page list is in flight (only edge swipes set
+    // [_switchingChapter]). Its indices are just as transient, and letting one
+    // land on a trigger slot would start a second [_openChapter] that bumps
+    // [_openGeneration] and discards the chapter the reader just picked. The
+    // loading label is the one signal both entry paths share, and every
+    // [_openChapter] exit clears it.
+    if (_loadingChapterLabel != null) return;
 
     _displayedRawIndex = displayIndex;
     final item = _chainLayout.resolve(displayIndex);
