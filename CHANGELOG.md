@@ -6,6 +6,9 @@ All notable user-facing changes to Koma are documented in this file.
 
 ## [1.0.12] - 2026-12-11
 
+### Improved
+- **Compact hub rows:** **Settings**, **About** and **Data & Storage** now use the same row density as **Profile**. Settings and Data & Storage inherit it from the shared list tile, and About's rows adopt the same metrics, so a two-line row measures 55 dp on every hub screen instead of three different heights.
+
 ### Fixed
 - **First swipe after opening a chapter snapping back:** The release velocity reported at the end of a drag can read near-zero while the frame clock is loaded — the first second after a chapter mounts, with pages still decoding — because pointer resampling rewrites event timestamps onto vsync boundaries. `FastPageScrollPhysics` now falls back to the gesture's own wall-clock speed (measured from raw pointer down/move timestamps) when the framework velocity lands under the commit threshold, so a fast flick turns the page instead of gliding back to the one it started on. The 25 dp minimum travel gate still applies, so a short twitch cannot turn a page, and a trustworthy framework velocity always wins over the fallback.
 
