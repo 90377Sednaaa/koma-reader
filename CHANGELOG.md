@@ -4,19 +4,15 @@ All notable user-facing changes to Koma are documented in this file.
 
 ## [Unreleased]
 
-## [1.0.13] - 2026-12-12
-
-### Fixed
-- **Vertical reading forgetting your place:** A webtoon chapter always resumed at the top, no matter how far down you had scrolled. The strip tracked the page correctly and could restore one, but every progress write clamped it to `0`, so the bookmark, the **Continue** button and the chapter list all believed you were on page 1. Vertical now saves the real page, so a strip reopens where you left it and **Vertical → Horizontal** keeps your place across sessions too.
-- **Chapter picked from the chapter list opening the wrong chapter:** While a chapter opened from the in-reader chapter list was still fetching its pages, the outgoing page stayed on screen and its transient swipe indices were still processed. A swipe that landed on a chapter trigger could start a second open and discard the chapter that was picked. The reader now ignores those indices for both entry paths (chapter list and edge swipe), using the same loading signal that every open clears.
-
-## [1.0.12] - 2026-12-11
+## [1.0.12] - 2026-12-12
 
 ### Improved
 - **Compact hub rows:** **Settings**, **About** and **Data & Storage** now use the same row density as **Profile**. Settings and Data & Storage inherit it from the shared list tile, and About's rows adopt the same metrics, so a two-line row measures 55 dp on every hub screen instead of three different heights.
 
 ### Fixed
 - **First swipe after opening a chapter snapping back:** The release velocity reported at the end of a drag can read near-zero while the frame clock is loaded — the first second after a chapter mounts, with pages still decoding — because pointer resampling rewrites event timestamps onto vsync boundaries. `FastPageScrollPhysics` now falls back to the gesture's own wall-clock speed (measured from raw pointer down/move timestamps) when the framework velocity lands under the commit threshold, so a fast flick turns the page instead of gliding back to the one it started on. The 25 dp minimum travel gate still applies, so a short twitch cannot turn a page, and a trustworthy framework velocity always wins over the fallback.
+- **Vertical reading forgetting your place:** A webtoon chapter always resumed at the top, no matter how far down you had scrolled. The strip tracked the page correctly and could restore one, but every progress write clamped it to `0`, so the bookmark, the **Continue** button and the chapter list all believed you were on page 1. Vertical now saves the real page, so a strip reopens where you left it and **Vertical → Horizontal** keeps your place across sessions too.
+- **Chapter picked from the chapter list opening the wrong chapter:** While a chapter opened from the in-reader chapter list was still fetching its pages, the outgoing page stayed on screen and its transient swipe indices were still processed. A swipe that landed on a chapter trigger could start a second open and discard the chapter that was picked. The reader now ignores those indices for both entry paths (chapter list and edge swipe), using the same loading signal that every open clears.
 
 ## [1.0.11] - 2026-12-10
 
