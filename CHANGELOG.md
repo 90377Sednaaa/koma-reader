@@ -4,7 +4,10 @@ All notable user-facing changes to Koma are documented in this file.
 
 ## [Unreleased]
 
+## [1.0.13] - 2026-12-12
+
 ### Fixed
+- **Vertical reading forgetting your place:** A webtoon chapter always resumed at the top, no matter how far down you had scrolled. The strip tracked the page correctly and could restore one, but every progress write clamped it to `0`, so the bookmark, the **Continue** button and the chapter list all believed you were on page 1. Vertical now saves the real page, so a strip reopens where you left it and **Vertical → Horizontal** keeps your place across sessions too.
 - **Chapter picked from the chapter list opening the wrong chapter:** While a chapter opened from the in-reader chapter list was still fetching its pages, the outgoing page stayed on screen and its transient swipe indices were still processed. A swipe that landed on a chapter trigger could start a second open and discard the chapter that was picked. The reader now ignores those indices for both entry paths (chapter list and edge swipe), using the same loading signal that every open clears.
 
 ## [1.0.12] - 2026-12-11

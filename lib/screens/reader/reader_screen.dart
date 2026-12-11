@@ -4706,7 +4706,13 @@ class ReaderScreenState extends State<ReaderScreen>
       chapterId: chapter.id,
       chapterLabel: chapter.label,
       chapterIndex: saveChapterIndex,
-      page: _mode == ReaderMode.vertical ? 0 : targetPageIndex,
+      // The saved page is the real position in BOTH modes. Vertical used to
+      // clamp this to 0, which threw the position away on every write made
+      // while reading a strip: the bookmark said "page 1", so reopening
+      // resumed at the top and the chapter list never showed a "Page N"
+      // chip. [_resolveInitialPageForApply] -> [_applyPages] already mounts
+      // the strip on a restored page, so nothing ever needed the clamp.
+      page: targetPageIndex,
       totalPages: targetTotalPages,
       totalChapters: saveTotalChapters,
       chapterCompleted: chapterCompleted,
