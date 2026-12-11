@@ -353,19 +353,21 @@ class _AboutRow extends StatelessWidget {
   Widget build(BuildContext context) {
     return ListTile(
       onTap: onTap,
-      contentPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 6),
-      minVerticalPadding: 10,
+      // Match [ProfileListTile]'s compact metrics so About reads at the same
+      // density as Profile and Settings.
+      dense: true,
+      visualDensity: const VisualDensity(horizontal: 0, vertical: -1),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 1),
       title: Text(
         title,
         style: context.komaText.bodyStrong,
       ),
       subtitle: subtitle != null
-          ? Padding(
-              padding: const EdgeInsets.only(top: 2),
-              child: Text(
-                subtitle!,
-                style: context.komaText.bodySmall,
-              ),
+          ? Text(
+              subtitle!,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: context.komaText.bodySmall,
             )
           : null,
       trailing: trailing,

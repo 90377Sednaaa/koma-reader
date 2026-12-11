@@ -63,6 +63,10 @@ class ProfileListDivider extends StatelessWidget {
 }
 
 /// Standard monochrome Operate-mode row for Profile and Settings lists.
+///
+/// Rows are compact by default so every hub screen (Profile, Settings,
+/// Data & Storage, About) shares the same vertical rhythm; pass
+/// `dense: false` only when a row genuinely needs extra breathing room.
 class ProfileListTile extends StatelessWidget {
   const ProfileListTile({
     super.key,
@@ -72,7 +76,7 @@ class ProfileListTile extends StatelessWidget {
     this.subtitle,
     this.trailing,
     this.onTap,
-    this.dense = false,
+    this.dense = true,
   }) : assert(icon != null || leading != null);
 
   final IconData? icon;
