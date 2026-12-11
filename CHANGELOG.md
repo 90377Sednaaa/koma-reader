@@ -4,6 +4,11 @@ All notable user-facing changes to Koma are documented in this file.
 
 ## [Unreleased]
 
+## [1.0.12] - 2026-12-11
+
+### Fixed
+- **First swipe after opening a chapter snapping back:** The release velocity reported at the end of a drag can read near-zero while the frame clock is loaded — the first second after a chapter mounts, with pages still decoding — because pointer resampling rewrites event timestamps onto vsync boundaries. `FastPageScrollPhysics` now falls back to the gesture's own wall-clock speed (measured from raw pointer down/move timestamps) when the framework velocity lands under the commit threshold, so a fast flick turns the page instead of gliding back to the one it started on. The 25 dp minimum travel gate still applies, so a short twitch cannot turn a page, and a trustworthy framework velocity always wins over the fallback.
+
 ## [1.0.11] - 2026-12-10
 
 ### Fixed

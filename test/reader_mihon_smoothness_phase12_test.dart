@@ -253,6 +253,69 @@ void main() {
       )! as ViewPagerQuinticSimulation;
       expect(tinyNudge.end, closeTo(400.0, 1e-6));
     });
+
+    test('lost release velocity falls back to the gesture wall-clock speed', () {
+      FixedScrollMetrics metricsAt(double pixels) => FixedScrollMetrics(
+            minScrollExtent: 0.0,
+            maxScrollExtent: 1200.0,
+            pixels: pixels,
+            viewportDimension: 400.0,
+            axisDirection: AxisDirection.right,
+            devicePixelRatio: 3.0,
+          );
+
+      FastPageScrollPhysics physicsWith(double gestureVelocity) =>
+          FastPageScrollPhysics(
+            parent: const ClampingScrollPhysics(),
+            dragStartPageProvider: () => 1,
+            dragStartPixelsProvider: () => 400.0,
+            dragPointerTravelProvider: () => 60.0,
+            dragGestureVelocityProvider: () => gestureVelocity,
+          );
+
+      // Resampling left the framework velocity at 0, but the finger really did
+      // travel 60dp at 1500dp/s -> must commit forward instead of gliding back.
+      final rescued = physicsWith(1500.0).createBallisticSimulation(
+        metricsAt(403.0),
+        0.0,
+      )! as ViewPagerQuinticSimulation;
+      expect(rescued.end, closeTo(800.0, 1e-6));
+
+      final rescuedBackward = physicsWith(-1500.0).createBallisticSimulation(
+        metricsAt(397.0),
+        0.0,
+      )! as ViewPagerQuinticSimulation;
+      expect(rescuedBackward.end, closeTo(0.0, 1e-6));
+
+      // A slow drag is not rescued: 250dp/s stays under the commit threshold.
+      final slowDrag = physicsWith(250.0).createBallisticSimulation(
+        metricsAt(403.0),
+        0.0,
+      )! as ViewPagerQuinticSimulation;
+      expect(slowDrag.end, closeTo(400.0, 1e-6));
+
+      // The 25dp distance gate still applies to the fallback.
+      final shortTwitch = FastPageScrollPhysics(
+        parent: const ClampingScrollPhysics(),
+        dragStartPageProvider: () => 1,
+        dragStartPixelsProvider: () => 400.0,
+        dragPointerTravelProvider: () => 12.0,
+        dragGestureVelocityProvider: () => 1500.0,
+      ).createBallisticSimulation(metricsAt(403.0), 0.0)!
+          as ViewPagerQuinticSimulation;
+      expect(shortTwitch.end, closeTo(400.0, 1e-6));
+
+      // A trustworthy framework velocity always wins over the fallback.
+      final frameworkWins = FastPageScrollPhysics(
+        parent: const ClampingScrollPhysics(),
+        dragStartPageProvider: () => 1,
+        dragStartPixelsProvider: () => 400.0,
+        dragPointerTravelProvider: () => 60.0,
+        dragGestureVelocityProvider: () => -1500.0,
+      ).createBallisticSimulation(metricsAt(403.0), 1200.0)!
+          as ViewPagerQuinticSimulation;
+      expect(frameworkWins.end, closeTo(800.0, 1e-6));
+    });
   });
 
   group('Phase 2: Chapter transition toggle, preview decode & aspect ratios', () {

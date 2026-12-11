@@ -89,6 +89,7 @@ class FastPageScrollPhysics extends PageScrollPhysics {
     this.dragStartPageProvider,
     this.dragStartPixelsProvider,
     this.dragPointerTravelProvider,
+    this.dragGestureVelocityProvider,
   });
 
   /// Minimum release velocity (logical px/s) to commit a page turn before
@@ -134,12 +135,27 @@ class FastPageScrollPhysics extends PageScrollPhysics {
   /// `|mLastMotionX - mInitialMotionX| > 25 dp` check accurately.
   final double? Function()? dragPointerTravelProvider;
 
+  /// Optional provider returning the finger's own speed in scroll-axis
+  /// pixels/s, measured from raw pointer timestamps (`DateTime.now()` at
+  /// down/last move) rather than from `PointerEvent.timeStamp`.
+  ///
+  /// `GestureBinding.resamplingEnabled` (enabled by the reader) rewrites event
+  /// timestamps onto vsync boundaries. While the frame clock is loaded - the
+  /// first second after a chapter mounts, when pages are still decoding -
+  /// those rewritten stamps can make Flutter's [VelocityTracker] report a
+  /// near-zero release velocity, so a genuine fast flick is rejected and the
+  /// pager glides back to the page it started on. This wall-clock estimate is
+  /// immune to that and is only consulted when the framework velocity falls
+  /// below [minFlingCommitVelocity].
+  final double? Function()? dragGestureVelocityProvider;
+
   /// Returns a copy wired to live drag-start tracking providers while
   /// preserving [parent] and [feel].
   FastPageScrollPhysics withDragStartProviders({
     int? Function()? dragStartPageProvider,
     double? Function()? dragStartPixelsProvider,
     double? Function()? dragPointerTravelProvider,
+    double? Function()? dragGestureVelocityProvider,
   }) {
     return FastPageScrollPhysics(
       parent: parent,
@@ -150,6 +166,8 @@ class FastPageScrollPhysics extends PageScrollPhysics {
           dragStartPixelsProvider ?? this.dragStartPixelsProvider,
       dragPointerTravelProvider:
           dragPointerTravelProvider ?? this.dragPointerTravelProvider,
+      dragGestureVelocityProvider:
+          dragGestureVelocityProvider ?? this.dragGestureVelocityProvider,
     );
   }
 
@@ -209,6 +227,7 @@ class FastPageScrollPhysics extends PageScrollPhysics {
       dragStartPageProvider: dragStartPageProvider,
       dragStartPixelsProvider: dragStartPixelsProvider,
       dragPointerTravelProvider: dragPointerTravelProvider,
+      dragGestureVelocityProvider: dragGestureVelocityProvider,
     );
   }
 
@@ -242,11 +261,24 @@ class FastPageScrollPhysics extends PageScrollPhysics {
             (position.pixels - dragStartPixels).abs() > minScrollDelta ||
             velocity.abs() >= minFlingCommitVelocity * 2.0);
 
+    // The framework velocity is the primary signal, but it is not trustworthy
+    // while the frame clock is loaded (see [dragGestureVelocityProvider]): a
+    // cancelled drag also arrives here as `goBallistic(0)`. When it reads below
+    // the commit threshold, fall back to the gesture's own wall-clock speed so
+    // a fast flick still turns the page instead of gliding back.
+    final gestureVelocity = dragGestureVelocityProvider?.call();
+    final commitVelocity = velocity.abs() >= minFlingCommitVelocity
+        ? velocity
+        : (gestureVelocity != null &&
+                gestureVelocity.abs() > minFlingCommitVelocity
+            ? gestureVelocity
+            : velocity);
+
     double targetPage;
-    if (hasFlingDistance && velocity < -minFlingCommitVelocity) {
+    if (hasFlingDistance && commitVelocity < -minFlingCommitVelocity) {
       targetPage = exactPage.floorToDouble();
       if ((exactPage - targetPage).abs() < 1e-3) targetPage -= 1.0;
-    } else if (hasFlingDistance && velocity > minFlingCommitVelocity) {
+    } else if (hasFlingDistance && commitVelocity > minFlingCommitVelocity) {
       targetPage = exactPage.ceilToDouble();
       if ((targetPage - exactPage).abs() < 1e-3) targetPage += 1.0;
     } else if (anchorPage != null) {
@@ -349,17 +381,23 @@ class _MangaPagedViewerState extends State<MangaPagedViewer> {
   int? _activePointer;
   double? _pointerDownX;
   double? _lastPointerTravelX;
+  double? _gestureStartX;
+  double? _gestureLastX;
+  DateTime? _gestureStartAt;
+  bool _gestureVelocityConsumed = false;
   late ScrollPhysics _effectivePhysics = _bindPhysics(widget.scrollPhysics);
 
   ScrollPhysics _bindPhysics(ScrollPhysics base) {
     if (base is FastPageScrollPhysics &&
         base.dragStartPageProvider == null &&
         base.dragStartPixelsProvider == null &&
-        base.dragPointerTravelProvider == null) {
+        base.dragPointerTravelProvider == null &&
+        base.dragGestureVelocityProvider == null) {
       return base.withDragStartProviders(
         dragStartPageProvider: () => _dragStartPage,
         dragStartPixelsProvider: () => _dragStartPixels,
         dragPointerTravelProvider: () => _lastPointerTravelX,
+        dragGestureVelocityProvider: _gesturePixelVelocity,
       );
     }
     return base;
@@ -368,9 +406,43 @@ class _MangaPagedViewerState extends State<MangaPagedViewer> {
   @override
   void didUpdateWidget(covariant MangaPagedViewer oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.scrollPhysics != widget.scrollPhysics) {
+    // `reverse` flips the sign mapping in [_gesturePixelVelocity], so the
+    // physics must be rebound when the reading direction changes too.
+    if (oldWidget.scrollPhysics != widget.scrollPhysics ||
+        oldWidget.reverse != widget.reverse) {
       _effectivePhysics = _bindPhysics(widget.scrollPhysics);
     }
+  }
+
+  /// Wall-clock speed of the active gesture, in scroll-axis pixels/s.
+  ///
+  /// Deliberately ignores `PointerEvent.timeStamp`: with pointer resampling on,
+  /// the binding rewrites those stamps to vsync boundaries, and under load the
+  /// resulting samples can yield a near-zero release velocity. `DateTime.now()`
+  /// between the same pointer down/move pair is unaffected by that.
+  double? _gesturePixelVelocity() {
+    // Hand the estimate out at most once per gesture: the reader drives the
+    // pager from two places while a zoomed panel is pulled past its edge, and
+    // a second ballistic pass must not turn an extra page.
+    if (_gestureVelocityConsumed) return null;
+    // The estimate exists to compensate for pointer resampling, which only runs
+    // under the production binding (see `shouldEnableTouchResampling`). A test
+    // binding advances a synthetic clock while `DateTime.now()` keeps ticking,
+    // so a wall-clock speed there is noise, not a gesture.
+    if (WidgetsBinding.instance is! WidgetsFlutterBinding) return null;
+    final startAt = _gestureStartAt;
+    final startX = _gestureStartX;
+    final lastX = _gestureLastX;
+    if (startAt == null || startX == null || lastX == null) return null;
+    final micros = DateTime.now().difference(startAt).inMicroseconds;
+    // A real flick lasts tens of milliseconds; anything shorter is a synthetic
+    // or degenerate gesture where a wall-clock estimate would be noise.
+    if (micros < 30000) return null;
+    final screenVelocity = (lastX - startX) / (micros / 1000000.0);
+    _gestureVelocityConsumed = true;
+    // Screen dx -> scroll-axis pixels: dragging left increases the offset in
+    // LTR and decreases it in RTL.
+    return widget.reverse ? screenVelocity : -screenVelocity;
   }
 
   void _onPointerDown(PointerDownEvent event) {
@@ -378,11 +450,16 @@ class _MangaPagedViewerState extends State<MangaPagedViewer> {
     _activePointer = event.pointer;
     _pointerDownX = event.position.dx;
     _lastPointerTravelX = 0.0;
+    _gestureStartX = event.position.dx;
+    _gestureLastX = event.position.dx;
+    _gestureStartAt = DateTime.now();
+    _gestureVelocityConsumed = false;
   }
 
   void _onPointerMove(PointerMoveEvent event) {
     if (event.pointer != _activePointer || _pointerDownX == null) return;
     _lastPointerTravelX = (event.position.dx - _pointerDownX!).abs();
+    _gestureLastX = event.position.dx;
   }
 
   void _onPointerUpOrCancel(PointerEvent event) {
@@ -390,6 +467,7 @@ class _MangaPagedViewerState extends State<MangaPagedViewer> {
     if (_pointerDownX != null) {
       _lastPointerTravelX = (event.position.dx - _pointerDownX!).abs();
     }
+    _gestureLastX = event.position.dx;
     _activePointer = null;
     _pointerDownX = null;
   }
@@ -406,6 +484,9 @@ class _MangaPagedViewerState extends State<MangaPagedViewer> {
       _dragStartPixels = null;
       if (_activePointer == null) {
         _lastPointerTravelX = null;
+        _gestureStartAt = null;
+        _gestureStartX = null;
+        _gestureLastX = null;
       }
     }
     return false;
