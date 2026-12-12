@@ -2283,6 +2283,21 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
             resumeIndex < readingChapters.length
         ? readingChapters[resumeIndex]
         : null;
+    // A chapter that is already finished resumes from its first page: its
+    // saved position is its LAST page, which sits right next to the FINISHED
+    // transition, so resuming there opens the reader onto the panel and looks
+    // like the chapter never started. Chapters parked at their end by an older
+    // build (the offline open used to record the last page on every mount) are
+    // healed the same way, without touching a mid-chapter position in a
+    // chapter the reader is re-reading.
+    final fabPage = resumeChapter != null &&
+            bookmark != null &&
+            resumeChapter.id == bookmark.lastChapterId &&
+            bookmark.isChapterCompleted(resumeChapter.id) &&
+            bookmark.totalPages > 0 &&
+            bookmark.page >= bookmark.totalPages - 1
+        ? 0
+        : resumePage;
     final resumeLabel = resumeChapter != null
         ? resumeChapter.label
         : ((bookmark?.hasProgress ?? false)
@@ -2343,9 +2358,13 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
                 : () => _openReader(
                       source: activeSource,
                       entry: activeEntry,
+                      // Passing the chapter itself makes the reader resolve it
+                      // by id, so a background list refresh between build and
+                      // tap cannot point the index at another chapter.
+                      initialChapter: resumeChapter,
                       initialChapterIndex:
                           readingChapters.isEmpty ? null : resumeIndex,
-                      initialPage: readingChapters.isEmpty ? 0 : resumePage,
+                      initialPage: readingChapters.isEmpty ? 0 : fabPage,
                     ),
           ),
         ),

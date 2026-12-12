@@ -296,6 +296,37 @@ void main() {
     expect(find.textContaining('- p.8'), findsNothing);
   });
 
+  testWidgets('Continue resumes a finished chapter from its first page',
+      (tester) async {
+    // A finished chapter stores its LAST page as the position, which sits right
+    // next to the FINISHED transition: resuming there opens the reader onto the
+    // panel and reads as "the chapter never started".
+    await bookmarks.saveProgress(
+      manga: const Manga(id: 0, title: 'One Piece', coverUrl: ''),
+      keyOverride: 'mdS1',
+      sourceId: 'source_beta',
+      sourceKey: 'S1',
+      chapterId: 'c1',
+      chapterLabel: 'Ch. 1',
+      chapterIndex: 0,
+      page: 9,
+      totalPages: 10,
+      chapterCompleted: true,
+    );
+    await bookmarks.clearPin(key: 'mdS1');
+
+    await tester.pumpWidget(pump(tester));
+    await settleFrames(tester);
+
+    await tester.tap(find.byKey(const Key('detail_continue_fab')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+
+    final reader = tester.widget<ReaderScreen>(find.byType(ReaderScreen));
+    expect(reader.resumePage, 0,
+        reason: 'a finished chapter must not resume onto its last page');
+  });
+
   group('formatUpdatedAt', () {
     test('always includes the year and omits publication time', () {
       final now = DateTime.now();

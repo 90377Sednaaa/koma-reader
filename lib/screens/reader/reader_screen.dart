@@ -180,6 +180,16 @@ class ReaderScreenState extends State<ReaderScreen>
   bool _verticalLandingPending = false;
   int _verticalLandingAttempts = 0;
 
+  /// True once the reader has scrolled the vertical strip by hand since the
+  /// current chapter was mounted.
+  ///
+  /// Reaching `maxScrollExtent` means two very different things: the reader
+  /// pulled the strip to its end, or a mount jump was clamped there because
+  /// the geometry was still estimated. Only the first may be dispatched as
+  /// the trailing FINISHED tile - a clamp is not a reading position, and
+  /// recording it marks the chapter read and parks the strip on the panel.
+  bool _verticalUserScrolledSinceMount = false;
+
   void _replacePageController(int initialPage) {
     final old = _pageController;
     _pageController = PageController(
@@ -1503,9 +1513,35 @@ class ReaderScreenState extends State<ReaderScreen>
       _verticalLandingRaw = start + target;
       _verticalLandingPending = true;
       _verticalLandingAttempts = 0;
+      _verticalUserScrolledSinceMount = false;
       _lastVerticalScrollEvalOffset = null;
       _anchorVerticalLanding();
     });
+  }
+
+  /// Real scroll offset of raw tile [raw]'s top edge, when that tile is
+  /// currently mounted.
+  ///
+  /// Tile heights are only estimates until a tile has been laid out: a
+  /// downloaded chapter whose images are decoded from disk has no measured
+  /// height and no persisted aspect ratio yet, so [VerticalListLayout.itemTop]
+  /// can be off by hundreds of pixels per page. Reading the laid-out
+  /// `RenderBox` back gives the exact offset instead of the estimate.
+  double? _measuredVerticalTileOffset(int raw) {
+    final ctx = _verticalTileContexts[raw];
+    if (ctx == null || !ctx.mounted) return null;
+    final box = ctx.findRenderObject() as RenderBox?;
+    if (box == null || !box.attached || !box.hasSize) return null;
+    final viewportBox =
+        _verticalViewportKey.currentContext?.findRenderObject() as RenderBox?;
+    if (viewportBox == null ||
+        !viewportBox.attached ||
+        !viewportBox.hasSize) {
+      return null;
+    }
+    if (!_verticalController.hasClients) return null;
+    final top = box.localToGlobal(Offset.zero, ancestor: viewportBox).dy;
+    return _verticalController.offset + top;
   }
 
   /// Re-applies the chapter mount's landing offset until the strip really
@@ -1513,12 +1549,15 @@ class ReaderScreenState extends State<ReaderScreen>
   ///
   /// `ScrollController.initialScrollOffset` is consumed while the freshly
   /// keyed list still reports a zero extent, so the requested offset is
-  /// clamped away on the first layout and never restored. The same happens
-  /// whenever the sliver's own extent estimate is still short of the target,
-  /// which is exactly the case that used to leave the strip pinned to the
-  /// bottom - on the trailing FINISHED tile. The landing therefore only
-  /// completes once the position really sits on the target; until then the
-  /// mount stays "pending" and no tile is dispatched as the reader's position.
+  /// clamped away on the first layout and never restored. The estimate can
+  /// also simply be wrong: unmeasured pages fall back to a placeholder or a
+  /// cached aspect ratio, and when the real pages turn out shorter the
+  /// computed offset lands past the end of the content. Both cases used to
+  /// leave the strip pinned to the bottom - on the trailing FINISHED tile.
+  ///
+  /// The landing therefore only completes once the target tile's own laid-out
+  /// position agrees with the scroll offset; until then the mount stays
+  /// "pending" and no tile is dispatched as the reader's position.
   void _anchorVerticalLanding() {
     final target = _verticalLandingRaw;
     if (target == null) return;
@@ -1534,17 +1573,18 @@ class ReaderScreenState extends State<ReaderScreen>
       return;
     }
     final position = controller.position;
-    final targetOffset = _verticalLayout.itemTop(target);
-    // The sliver has not published enough extent yet: jumping now would be
-    // clamped back and read as "the reader is at the end of the strip".
-    if (targetOffset > position.maxScrollExtent + 1.0) {
-      _retryVerticalLanding();
-      return;
+    final measured = _measuredVerticalTileOffset(target);
+    final desired = measured ?? _verticalLayout.itemTop(target);
+    final clamped =
+        desired.clamp(position.minScrollExtent, position.maxScrollExtent);
+    if ((position.pixels - clamped).abs() > 1.0) {
+      controller.jumpTo(clamped);
     }
-    if ((position.pixels - targetOffset).abs() > 1.0) {
-      controller.jumpTo(targetOffset);
-    }
-    if ((position.pixels - targetOffset).abs() > 1.0) {
+    // Only a measured tile proves the landing: an accepted estimate just
+    // means the offset was in range, not that the right page is on screen.
+    final landed = measured != null &&
+        (position.pixels - measured).abs() <= 1.0;
+    if (!landed) {
       _retryVerticalLanding();
       return;
     }
@@ -1561,19 +1601,95 @@ class ReaderScreenState extends State<ReaderScreen>
   }
 
   void _retryVerticalLanding() {
-    if (_verticalLandingAttempts++ >= 10) {
-      _verticalLandingRaw = null;
+    // Generous budget: the first frames only carry the placeholder geometry,
+    // and a downloaded chapter's images decode from disk asynchronously, so
+    // the tile that proves the landing can take well over a dozen frames to
+    // appear. Retrying is cheap (one jump) and stops as soon as it is exact.
+    if (_verticalLandingAttempts++ >= 40) {
       _verticalLandingPending = false;
       _verticalLandingAttempts = 0;
-      // Give up cleanly: a stuck [_switchingMode] would swallow every later
-      // swipe and chapter trigger, and a stuck pending flag would freeze the
-      // position at whatever the clamp produced.
+      // Keep [_verticalLandingRaw]: the strip is still supposed to be on that
+      // tile, and the scroll handler uses it to re-arm once the tiles that
+      // were measured in the meantime make the landing reachable.
       _switchingMode = false;
       return;
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _anchorVerticalLanding();
     });
+  }
+
+  /// Re-keys the per-index chapter caches onto a new chapter list.
+  ///
+  /// The chain - and therefore the vertical strip's geometry - is built from
+  /// [_neighborUrls]. Dropping that cache shrinks the chain under the reader:
+  /// a preloaded previous chapter disappears from the FRONT while the scroll
+  /// offset still counts its pages, the list clamps to its new end, and the
+  /// reader is parked on the trailing FINISHED tile. That is exactly what the
+  /// offline remap (full catalog -> downloaded subset) used to do on every
+  /// open, which is why the panel only appeared offline.
+  ///
+  /// Re-keying by chapter id keeps the same pages attached to the same
+  /// chapters, so the chain does not change shape at all.
+  void _rekeyChapterCaches(
+    List<Chapter>? oldChapters,
+    List<Chapter> newChapters,
+  ) {
+    int? remap(int? oldIndex) {
+      if (oldChapters == null ||
+          oldIndex == null ||
+          oldIndex < 0 ||
+          oldIndex >= oldChapters.length) {
+        return null;
+      }
+      final id = oldChapters[oldIndex].id;
+      final next = newChapters.indexWhere((c) => c.id == id);
+      return next >= 0 ? next : null;
+    }
+
+    final urls = Map<int, List<List<String>>>.of(_neighborUrls);
+    final loads = Map<int, Future<List<List<String>>>>.of(_chapterPageLoads);
+    _neighborUrls.clear();
+    _chapterPageLoads.clear();
+    for (final entry in urls.entries) {
+      final next = remap(entry.key);
+      if (next != null) _neighborUrls[next] = entry.value;
+    }
+    for (final entry in loads.entries) {
+      final next = remap(entry.key);
+      if (next != null) _chapterPageLoads[next] = entry.value;
+    }
+    _committedPrevChapterIndex = remap(_committedPrevChapterIndex);
+    if (_pageChunks.isNotEmpty &&
+        _chapterIndex >= 0 &&
+        _chapterIndex < newChapters.length) {
+      _neighborUrls[_chapterIndex] = _pageChunks;
+    }
+  }
+
+  /// Puts the strip back on the page it is already showing after the chapter
+  /// list changed shape under it.
+  ///
+  /// [_rekeyChapterCaches] keeps the chain identical in the common case, but a
+  /// chapter missing from the new list can still shift the geometry. Without
+  /// this the strip keeps an offset that no longer addresses the current page,
+  /// and Flutter clamps it to the end of the (now shorter) content.
+  void _reanchorAfterChainChange() {
+    if (_pages.isEmpty || _loadingPages) return;
+    final raw = _chainLayout.rawIndexForPage(_chapterIndex, _pageIndex);
+    if (raw == null) return;
+    _displayedRawIndex = raw;
+    if (_mode == ReaderMode.vertical) {
+      _verticalLandingRaw = raw;
+      _verticalLandingPending = true;
+      _verticalLandingAttempts = 0;
+      _lastVerticalScrollEvalOffset = null;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _anchorVerticalLanding();
+      });
+    } else {
+      _replacePageController(raw);
+    }
   }
 
   // ------------------------------------------------------------ index mapping
@@ -1932,12 +2048,14 @@ class ReaderScreenState extends State<ReaderScreen>
           });
           return;
         }
+        var listChanged = false;
         setState(() {
           final openId = _chapters != null && _chapterIndex < _chapters!.length
               ? _chapters![_chapterIndex].id
               : null;
           final previousIndex = _chapterIndex;
-          final listChanged = _chapters == null ||
+          final oldChapters = _chapters;
+          listChanged = _chapters == null ||
               _chapters!.length != filtered.length ||
               (openId != null &&
                   filtered.indexWhere((c) => c.id == openId) != previousIndex);
@@ -1955,20 +2073,15 @@ class ReaderScreenState extends State<ReaderScreen>
               }
             }
           }
-          // Index-keyed caches must be invalidated whenever chapter indices
-          // shift (e.g. offline-only list expanding to the full online list),
-          // otherwise preloaded pages at index `i` would serve the wrong
-          // chapter.
+          // Chapter indices shift when the offline-only list expands to the
+          // full online one, so the index-keyed caches have to move with it -
+          // but re-keyed, not dropped: dropping them removes preloaded
+          // chapters from the chain and clamps the strip to its end.
           if (listChanged) {
-            _neighborUrls.clear();
-            _chapterPageLoads.clear();
-            if (_pageChunks.isNotEmpty &&
-                _chapterIndex >= 0 &&
-                _chapterIndex < filtered.length) {
-              _neighborUrls[_chapterIndex] = _pageChunks;
-            }
+            _rekeyChapterCaches(oldChapters, filtered);
           }
         });
+        if (listChanged) _reanchorAfterChainChange();
       }
     } catch (e) {
       // Offline fallback: when online source fails or throws, check if
@@ -1993,6 +2106,7 @@ class ReaderScreenState extends State<ReaderScreen>
           }
         }
         var reopenOfflineChapter = false;
+        var listChanged = false;
         setState(() {
           final openId = _chapters != null &&
                   _chapterIndex >= 0 &&
@@ -2000,10 +2114,11 @@ class ReaderScreenState extends State<ReaderScreen>
               ? _chapters![_chapterIndex].id
               : _initialTargetChapterId;
           final previousIndex = _chapterIndex;
+          final oldChapters = _chapters;
           final remapped = openId != null
               ? offlineChapters.indexWhere((c) => c.id == openId)
               : -1;
-          final listChanged = _chapters == null ||
+          listChanged = _chapters == null ||
               _chapters!.length != offlineChapters.length ||
               (remapped >= 0 && remapped != previousIndex);
           _allChapters ??= offlineRaw;
@@ -2028,21 +2143,17 @@ class ReaderScreenState extends State<ReaderScreen>
             _baseChapterIndex = 0;
             reopenOfflineChapter = true;
           }
-          // Index-keyed caches must be invalidated and re-seeded whenever
-          // chapter indices shift (e.g. full catalog collapsing to the
-          // downloaded-only subset), otherwise `_chunksFor` misses on Page 1
-          // and `_chainChapters` clamps `_baseChapterIndex` onto the wrong
-          // chapter.
+          // Chapter indices shift when the full catalog collapses onto the
+          // downloaded-only subset. The caches must move with them - but
+          // re-keyed, not dropped: clearing them removes the preloaded
+          // previous chapter from the FRONT of the chain while the scroll
+          // offset still counts its pages, so the list clamps to its new end
+          // and the reader lands on the trailing FINISHED tile.
           if (listChanged) {
-            _neighborUrls.clear();
-            _chapterPageLoads.clear();
-            if (_pageChunks.isNotEmpty &&
-                _chapterIndex >= 0 &&
-                _chapterIndex < offlineChapters.length) {
-              _neighborUrls[_chapterIndex] = _pageChunks;
-            }
+            _rekeyChapterCaches(oldChapters, offlineChapters);
           }
         });
+        if (listChanged) _reanchorAfterChainChange();
         if (reopenOfflineChapter) {
           // The pages on screen belong to a chapter that is not downloaded, so
           // the reader has to actually load the one it now claims to show.
@@ -3308,6 +3419,9 @@ class ReaderScreenState extends State<ReaderScreen>
           : null;
       _chainShiftPending = false;
       _userDragging = false;
+      // A new chapter is a new strip: the reader has not scrolled it yet, so a
+      // clamp at `maxScrollExtent` must not read as "reached the end".
+      _verticalUserScrolledSinceMount = false;
       _prevOrientedTransitions.clear();
       if (_chapterIndex > 0) {
         _prevOrientedTransitions.add(_chapterIndex - 1);
@@ -4300,6 +4414,9 @@ class ReaderScreenState extends State<ReaderScreen>
       _pagerIdle = false;
       if (notification.dragDetails != null) {
         _userDragging = true;
+        if (_mode == ReaderMode.vertical) {
+          _verticalUserScrolledSinceMount = true;
+        }
       }
       _idleDebounceTimer?.cancel();
     } else if (notification is ScrollEndNotification) {
@@ -4310,6 +4427,9 @@ class ReaderScreenState extends State<ReaderScreen>
       if (notification.direction != ScrollDirection.idle) {
         _pagerIdle = false;
         _userDragging = true;
+        if (_mode == ReaderMode.vertical) {
+          _verticalUserScrolledSinceMount = true;
+        }
         _idleDebounceTimer?.cancel();
         // A manual finger drag supersedes any in-flight tap/volume page turn.
         _clearPagedStepTarget();
@@ -4815,6 +4935,26 @@ class ReaderScreenState extends State<ReaderScreen>
     // so the index mapping can still lag behind the real geometry and the
     // trigger would stay out of reach. The list knows where its end is.
     if (atEnd) {
+      if (!_verticalUserScrolledSinceMount) {
+        // The strip sits at its end but the reader never moved it there: this
+        // is a mount jump clamped by still-estimated geometry (a downloaded
+        // chapter decodes its pages from disk, so the first frames only carry
+        // placeholder heights). Dispatching the trailing tile here is what
+        // showed the FINISHED panel on open and recorded the last page as the
+        // reading position. Stay on the page the chapter opened on, and re-arm
+        // the landing with the geometry that is measured by now.
+        if (_verticalLandingRaw != null && !_verticalLandingPending) {
+          _verticalLandingAttempts = 0;
+          _verticalLandingPending = true;
+          _anchorVerticalLanding();
+        }
+        final raw = _displayedRawIndex ??
+            _chainLayout.rawIndexForPage(_chapterIndex, _pageIndex);
+        if (raw != null && _chainLayout.resolve(raw).isPage) {
+          _handleDisplayIndex(raw);
+        }
+        return;
+      }
       _handleDisplayIndex((layout.itemCount - 1).clamp(0, layout.itemCount));
       return;
     }
