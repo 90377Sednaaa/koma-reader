@@ -800,7 +800,10 @@ class UpdatesProvider extends ChangeNotifier {
         if (checked) anyChecked = true;
         _checkedCount++;
         _notifyProgress(force: _checkedCount >= _totalBatchCount);
-        if (delay > Duration.zero && idx + 1 < items.length) {
+        // `next` is the shared claim index, not this worker's position: sleep
+        // only while unclaimed work remains, so the last item a worker takes
+        // never pays a trailing politeness delay before the loop exits.
+        if (delay > Duration.zero && next < items.length) {
           await Future<void>.delayed(delay);
         }
       }

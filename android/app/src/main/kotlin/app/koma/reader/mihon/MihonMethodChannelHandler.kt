@@ -327,7 +327,8 @@ class MihonMethodChannelHandler(
                                     mangaUrl = mangaUrl,
                                     memoStr = memoStr,
                                     title = title,
-                                    requireChapters = false,
+                                    fetchDetails = true,
+                                    fetchChapters = false,
                                 )
                             }
                         } catch (e: Throwable) {
@@ -340,10 +341,28 @@ class MihonMethodChannelHandler(
                             return@launch
                         }
                         if (update.detailsError != null) {
-                            // If chapters loaded cleanly, the source is healthy and only optional
-                            // metadata parsing failed: return the partial manga instead of failing
-                            // background detail enrichment with a PlatformException.
-                            if (update.chaptersError == null && update.chapters.isNotEmpty()) {
+                            // A details-only fetch no longer proves the source is
+                            // healthy, so probe the chapter list once: a clean,
+                            // non-empty reply means only the optional metadata
+                            // parse broke, and the partial manga beats failing
+                            // background detail enrichment outright.
+                            val sourceHealthy = try {
+                                withTimeoutOrNull(8_000L) {
+                                    val probe = fetchOrGetMangaUpdate(
+                                        source = source,
+                                        sourceId = sourceId,
+                                        mangaUrl = mangaUrl,
+                                        memoStr = memoStr,
+                                        title = title,
+                                        fetchDetails = false,
+                                        fetchChapters = true,
+                                    )
+                                    probe.chaptersError == null && probe.chapters.isNotEmpty()
+                                } ?: false
+                            } catch (e: Throwable) {
+                                false
+                            }
+                            if (sourceHealthy) {
                                 Log.w(
                                     tag,
                                     "getDetails on source $sourceId degraded to partial entry: ${update.detailsError.message}",
@@ -373,14 +392,38 @@ class MihonMethodChannelHandler(
                         }
                         val update = try {
                             withTimeoutOrNull(20_000L) {
-                                fetchOrGetMangaUpdate(
+                                var outcome = fetchOrGetMangaUpdate(
                                     source = source,
                                     sourceId = sourceId,
                                     mangaUrl = mangaUrl,
                                     memoStr = memoStr,
                                     title = title,
-                                    requireChapters = true,
+                                    fetchDetails = false,
+                                    fetchChapters = true,
                                 )
+                                // A few extensions only discover their chapter
+                                // list while parsing the details page. An empty,
+                                // clean result is the signal to pay for details
+                                // once rather than report "no chapters" forever.
+                                if (outcome.chaptersError == null &&
+                                    outcome.chapters.isEmpty()
+                                ) {
+                                    val withDetails = fetchOrGetMangaUpdate(
+                                        source = source,
+                                        sourceId = sourceId,
+                                        mangaUrl = mangaUrl,
+                                        memoStr = memoStr,
+                                        title = title,
+                                        fetchDetails = true,
+                                        fetchChapters = true,
+                                    )
+                                    if (withDetails.chapters.isNotEmpty() ||
+                                        withDetails.chaptersError != null
+                                    ) {
+                                        outcome = withDetails
+                                    }
+                                }
+                                outcome
                             }
                         } catch (e: Throwable) {
                             Log.w(tag, "getChapters on source $sourceId failed: ${e.message}")
@@ -1157,27 +1200,32 @@ class MihonMethodChannelHandler(
         mangaUrl: String,
         memoStr: String?,
         title: String? = null,
-        requireChapters: Boolean = true,
+        fetchDetails: Boolean = true,
+        fetchChapters: Boolean = true,
     ): MangaUpdateOutcome {
         invalidateCachesIfStale()
         val cacheKey = memoKey(sourceId, "manga", mangaUrl)
         val now = System.currentTimeMillis()
         val cached = updateCache[cacheKey]
         if (cached != null && (now - cached.timestamp < 60_000L)) {
-            val satisfiesCaller = if (requireChapters) {
-                cached.chaptersValid
-            } else {
-                cached.detailsValid
-            }
+            val satisfiesCaller =
+                (!fetchDetails || cached.detailsValid) &&
+                    (!fetchChapters || cached.chaptersValid)
             if (satisfiesCaller) {
                 return MangaUpdateOutcome(cached.manga, cached.chapters)
             }
         }
 
-        // True single-flight deduplication: concurrent `getDetails` and
-        // `getChapters` calls for the same series share ONE underlying fetch
-        // instead of queuing behind a mutex and re-running a slow/failing call.
-        val sharedDeferred = inFlightUpdates.compute(cacheKey) { _, existing ->
+        // True single-flight deduplication, keyed by the half being fetched:
+        // two concurrent `getChapters` calls for the same series share ONE
+        // underlying fetch instead of queuing behind a mutex. The shape is
+        // part of the key because a details-only caller must never join a
+        // chapter-only fetch (it would get a seeded manga with no metadata)
+        // and a chapter-only caller must never join a details-only one.
+        val flightKey = "$cacheKey|" +
+            (if (fetchDetails) "d" else "-") +
+            (if (fetchChapters) "c" else "-")
+        val sharedDeferred = inFlightUpdates.compute(flightKey) { _, existing ->
             if (existing != null && existing.isActive) {
                 existing
             } else {
@@ -1189,10 +1237,12 @@ class MihonMethodChannelHandler(
                         mangaUrl = mangaUrl,
                         memoStr = memoStr,
                         title = title,
+                        fetchDetails = fetchDetails,
+                        fetchChapters = fetchChapters,
                     )
                 }
                 created.invokeOnCompletion {
-                    inFlightUpdates.remove(cacheKey, created)
+                    inFlightUpdates.remove(flightKey, created)
                 }
                 created
             }
@@ -1208,6 +1258,8 @@ class MihonMethodChannelHandler(
         mangaUrl: String,
         memoStr: String?,
         title: String?,
+        fetchDetails: Boolean,
+        fetchChapters: Boolean,
     ): MangaUpdateOutcome {
         val epochAtStart = manager.cacheEpoch
         val smanga = SManga.create().apply {
@@ -1227,7 +1279,12 @@ class MihonMethodChannelHandler(
         var detailsErr: Throwable? = null
         var chaptersErr: Throwable? = null
         val update = try {
-            source.getMangaUpdate(smanga, emptyList(), fetchDetails = true, fetchChapters = true)
+            source.getMangaUpdate(
+                smanga,
+                emptyList(),
+                fetchDetails = fetchDetails,
+                fetchChapters = fetchChapters,
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: CloudflareChallengeException) {
@@ -1238,42 +1295,53 @@ class MihonMethodChannelHandler(
             // must not kill details enrichment.
             Log.w(tag, "Combined getMangaUpdate failed, isolating details/chapters: ${e.message}")
             supervisorScope {
-                val detailsJob = async {
-                    try {
-                        source.getMangaUpdate(smanga, emptyList(), fetchDetails = true, fetchChapters = false).manga
-                    } catch (ce: CancellationException) {
-                        throw ce
-                    } catch (cf: CloudflareChallengeException) {
-                        throw cf
-                    } catch (t: Throwable) {
-                        detailsErr = t
-                        smanga
+                val detailsJob = if (fetchDetails) {
+                    async {
+                        try {
+                            source.getMangaUpdate(smanga, emptyList(), fetchDetails = true, fetchChapters = false).manga
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (cf: CloudflareChallengeException) {
+                            throw cf
+                        } catch (t: Throwable) {
+                            detailsErr = t
+                            smanga
+                        }
                     }
+                } else {
+                    null
                 }
-                val chaptersJob = async {
-                    try {
-                        source.getMangaUpdate(smanga, emptyList(), fetchDetails = false, fetchChapters = true).chapters
-                    } catch (ce: CancellationException) {
-                        throw ce
-                    } catch (cf: CloudflareChallengeException) {
-                        throw cf
-                    } catch (t: Throwable) {
-                        chaptersErr = t
-                        emptyList()
+                val chaptersJob = if (fetchChapters) {
+                    async {
+                        try {
+                            source.getMangaUpdate(smanga, emptyList(), fetchDetails = false, fetchChapters = true).chapters
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (cf: CloudflareChallengeException) {
+                            throw cf
+                        } catch (t: Throwable) {
+                            chaptersErr = t
+                            emptyList()
+                        }
                     }
+                } else {
+                    null
                 }
-                SMangaUpdate(detailsJob.await(), chaptersJob.await())
+                SMangaUpdate(
+                    detailsJob?.await() ?: smanga,
+                    chaptersJob?.await() ?: emptyList(),
+                )
             }
         }
 
         if (update.manga.memo.isNotEmpty()) {
             memoCache[cacheKey] = update.manga.memo
         }
-        // Cache whichever halves succeeded cleanly (never pin an empty or
-        // failed chapter list for 60s, while still caching valid details so
-        // 0-chapter titles don't double-fetch).
-        val detailsValid = detailsErr == null
-        val chaptersValid = chaptersErr == null && update.chapters.isNotEmpty()
+        // Cache whichever halves were actually fetched and succeeded cleanly
+        // (never pin an empty or failed chapter list for 60s, and never mark
+        // details valid for a call that did not fetch them).
+        val detailsValid = fetchDetails && detailsErr == null
+        val chaptersValid = fetchChapters && chaptersErr == null && update.chapters.isNotEmpty()
         if (manager.cacheEpoch == epochAtStart && (detailsValid || chaptersValid)) {
             updateCache[cacheKey] = CachedMangaUpdate(
                 manga = update.manga,
