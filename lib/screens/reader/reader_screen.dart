@@ -163,6 +163,23 @@ class ReaderScreenState extends State<ReaderScreen>
   bool _dependenciesReady = false;
   int? _pendingVerticalInitialRaw;
 
+  /// Raw chain index the current chapter mount is landing the strip on.
+  ///
+  /// A mount builds a brand-new [ScrollController] whose `initialScrollOffset`
+  /// is applied before the sliver has any content dimensions, so Flutter
+  /// clamps it to `[0, 0]` and the strip came to rest on the backward slot
+  /// ("START OF BOOK") - or, once the estimate overshot, at the very bottom,
+  /// on the trailing FINISHED tile. The jump is therefore re-applied over the
+  /// next few frames until it sticks (see [_anchorVerticalLanding]).
+  int? _verticalLandingRaw;
+
+  /// True while a chapter mount is still anchoring the strip. Tile dispatch is
+  /// suppressed until the jump lands: the transient geometry of a half-laid-out
+  /// list reads as `atEnd`, and that used to be recorded as "the reader
+  /// finished this chapter".
+  bool _verticalLandingPending = false;
+  int _verticalLandingAttempts = 0;
+
   void _replacePageController(int initialPage) {
     final old = _pageController;
     _pageController = PageController(
@@ -238,6 +255,18 @@ class ReaderScreenState extends State<ReaderScreen>
   int _pageIndex = 0;
   late final ValueNotifier<int> _pageNotifier = ValueNotifier<int>(_pageIndex);
   bool _resumeAttempted = false;
+
+  /// The chapter whose pages are still on screen while a chapter open is in
+  /// flight.
+  ///
+  /// [_openChapter] moves [_chapterIndex] to the destination before the page
+  /// list arrives, but [_pages] (and [_pageIndex]) still describe the chapter
+  /// being left. Any progress write that lands in that window - the idle
+  /// flush, a lifecycle pause - would store the outgoing page against the
+  /// incoming chapter and, if that page happened to be the last one, mark a
+  /// chapter nobody read as finished. Writes fall back to this snapshot until
+  /// [_applyPages] installs the new pages.
+  ({int chapterIndex, int pageIndex, int totalPages})? _onScreenSnapshot;
 
   /// True while a swipe-driven chapter transition is in flight.
   bool _switchingChapter = false;
@@ -824,6 +853,9 @@ class ReaderScreenState extends State<ReaderScreen>
       _pendingVerticalInitialRaw = null;
       if (_mode == ReaderMode.vertical) {
         _replaceVerticalController(_verticalLayout.itemTop(pendingVerticalRaw));
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _anchorVerticalLanding();
+        });
       }
     }
     if (!_mascotsPrecached) {
@@ -968,7 +1000,12 @@ class ReaderScreenState extends State<ReaderScreen>
         resolved = ReaderMode.vertical;
       }
       if (!mounted || resolved == null) return;
-      setState(() => _mode = resolved!);
+      if (resolved == _mode) return;
+      // Applying through [_applyMode] rather than a bare setState matters when
+      // the page list already landed in the previous mode: the vertical strip
+      // would otherwise mount on a fresh controller at raw 0 and rest on the
+      // backward slot instead of the page being read.
+      await _applyMode(resolved);
     } catch (_) {}
   }
 
@@ -1034,6 +1071,12 @@ class ReaderScreenState extends State<ReaderScreen>
       _verticalZoomActive.value = false;
       _verticalMatrixNotifier.value = Matrix4.identity();
     }
+    // The chain geometry depends on the mode: split double-page spreads only
+    // exist in the paged modes. Resolving the target raw BEFORE applying the
+    // mode measured it on the outgoing chain (with split slots) while the
+    // incoming list is built from the new one (without them), which is how a
+    // mode switch could land on the trailing FINISHED tile.
+    setState(() => _mode = mode);
     if (_pages.isNotEmpty) {
       final targetRaw =
           _chainLayout.rawIndexForPage(_chapterIndex, logicalBefore) ??
@@ -1046,7 +1089,6 @@ class ReaderScreenState extends State<ReaderScreen>
       }
       _displayedRawIndex = targetRaw;
     }
-    setState(() => _mode = mode);
 
     if (_pages.isEmpty) {
       _switchingMode = false;
@@ -1444,23 +1486,93 @@ class ReaderScreenState extends State<ReaderScreen>
   /// retrying briefly while the list attaches. Anchoring inside the first
   /// page band is what keeps cold starts and mode switches away from the
   /// raw band-0 transition tiles.
-  void _jumpVerticalTo(int logical, {int attempt = 0}) {
+  ///
+  /// The jump is delegated to [_anchorVerticalLanding] because a freshly
+  /// built list publishes no extent on its first layout: a single post-frame
+  /// jump gets clamped away and the strip stays where the clamp left it.
+  void _jumpVerticalTo(int logical) {
     final int target = logical.clamp(0, _currentPageCount - 1);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      if (_verticalController.hasClients) {
-        final layout = _verticalLayout;
-        final start = _chainLayout.startRawIndexForChapter(_chapterIndex) ?? layout.backwardSlots;
-        final targetRaw = start + target;
-        _verticalController
-            .jumpTo(layout.itemTop(targetRaw));
-        _displayedRawIndex = targetRaw;
+      if (_mode != ReaderMode.vertical) {
         _switchingMode = false;
-      } else if (attempt < 3) {
-        _jumpVerticalTo(target, attempt: attempt + 1);
-      } else {
-        _switchingMode = false;
+        return;
       }
+      final start = _chainLayout.startRawIndexForChapter(_chapterIndex) ??
+          _verticalLayout.backwardSlots;
+      _verticalLandingRaw = start + target;
+      _verticalLandingPending = true;
+      _verticalLandingAttempts = 0;
+      _lastVerticalScrollEvalOffset = null;
+      _anchorVerticalLanding();
+    });
+  }
+
+  /// Re-applies the chapter mount's landing offset until the strip really
+  /// rests there.
+  ///
+  /// `ScrollController.initialScrollOffset` is consumed while the freshly
+  /// keyed list still reports a zero extent, so the requested offset is
+  /// clamped away on the first layout and never restored. The same happens
+  /// whenever the sliver's own extent estimate is still short of the target,
+  /// which is exactly the case that used to leave the strip pinned to the
+  /// bottom - on the trailing FINISHED tile. The landing therefore only
+  /// completes once the position really sits on the target; until then the
+  /// mount stays "pending" and no tile is dispatched as the reader's position.
+  void _anchorVerticalLanding() {
+    final target = _verticalLandingRaw;
+    if (target == null) return;
+    if (_mode != ReaderMode.vertical) {
+      _verticalLandingRaw = null;
+      _verticalLandingPending = false;
+      _switchingMode = false;
+      return;
+    }
+    final controller = _verticalController;
+    if (!controller.hasClients || !controller.position.hasContentDimensions) {
+      _retryVerticalLanding();
+      return;
+    }
+    final position = controller.position;
+    final targetOffset = _verticalLayout.itemTop(target);
+    // The sliver has not published enough extent yet: jumping now would be
+    // clamped back and read as "the reader is at the end of the strip".
+    if (targetOffset > position.maxScrollExtent + 1.0) {
+      _retryVerticalLanding();
+      return;
+    }
+    if ((position.pixels - targetOffset).abs() > 1.0) {
+      controller.jumpTo(targetOffset);
+    }
+    if ((position.pixels - targetOffset).abs() > 1.0) {
+      _retryVerticalLanding();
+      return;
+    }
+    _displayedRawIndex = target;
+    _verticalLandingRaw = null;
+    _verticalLandingPending = false;
+    _verticalLandingAttempts = 0;
+    _switchingMode = false;
+    _lastVerticalScrollEvalOffset = null;
+    // Map the tile that is now really on screen, once, with settled geometry.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _onVerticalScroll(force: true);
+    });
+  }
+
+  void _retryVerticalLanding() {
+    if (_verticalLandingAttempts++ >= 10) {
+      _verticalLandingRaw = null;
+      _verticalLandingPending = false;
+      _verticalLandingAttempts = 0;
+      // Give up cleanly: a stuck [_switchingMode] would swallow every later
+      // swipe and chapter trigger, and a stuck pending flag would freeze the
+      // position at whatever the clamp produced.
+      _switchingMode = false;
+      return;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _anchorVerticalLanding();
     });
   }
 
@@ -1880,6 +1992,7 @@ class ReaderScreenState extends State<ReaderScreen>
             _initialTargetChapterId = catalog[idx].id;
           }
         }
+        var reopenOfflineChapter = false;
         setState(() {
           final openId = _chapters != null &&
                   _chapterIndex >= 0 &&
@@ -1906,8 +2019,14 @@ class ReaderScreenState extends State<ReaderScreen>
               _baseChapterIndex = remapped;
             }
           } else if (_chapterIndex >= offlineChapters.length) {
-            _chapterIndex = offlineChapters.length - 1;
-            _baseChapterIndex = _chapterIndex;
+            // Never clamp onto the LAST downloaded chapter: that relabels the
+            // reader with a chapter whose pages are not the ones on screen, so
+            // the header, the page counter and every later progress write all
+            // describe the wrong chapter - and the position ends up parked at
+            // the end of the list, on the FINISHED tile.
+            _chapterIndex = 0;
+            _baseChapterIndex = 0;
+            reopenOfflineChapter = true;
           }
           // Index-keyed caches must be invalidated and re-seeded whenever
           // chapter indices shift (e.g. full catalog collapsing to the
@@ -1924,6 +2043,11 @@ class ReaderScreenState extends State<ReaderScreen>
             }
           }
         });
+        if (reopenOfflineChapter) {
+          // The pages on screen belong to a chapter that is not downloaded, so
+          // the reader has to actually load the one it now claims to show.
+          unawaited(_openChapter(0));
+        }
       } else if (offlineRaw.isNotEmpty) {
         if (!mounted) return;
         setState(() {
@@ -2904,9 +3028,16 @@ class ReaderScreenState extends State<ReaderScreen>
     Future<void>? exitSave;
     if (isChapterSwitch) {
       final movingForward = safeIndex > _chapterIndex;
+      // Leaving a chapter FORWARD only means it was read when the reader was
+      // actually on its last page (the edge-swipe path parks the page index
+      // there before switching). Picking a later chapter from the chapter
+      // sheet from page 3 of 20 must not mark chapter 1 as finished - a
+      // wrongly completed chapter is what makes the next open resume on its
+      // last page, i.e. on the FINISHED tile.
+      final leavingAtEnd = _pages.isNotEmpty && _pageIndex >= _pages.length - 1;
       exitSave = _saveProgress(
         force: true,
-        markCompleted: movingForward ? true : null,
+        markCompleted: movingForward && leavingAtEnd ? true : null,
       ).timeout(const Duration(milliseconds: 1500)).catchError((Object _) {});
     }
 
@@ -2917,6 +3048,15 @@ class ReaderScreenState extends State<ReaderScreen>
     final immediatePages =
         (cached != null && cached.isNotEmpty) ? cached : downloadedPages;
 
+    if (isChapterSwitch) {
+      // The outgoing pages stay on screen until [_applyPages] runs; keep
+      // progress writes pointed at them (see [_onScreenSnapshot]).
+      _onScreenSnapshot = (
+        chapterIndex: _chapterIndex,
+        pageIndex: _pageIndex,
+        totalPages: _pages.length,
+      );
+    }
     _baseChapterIndex = safeIndex;
     _chapterIndex = safeIndex;
 
@@ -2973,6 +3113,9 @@ class ReaderScreenState extends State<ReaderScreen>
         _pageErrorIsOffline = true;
         _pageErrorTitle = copy.title;
         _pageError = copy.message;
+        // The open failed, so the outgoing pages are no longer "in flight";
+        // a frozen snapshot would pin every later write to the old chapter.
+        _onScreenSnapshot = null;
       });
       return;
     }
@@ -3002,6 +3145,7 @@ class ReaderScreenState extends State<ReaderScreen>
           _pageErrorTitle = copy?.title ?? 'Chapter unavailable';
           _pageError =
               copy?.message ?? 'No pages are available for this chapter yet.';
+          _onScreenSnapshot = null;
         });
         if (!isDownloaded && knownOffline == null) {
           unawaited(_refineOfflineErrorIfNeeded(generation, chapters[safeIndex]));
@@ -3036,6 +3180,7 @@ class ReaderScreenState extends State<ReaderScreen>
             (e is TimeoutException
                 ? 'This chapter is taking too long to load. Tap to retry.'
                 : e.toString().replaceFirst('Exception: ', ''));
+        _onScreenSnapshot = null;
       });
       if (!isDownloaded && knownOffline == null && e is! TimeoutException) {
         unawaited(_refineOfflineErrorIfNeeded(generation, chapters[safeIndex]));
@@ -3110,8 +3255,24 @@ class ReaderScreenState extends State<ReaderScreen>
                   _chapterIndex < chapters.length
               ? chapters[_chapterIndex].id
               : '';
-      if (widget.initialChapterIndex == _chapterIndex &&
-          widget.resumePage > 0) {
+      // `widget.initialChapterIndex` indexes the list Detail handed over, and
+      // after an offline remap `_chapterIndex` indexes a DIFFERENT list (the
+      // downloaded subset, which is ordered and sized differently). Comparing
+      // the two indexes therefore compared two index spaces and silently threw
+      // the saved page away. Compare chapter IDs instead, and only fall back to
+      // the raw index when no list was handed over.
+      final initial = widget.initialChapters;
+      final initialIndex = widget.initialChapterIndex;
+      final resumeChapterId = initial != null &&
+              initialIndex != null &&
+              initialIndex >= 0 &&
+              initialIndex < initial.length
+          ? initial[initialIndex].id
+          : null;
+      final opensTheResumeChapter = resumeChapterId != null
+          ? resumeChapterId == currentId
+          : widget.initialChapterIndex == _chapterIndex;
+      if (opensTheResumeChapter && widget.resumePage > 0) {
         target = widget.resumePage;
       } else {
         final bookmark =
@@ -3162,6 +3323,8 @@ class ReaderScreenState extends State<ReaderScreen>
       _pageErrorIsOffline = false;
       _pageIndex = targetPage;
       _pageNotifier.value = _pageIndex;
+      // The new pages are installed; writes describe them from here on.
+      _onScreenSnapshot = null;
       _pageRetryGen.clear();
       _pageErrors.clear();
       _retryingPages.clear();
@@ -3198,6 +3361,13 @@ class ReaderScreenState extends State<ReaderScreen>
       _verticalViewportKey = GlobalKey();
       _replacePageController(targetRaw);
       if (_mode == ReaderMode.vertical) {
+        // The mount has to be anchored on [targetRaw] and stay silent until it
+        // is: a half-laid-out list reports `atEnd` and would dispatch the
+        // trailing FINISHED tile as the reader's position.
+        _verticalLandingRaw = targetRaw;
+        _verticalLandingPending = true;
+        _verticalLandingAttempts = 0;
+        _lastVerticalScrollEvalOffset = null;
         if (_dependenciesReady) {
           _replaceVerticalController(_verticalLayout.itemTop(targetRaw));
         } else {
@@ -3205,12 +3375,16 @@ class ReaderScreenState extends State<ReaderScreen>
         }
       } else {
         _pendingVerticalInitialRaw = null;
+        _verticalLandingRaw = null;
+        _verticalLandingPending = false;
+        _verticalLandingAttempts = 0;
       }
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
         _evictDistantPagedControllers();
         _syncPagedZoomLock();
+        if (_mode == ReaderMode.vertical) _anchorVerticalLanding();
       }
     });
 
@@ -4147,6 +4321,7 @@ class ReaderScreenState extends State<ReaderScreen>
     // Swiping forward/backward while at edge transition slot:
     if (!_switchingChapter &&
         !_switchingMode &&
+        !_verticalLandingPending &&
         !_edgeFired &&
         _chapters != null) {
       if (_mode != ReaderMode.vertical && _pageController.hasClients) {
@@ -4605,6 +4780,12 @@ class ReaderScreenState extends State<ReaderScreen>
     // item that was already on screen; the jump's own scroll update must
     // not re-map (estimated heights could resolve it to a neighbour).
     if (_suppressVerticalEvalAfterChainJump) return;
+    // A chapter mount is still anchoring the strip on its landing page. The
+    // list reports transient extents until that jump lands, and a transient
+    // `atEnd` used to be dispatched as "the reader is on the FINISHED tile" -
+    // which both showed the panel on open and wrote the last page as the
+    // reader's position.
+    if (_verticalLandingPending) return;
 
     final position = controller.position;
     final atEnd = position.maxScrollExtent > 0 &&
@@ -4651,8 +4832,18 @@ class ReaderScreenState extends State<ReaderScreen>
     bool notify = true,
   }) async {
     final chapters = _chapters;
-    final targetChapterIndex = chapterIndexOverride ?? _chapterIndex;
-    final targetTotalPages = totalPagesOverride ?? _pages.length;
+    // A chapter open moves [_chapterIndex] before its pages arrive. Until they
+    // do, the chapter actually on screen is the snapshot (see
+    // [_onScreenSnapshot]); writing the outgoing page against the incoming
+    // chapter is what could mark an unread chapter as finished.
+    final snapshot =
+        chapterIndexOverride == null && pageIndexOverride == null
+            ? _onScreenSnapshot
+            : null;
+    final targetChapterIndex =
+        chapterIndexOverride ?? snapshot?.chapterIndex ?? _chapterIndex;
+    final targetTotalPages =
+        totalPagesOverride ?? snapshot?.totalPages ?? _pages.length;
     if (chapters == null ||
         targetTotalPages <= 0 ||
         targetChapterIndex < 0 ||
@@ -4671,7 +4862,8 @@ class ReaderScreenState extends State<ReaderScreen>
     }
     _lastSave = now;
     final chapter = chapters[targetChapterIndex];
-    final targetPageIndex = pageIndexOverride ?? _pageIndex;
+    final targetPageIndex =
+        pageIndexOverride ?? snapshot?.pageIndex ?? _pageIndex;
     // Completion reads ONLY the logical page index vs [targetTotalPages].
     // Transition slots never write progress (info/dead-end tiles are
     // passive in [_handleDisplayIndex]), so slot math cannot skew this.

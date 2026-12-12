@@ -423,8 +423,46 @@ class VerticalListLayout {
   /// Tile height for a raw list index.
   double tileExtent(int raw) => _isPage(raw) ? pageExtent : slotExtent;
 
+  /// Height of one chapter's whole page band (every page slot stacked).
+  ///
+  /// A page split into two reading halves occupies two slots, exactly like
+  /// [ChainChapter.slotCount] and [ChapterChainLayout.resolve] say, so this
+  /// band is measured in SLOT space - the same space raw indexes live in.
+  double _pageBandHeight(ChainChapter ch) {
+    var height = 0.0;
+    for (var p = 0; p < ch.pageCount; p++) {
+      height +=
+          _extentOfChainPage(ch.chapterIndex, p) * (ch.splitPages.contains(p) ? 2 : 1);
+    }
+    return height;
+  }
+
+  /// Offset of local page slot [localSlot] from the top of its page band.
+  double _pageBandOffset(ChainChapter ch, int localSlot) {
+    var offset = 0.0;
+    var slot = 0;
+    for (var p = 0; p < ch.pageCount; p++) {
+      final extent = _extentOfChainPage(ch.chapterIndex, p);
+      final width = ch.splitPages.contains(p) ? 2 : 1;
+      if (localSlot < slot + width) {
+        return offset + (localSlot - slot) * extent;
+      }
+      slot += width;
+      offset += extent * width;
+    }
+    return offset;
+  }
+
   /// Scroll offset of raw item [raw]'s top edge. Accepts `itemCount` (the
   /// very end of the list); anything else clamps into `[0, itemCount]`.
+  ///
+  /// Raw indexes are SLOT coordinates, so the walk below advances by
+  /// [ChainChapter.slotCount] and never by `pageCount`: with a split page in
+  /// the chapter the two disagree, and a raw that names page N would be
+  /// resolved onto page N-1. The walk also stops inside the page band and
+  /// returns that band's own offset instead of falling through to the total
+  /// content height - falling through meant "scroll to the very bottom",
+  /// i.e. onto the trailing FINISHED tile, for any raw past the last page.
   double itemTop(int raw) {
     final clamped = raw.clamp(0, itemCount);
     final chain = chainLayout;
@@ -434,22 +472,15 @@ class VerticalListLayout {
       var cursor = 1;
       for (var i = 0; i < chain.chapters.length; i++) {
         final ch = chain.chapters[i];
-        if (clamped <= cursor + ch.pageCount) {
-          final count = clamped - cursor;
-          for (var p = 0; p < count; p++) {
-            y += _extentOfChainPage(ch.chapterIndex, p);
-          }
-          return y;
+        if (clamped < cursor + ch.slotCount) {
+          return y + _pageBandOffset(ch, clamped - cursor);
         }
-        for (var p = 0; p < ch.pageCount; p++) {
-          y += _extentOfChainPage(ch.chapterIndex, p);
-        }
-        cursor += ch.pageCount;
-        if (clamped == cursor) return y;
+        y += _pageBandHeight(ch);
+        cursor += ch.slotCount;
         if (chain.hasTrailingTransition(i)) {
+          if (clamped == cursor) return y;
           y += slotExtent;
           cursor += 1;
-          if (clamped == cursor) return y;
         }
       }
       return y;
