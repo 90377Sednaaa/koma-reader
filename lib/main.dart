@@ -233,6 +233,7 @@ Future<void> main() async {
       () async => connectivity.start(),
       AppVersionService.instance.init,
       DownloadCleanupPrefs.instance.load,
+      () => ReaderPrefsStore().load(),
     ],
   );
   unawaited(bootstrap.start());
@@ -404,6 +405,13 @@ class _KomaAppState extends State<KomaApp> with WidgetsBindingObserver {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(widget.connectivity.refresh());
+    }
+  }
+
+  @override
   void didHaveMemoryPressure() {
     PaintingBinding.instance.imageCache.clear();
     PaintingBinding.instance.imageCache.clearLiveImages();
@@ -444,10 +452,16 @@ class _KomaAppState extends State<KomaApp> with WidgetsBindingObserver {
         ChangeNotifierProvider<BookmarkProvider>.value(value: _bookmarks),
         ChangeNotifierProxyProvider2<CatalogProvider, BookmarkProvider,
             TrackerProvider>(
-          create: (_) => TrackerProvider()..startListening(),
+          create: (_) => TrackerProvider(
+            connectivityMonitor: widget.connectivity,
+          )..startListening(),
           update: (_, catalog, bookmarks, tracker) {
             final t = tracker ??
-                TrackerProvider(catalog: catalog, bookmarks: bookmarks);
+                TrackerProvider(
+                  catalog: catalog,
+                  bookmarks: bookmarks,
+                  connectivityMonitor: widget.connectivity,
+                );
             t.attach(catalog: catalog, bookmarks: bookmarks);
             if (!t.isListening) t.startListening();
             return t;

@@ -30,14 +30,34 @@ extension _ReaderSheets on ReaderScreenState {
   /// A page the source uploaded as several stacked chunks is joined back
   /// into one image file first, so what lands in the gallery is the whole
   /// page and not just its head chunk.
+  Future<File> _resolveChunkFile(String url, BaseCacheManager manager) async {
+    if (manager is DownloadAwareCacheManager) {
+      final local = await manager.localFileForUrlAsync(url);
+      if (local != null) return local;
+    }
+    final mihonSourceId = _nativeMihonSourceId;
+    if (mihonSourceId != null &&
+        canUseNativeMihonImageFetch(mihonSourceId, url)) {
+      final path = await MihonExtensionService.instance.fetchImageToFile(
+        sourceId: mihonSourceId,
+        url: url,
+        pool: 'reader',
+      );
+      if (path != null && path.isNotEmpty) {
+        final file = File(path);
+        if (await file.exists()) return file;
+      }
+    }
+    return manager.getSingleFile(url, headers: _source.imageHeaders);
+  }
+
   Future<File?> _pageImageFile(int page) async {
     final chunks = _chunksOf(page);
     if (chunks.isEmpty) return null;
     final manager = _pageManager ?? KomaImageCaches.readerPages;
     try {
       if (chunks.length == 1) {
-        return await manager.getSingleFile(chunks.first,
-            headers: _source.imageHeaders);
+        return await _resolveChunkFile(chunks.first, manager);
       }
       return await _stackedPageFile(chunks, manager, page);
     } catch (_) {
@@ -54,8 +74,7 @@ extension _ReaderSheets on ReaderScreenState {
     final images = <ui.Image>[];
     try {
       for (final chunk in chunks) {
-        final file = await manager.getSingleFile(chunk,
-            headers: _source.imageHeaders);
+        final file = await _resolveChunkFile(chunk, manager);
         final bytes = await file.readAsBytes();
         final codec = await ui.instantiateImageCodec(bytes);
         final frame = await codec.getNextFrame();

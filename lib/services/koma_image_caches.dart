@@ -7,6 +7,9 @@ import 'package:flutter/painting.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:path_provider/path_provider.dart';
 
+import 'mihon/mihon_extension_service.dart';
+import 'mihon/mihon_native_image_provider.dart';
+
 /// Dedicated disk cache managers separating cover art from reader page images.
 ///
 /// `flutter_cache_manager`'s `DefaultCacheManager` caps total files at 200,
@@ -55,8 +58,12 @@ class KomaImageCaches {
     final previousKey = versionedCoverKey(url);
     final next = (_coverVersions[url] ?? 0) + 1;
     _coverVersions[url] = next;
-    if (_covers != null) {
-      unawaited(_covers!.removeFile(previousKey).catchError((Object _) {}));
+    final inTestWithoutInit =
+        !kIsWeb && Platform.environment.containsKey('FLUTTER_TEST') && _covers == null;
+    if (!inTestWithoutInit) {
+      try {
+        unawaited(covers.removeFile(previousKey).catchError((Object _) {}));
+      } catch (_) {}
     }
     return next;
   }
@@ -122,6 +129,7 @@ class KomaImageCaches {
       late final ImageStreamListener listener;
       listener = ImageStreamListener(
         (image, _) {
+          image.dispose();
           stream.removeListener(listener);
         },
         onError: (_, _) {
@@ -160,17 +168,31 @@ class KomaImageCaches {
         ),
       );
 
-  /// Approximate on-disk bytes stored in the cover art cache.
-  static Future<int> coverCacheBytes() => _cacheDirectoryBytes(coverCacheKey);
+  /// Approximate on-disk bytes stored in the cover art cache (Flutter + native).
+  static Future<int> coverCacheBytes() async {
+    final results = await Future.wait<int>([
+      _cacheDirectoryBytes(coverCacheKey),
+      MihonExtensionService.instance.getNativeImageCacheBytes('cover'),
+    ]);
+    return results[0] + results[1];
+  }
 
-  /// Approximate on-disk bytes stored in the reader page image cache.
-  static Future<int> readerCacheBytes() => _cacheDirectoryBytes(readerCacheKey);
+  /// Approximate on-disk bytes stored in the reader page image cache (Flutter + native).
+  static Future<int> readerCacheBytes() async {
+    final results = await Future.wait<int>([
+      _cacheDirectoryBytes(readerCacheKey),
+      MihonExtensionService.instance.getNativeImageCacheBytes('reader'),
+      MihonExtensionService.instance.getNativeImageCacheBytes('tiles'),
+    ]);
+    return results[0] + results[1] + results[2];
+  }
 
   /// Clears all cached cover images from disk and decoded bitmap memory.
   static Future<void> clearCovers() async {
     try {
       await covers.emptyCache();
     } catch (_) {}
+    await MihonExtensionService.instance.clearNativeImagePool('cover');
     _clearDecodedImageMemory();
   }
 
@@ -179,10 +201,16 @@ class KomaImageCaches {
     try {
       await readerPages.emptyCache();
     } catch (_) {}
+    await Future.wait<void>([
+      MihonExtensionService.instance.clearNativeImagePool('reader'),
+      MihonExtensionService.instance.clearNativeImagePool('tiles'),
+    ]);
+    MihonNativeImageProvider.clearResolvedPaths(pool: 'reader');
     _clearDecodedImageMemory();
   }
 
   static void _clearDecodedImageMemory() {
+    _prewarmedAvatarUrls.clear();
     try {
       PaintingBinding.instance.imageCache.clear();
     } catch (_) {}

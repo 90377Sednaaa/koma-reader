@@ -60,17 +60,21 @@ class ReaderPageLoading extends StatelessWidget {
     super.key,
     this.progress,
     this.label = '',
+    this.backgroundColor,
   });
 
   final double? progress;
   final String label;
+  final Color? backgroundColor;
 
   @override
   Widget build(BuildContext context) {
     final accent = context.komaColors.primary;
+    final bg = backgroundColor ?? readerPagePlaceholder;
+    final isLight = bg.computeLuminance() > 0.5;
     return ColoredBox(
       key: const ValueKey('reader_page_loading'),
-      color: readerPagePlaceholder,
+      color: bg,
       child: Center(
         child: KomaCircularProgressIndicator(
           value: progress?.clamp(0.0, 1.0),
@@ -78,7 +82,8 @@ class ReaderPageLoading extends StatelessWidget {
           size: 38,
           strokeWidth: 3.4,
           color: accent,
-          trackColor: Colors.white.withValues(alpha: 0.14),
+          trackColor: (isLight ? Colors.black : Colors.white)
+              .withValues(alpha: 0.14),
         ),
       ),
     );
@@ -103,6 +108,7 @@ class ReaderPageImage extends StatelessWidget {
     this.fit = BoxFit.contain,
     this.scaleType = ReaderScaleType.fitScreen,
     this.splitTallStrips = false,
+    this.backgroundColor,
     this.colorFilter,
     this.onPageError,
     this.onPageSettled,
@@ -133,6 +139,7 @@ class ReaderPageImage extends StatelessWidget {
   final BoxFit fit;
   final ReaderScaleType scaleType;
   final bool splitTallStrips;
+  final Color? backgroundColor;
 
   /// Optional per-page color filter applied directly to this page's image
   /// subtree instead of wrapping the entire vertical strip in a saveLayer.
@@ -171,7 +178,12 @@ class ReaderPageImage extends StatelessWidget {
   /// The body shown when the image fails - or the loader, while a retry the
   /// reader just asked for is still in flight.
   Widget _failureBody(double? aspectRatio) {
-    if (suppressError) return _PagePlaceholder(aspectRatio: aspectRatio);
+    if (suppressError) {
+      return _PagePlaceholder(
+        aspectRatio: aspectRatio,
+        backgroundColor: backgroundColor,
+      );
+    }
     return SizedBox(
       width: double.infinity,
       height: 300,
@@ -185,7 +197,7 @@ class ReaderPageImage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (urls.isEmpty || (urls.length == 1 && urls.first.isEmpty)) {
-      return const _PagePlaceholder();
+      return _PagePlaceholder(backgroundColor: backgroundColor);
     }
     final primaryUrl = urls.first;
     final knownAspectRatio = ReaderPageAspectRatioCache.peek(primaryUrl);
@@ -207,7 +219,10 @@ class ReaderPageImage extends StatelessWidget {
             onPageSettled?.call();
             return child;
           }
-          return _PagePlaceholder(aspectRatio: knownAspectRatio);
+          return _PagePlaceholder(
+            aspectRatio: knownAspectRatio,
+            backgroundColor: backgroundColor,
+          );
         },
         errorBuilder: (context, error, stack) {
           onPageError?.call();
@@ -270,7 +285,10 @@ class ReaderPageImage extends StatelessWidget {
             onPageSettled?.call();
             return child;
           }
-          return _PagePlaceholder(aspectRatio: knownAspectRatio);
+          return _PagePlaceholder(
+            aspectRatio: knownAspectRatio,
+            backgroundColor: backgroundColor,
+          );
         },
         errorBuilder: (context, error, stack) {
           onPageError?.call();
@@ -302,6 +320,7 @@ class ReaderPageImage extends StatelessWidget {
         progressIndicatorBuilder: (_, _, progress) => _PagePlaceholder(
           progress: progress.progress,
           aspectRatio: knownAspectRatio,
+          backgroundColor: backgroundColor,
         ),
         errorWidget: (_, _, _) {
           onPageError?.call();
@@ -349,10 +368,12 @@ class _PagePlaceholder extends StatelessWidget {
   const _PagePlaceholder({
     this.progress,
     this.aspectRatio,
+    this.backgroundColor,
   });
 
   final double? progress;
   final double? aspectRatio;
+  final Color? backgroundColor;
 
   static double resolvedHeight(BuildContext context, double? aspectRatio) {
     final size = MediaQuery.maybeSizeOf(context);
@@ -372,11 +393,13 @@ class _PagePlaceholder extends StatelessWidget {
     final value = progress?.clamp(0.0, 1.0);
     final percent = value == null ? null : (value * 100).round();
     final height = resolvedHeight(context, aspectRatio);
+    final bg = backgroundColor ?? readerPagePlaceholder;
+    final isLight = bg.computeLuminance() > 0.5;
     return SizedBox(
       width: double.infinity,
       height: height,
       child: ColoredBox(
-        color: readerPagePlaceholder,
+        color: bg,
         child: Center(
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -389,14 +412,15 @@ class _PagePlaceholder extends StatelessWidget {
                       size: 28,
                       strokeWidth: 2.5,
                       color: context.komaColors.primary,
-                      trackColor: Colors.white.withValues(alpha: 0.14),
+                      trackColor: (isLight ? Colors.black : Colors.white)
+                          .withValues(alpha: 0.14),
                     ),
               if (percent != null) ...[
                 const SizedBox(height: 8),
                 Text(
                   '$percent%',
-                  style: const TextStyle(
-                    color: readerMuted,
+                  style: TextStyle(
+                    color: isLight ? Colors.black54 : readerMuted,
                     fontSize: 11.5,
                   ),
                 ),

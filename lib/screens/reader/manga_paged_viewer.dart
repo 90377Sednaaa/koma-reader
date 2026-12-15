@@ -238,7 +238,21 @@ class FastPageScrollPhysics extends PageScrollPhysics {
         ratio: 1.0,
       );
 
-  double _targetPixels(ScrollMetrics position, double velocity) {
+  double _resolveCommitVelocity(double velocity) {
+    final gestureVelocity = dragGestureVelocityProvider?.call();
+    return velocity.abs() >= minFlingCommitVelocity
+        ? velocity
+        : (gestureVelocity != null &&
+                gestureVelocity.abs() > minFlingCommitVelocity
+            ? gestureVelocity
+            : velocity);
+  }
+
+  double _targetPixels(
+    ScrollMetrics position,
+    double velocity,
+    double commitVelocity,
+  ) {
     final pageWidth = position.viewportDimension;
     final exactPage = position.pixels / pageWidth;
     final currentPage = exactPage.floor();
@@ -260,19 +274,6 @@ class FastPageScrollPhysics extends PageScrollPhysics {
         : (dragStartPixels == null ||
             (position.pixels - dragStartPixels).abs() > minScrollDelta ||
             velocity.abs() >= minFlingCommitVelocity * 2.0);
-
-    // The framework velocity is the primary signal, but it is not trustworthy
-    // while the frame clock is loaded (see [dragGestureVelocityProvider]): a
-    // cancelled drag also arrives here as `goBallistic(0)`. When it reads below
-    // the commit threshold, fall back to the gesture's own wall-clock speed so
-    // a fast flick still turns the page instead of gliding back.
-    final gestureVelocity = dragGestureVelocityProvider?.call();
-    final commitVelocity = velocity.abs() >= minFlingCommitVelocity
-        ? velocity
-        : (gestureVelocity != null &&
-                gestureVelocity.abs() > minFlingCommitVelocity
-            ? gestureVelocity
-            : velocity);
 
     double targetPage;
     if (hasFlingDistance && commitVelocity < -minFlingCommitVelocity) {
@@ -309,7 +310,8 @@ class FastPageScrollPhysics extends PageScrollPhysics {
     }
 
     final tolerance = toleranceFor(position);
-    final target = _targetPixels(position, velocity);
+    final commitVelocity = _resolveCommitVelocity(velocity);
+    final target = _targetPixels(position, velocity, commitVelocity);
     final distance = target - position.pixels;
     if (distance.abs() <= tolerance.distance) {
       return null;
@@ -318,7 +320,7 @@ class FastPageScrollPhysics extends PageScrollPhysics {
     final durationSeconds = computeSettleDurationSeconds(
       distancePixels: distance,
       viewportDimension: pageWidth,
-      velocity: velocity,
+      velocity: commitVelocity,
       feel: feel,
     );
     if (durationSeconds <= 0.0) return null;

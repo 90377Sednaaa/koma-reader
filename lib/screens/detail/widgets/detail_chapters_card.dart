@@ -206,7 +206,9 @@ class _ChaptersCardState extends State<_ChaptersCard> {
         downloads
             .enqueue(widget.downloadKey, widget.downloadSource!,
                 widget.downloadEntry!, [chapter])
-            .then((_) => widget.onDownloadEnqueued?.call());
+            .then((_) {
+          if (mounted) widget.onDownloadEnqueued?.call();
+        });
       case DownloadTaskStatus.queued:
       case DownloadTaskStatus.active:
         downloads.cancel(widget.downloadKey, chapter.id);
@@ -242,9 +244,12 @@ class _ChaptersCardState extends State<_ChaptersCard> {
   @override
   void didUpdateWidget(_ChaptersCard oldWidget) {
     super.didUpdateWidget(oldWidget);
-    // Follow the resume anchor when a fresh chapter list lands or the
-    // pin/last-read target changes (e.g. after returning from the reader).
-    final chaptersChanged = !identical(oldWidget.chapters, widget.chapters);
+    // Follow the resume anchor when chapters first populate (empty -> non-empty)
+    // or the pin/last-read target changes (e.g. after returning from the reader).
+    // Do NOT yank the user's current page when a background refresh replaces the
+    // chapter list with a new instance while they are browsing another page.
+    final wasEmpty = oldWidget.chapters == null || oldWidget.chapters!.isEmpty;
+    final hasChapters = widget.chapters?.isNotEmpty ?? false;
     final anchorMoved = _anchorIdOf(
           widget.chapters,
           widget.currentIndex,
@@ -255,8 +260,8 @@ class _ChaptersCardState extends State<_ChaptersCard> {
           oldWidget.currentIndex,
           oldWidget.pinnedChapterId,
         );
-    if ((chaptersChanged || anchorMoved) && (widget.chapters?.isNotEmpty ?? false)) {
-      setState(() => _selectedPage = _anchorPage);
+    if ((wasEmpty || anchorMoved) && hasChapters) {
+      _selectedPage = _anchorPage;
     }
     // A filter / sort / display change alters which rows are visible, so
     // the pager returns to the first page of the new view.

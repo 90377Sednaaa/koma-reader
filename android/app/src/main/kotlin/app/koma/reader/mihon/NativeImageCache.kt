@@ -13,6 +13,7 @@ import java.security.MessageDigest
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Disk-backed native image cache for Kotlin OkHttp fetches (covers, reader
@@ -34,9 +35,23 @@ class NativeImageCache(
     private val tilesMaxBytes: Long = 100L * 1024 * 1024,
     private val evictEveryNWrites: Int = 40,
 ) {
-    private val inFlight = ConcurrentHashMap<String, CompletableDeferred<File>>()
-    private val activeCallsByTag = ConcurrentHashMap<String, MutableSet<Call>>()
-    private val writeCounter = AtomicInteger(0)
+    private class InFlightFetch(
+        val deferred: CompletableDeferred<File>,
+    ) {
+        val callRef = AtomicReference<Call?>(null)
+        val tags: MutableSet<String> =
+            Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
+    }
+
+    private val inFlight = ConcurrentHashMap<String, InFlightFetch>()
+    private val activeFetchesByTag = ConcurrentHashMap<String, MutableSet<InFlightFetch>>()
+    private val writeCounters = ConcurrentHashMap<String, AtomicInteger>()
+
+    private fun normalizePool(pool: String): String = when (pool.lowercase()) {
+        "cover" -> "cover"
+        "tiles" -> "tiles"
+        else -> "reader"
+    }
 
     fun poolDir(pool: String): File {
         val safePool = when (pool.lowercase()) {
@@ -72,23 +87,35 @@ class NativeImageCache(
         }
 
         val dedupeKey = "${sourceId ?: 0L}|$pool|$url"
+        val tagKey = tag ?: DEFAULT_TAG
         if (!forceRefresh) {
             inFlight[dedupeKey]?.let { existing ->
-                return existing.await()
+                attachTag(existing, tagKey)
+                return try {
+                    existing.deferred.await()
+                } finally {
+                    detachTag(existing, tagKey)
+                }
             }
         }
 
-        val deferred = CompletableDeferred<File>()
+        val entry = InFlightFetch(CompletableDeferred())
         val winner = if (forceRefresh) {
-            inFlight[dedupeKey] = deferred
-            deferred
+            inFlight[dedupeKey] = entry
+            entry
         } else {
-            inFlight.putIfAbsent(dedupeKey, deferred) ?: deferred
+            inFlight.putIfAbsent(dedupeKey, entry) ?: entry
         }
-        if (winner !== deferred) {
-            return winner.await()
+        if (winner !== entry) {
+            attachTag(winner, tagKey)
+            return try {
+                winner.deferred.await()
+            } finally {
+                detachTag(winner, tagKey)
+            }
         }
 
+        attachTag(entry, tagKey)
         return try {
             val result = withContext(Dispatchers.IO) {
                 downloadAtomically(
@@ -96,16 +123,35 @@ class NativeImageCache(
                     client = client,
                     request = request,
                     pool = pool,
-                    tag = tag,
+                    entry = entry,
                 )
             }
-            deferred.complete(result)
+            entry.deferred.complete(result)
             result
         } catch (t: Throwable) {
-            deferred.completeExceptionally(t)
+            entry.deferred.completeExceptionally(t)
             throw t
         } finally {
-            inFlight.remove(dedupeKey, deferred)
+            detachTag(entry, tagKey)
+            inFlight.remove(dedupeKey, entry)
+        }
+    }
+
+    private fun attachTag(entry: InFlightFetch, tagKey: String) {
+        entry.tags.add(tagKey)
+        val bucket = activeFetchesByTag.computeIfAbsent(tagKey) {
+            Collections.newSetFromMap(ConcurrentHashMap<InFlightFetch, Boolean>())
+        }
+        bucket.add(entry)
+    }
+
+    private fun detachTag(entry: InFlightFetch, tagKey: String) {
+        entry.tags.remove(tagKey)
+        activeFetchesByTag[tagKey]?.let { bucket ->
+            bucket.remove(entry)
+            if (bucket.isEmpty()) {
+                activeFetchesByTag.remove(tagKey, bucket)
+            }
         }
     }
 
@@ -114,17 +160,17 @@ class NativeImageCache(
         client: OkHttpClient,
         request: Request,
         pool: String,
-        tag: String?,
+        entry: InFlightFetch,
     ): File {
         val parent = target.parentFile
         if (parent != null && !parent.exists()) parent.mkdirs()
 
         val call = client.newCall(request)
-        val tagKey = tag ?: DEFAULT_TAG
-        val bucket = activeCallsByTag.computeIfAbsent(tagKey) {
-            Collections.newSetFromMap(ConcurrentHashMap<Call, Boolean>())
+        entry.callRef.set(call)
+        if (entry.tags.isEmpty()) {
+            // Cancelled before the call was constructed.
+            call.cancel()
         }
-        bucket.add(call)
 
         val tmp = File(
             parent,
@@ -153,42 +199,47 @@ class NativeImageCache(
                     throw IOException("Empty image response")
                 }
             }
-            if (target.exists()) target.delete()
+            // Atomic replace on POSIX/Android without deleting target first.
             if (!tmp.renameTo(target)) {
                 tmp.copyTo(target, overwrite = true)
                 tmp.delete()
             }
             target.setLastModified(System.currentTimeMillis())
 
-            if (writeCounter.incrementAndGet() % evictEveryNWrites == 0) {
-                trimPool(pool)
+            val normPool = normalizePool(pool)
+            val counter = writeCounters.computeIfAbsent(normPool) { AtomicInteger(0) }
+            if (counter.incrementAndGet() % evictEveryNWrites == 0) {
+                trimPool(normPool)
             }
             return target
         } catch (t: Throwable) {
             runCatching { if (tmp.exists()) tmp.delete() }
             throw t
         } finally {
-            bucket.remove(call)
-            if (bucket.isEmpty()) {
-                activeCallsByTag.remove(tagKey, bucket)
-            }
+            entry.callRef.set(null)
         }
     }
 
     /** Cancels active OkHttp image downloads matching [tag], or all when null. */
     fun cancelFetches(tag: String? = null) {
         if (tag == null) {
-            for (set in activeCallsByTag.values) {
-                for (call in set) {
-                    runCatching { call.cancel() }
+            for (set in activeFetchesByTag.values) {
+                for (entry in set) {
+                    entry.tags.clear()
+                    entry.callRef.get()?.let { runCatching { it.cancel() } }
                 }
             }
-            activeCallsByTag.clear()
+            activeFetchesByTag.clear()
             return
         }
-        val bucket = activeCallsByTag.remove(tag) ?: return
-        for (call in bucket) {
-            runCatching { call.cancel() }
+        val bucket = activeFetchesByTag.remove(tag) ?: return
+        for (entry in bucket) {
+            entry.tags.remove(tag)
+            // Only cancel the underlying OkHttp call if no other caller tag
+            // is still awaiting this deduplicated fetch.
+            if (entry.tags.isEmpty()) {
+                entry.callRef.get()?.let { runCatching { it.cancel() } }
+            }
         }
     }
 
@@ -202,10 +253,20 @@ class NativeImageCache(
         trimDirectoryLru(dir, maxBytes)
     }
 
+    fun poolCacheBytes(pool: String): Long {
+        val dir = File(
+            cacheRoot,
+            when (pool.lowercase()) {
+                "cover" -> "koma_native_cover_cache"
+                "tiles" -> "koma_tiles"
+                else -> "koma_native_reader_cache"
+            },
+        )
+        return directoryBytes(dir)
+    }
+
     fun totalCacheBytes(): Long =
-        directoryBytes(File(cacheRoot, "koma_native_cover_cache")) +
-            directoryBytes(File(cacheRoot, "koma_native_reader_cache")) +
-            directoryBytes(File(cacheRoot, "koma_tiles"))
+        poolCacheBytes("cover") + poolCacheBytes("reader") + poolCacheBytes("tiles")
 
     fun clearPool(pool: String) {
         val dir = File(
@@ -240,7 +301,15 @@ class NativeImageCache(
 
         internal fun trimDirectoryLru(dir: File, maxBytes: Long) {
             if (!dir.exists() || !dir.isDirectory) return
-            val files = dir.listFiles()?.filter { it.isFile } ?: return
+            val now = System.currentTimeMillis()
+            val files = dir.listFiles()?.filter { file ->
+                if (!file.isFile) return@filter false
+                // Skip active in-progress temp files; only allow stale orphans (>5 min) to be evicted.
+                if (file.name.endsWith(".tmp") && (now - file.lastModified()) < 5L * 60_000L) {
+                    return@filter false
+                }
+                true
+            } ?: return
             var total = files.sumOf { it.length() }
             if (total <= maxBytes) return
             val sorted = files.sortedBy { it.lastModified() }

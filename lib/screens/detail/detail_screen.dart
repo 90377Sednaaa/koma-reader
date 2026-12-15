@@ -40,6 +40,7 @@ import '../../services/stub_source_store.dart';
 import '../../services/connectivity_monitor.dart';
 import '../../services/mihon/cloudflare_clearance.dart';
 import '../../services/mihon/mihon_extension_service.dart';
+import '../../services/mihon/mihon_page_list_cache.dart';
 import '../../services/mihon/mihon_source_adapter.dart';
 import '../../services/download_cache_manager.dart';
 import '../../services/download_service.dart';
@@ -543,6 +544,7 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
             color: AppColors.danger,
             onTap: () async {
               await downloads.deleteChapter(bookmarkKey, singleChapter.id);
+              if (!mounted) return;
               _endChapterSelection();
             },
           ));
@@ -705,15 +707,12 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
     final cached = (hasExplicitAniList
             ? MangaMetadataService.instance.getCached('al', '$anilistId')
             : null) ??
-        MangaMetadataService.instance.getCached(
-          sourceEntry.sourceId,
-          sourceEntry.key,
-        ) ??
-        (manga != null && manga.id > 0
-            ? MangaMetadataService.instance.getCached('al', '${manga.id}')
-            : null);
+        MangaMetadataService.instance.getCachedForEntry(sourceEntry);
     _metadata = cached ?? UnifiedMangaMetadata.fromSourceEntry(sourceEntry);
-    if (cached != null) return;
+    if (cached != null) {
+      if (_hasMetadataDetails) _detailsLoading = false;
+      return;
+    }
 
     MangaMetadataService.instance.cancelPrefetch();
     MangaMetadataService.instance.resolveMetadata(sourceEntry).then((resolved) {
@@ -740,6 +739,9 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
   String? _selectedSourceId;
   bool _chaptersLoading = false;
   bool _loadedOffline = false;
+  bool _pendingOnlineRetry = false;
+  Timer? _onlineSettleRetryTimer;
+  bool _didOnlineSettleRetry = false;
   StreamSubscription<bool>? _connectivitySub;
   bool _connectivityBound = false;
   String? _chaptersError;
@@ -798,6 +800,10 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
   /// so [_loadChapters] can skip redundant reloads.
   String? _identityKey;
 
+  /// Monotonically incremented on every chapter load / retry / refresh so a
+  /// stale slow request can never overwrite a newer result with an error.
+  int _loadGeneration = 0;
+
   @override
   void initState() {
     super.initState();
@@ -820,6 +826,9 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
     _stubSources.load().then((_) {
       if (mounted) setState(() {});
     });
+    // Zero-network SQLite pre-warm so tapping Continue hits cached Mihon page
+    // lists synchronously on the first frame.
+    unawaited(MihonPageListCache.instance.load());
   }
 
   @override
@@ -830,8 +839,18 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
       try {
         final monitor = context.read<ConnectivityMonitor?>();
         _connectivitySub = monitor?.onOnline.listen((_) {
-          if (mounted && _loadedOffline && !_chaptersLoading) {
-            _retryChapters();
+          if (!mounted) return;
+          _onlineSettleRetryTimer?.cancel();
+          _didOnlineSettleRetry = false;
+          if (_chaptersLoading) {
+            _pendingOnlineRetry = true;
+            return;
+          }
+          if (_loadedOffline ||
+              _chaptersError != null ||
+              _chaptersBySource.isEmpty ||
+              (_suggestionsBundle?.hasError ?? false)) {
+            _retryChapters(includeAuxiliary: true);
           }
         });
       } catch (_) {}
@@ -841,6 +860,7 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
   @override
   void dispose() {
     unawaited(_connectivitySub?.cancel());
+    _onlineSettleRetryTimer?.cancel();
     _scrollController.removeListener(_onScroll);
     _scrollController.dispose();
     _isFabExpanded.dispose();
@@ -1052,10 +1072,20 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
   }
 
   /// Clears the identity guard so build() re-runs the chapter load.
-  void _retryChapters() {
+  void _retryChapters({bool includeAuxiliary = false}) {
+    _loadGeneration++;
     _identityKey = null;
+    if (includeAuxiliary) {
+      if (_suggestionsBundle == null || _suggestionsBundle!.hasError) {
+        _suggestionsKey = null;
+      }
+      if (_similarEntries.isEmpty) {
+        _similarKey = null;
+      }
+    }
     if (mounted) {
       setState(() {
+        _selection.clear();
         _chaptersError = null;
         _chaptersLoading = false;
       });
@@ -1085,6 +1115,7 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
       sources,
       preferredSourceId: preferredSourceId,
       anilistId: anilistId,
+      preserveExisting: true,
     );
     if (!mounted) return;
     final activeSource = sources.firstWhere(
@@ -1170,6 +1201,7 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
     List<ChapterSource> sources, {
     String? preferredSourceId,
     int? anilistId,
+    bool preserveExisting = false,
   }) async {
     if (_chaptersLoading) return;
     final identityKey = entry != null
@@ -1178,18 +1210,49 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
             ? 'al:$anilistId'
             : 'mal${manga?.id}');
     if (_identityKey == identityKey) return;
+    final gen = ++_loadGeneration;
     _identityKey = identityKey;
     _chaptersLoading = true;
     _detailsKey = identityKey;
     _detailsLoading = !_hasMetadataDetails;
-    if (mounted) {
-      setState(() {
-        _chaptersError = null;
-        _chaptersBySource = {};
-        _entriesBySource = {};
-        _selectedSourceId = null;
-        _nearMissHits.clear();
-      });
+    if (!preserveExisting) {
+      _selection.clear();
+      _chaptersError = null;
+      _chaptersBySource = {};
+      _entriesBySource = {};
+      _selectedSourceId = null;
+      _nearMissHits.clear();
+    } else {
+      _selection.clear();
+      _chaptersError = null;
+    }
+
+    // Stale-while-revalidate: hydrate cached chapters from SQLite immediately
+    // for known source entries so returning to a title paints chapters on
+    // Frame 1 while the live network fetch refreshes in the background.
+    if (entry != null && !preserveExisting) {
+      ChapterSource? entrySource;
+      for (final s in sources) {
+        if (s.id == entry.sourceId) {
+          entrySource = s;
+          break;
+        }
+      }
+      if (entrySource != null && entrySource.id != 'local') {
+        final src = entrySource;
+        final bKey = Bookmark.keyFor(prefix: src.keyPrefix, key: entry.key);
+        unawaited(
+          ChapterStore().cachedChaptersFor(bKey).then((cached) {
+            if (!mounted || gen != _loadGeneration) return;
+            if (cached.isEmpty || _chaptersBySource.isNotEmpty) return;
+            setState(() {
+              _chaptersBySource = {src.id: cached};
+              _entriesBySource = {..._entriesBySource, src.id: entry};
+              _selectedSourceId ??= src.id;
+            });
+          }).catchError((Object _) {}),
+        );
+      }
     }
 
     String? preferredSearchError;
@@ -1514,7 +1577,32 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
         }
       }
 
-      if (!mounted || _identityKey != identityKey) return;
+      // Secondary offline fallback: if neither live sources nor DownloadStore
+      // yielded chapters, fall back to the SQLite ChapterStore snapshot so
+      // previously visited non-downloaded titles stay browsable offline.
+      if (loaded.isEmpty) {
+        for (final (source, resolvedEntry) in pairs) {
+          if (resolvedEntry != null && source.id != 'local') {
+            final bKey = Bookmark.keyFor(
+              prefix: source.keyPrefix,
+              key: resolvedEntry.key,
+            );
+            try {
+              final cachedChapters =
+                  await ChapterStore().cachedChaptersFor(bKey);
+              if (cachedChapters.isNotEmpty) {
+                usedOfflineFallback = true;
+                loaded[source.id] = cachedChapters;
+                entries.putIfAbsent(source.id, () => resolvedEntry);
+              }
+            } catch (_) {}
+          }
+        }
+      }
+
+      if (!mounted || gen != _loadGeneration || _identityKey != identityKey) {
+        return;
+      }
       setState(() {
         _chaptersBySource = loaded;
         _entriesBySource = {..._entriesBySource, ...entries};
@@ -1542,6 +1630,29 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
             : null;
         _chaptersLoading = false;
       });
+      if (!_loadedOffline && _chaptersError == null) {
+        _onlineSettleRetryTimer?.cancel();
+        _didOnlineSettleRetry = false;
+        _pendingOnlineRetry = false;
+      } else if (_pendingOnlineRetry) {
+        _pendingOnlineRetry = false;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && !_chaptersLoading) {
+            _retryChapters(includeAuxiliary: true);
+          }
+        });
+      } else if (!_didOnlineSettleRetry && _knownOnlineState() == true) {
+        // Android can fire onConnectivityChanged before DNS/routing settles;
+        // retry once after a short settle window if we're still stuck offline.
+        _didOnlineSettleRetry = true;
+        _onlineSettleRetryTimer?.cancel();
+        _onlineSettleRetryTimer = Timer(const Duration(milliseconds: 1500), () {
+          if (!mounted || _chaptersLoading) return;
+          if (_loadedOffline || _chaptersError != null) {
+            _retryChapters(includeAuxiliary: true);
+          }
+        });
+      }
       _warmResumeChapter(sources, entry, identityKey);
       if (detailsFuture != null) {
         await detailsFuture;
@@ -1549,7 +1660,7 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
         setState(() => _detailsLoading = false);
       }
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || gen != _loadGeneration) return;
       setState(() {
         _chaptersError = _friendlyChapterError(e);
         _chaptersLoading = false;
@@ -1837,7 +1948,15 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
 
     // When offline, only downloaded chapters (or LocalSource titles) can be
     // opened; block undownloaded taps before pushing ReaderScreen.
-    final isOffline = _loadedOffline || _isKnownOffline();
+    // Prefer live ConnectivityMonitor state over the stale `_loadedOffline`
+    // snapshot so coming back online unblocks reading immediately even before
+    // the background chapter refresh completes.
+    final onlineState = _knownOnlineState();
+    final isOffline = onlineState == false ||
+        (onlineState == null && _loadedOffline);
+    if (onlineState == true && _loadedOffline && !_chaptersLoading) {
+      _retryChapters(includeAuxiliary: true);
+    }
     if (source.id != 'local' && isOffline) {
       final downloadStore =
           _downloads?.store ?? DownloadAwareCacheManager.instance?.store;
@@ -1874,11 +1993,11 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
     }
   }
 
-  bool _isKnownOffline() {
+  bool? _knownOnlineState() {
     try {
-      return context.read<ConnectivityMonitor?>()?.isOnline == false;
+      return context.read<ConnectivityMonitor?>()?.isOnline;
     } catch (_) {
-      return false;
+      return null;
     }
   }
 
@@ -1914,14 +2033,7 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
   /// over (see `SourceMatcher.migrateToSource`).
   Future<void> _matchToAnotherSource(String bookmarkKey) async {
     final bookmarks = context.read<BookmarkProvider>();
-    final (bookmark, _) = context.select<BookmarkProvider, (Bookmark?, bool)>(
-      (b) => (b.progressFor(bookmarkKey), b.isBookmarkedKey(bookmarkKey)),
-    );
-    if (bookmarkKey.isNotEmpty && _chapterRecordsKey != bookmarkKey) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _refreshChapterRecords(bookmarkKey);
-      });
-    }
+    final bookmark = bookmarks.progressFor(bookmarkKey);
     if (bookmark == null) return;
 
     final matcher = SourceMatcher(
@@ -2519,12 +2631,18 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
                                     originBookmark: bookmark,
                                     sourceChapters: chaptersForSource,
                                     onMigrated: (newBookmark, newEntry) {
-                                      setState(() {
-                                        _selectedSourceId = newBookmark.sourceId;
-                                        _entriesBySource[newBookmark.sourceId] = newEntry;
-                                        _identityKey = null;
-                                      });
-                                      _loadChapters(manga, newEntry, sources);
+                                      if (!mounted) return;
+                                      Navigator.of(context).pushReplacement(
+                                        MaterialPageRoute<void>(
+                                          builder: (_) =>
+                                              const MangaDetailScreen(),
+                                          settings: RouteSettings(
+                                            arguments: DetailArgs(
+                                              entry: newEntry,
+                                            ),
+                                          ),
+                                        ),
+                                      );
                                     },
                                   ));
                                 }
@@ -3115,7 +3233,9 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
           ),
           // Mihon-style Selection Top Bar: floating pill capsule anchored at the top
           // above the scroll view while chapter selection is active.
-          if (_chapterSelecting)
+          if (_chapterSelecting &&
+              activeEntry != null &&
+              visibleChapters.isNotEmpty)
             Positioned(
               top: topInset + 8,
               left: 16,
@@ -3218,7 +3338,9 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
           // above the scroll content): anchored above the bottom edge so
           // batch download actions are reachable from any scroll position
           // (the continue FAB hides while it is up).
-          if (_chapterSelecting)
+          if (_chapterSelecting &&
+              activeEntry != null &&
+              visibleChapters.isNotEmpty)
             Positioned(
               left: 0,
               right: 0,
@@ -3237,7 +3359,7 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
                     downloads,
                     bookmarks,
                     activeSource,
-                    activeEntry!,
+                    activeEntry,
                     bookmarkKey,
                     visibleChapters,
                   );

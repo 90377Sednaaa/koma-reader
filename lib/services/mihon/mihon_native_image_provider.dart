@@ -71,6 +71,17 @@ class MihonNativeImageProvider
     }
   }
 
+  /// Drops tracked disk paths (all pools when [pool] is null, or a single pool
+  /// such as `'cover'` / `'reader'`) whenever native cache files are cleared.
+  static void clearResolvedPaths({String? pool}) {
+    if (pool == null) {
+      _resolvedPaths.clear();
+      return;
+    }
+    final marker = '|$pool|';
+    _resolvedPaths.removeWhere((k, _) => k.contains(marker));
+  }
+
   /// Optional maximum decoded width in physical pixels.
   final int? maxWidth;
 
@@ -112,14 +123,16 @@ class MihonNativeImageProvider
     ImageDecoderCallback decode,
   ) async {
     File? file;
+    DownloadAwareCacheManager? localManager;
     if (key.generation == 0) {
       final manager = key.cacheManager ?? DownloadAwareCacheManager.instance;
       if (manager is DownloadAwareCacheManager) {
+        localManager = manager;
         file = await manager.localFileForUrlAsync(key.url);
       }
     }
 
-    if (file == null) {
+    Future<File> fetchFromNative() async {
       final extService = key.service ?? MihonExtensionService.instance;
       final path = await extService.fetchImageToFile(
         sourceId: key.sourceId,
@@ -131,14 +144,31 @@ class MihonNativeImageProvider
       if (path == null || path.isEmpty) {
         throw StateError('Native image proxy returned no file for ${key.url}');
       }
-      file = File(path);
+      return File(path);
     }
 
-    final ui.ImmutableBuffer buffer;
+    final fromDownloadStore = file != null;
+    file ??= await fetchFromNative();
+
+    ui.ImmutableBuffer buffer;
     try {
       buffer = await ui.ImmutableBuffer.fromFilePath(file.path);
     } on FileSystemException catch (e) {
-      throw StateError('Native image file does not exist: ${file.path} ($e)');
+      if (fromDownloadStore && localManager != null) {
+        // The cached local path vanished from disk; drop the stale verified
+        // entry and fall back to fetching from the native source.
+        localManager.invalidateVerifiedPath(file.path);
+        file = await fetchFromNative();
+        try {
+          buffer = await ui.ImmutableBuffer.fromFilePath(file.path);
+        } on FileSystemException catch (e2) {
+          throw StateError(
+            'Native image file does not exist: ${file.path} ($e2)',
+          );
+        }
+      } else {
+        throw StateError('Native image file does not exist: ${file.path} ($e)');
+      }
     }
     if (buffer.length == 0) {
       buffer.dispose();

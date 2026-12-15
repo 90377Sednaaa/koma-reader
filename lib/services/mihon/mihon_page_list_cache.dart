@@ -101,11 +101,11 @@ class MihonPageListCache {
           ..addAll(inMemory);
         _trimToLimit();
       }
-    } catch (_) {
-      // A failed disk read leaves the in-memory layer in charge; the
-      // session still works, it just starts cold.
-    } finally {
       _loaded = true;
+    } catch (_) {
+      // A failed disk read leaves the in-memory layer in charge without
+      // marking `_loaded = true`, so a transient read error won't let the next
+      // write overwrite previously persisted entries.
     }
   }
 

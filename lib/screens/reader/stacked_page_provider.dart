@@ -69,9 +69,9 @@ class StackedPageImageProvider extends ImageProvider<StackedPageImageProvider> {
     StackedPageImageProvider key,
     _StackedPageCompleter completer,
   ) async {
-    List<ui.Image>? chunks;
+    final resolvedChunks = <ui.Image>[];
     try {
-      chunks = await Future.wait([
+      final chunks = await Future.wait([
         for (final url in key.urls)
           _resolveImage(
             wrapReaderImageProvider(
@@ -79,10 +79,16 @@ class StackedPageImageProvider extends ImageProvider<StackedPageImageProvider> {
                 url,
                 headers: key.headers,
                 cacheManager: key.cacheManager,
+                cacheKey: key.generation == 0
+                    ? null
+                    : '$url#retry${key.generation}',
               ),
               maxWidth: key.maxWidth,
             ),
-          ),
+          ).then((img) {
+            resolvedChunks.add(img);
+            return img;
+          }),
       ]);
       final merged = await stackImages(
         chunks,
@@ -93,9 +99,9 @@ class StackedPageImageProvider extends ImageProvider<StackedPageImageProvider> {
     } catch (error, stack) {
       completer.reportError(exception: error, stack: stack);
     } finally {
-      // The listener owns the image it receives, so the chunks are ours to
-      // release once they have been drawn into the merged page.
-      for (final chunk in chunks ?? const <ui.Image>[]) {
+      // The listener owns the image it receives, so every resolved chunk is
+      // ours to release once drawn — or if a sibling chunk failed.
+      for (final chunk in resolvedChunks) {
         chunk.dispose();
       }
     }
@@ -137,7 +143,7 @@ class StackedPageImageProvider extends ImageProvider<StackedPageImageProvider> {
         maxHeight,
         cacheManager,
         Object.hashAll(urls),
-        Object.hashAll(
+        Object.hashAllUnordered(
           (headers ?? const <String, String>{}).entries
               .map((e) => Object.hash(e.key, e.value)),
         ),

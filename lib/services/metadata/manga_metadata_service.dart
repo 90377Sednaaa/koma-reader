@@ -107,6 +107,9 @@ class MangaMetadataService extends ChangeNotifier {
 
   SharedPreferences? _prefs;
   bool _preloaded = false;
+  Future<void>? _preloadInFlight;
+  static const Duration _ongoingDiskTtl = Duration(days: 14);
+  static const Duration _finishedDiskTtl = Duration(days: 45);
   late final AniListApiClient _api = _apiOverride ?? AniListApiClient.shared;
 
   /// Shared rate-limited AniList client for metadata & suggestion queries.
@@ -188,7 +191,8 @@ class MangaMetadataService extends ChangeNotifier {
 
   /// Synchronous L1 memory cache lookup for instant Frame-0 rendering.
   UnifiedMangaMetadata? getCached(String sourceId, String key) {
-    final cached = _memoryCache['$sourceId:$key'];
+    final fullKey = '$sourceId:$key';
+    final cached = _memoryCache[fullKey];
     if (cached == null || _isNovelMetadata(cached)) return null;
     if (!_useAniListMetadata && cached.id > 0) return null;
     if (cached.id <= 0 &&
@@ -196,6 +200,9 @@ class MangaMetadataService extends ChangeNotifier {
         cached.description.isEmpty) {
       return null;
     }
+    // Refresh LRU recency on hit.
+    _memoryCache.remove(fullKey);
+    _memoryCache[fullKey] = cached;
     return cached;
   }
 
@@ -214,6 +221,9 @@ class MangaMetadataService extends ChangeNotifier {
       if (norm.isEmpty) continue;
       final hit = _titleCache[norm];
       if (hit != null && !_isNovelMetadata(hit)) {
+        // Refresh LRU recency on hit.
+        _titleCache.remove(norm);
+        _titleCache[norm] = hit;
         if (hit.id > 0) return hit;
         titleFallback ??= hit;
       }
@@ -335,8 +345,26 @@ class MangaMetadataService extends ChangeNotifier {
   }
 
   /// Pre-warms the in-memory cache from SQLite (`manga_metadata` table, v6)
-  /// or `SharedPreferences` fallback at startup.
-  Future<void> preload() async {
+  /// or `SharedPreferences` fallback at startup. Idempotent and single-flight;
+  /// fresher in-memory writes arriving during the read are preserved.
+  Future<void> preload() {
+    if (_preloaded) return Future<void>.value();
+    return _preloadInFlight ??=
+        _preloadInternal().whenComplete(() => _preloadInFlight = null);
+  }
+
+  bool _isDiskRowExpired(UnifiedMangaMetadata meta, int? updatedAtMs, int nowMs) {
+    if (updatedAtMs == null || updatedAtMs <= 0) return false;
+    final ageMs = nowMs - updatedAtMs;
+    if (ageMs <= 0) return false;
+    final status = meta.status.trim().toUpperCase();
+    final ttl = (status == 'FINISHED' || status == 'CANCELLED')
+        ? _finishedDiskTtl
+        : _ongoingDiskTtl;
+    return ageMs > ttl.inMilliseconds;
+  }
+
+  Future<void> _preloadInternal() async {
     try {
       final prefs = await _ensurePrefs();
       _useAniListMetadata = prefs.getBool(_useAniListPrefKey) ?? true;
@@ -345,30 +373,32 @@ class MangaMetadataService extends ChangeNotifier {
       }
 
       var hydratedAny = false;
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
       if (_useDatabase) {
         final db = await _db.open();
         if (db != null) {
           final rows = await db.query(
             KomaDatabase.tableMangaMetadata,
-            columns: const ['cache_key', 'payload'],
+            columns: const ['cache_key', 'payload', 'updated_at_ms'],
             orderBy: 'updated_at_ms ASC',
           );
           if (rows.isNotEmpty) {
             for (final row in rows) {
               final key = row['cache_key'];
               final payload = row['payload'];
+              final updatedAt = row['updated_at_ms'] as int?;
               if (key is! String || payload is! String || payload.isEmpty) {
                 continue;
               }
+              if (_memoryCache.containsKey(key)) continue;
               try {
                 final decoded = jsonDecode(payload);
                 if (decoded is Map) {
-                  _remember(
-                    key,
-                    UnifiedMangaMetadata.fromJson(
-                      Map<String, dynamic>.from(decoded),
-                    ),
+                  final meta = UnifiedMangaMetadata.fromJson(
+                    Map<String, dynamic>.from(decoded),
                   );
+                  if (_isDiskRowExpired(meta, updatedAt, nowMs)) continue;
+                  _remember(key, meta);
                   hydratedAny = true;
                 }
               } catch (_) {}
@@ -383,11 +413,14 @@ class MangaMetadataService extends ChangeNotifier {
                 final seed = <String, UnifiedMangaMetadata>{};
                 for (final entry in decoded.entries) {
                   if (entry.key is String && entry.value is Map) {
+                    final key = entry.key as String;
                     final meta = UnifiedMangaMetadata.fromJson(
                       Map<String, dynamic>.from(entry.value as Map),
                     );
-                    _remember(entry.key as String, meta);
-                    seed[entry.key as String] = meta;
+                    if (!_memoryCache.containsKey(key)) {
+                      _remember(key, meta);
+                    }
+                    seed[key] = meta;
                     hydratedAny = true;
                   }
                 }
@@ -412,7 +445,7 @@ class MangaMetadataService extends ChangeNotifier {
       if (raw != null && raw.isNotEmpty) {
         final Map<String, dynamic> store = jsonDecode(raw);
         for (final entry in store.entries) {
-          if (entry.value is Map) {
+          if (entry.value is Map && !_memoryCache.containsKey(entry.key)) {
             final meta = UnifiedMangaMetadata.fromJson(
               Map<String, dynamic>.from(entry.value as Map),
             );

@@ -11,14 +11,20 @@ import 'package:flutter/foundation.dart';
 /// connectivity_plus. Only TRUE transitions are emitted - moving between
 /// two online transports (wifi -> ethernet) stays silent.
 class ConnectivityMonitor {
-  ConnectivityMonitor({Stream<List<ConnectivityResult>>? streamOverride})
-      : _override = streamOverride;
+  ConnectivityMonitor({
+    Stream<List<ConnectivityResult>>? streamOverride,
+    Future<List<ConnectivityResult>> Function()? checkOverride,
+  })  : _override = streamOverride,
+        _check = checkOverride;
 
   final Stream<List<ConnectivityResult>>? _override;
+  final Future<List<ConnectivityResult>> Function()? _check;
   StreamSubscription<List<ConnectivityResult>>? _sub;
   final StreamController<bool> _onOnline =
       StreamController<bool>.broadcast();
   bool? _lastOnline;
+  bool _hasStreamEvent = false;
+  bool _disposed = false;
 
   /// Fires `true` each time the device comes back online.
   Stream<bool> get onOnline => _onOnline.stream;
@@ -29,29 +35,59 @@ class ConnectivityMonitor {
 
   /// Starts listening. Safe to call repeatedly.
   void start() {
-    if (_sub != null) return;
-    _sub = (_override ?? Connectivity().onConnectivityChanged)
-        .listen(_onResults);
-    if (_override == null) {
+    if (_sub != null || _disposed) return;
+    _sub = (_override ?? Connectivity().onConnectivityChanged).listen(
+      (results) => _onResults(results, fromStream: true),
+    );
+    if (_override == null || _check != null) {
+      final check = _check ?? Connectivity().checkConnectivity;
       unawaited(
-        Connectivity()
-            .checkConnectivity()
-            .then(_onResults)
+        check()
+            .then((results) {
+              // Do not let a slow initial check clobber a newer stream event.
+              if (!_hasStreamEvent) {
+                _onResults(results, fromStream: false);
+              }
+            })
             .catchError((Object _) {}),
       );
     }
   }
 
-  void _onResults(List<ConnectivityResult> results) {
+  /// Actively re-queries platform connectivity (e.g. on app resume) and emits
+  /// on [onOnline] if the device transitioned from offline to online while the
+  /// platform callback was missed or backgrounded.
+  Future<bool> refresh() async {
+    if (_disposed) return _lastOnline ?? false;
+    if (_override != null && _check == null) {
+      return _lastOnline ?? true;
+    }
+    try {
+      final check = _check ?? Connectivity().checkConnectivity;
+      final results = await check();
+      _onResults(results, fromStream: false);
+      return _lastOnline ?? true;
+    } catch (_) {
+      return _lastOnline ?? true;
+    }
+  }
+
+  void _onResults(
+    List<ConnectivityResult> results, {
+    required bool fromStream,
+  }) {
+    if (_disposed) return;
+    if (fromStream) _hasStreamEvent = true;
     final online = results.isNotEmpty &&
         results.any((r) => r != ConnectivityResult.none);
-    if (online && _lastOnline != true) {
+    if (online && _lastOnline != true && !_onOnline.isClosed) {
       _onOnline.add(true);
     }
     _lastOnline = online;
   }
 
   Future<void> dispose() async {
+    _disposed = true;
     await _sub?.cancel();
     _sub = null;
     await _onOnline.close();

@@ -207,4 +207,72 @@ class NativeImageCacheTest {
         val outcome = job.await()
         assertTrue(outcome.isFailure)
     }
+
+    @Test
+    fun cancelFetchesPreservesSharedDeduplicatedFetchForOtherTag() = runBlocking {
+        val cache = NativeImageCache(cacheRoot = tempDir)
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val payload = byteArrayOf(9, 8, 7, 6)
+
+        val client = OkHttpClient.Builder()
+            .addInterceptor(
+                Interceptor { chain ->
+                    entered.countDown()
+                    release.await(3, TimeUnit.SECONDS)
+                    if (chain.call().isCanceled()) {
+                        throw IOException("Canceled")
+                    }
+                    Response.Builder()
+                        .request(chain.request())
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(payload.toResponseBody("image/jpeg".toMediaType()))
+                        .build()
+                },
+            )
+            .build()
+
+        val url = "https://cdn.example.com/shared.jpg"
+        val req = Request.Builder().url(url).build()
+
+        val jobA = async(Dispatchers.Default) {
+            cache.fetchToFile(1L, url, "reader", client, req, tag = "tagA")
+        }
+        assertTrue(entered.await(2, TimeUnit.SECONDS))
+        val jobB = async(Dispatchers.Default) {
+            cache.fetchToFile(1L, url, "reader", client, req, tag = "tagB")
+        }
+        delay(50)
+
+        // Cancelling tagA must NOT abort the fetch while tagB is still awaiting it.
+        cache.cancelFetches(tag = "tagA")
+        delay(30)
+        release.countDown()
+
+        val files = awaitAll(jobA, jobB)
+        assertArrayEquals(payload, files[1].readBytes())
+    }
+
+    @Test
+    fun poolCacheBytesAndClearPoolAreIsolatedAndTrimSkipsFreshTmp() = runBlocking {
+        val cache = NativeImageCache(cacheRoot = tempDir)
+        val client = stubClient { ByteArray(64) { 1 } }
+        cache.fetchToFile(1L, "https://cdn.example.com/c.jpg", "cover", client, Request.Builder().url("https://cdn.example.com/c.jpg").build())
+        cache.fetchToFile(1L, "https://cdn.example.com/r.jpg", "reader", client, Request.Builder().url("https://cdn.example.com/r.jpg").build())
+
+        assertEquals(64L, cache.poolCacheBytes("cover"))
+        assertEquals(64L, cache.poolCacheBytes("reader"))
+
+        cache.clearPool("cover")
+        assertEquals(0L, cache.poolCacheBytes("cover"))
+        assertEquals(64L, cache.poolCacheBytes("reader"))
+
+        val freshTmp = File(cache.poolDir("reader"), "inprogress.123.tmp").apply {
+            writeBytes(ByteArray(200) { 2 })
+        }
+        NativeImageCache.trimDirectoryLru(cache.poolDir("reader"), maxBytes = 10L)
+        assertTrue("Fresh .tmp file must not be evicted by LRU trim", freshTmp.exists())
+    }
 }

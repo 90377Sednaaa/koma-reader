@@ -58,6 +58,11 @@ class ReaderPrefsStore {
   static const String keyAlwaysShowChapterTransition =
       'reader_always_show_chapter_transition';
 
+  /// Last loaded/saved reader canvas background color for this process, so
+  /// [ReaderScreen] can paint the chosen background on Frame 0 before async
+  /// `SharedPreferences` hydration finishes.
+  static ReaderBackgroundColor? lastKnownBackgroundColor;
+
   final SharedPreferences? _prefsOverride;
   SharedPreferences? _prefs;
   bool _loaded = false;
@@ -117,6 +122,9 @@ class ReaderPrefsStore {
     _scaleType = readerScaleTypeFromName(prefs.getString(keyScaleType));
     _backgroundColor =
         readerBackgroundColorFromName(prefs.getString(keyBackgroundColor));
+    if (_prefsOverride == null) {
+      lastKnownBackgroundColor = _backgroundColor;
+    }
     _showPageNumber = prefs.getBool(keyShowPageNumber) ?? true;
     _showBattery = prefs.getBool(keyShowBattery) ?? false;
     _showClock = prefs.getBool(keyShowClock) ?? false;
@@ -267,6 +275,9 @@ class ReaderPrefsStore {
   Future<void> setBackgroundColor(ReaderBackgroundColor color) async {
     if (!_loaded) await load();
     _backgroundColor = color;
+    if (_prefsOverride == null) {
+      lastKnownBackgroundColor = color;
+    }
     final prefs = await _ensurePrefs();
     await prefs.setString(keyBackgroundColor, color.name);
   }

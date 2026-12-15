@@ -124,6 +124,12 @@ class ReaderPrefetchQueue {
     if (url.isNotEmpty) _startedOrDone.add(url);
   }
 
+  /// Removes [url] from the started set so a failed or cancelled prefetch can
+  /// be retried later instead of staying permanently blacklisted.
+  void unmarkStarted(String url) {
+    _startedOrDone.remove(url);
+  }
+
   /// Drops all waiting requests (e.g. on chapter switch). In-flight requests
   /// finish cleanly without launching further stale pages.
   void clearPending() {
@@ -152,19 +158,30 @@ class ReaderPrefetchQueue {
     return a.compareTo(b);
   }
 
+  int _totalInFlight = 0;
+
   void _pump() {
     if (_disposed || _activePageLoading) return;
     final gen = _generation;
-    while (_activeCount < maxConcurrency && _pending.isNotEmpty) {
+    final globalCap = maxConcurrency * 2;
+    while (_activeCount < maxConcurrency &&
+        _totalInFlight < globalCap &&
+        _pending.isNotEmpty) {
       final next = _pending.removeAt(0);
       if (!_startedOrDone.add(next.url)) continue;
       _activeCount++;
+      _totalInFlight++;
       unawaited(
-        loader(next.url).catchError((Object _) {}).whenComplete(() {
+        loader(next.url).catchError((Object _) {
+          // Do not permanently blacklist a URL whose prefetch failed or was
+          // cancelled mid-scrub.
+          _startedOrDone.remove(next.url);
+        }).whenComplete(() {
+          if (_totalInFlight > 0) _totalInFlight--;
           if (gen == _generation && _activeCount > 0) {
             _activeCount--;
-            _pump();
           }
+          _pump();
         }),
       );
     }

@@ -17,6 +17,7 @@ import '../../services/app_version_service.dart';
 import '../../services/background_update_scheduler.dart';
 import '../../services/backup/auto_backup_service.dart';
 import '../../services/bookmark_source_entry.dart';
+import '../../services/connectivity_monitor.dart';
 import '../../services/koma_expressions.dart';
 import '../../services/metadata/manga_metadata_service.dart';
 import '../../services/mihon/mihon_extension_service.dart';
@@ -86,6 +87,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   /// paint + catalog revalidation settle, keeping cold boot smooth.
   Timer? _deferredMaintenanceTimer;
   bool _deferredMaintenanceReady = false;
+  StreamSubscription<bool>? _connectivitySub;
+  bool _connectivityBound = false;
 
   /// Tracks whether the top-header notification bell has scrolled out of view.
   /// Driven by [NotificationListener] so scrolling never rebuilds [HomeScreen].
@@ -124,6 +127,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     UpdateNotificationService.instance.setOnOpenUpdates(null);
     WidgetsBinding.instance.removeObserver(this);
     _deferredMaintenanceTimer?.cancel();
+    unawaited(_connectivitySub?.cancel());
     _bellOutOfView.dispose();
     if (_bookmarkProviderForRecommended != null &&
         _recommendedListener != null) {
@@ -139,6 +143,30 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    if (!_connectivityBound) {
+      _connectivityBound = true;
+      try {
+        final monitor = context.read<ConnectivityMonitor?>();
+        _connectivitySub = monitor?.onOnline.listen((_) {
+          if (!mounted) return;
+          final catalog = context.read<CatalogProvider>();
+          final shouldReloadHome = !catalog.loading &&
+              (catalog.error != null ||
+                  (catalog.homeTrending.isEmpty &&
+                      catalog.extensionSources.isNotEmpty));
+          if (shouldReloadHome) {
+            unawaited(
+              catalog.loadHome(
+                bookmarks: context.read<BookmarkProvider>().all,
+              ),
+            );
+          }
+          if (_deferredMaintenanceReady) {
+            unawaited(_checkUpdates());
+          }
+        });
+      } catch (_) {}
+    }
     if (_reloadScheduled) return;
     // One scheduled reload per dependency pass (including the first build).
     _reloadScheduled = true;

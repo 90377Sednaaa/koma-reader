@@ -9,7 +9,9 @@ import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../chapter_prewarm_service.dart';
 import '../crash_log_service.dart';
+import 'mihon_native_image_provider.dart';
 import 'mihon_extension_model.dart';
 import 'mihon_memo_store.dart';
 import 'mihon_page_list_cache.dart';
@@ -169,6 +171,8 @@ class MihonExtensionService extends ChangeNotifier {
     'flushCookies': Duration(seconds: 20),
     'clearCookies': Duration(seconds: 20),
     'getHttpCacheSize': Duration(seconds: 15),
+    'getNativeImageCacheBytes': Duration(seconds: 15),
+    'clearNativeImagePool': Duration(seconds: 20),
     'getDohProvider': Duration(seconds: 15),
     'setDohProvider': Duration(seconds: 15),
     'getSourcePreferences': Duration(seconds: 20),
@@ -1875,6 +1879,8 @@ class MihonExtensionService extends ChangeNotifier {
 
   Future<void> clearCache({bool clearCookies = true}) async {
     _filtersCache.clear();
+    ChapterPrewarmService.instance.clear();
+    MihonNativeImageProvider.clearResolvedPaths();
     try {
       await MihonPageListCache.instance.clear();
     } catch (_) {}
@@ -1882,6 +1888,31 @@ class MihonExtensionService extends ChangeNotifier {
       await _channel
           .invokeMethod<bool>('clearCache', {'clearCookies': clearCookies})
           .timeout(_timeoutFor('clearCache'));
+    } catch (_) {}
+  }
+
+  /// Approximate bytes stored in a specific native image cache pool
+  /// (`'cover'`, `'reader'`, or `'tiles'`).
+  Future<int> getNativeImageCacheBytes(String pool) async {
+    if (!kIsWeb && !Platform.isAndroid && !debugMockAndroid) return 0;
+    try {
+      final bytes = await _channel
+          .invokeMethod<int>('getNativeImageCacheBytes', {'pool': pool})
+          .timeout(_timeoutFor('getNativeImageCacheBytes'));
+      return bytes ?? 0;
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  /// Clears a specific native image cache pool (`'cover'`, `'reader'`, `'tiles'`).
+  Future<void> clearNativeImagePool(String pool) async {
+    MihonNativeImageProvider.clearResolvedPaths(pool: pool);
+    if (!kIsWeb && !Platform.isAndroid && !debugMockAndroid) return;
+    try {
+      await _channel
+          .invokeMethod<bool>('clearNativeImagePool', {'pool': pool})
+          .timeout(_timeoutFor('clearNativeImagePool'));
     } catch (_) {}
   }
 

@@ -9,9 +9,14 @@ import '../../services/koma_expressions.dart';
 /// animation is applied. Set `Koma expressions` off in Appearance to render
 /// just the black canvas.
 class ReaderMangaLoader extends StatefulWidget {
-  const ReaderMangaLoader({super.key, this.size = 150});
+  const ReaderMangaLoader({
+    super.key,
+    this.size = 150,
+    this.backgroundColor = Colors.black,
+  });
 
   final double size;
+  final Color backgroundColor;
 
   @override
   State<ReaderMangaLoader> createState() => _ReaderMangaLoaderState();
@@ -24,7 +29,7 @@ class _ReaderMangaLoaderState extends State<ReaderMangaLoader> {
   Widget build(BuildContext context) {
     final showExpressions = KomaExpressions.enabled(context);
     return ColoredBox(
-      color: Colors.black,
+      color: widget.backgroundColor,
       child: Center(
         child: showExpressions
             ? Image.asset(
