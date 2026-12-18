@@ -192,7 +192,14 @@ class LocalTrackerRepository implements TrackerRepository {
   @override
   Future<List<TrackerMangaMapping>> fetchMappings(
       String uid, String trackerId) async {
-    final map = await _readMappingsMap(trackerId);
+    final cached = _mappingsCache[trackerId];
+    if (cached != null) {
+      return cached.values.toList(growable: false);
+    }
+    final map = await _serialized(
+      trackerId,
+      () => _readMappingsMap(trackerId),
+    );
     return map.values.toList(growable: false);
   }
 

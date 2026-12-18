@@ -103,12 +103,13 @@ internal class MangaUpdateCoordinator(
             } else {
                 lateinit var created: Deferred<MangaUpdateOutcome>
                 created = scope.async(start = CoroutineStart.LAZY) {
-                    withTimeout(25_000L) {
-                        withPerMangaLock(cacheKey) {
-                            // Re-check cache after waiting on a sibling call (e.g. a
-                            // combined `dc` fetch may have populated our half).
-                            cachedOutcomeIfFresh(cacheKey, fetchDetails, fetchChapters)
-                                ?: executeMangaUpdate(
+                    withPerMangaLock(cacheKey) {
+                        // Re-check cache after waiting on a sibling call (e.g. a
+                        // combined `dc` fetch may have populated our half), and
+                        // apply the timeout only once we actually hold the lock.
+                        cachedOutcomeIfFresh(cacheKey, fetchDetails, fetchChapters)
+                            ?: withTimeout(25_000L) {
+                                executeMangaUpdate(
                                     source = source,
                                     cacheKey = cacheKey,
                                     mangaUrl = mangaUrl,
@@ -117,7 +118,7 @@ internal class MangaUpdateCoordinator(
                                     fetchDetails = fetchDetails,
                                     fetchChapters = fetchChapters,
                                 )
-                        }
+                            }
                     }
                 }
                 created.invokeOnCompletion {

@@ -288,11 +288,14 @@ RestorePlan planRestore(RestoreInput input) {
   // the same document, so they must fold into one entry - otherwise the same
   // title is written twice and every count downstream is wrong.
   final currentSavedByKey = <String, Bookmark>{};
-  final obsoleteKeys = <String>[];
+  // Track legacy stored keys by their canonical target so Merge restore only
+  // deletes an old key when its canonical replacement is actually written in
+  // savedWrites (never deleting unrelated library titles absent from backup).
+  final legacyCurrentKeysByCanonical = <String, List<String>>{};
   for (final b in input.currentSaved.values) {
     final key = canonicalBookmarkKey(b);
     if (!input.replace && key != b.key) {
-      obsoleteKeys.add(b.key);
+      legacyCurrentKeysByCanonical.putIfAbsent(key, () => []).add(b.key);
     }
     final row = rekeyedBookmark(b, key);
     final existing = currentSavedByKey[key];
@@ -535,6 +538,11 @@ RestorePlan planRestore(RestoreInput input) {
       extensionRepos.add(repo);
     }
   }
+
+  final obsoleteKeys = <String>[
+    for (final entry in legacyCurrentKeysByCanonical.entries)
+      if (savedWriteIndex.containsKey(entry.key)) ...entry.value,
+  ];
 
   return RestorePlan(
     savedWrites: savedWrites,

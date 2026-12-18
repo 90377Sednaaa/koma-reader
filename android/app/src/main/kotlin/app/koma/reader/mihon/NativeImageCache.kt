@@ -11,7 +11,6 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.security.MessageDigest
-import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
@@ -42,12 +41,13 @@ class NativeImageCache(
         val callRef = AtomicReference<Call?>(null)
         // Reference-counted per tag so two callers sharing the same
         // (sourceId, pool, url, tag) do not strip each other's cancel handle
-        // when one exits early.
-        val tagCounts = ConcurrentHashMap<String, AtomicInteger>()
+        // when one exits early. Guarded by [tagLock].
+        val tagCounts = HashMap<String, Int>()
     }
 
     private val inFlight = ConcurrentHashMap<String, InFlightFetch>()
-    private val activeFetchesByTag = ConcurrentHashMap<String, MutableSet<InFlightFetch>>()
+    private val tagLock = Any()
+    private val activeFetchesByTag = HashMap<String, MutableSet<InFlightFetch>>()
     private val writeCounters = ConcurrentHashMap<String, AtomicInteger>()
 
     private fun normalizePool(pool: String): String = when (pool.lowercase()) {
@@ -141,22 +141,26 @@ class NativeImageCache(
     }
 
     private fun attachTag(entry: InFlightFetch, tagKey: String) {
-        entry.tagCounts.computeIfAbsent(tagKey) { AtomicInteger(0) }.incrementAndGet()
-        val bucket = activeFetchesByTag.computeIfAbsent(tagKey) {
-            Collections.newSetFromMap(ConcurrentHashMap<InFlightFetch, Boolean>())
+        synchronized(tagLock) {
+            entry.tagCounts[tagKey] = (entry.tagCounts[tagKey] ?: 0) + 1
+            activeFetchesByTag.getOrPut(tagKey) { mutableSetOf() }.add(entry)
         }
-        bucket.add(entry)
     }
 
     private fun detachTag(entry: InFlightFetch, tagKey: String) {
-        val count = entry.tagCounts[tagKey] ?: return
-        if (count.decrementAndGet() <= 0) {
-            entry.tagCounts.remove(tagKey, count)
-            activeFetchesByTag[tagKey]?.let { bucket ->
-                bucket.remove(entry)
-                if (bucket.isEmpty()) {
-                    activeFetchesByTag.remove(tagKey, bucket)
+        synchronized(tagLock) {
+            val current = entry.tagCounts[tagKey] ?: return
+            if (current <= 1) {
+                entry.tagCounts.remove(tagKey)
+                val bucket = activeFetchesByTag[tagKey]
+                if (bucket != null) {
+                    bucket.remove(entry)
+                    if (bucket.isEmpty()) {
+                        activeFetchesByTag.remove(tagKey)
+                    }
                 }
+            } else {
+                entry.tagCounts[tagKey] = current - 1
             }
         }
     }
@@ -173,7 +177,8 @@ class NativeImageCache(
 
         val call = client.newCall(request)
         entry.callRef.set(call)
-        if (entry.tagCounts.isEmpty()) {
+        val shouldCancel = synchronized(tagLock) { entry.tagCounts.isEmpty() }
+        if (shouldCancel) {
             // Cancelled before the call was constructed.
             call.cancel()
         }
@@ -230,24 +235,30 @@ class NativeImageCache(
 
     /** Cancels active OkHttp image downloads matching [tag], or all when null. */
     fun cancelFetches(tag: String? = null) {
-        if (tag == null) {
-            for (set in activeFetchesByTag.values) {
-                for (entry in set) {
-                    entry.tagCounts.clear()
-                    entry.callRef.get()?.let { runCatching { it.cancel() } }
+        val toCancel = mutableListOf<Call>()
+        synchronized(tagLock) {
+            if (tag == null) {
+                for (set in activeFetchesByTag.values) {
+                    for (entry in set) {
+                        entry.tagCounts.clear()
+                        entry.callRef.get()?.let(toCancel::add)
+                    }
+                }
+                activeFetchesByTag.clear()
+            } else {
+                val bucket = activeFetchesByTag.remove(tag) ?: return
+                for (entry in bucket) {
+                    entry.tagCounts.remove(tag)
+                    // Only cancel the underlying OkHttp call if no other caller tag
+                    // is still awaiting this deduplicated fetch.
+                    if (entry.tagCounts.isEmpty()) {
+                        entry.callRef.get()?.let(toCancel::add)
+                    }
                 }
             }
-            activeFetchesByTag.clear()
-            return
         }
-        val bucket = activeFetchesByTag.remove(tag) ?: return
-        for (entry in bucket) {
-            entry.tagCounts.remove(tag)
-            // Only cancel the underlying OkHttp call if no other caller tag
-            // is still awaiting this deduplicated fetch.
-            if (entry.tagCounts.isEmpty()) {
-                entry.callRef.get()?.let { runCatching { it.cancel() } }
-            }
+        for (call in toCancel) {
+            runCatching { call.cancel() }
         }
     }
 

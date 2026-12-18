@@ -313,6 +313,9 @@ class _SearchScreenState extends State<SearchScreen> {
                                 );
                               },
                             ),
+                            // Allow SizedBox.shrink() to collapse to 0px while
+                            // IconButton keeps its own 48x48 tap target.
+                            suffixIconConstraints: const BoxConstraints(),
                             border: InputBorder.none,
                             enabledBorder: InputBorder.none,
                             focusedBorder: InputBorder.none,

@@ -275,4 +275,58 @@ class NativeImageCacheTest {
         NativeImageCache.trimDirectoryLru(cache.poolDir("reader"), maxBytes = 10L)
         assertTrue("Fresh .tmp file must not be evicted by LRU trim", freshTmp.exists())
     }
+
+    @Test
+    fun concurrentSameTagAttachDetachPreservesCancelHandle() = runBlocking {
+        val cache = NativeImageCache(cacheRoot = tempDir)
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+
+        val client = OkHttpClient.Builder()
+            .addInterceptor(
+                Interceptor { chain ->
+                    entered.countDown()
+                    release.await(3, TimeUnit.SECONDS)
+                    if (chain.call().isCanceled()) {
+                        throw IOException("Canceled")
+                    }
+                    Response.Builder()
+                        .request(chain.request())
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(byteArrayOf(1, 2, 3).toResponseBody("image/jpeg".toMediaType()))
+                        .build()
+                },
+            )
+            .build()
+
+        val url = "https://cdn.example.com/tag-race.jpg"
+        val req = Request.Builder().url(url).build()
+
+        val holder = async(Dispatchers.Default) {
+            runCatching { cache.fetchToFile(1L, url, "reader", client, req, tag = "shared") }
+        }
+        assertTrue(entered.await(2, TimeUnit.SECONDS))
+
+        // Hammer attach/detach on the same tag across threads while holder stays live.
+        val churn = List(20) {
+            async(Dispatchers.Default) {
+                val j = async(Dispatchers.Default) {
+                    runCatching { cache.fetchToFile(1L, url, "reader", client, req, tag = "shared") }
+                }
+                delay(2)
+                j.cancel()
+            }
+        }
+        churn.awaitAll()
+        delay(20)
+
+        // The live holder's tag handle must still cancel the underlying OkHttp call.
+        cache.cancelFetches(tag = "shared")
+        release.countDown()
+
+        val result = holder.await()
+        assertTrue("Expected holder fetch to be canceled", result.isFailure)
+    }
 }

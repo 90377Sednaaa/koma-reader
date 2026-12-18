@@ -1181,5 +1181,55 @@ void main() {
       );
       expect(legacyIdentityForMihonId(mkNumericId)?.keyPrefix, 'mk');
     });
+
+    test(
+        'merge restore keeps unmentioned legacy-keyed titles and only drops obsolete keys that are rewritten',
+        () {
+      const sourceId = 'mihon_12345';
+      final legacyA = Bookmark(
+        key: '${keyPrefixForSource(sourceId)}/manga/alpha',
+        title: 'Alpha',
+        sourceId: sourceId,
+        sourceKey: '/manga/alpha',
+        updatedAt: DateTime.utc(2026, 11, 1),
+      );
+      final legacyB = Bookmark(
+        key: '${keyPrefixForSource(sourceId)}/manga/beta',
+        title: 'Beta',
+        sourceId: sourceId,
+        sourceKey: '/manga/beta',
+        updatedAt: DateTime.utc(2026, 11, 1),
+      );
+      final canonicalB = Bookmark(
+        key: canonicalBookmarkKey(legacyB),
+        title: 'Beta Updated',
+        sourceId: sourceId,
+        sourceKey: '/manga/beta',
+        updatedAt: DateTime.utc(2026, 11, 2),
+      );
+
+      final plan = planRestore(RestoreInput(
+        koma: KomaBackup(
+          schemaVersion: kKomaBackupSchemaVersion,
+          appVersion: '1.0.13',
+          createdAt: DateTime.utc(2026, 11, 2),
+          saved: [canonicalB],
+          local: const [],
+        ),
+        mihon: MihonBackup(manga: const []),
+        currentSaved: {
+          legacyA.key: legacyA,
+          legacyB.key: legacyB,
+        },
+        currentLocal: const {},
+        currentMangaPrefsAreDefault: true,
+        replace: false,
+        appSupportsSchemaVersion: kKomaBackupSchemaVersion,
+      ));
+
+      expect(plan.savedWrites.map((b) => b.key), [canonicalB.key]);
+      expect(plan.obsoleteKeys, [legacyB.key]);
+      expect(plan.obsoleteKeys, isNot(contains(legacyA.key)));
+    });
   });
 }

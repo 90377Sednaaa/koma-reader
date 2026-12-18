@@ -1262,6 +1262,9 @@ class BookmarkProvider extends ChangeNotifier {
       try {
         await _store.deleteBookmark(oldBookmark.key);
       } catch (_) {}
+      try {
+        await _chapters.clearFor(oldBookmark.key);
+      } catch (_) {}
       unawaited(UpdatesStore.deleteRowByKey(oldBookmark.key));
       unawaited(UpdateSettingsStore.instance.clearNextDueFor(oldBookmark.key));
       onBookmarkRemoved?.call(oldBookmark.key);

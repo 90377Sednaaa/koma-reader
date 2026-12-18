@@ -1001,10 +1001,10 @@ class _BackupScreenState extends State<BackupScreen> {
       await MihonExtensionService.instance.memoStore.clear();
       await tracker?.clearMappings();
     }
+    await bookmarks.restoreBookmarks(plan.savedWrites);
     if (!plan.wipeFirst && plan.obsoleteKeys.isNotEmpty) {
       await bookmarks.deleteKeysForRestore(plan.obsoleteKeys);
     }
-    await bookmarks.restoreBookmarks(plan.savedWrites);
     if (plan.categoriesSeen.isNotEmpty || plan.wipeFirst) {
       await bookmarks.restoreCategories(
         plan.categoriesSeen,

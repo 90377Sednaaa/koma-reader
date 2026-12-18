@@ -129,6 +129,9 @@ class _KomaUnfoldArchiveScreenState extends State<KomaUnfoldArchiveScreen> {
   int _cachedEventCount = -1;
   DateTime? _cachedLastEventAt;
   int _cachedBookmarkCount = -1;
+  int _cachedBookmarkSignature = 0;
+  int _cachedNowYear = -1;
+  int _cachedNowMonth = -1;
   List<int> _cachedYears = const [];
   List<int> _cachedMonths = const [];
   KomaUnfoldData? _cachedMonthData;
@@ -355,9 +358,18 @@ class _KomaUnfoldArchiveScreenState extends State<KomaUnfoldArchiveScreen> {
     final eventCount = events.length;
     final lastEventAt = eventCount == 0 ? null : events.last.timestamp;
     final bookmarkCount = bookmarks.length;
+    var bookmarkSignature = 0;
+    for (final b in bookmarks.values) {
+      bookmarkSignature = (bookmarkSignature +
+              Object.hash(b.key, b.title, b.coverUrl, b.sourceId)) &
+          0x3fffffff;
+    }
     final baseChanged = _cachedEventCount != eventCount ||
         _cachedLastEventAt != lastEventAt ||
-        _cachedBookmarkCount != bookmarkCount;
+        _cachedBookmarkCount != bookmarkCount ||
+        _cachedBookmarkSignature != bookmarkSignature ||
+        _cachedNowYear != now.year ||
+        _cachedNowMonth != now.month;
 
     final years = (!baseChanged && _cachedYears.isNotEmpty)
         ? _cachedYears
@@ -411,6 +423,9 @@ class _KomaUnfoldArchiveScreenState extends State<KomaUnfoldArchiveScreen> {
       _cachedEventCount = eventCount;
       _cachedLastEventAt = lastEventAt;
       _cachedBookmarkCount = bookmarkCount;
+      _cachedBookmarkSignature = bookmarkSignature;
+      _cachedNowYear = now.year;
+      _cachedNowMonth = now.month;
     }
 
     final monthData = _cachedMonthData!;

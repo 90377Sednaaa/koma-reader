@@ -98,4 +98,34 @@ void main() {
     expect(find.text('Filters'), findsOneWidget);
     expect(find.text('Apply'), findsOneWidget);
   });
+
+  testWidgets('Empty search field collapses suffixIcon slot to zero width',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final catalog = CatalogProvider();
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider<CatalogProvider>.value(value: catalog),
+        ],
+        child: const MaterialApp(
+          home: SearchScreen(),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    final field = tester.widget<TextField>(find.byType(TextField));
+    expect(field.decoration?.suffixIconConstraints, const BoxConstraints());
+    expect(find.byIcon(Icons.close_rounded), findsNothing);
+
+    await tester.enterText(find.byType(TextField), 'berserk');
+    await tester.pump();
+    expect(find.byIcon(Icons.close_rounded), findsOneWidget);
+    expect(
+      tester.getSize(find.byType(IconButton).last).width,
+      greaterThanOrEqualTo(48),
+    );
+  });
 }
