@@ -1474,7 +1474,7 @@ class _ExtensionsScreenState extends State<ExtensionsScreen> with SingleTickerPr
 
   Widget _buildNsfwChip(KomaColors colors) {
     final active = _service.showNsfw;
-    final warningColor = const Color(0xFFFF5370);
+    const warningColor = AppColors.danger;
     return PressableScale(
       onTap: () {
         unawaited(HapticFeedback.selectionClick());
@@ -1559,6 +1559,9 @@ class _ExtensionsScreenState extends State<ExtensionsScreen> with SingleTickerPr
       borderRadius: BorderRadius.circular(10),
       child: CachedNetworkImage(
         imageUrl: ext.defaultIconUrl,
+        cacheManager: KomaImageCaches.covers,
+        memCacheWidth: 128,
+        memCacheHeight: 128,
         width: 40,
         height: 40,
         fit: BoxFit.contain,

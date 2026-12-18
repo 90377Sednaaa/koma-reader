@@ -1411,7 +1411,7 @@ class _ErrorPanel extends StatelessWidget {
                 children: [
                   if (KomaExpressions.enabled(context)) ...[
                     Image.asset(
-                      'assets/stickers/disconnected.png',
+                      'assets/stickers/disconnected.webp',
                       width: 130,
                       height: 130,
                       fit: BoxFit.contain,

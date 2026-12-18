@@ -68,6 +68,10 @@ class KomaFeedSnapshotStore {
   /// whole feed would multiply the boot decode for pixels nobody sees.
   static const int defaultMaxEntriesPerRail = 20;
 
+  /// Bound stored source snapshots so cold boot never decodes an unbounded
+  /// history of tried extensions.
+  static const int maxStoredSources = 10;
+
   final int maxEntriesPerRail;
   final KomaDatabase? _dbOverride;
 
@@ -98,6 +102,21 @@ class KomaFeedSnapshotStore {
   Future<void> saveSource(String sourceId, KomaSourceSnapshot snapshot) async {
     final document = await _ensureDocument();
     document[sourceId] = _encodeSnapshot(snapshot);
+    if (document.length > maxStoredSources) {
+      final ranked = document.entries.toList()
+        ..sort((a, b) {
+          final aRaw = a.value is Map ? a.value['savedAt'] : null;
+          final bRaw = b.value is Map ? b.value['savedAt'] : null;
+          final aMs = aRaw is String ? (DateTime.tryParse(aRaw)?.millisecondsSinceEpoch ?? 0) : 0;
+          final bMs = bRaw is String ? (DateTime.tryParse(bRaw)?.millisecondsSinceEpoch ?? 0) : 0;
+          return bMs.compareTo(aMs);
+        });
+      for (final stale in ranked.skip(maxStoredSources)) {
+        if (stale.key != sourceId) {
+          document.remove(stale.key);
+        }
+      }
+    }
     final encoded = jsonEncode(document);
     _writeTail = _writeTail.then((_) async {
       try {

@@ -4,6 +4,18 @@ All notable user-facing changes to Koma are documented in this file.
 
 ## [Unreleased]
 
+## [1.0.13] - 2026-12-19
+
+### Improved
+- **Smaller app size (~5.8 MB saved):** Removed the unused legacy splash JPEG and converted empty-state sticker artwork to compressed alpha WebP assets (4.58 MB down to ~152 KB).
+- **Smoother reader, memory use & image loading:** Fixed a native GPU `ui.Image` handle leak on paged manga pages, eliminated full-resolution double-decoding in `ReaderPageImage`, stopped off-screen `BackdropFilter` and resting shader ALU work, added concurrency caps and deduplication to native tall-strip slicing, and reduced unnecessary rebuilds across Details, Library, Unfold Archive, Search, Settings, and Data & Storage.
+- **Faster networking, downloads & startup:** Moved native rate limiting to a network interceptor so OkHttp cache hits return immediately with cancellable waits, switched native image/RxJava requests to cancellable async calls, parallelized extension repository refreshes, hoisted hot-path RegExps and batched chapter/read-event deletions, skipped redundant `updates` table rewrites on mark-read, capped cached home snapshots, and bounded boot snapshot hydration.
+
+### Fixed
+- **Vertical zoom scroll-lock across chapters:** Switching chapters while zoomed in vertical mode now properly resets zoom, pan offset, and active zoom lock so the new chapter scrolls normally.
+- **Reading stats heatmap & streaks across DST:** Switched stats day arithmetic to local calendar days and consistent `.toLocal()` bucketing so Daylight Saving Time transitions no longer break streaks or drop heatmap cells.
+- **Backup, tracker & migration reliability:** Serialized and batched local tracker mapping writes, surfaced backup restore write errors instead of silently swallowing them, awaited tracker mapping restores, cleaned up superseded pre-canonical duplicate keys on merge, re-keyed muted update entries, guarded source migration against stale async responses while preserving ratings/IDs/update strategy without double-counting completed stats, hardened AniList queue prioritization and JSON parsing, and fixed CJK title deduplication during AniList imports.
+
 ## [1.0.12] - 2026-12-12
 
 ### Improved

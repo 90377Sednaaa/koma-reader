@@ -629,7 +629,7 @@ class _EmptyUpdates extends StatelessWidget {
                   children: [
                     if (KomaExpressions.enabled(context)) ...[
                       Image.asset(
-                        'assets/stickers/updates_caught_up.png',
+                        'assets/stickers/updates_caught_up.webp',
                         width: 130,
                         height: 130,
                         fit: BoxFit.contain,

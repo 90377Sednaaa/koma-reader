@@ -123,7 +123,7 @@ class _CrashLogsScreenState extends State<CrashLogsScreen> {
     switch (tag.toLowerCase()) {
       case 'fluttererror':
       case 'uncaught':
-        return const Color(0xFFFF5252);
+        return AppColors.danger;
       case 'mihonextension':
         return colors.primary;
       case 'search':

@@ -193,6 +193,7 @@ class KomaImageCaches {
       await covers.emptyCache();
     } catch (_) {}
     await MihonExtensionService.instance.clearNativeImagePool('cover');
+    MihonNativeImageProvider.clearResolvedPaths(pool: 'cover');
     _clearDecodedImageMemory();
   }
 

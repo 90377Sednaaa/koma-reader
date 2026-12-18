@@ -118,9 +118,10 @@ void main() {
         ),
       ),
     );
-    var img = tester.widget<CachedNetworkImage>(find.byType(CachedNetworkImage));
+    var img = tester.widget<Image>(find.byType(Image));
     // 400 physical / 2 dpr = 200 logical * 2 dpr * 1.5 headroom = 600 -> min 1080.
-    expect(img.memCacheWidth, 1080);
+    expect(img.image, isA<ResizeImage>());
+    expect((img.image as ResizeImage).width, 1080);
 
     await tester.pumpWidget(
       const MaterialApp(
@@ -134,7 +135,7 @@ void main() {
         ),
       ),
     );
-    img = tester.widget<CachedNetworkImage>(find.byType(CachedNetworkImage));
-    expect(img.memCacheWidth, isNull);
+    img = tester.widget<Image>(find.byType(Image));
+    expect(img.image, isA<CachedNetworkImageProvider>());
   });
 }

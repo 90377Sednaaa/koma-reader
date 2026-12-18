@@ -131,7 +131,12 @@ class _MigrationSheetState extends State<MigrationSheet> {
     super.dispose();
   }
 
+  int _searchToken = 0;
+  int _candidateToken = 0;
+
   void _advanceQueue() {
+    _searchToken++;
+    _candidateToken++;
     if (_currentIndex + 1 < widget.items.length) {
       setState(() {
         _currentIndex++;
@@ -157,6 +162,8 @@ class _MigrationSheetState extends State<MigrationSheet> {
   }
 
   Future<void> _startSearch(ChapterSource target) async {
+    final token = ++_searchToken;
+    _candidateToken++;
     setState(() {
       _selectedTarget = target;
       _searching = true;
@@ -177,14 +184,14 @@ class _MigrationSheetState extends State<MigrationSheet> {
             ? _searchController.text.trim()
             : null,
       );
-      if (!mounted) return;
+      if (!mounted || token != _searchToken) return;
       setState(() {
         _candidates = result.candidates;
         _searchError = result.candidates.isEmpty ? result.error : null;
         _searching = false;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || token != _searchToken) return;
       setState(() {
         _searchError = e.toString().replaceFirst('Exception: ', '');
         _searching = false;
@@ -193,6 +200,7 @@ class _MigrationSheetState extends State<MigrationSheet> {
   }
 
   Future<void> _selectCandidate(MigrationCandidate candidate) async {
+    final token = ++_candidateToken;
     unawaited(HapticFeedback.selectionClick());
     setState(() {
       _selectedCandidate = candidate;
@@ -208,10 +216,12 @@ class _MigrationSheetState extends State<MigrationSheet> {
       List<Chapter> srcChapters = _currentSourceChapters ?? const [];
       if (srcChapters.isEmpty && originSource != null) {
         srcChapters = await originSource.chapters(_currentOriginEntry);
+        if (!mounted || token != _candidateToken) return;
       }
 
       final targetSource = _selectedTarget!;
       final tgtChapters = await targetSource.chapters(candidate.entry);
+      if (!mounted || token != _candidateToken) return;
 
       final originBookmark = _currentOriginBookmark ??
           bookmarks.progressFor(
@@ -236,21 +246,21 @@ class _MigrationSheetState extends State<MigrationSheet> {
         originBookmark: originBookmark,
       );
 
-      if (!mounted) return;
+      if (!mounted || token != _candidateToken) return;
       setState(() {
         _targetChapters = tgtChapters;
         _migrationResult = result;
         _loadingTargetChapters = false;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || token != _candidateToken) return;
       setState(() {
         _loadingTargetChapters = false;
       });
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text('Failed to load candidate chapters: $e'),
-          backgroundColor: Colors.redAccent,
+          backgroundColor: AppColors.danger,
         ),
       );
     }
@@ -333,7 +343,7 @@ class _MigrationSheetState extends State<MigrationSheet> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text('Migration failed: $e'),
-          backgroundColor: Colors.redAccent,
+          backgroundColor: AppColors.danger,
         ),
       );
     }

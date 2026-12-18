@@ -472,6 +472,10 @@ Bookmark buildMigratedBookmark({
     pinnedChapterId: chapterResult.newPinnedChapter?.id ?? '',
     pinnedChapterIndex: chapterResult.newPinnedIndex,
     status: originBookmark.status,
+    score100: originBookmark.score100,
+    malId: originBookmark.malId,
+    mdMangaId: originBookmark.mdMangaId,
+    updateStrategy: originBookmark.updateStrategy,
     categories: originBookmark.categories,
     updatedAt: DateTime.now(),
   );

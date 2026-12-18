@@ -39,13 +39,19 @@ String sourceDisplayName(
 /// about sitting down to read, not UTC midnights.
 DateTime _dayOf(DateTime t) => DateTime(t.year, t.month, t.day);
 
+/// Calendar-day arithmetic avoids DST 23h/25h shifts that turn midnight
+/// into 01:00 or 23:00 when using `Duration(days:)`.
+DateTime _addDays(DateTime d, int days) => DateTime(d.year, d.month, d.day + days);
+
 int _daysBetween(DateTime a, DateTime b) =>
-    _dayOf(b).difference(_dayOf(a)).inDays;
+    DateTime.utc(b.year, b.month, b.day)
+        .difference(DateTime.utc(a.year, a.month, a.day))
+        .inDays;
 
 DateTime _startOfWeek(DateTime day) {
   // Sunday-start weeks (GitHub style). Dart weekday: Mon 1 .. Sun 7.
   final offset = day.weekday % 7;
-  return day.subtract(Duration(days: offset));
+  return _addDays(day, -offset);
 }
 
 const _monthAbbrs = [
@@ -222,13 +228,13 @@ ReadingStats buildReadingStats({
     var streak = 0;
     while (perDay.containsKey(day)) {
       streak++;
-      day = day.subtract(const Duration(days: 1));
+      day = _addDays(day, -1);
     }
     return streak;
   }
 
   final today = _dayOf(nowResolved);
-  final yesterday = today.subtract(const Duration(days: 1));
+  final yesterday = _addDays(today, -1);
   final currentStreak = isPastYear
       ? 0
       : (perDay.containsKey(today)
@@ -240,7 +246,7 @@ ReadingStats buildReadingStats({
     // streakFrom walks BACKWARD, so anchor at run ENDS: a day whose
     // next day carries no events. Anchoring at run starts would count
     // only the single anchor day.
-    if (perDay.containsKey(day.add(const Duration(days: 1)))) continue;
+    if (perDay.containsKey(_addDays(day, 1))) continue;
     final run = streakFrom(day);
     if (run > longestStreak) longestStreak = run;
   }
@@ -350,7 +356,7 @@ List<ActivityWeek> activityWeeksForYear(
   final dec31 = _dayOf(DateTime(y, 12, 31));
   final firstWeekStart = _startOfWeek(jan1);
   final lastWeekStart = _startOfWeek(dec31);
-  final weeks = lastWeekStart.difference(firstWeekStart).inDays ~/ 7 + 1;
+  final weeks = _daysBetween(firstWeekStart, lastWeekStart) ~/ 7 + 1;
   // Reuse the generic builder but only label months within the target year.
   return activityWeeks(events, weeks: weeks, now: nowResolved, firstWeekStart: firstWeekStart, labelYear: y);
 }
@@ -372,19 +378,19 @@ List<ActivityWeek> activityWeeks(
   final nowResolved = now ?? DateTime.now();
   final today = _dayOf(nowResolved);
   final resolvedFirstWeekStart = firstWeekStart ??
-      _startOfWeek(today).subtract(Duration(days: (weeks - 1) * 7));
+      _addDays(_startOfWeek(today), -(weeks - 1) * 7);
   final firstWeekStartResolved = resolvedFirstWeekStart;
 
   final perDay = <DateTime, int>{};
   for (final e in events) {
     if (e.timestamp.isAfter(nowResolved)) continue;
-    final day = _dayOf(e.timestamp);
+    final day = _dayOf(e.timestamp.toLocal());
     perDay[day] = (perDay[day] ?? 0) + 1;
   }
 
   final result = <ActivityWeek>[];
   for (var w = 0; w < weeks; w++) {
-    final weekStart = firstWeekStartResolved.add(Duration(days: w * 7));
+    final weekStart = _addDays(firstWeekStartResolved, w * 7);
 
     // Month label: search the week for a 1st; if none and w==0, fall back
     // to the week's starting month. When labelYear is set (year view) only
@@ -392,7 +398,7 @@ List<ActivityWeek> activityWeeks(
     String? label;
     bool isCurrent = false;
     for (var d = 0; d < 7; d++) {
-      final date = weekStart.add(Duration(days: d));
+      final date = _addDays(weekStart, d);
       if (date.day == 1) {
         if (labelYear != null && date.year != labelYear) continue;
         label = _monthAbbr(date);
@@ -416,7 +422,7 @@ List<ActivityWeek> activityWeeks(
 
     final days = <ActivityDay>[];
     for (var d = 0; d < 7; d++) {
-      final date = weekStart.add(Duration(days: d));
+      final date = _addDays(weekStart, d);
       final isOutsideYear = labelYear != null && date.year != labelYear;
       final isPlaceholder = date.isAfter(today) || isOutsideYear;
       final count = isPlaceholder ? 0 : (perDay[date] ?? 0);
@@ -451,11 +457,11 @@ List<int> activityCells(List<ReadEventEntry> events,
   final perDay = <DateTime, int>{};
   for (final e in events) {
     if (e.timestamp.isAfter(nowResolved)) continue;
-    final day = _dayOf(e.timestamp);
+    final day = _dayOf(e.timestamp.toLocal());
     perDay[day] = (perDay[day] ?? 0) + 1;
   }
   for (var i = 0; i < columns; i++) {
-    final day = today.subtract(Duration(days: columns - 1 - i));
+    final day = _addDays(today, -(columns - 1 - i));
     cells[i] = perDay[day] ?? 0;
   }
   return cells;

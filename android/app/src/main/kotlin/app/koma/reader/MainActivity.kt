@@ -26,6 +26,7 @@ class MainActivity : FlutterActivity() {
     private val clipboardTag = "KomaClipboard"
     private var mihonChannel: MethodChannel? = null
     private var mihonHandler: MihonMethodChannelHandler? = null
+    private var clipboardChannel: MethodChannel? = null
     private var volumeKeyChannel: MethodChannel? = null
     private var updaterChannel: MethodChannel? = null
     private var deepLinkChannel: MethodChannel? = null
@@ -109,26 +110,28 @@ class MainActivity : FlutterActivity() {
             "koma/mihon_extension",
         ).apply { setMethodCallHandler(handler) }
 
-        MethodChannel(
+        clipboardChannel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             "koma/clipboard",
-        ).setMethodCallHandler { call, result ->
-            if (call.method == "copyImage") {
-                val path = call.argument<String>("path")
-                val mime = call.argument<String>("mime") ?: "image/jpeg"
-                if (path == null) {
-                    result.error("INVALID_ARGS", "path is required", null)
-                    return@setMethodCallHandler
+        ).apply {
+            setMethodCallHandler { call, result ->
+                if (call.method == "copyImage") {
+                    val path = call.argument<String>("path")
+                    val mime = call.argument<String>("mime") ?: "image/jpeg"
+                    if (path == null) {
+                        result.error("INVALID_ARGS", "path is required", null)
+                        return@setMethodCallHandler
+                    }
+                    try {
+                        copyImageToClipboard(path, mime)
+                        result.success(true)
+                    } catch (e: Exception) {
+                        Log.w(clipboardTag, "copyImage failed", e)
+                        result.error("COPY_FAILED", e.message, null)
+                    }
+                } else {
+                    result.notImplemented()
                 }
-                try {
-                    copyImageToClipboard(path, mime)
-                    result.success(true)
-                } catch (e: Exception) {
-                    Log.w(clipboardTag, "copyImage failed", e)
-                    result.error("COPY_FAILED", e.message, null)
-                }
-            } else {
-                result.notImplemented()
             }
         }
 
@@ -399,6 +402,8 @@ class MainActivity : FlutterActivity() {
         // Drop the channel handler, cancel the coroutine scope and remove any
         // pending main-handler reply callbacks before the engine goes away.
         interceptVolumeKeys = false
+        clipboardChannel?.setMethodCallHandler(null)
+        clipboardChannel = null
         volumeKeyChannel?.setMethodCallHandler(null)
         volumeKeyChannel = null
         updaterChannel?.setMethodCallHandler(null)

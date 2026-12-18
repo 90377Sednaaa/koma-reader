@@ -50,11 +50,13 @@ class _AniListQueueItem {
     required this.execute,
     required this.completer,
     this.priority = false,
+    this.throttle = true,
   });
 
   final Future<dynamic> Function() execute;
   final Completer<dynamic> completer;
   final bool priority;
+  final bool throttle;
 }
 
 class AniListApiClient {
@@ -126,12 +128,17 @@ class AniListApiClient {
     _ownedClient = null;
   }
 
-  Future<T> _enqueue<T>(Future<T> Function() execute, {bool priority = false}) {
+  Future<T> _enqueue<T>(
+    Future<T> Function() execute, {
+    bool priority = false,
+    bool throttle = true,
+  }) {
     final completer = Completer<T>();
     final item = _AniListQueueItem(
       execute: execute,
       completer: completer,
       priority: priority,
+      throttle: throttle,
     );
 
     if (priority) {
@@ -153,6 +160,19 @@ class AniListApiClient {
     if (_isProcessing) return;
     _isProcessing = true;
     while (_queue.isNotEmpty) {
+      // Only await _throttle() when a cooldown or pacing delay is actually
+      // active — and do so BEFORE dequeuing so a priority lookup arriving
+      // during a sleep jumps ahead of normal queued items. When idle, pop
+      // synchronously so the first caller immediately takes the in-flight slot.
+      if (_queue.first.throttle) {
+        if (_needsThrottleWait()) {
+          await _throttle();
+          if (_queue.isEmpty) break;
+        } else {
+          _cooldownUntil = null;
+          _lastRequestAt = _now();
+        }
+      }
       final item = _queue.removeAt(0);
       try {
         final result = await item.execute();
@@ -379,18 +399,25 @@ class AniListApiClient {
 
       final Map<String, dynamic> decoded;
       try {
-        decoded = jsonDecode(response.body) as Map<String, dynamic>;
+        final rawDecoded = jsonDecode(response.body);
+        if (rawDecoded is! Map<String, dynamic>) {
+          throw AniListApiException('Malformed token response',
+              statusCode: response.statusCode);
+        }
+        decoded = rawDecoded;
       } on FormatException {
         throw AniListApiException('Malformed token response',
             statusCode: response.statusCode);
       }
 
       if (response.statusCode != 200 || decoded.containsKey('errors')) {
-        final errors = decoded['errors'] as List?;
-        final message = errors != null && errors.isNotEmpty
-            ? (errors.first as Map)['message']?.toString() ??
-                'Token exchange failed'
-            : 'Token exchange failed (HTTP ${response.statusCode})';
+        final errors = decoded['errors'];
+        String? firstErr;
+        if (errors is List && errors.isNotEmpty && errors.first is Map) {
+          firstErr = (errors.first as Map)['message']?.toString();
+        }
+        final message =
+            firstErr ?? 'Token exchange failed (HTTP ${response.statusCode})';
         throw AniListApiException(message, statusCode: response.statusCode);
       }
 
@@ -401,7 +428,7 @@ class AniListApiClient {
       return token;
     }
 
-    return _enqueue(execute);
+    return _enqueue(execute, throttle: false);
   }
 
   /// Serializes, throttles, executes one POST, and decodes the envelope.
@@ -412,7 +439,6 @@ class AniListApiClient {
     bool priority = false,
   }) {
     Future<Map<String, dynamic>> execute() async {
-      await _throttle();
       final headers = {
         'Content-Type': 'application/json',
         'Accept': 'application/json',
@@ -442,7 +468,12 @@ class AniListApiClient {
 
       final Map<String, dynamic> decoded;
       try {
-        decoded = jsonDecode(response.body) as Map<String, dynamic>;
+        final rawDecoded = jsonDecode(response.body);
+        if (rawDecoded is! Map<String, dynamic>) {
+          throw AniListApiException('Malformed response body',
+              statusCode: response.statusCode);
+        }
+        decoded = rawDecoded;
       } on FormatException {
         throw AniListApiException('Malformed response body',
             statusCode: response.statusCode);
@@ -467,6 +498,14 @@ class AniListApiClient {
     }
 
     return _enqueue(execute, priority: priority);
+  }
+
+  bool _needsThrottleWait() {
+    final cooldown = _cooldownUntil;
+    if (cooldown != null && _now().isBefore(cooldown)) return true;
+    final effectiveInterval = _adaptiveInterval ?? minInterval;
+    final elapsed = _now().difference(_lastRequestAt);
+    return elapsed >= Duration.zero && elapsed < effectiveInterval;
   }
 
   Future<void> _throttle() async {

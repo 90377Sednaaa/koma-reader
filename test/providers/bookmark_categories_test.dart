@@ -11,6 +11,12 @@ class _FakeFirestore extends BookmarkStore {
   @override
   Future<void> upsertBookmark(Bookmark bookmark) async => store[bookmark.key] = bookmark;
   @override
+  Future<void> upsertBookmarks(List<Bookmark> bookmarks) async {
+    for (final b in bookmarks) {
+      store[b.key] = b;
+    }
+  }
+  @override
   Future<void> deleteBookmark(String key) async => store.remove(key);
 }
 

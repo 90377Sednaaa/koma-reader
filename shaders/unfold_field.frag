@@ -131,11 +131,17 @@ void main() {
       fbm(p * 1.15 + vec2(4.7, 1.9) + vec2(-t * 0.42, t * 0.51))) - 0.5;
   vec2 q = p + w * 0.62;
 
-  vec3 c0 = field(uStyleA, q, t, uA0.rgb, uB0.rgb, uC0.rgb, uD0.rgb) * uGain0;
-  vec3 c1 = field(uStyleB, q, t, uA1.rgb, uB1.rgb, uC1.rgb, uD1.rgb) * uGain1;
-
-  float m = uMix;
-  if (m > 0.001 && m < 0.999) {
+  // Short-circuit resting slides so we skip half the fragment ALU when uMix
+  // is fully settled on style A or style B.
+  vec3 col;
+  if (uMix <= 0.001) {
+    col = field(uStyleA, q, t, uA0.rgb, uB0.rgb, uC0.rgb, uD0.rgb) * uGain0;
+  } else if (uMix >= 0.999) {
+    col = field(uStyleB, q, t, uA1.rgb, uB1.rgb, uC1.rgb, uD1.rgb) * uGain1;
+  } else {
+    vec3 c0 = field(uStyleA, q, t, uA0.rgb, uB0.rgb, uC0.rgb, uD0.rgb) * uGain0;
+    vec3 c1 = field(uStyleB, q, t, uA1.rgb, uB1.rgb, uC1.rgb, uD1.rgb) * uGain1;
+    float m = uMix;
     if (uMode > 0.5 && uMode < 1.5) {
       float n = fbm(q * 2.4 + vec2(1.3, t * 0.3));
       m = smoothstep(0.0, 1.0, (uMix * 1.5 - 0.25) - n + 0.55);
@@ -143,9 +149,8 @@ void main() {
       float dd = length(p) / 1.2;
       m = 1.0 - smoothstep(uMix * 1.35 - 0.18, uMix * 1.35 + 0.18, dd);
     }
+    col = mix(c0, c1, clamp(m, 0.0, 1.0));
   }
-
-  vec3 col = mix(c0, c1, clamp(m, 0.0, 1.0));
   col *= 1.0 - 0.26 * dot(p, p);
 
   float g = hash21(FlutterFragCoord().xy + floor(uTime * 20.0) * 7.13) - 0.5;

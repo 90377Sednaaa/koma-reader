@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../../providers/catalog_provider.dart';
+import '../../services/koma_image_caches.dart';
 import '../../services/mihon/cloudflare_clearance.dart';
 import '../../services/mihon/mihon_extension_model.dart';
 import '../../services/mihon/mihon_extension_service.dart';
@@ -140,7 +141,7 @@ class _ExtensionInfoScreenState extends State<ExtensionInfoScreen> {
         FilledButton(
           onPressed: () => Navigator.pop(context, true),
           style: FilledButton.styleFrom(
-            backgroundColor: AppColors.secondary,
+            backgroundColor: AppColors.danger,
             foregroundColor: Colors.white,
           ),
           child: const Text('Uninstall'),
@@ -720,6 +721,9 @@ class _ExtensionInfoScreenState extends State<ExtensionInfoScreen> {
     if (_ext.iconUrl != null && _ext.iconUrl!.isNotEmpty) {
       return CachedNetworkImage(
         imageUrl: _ext.iconUrl!,
+        cacheManager: KomaImageCaches.covers,
+        memCacheWidth: 256,
+        memCacheHeight: 256,
         fit: BoxFit.contain,
         errorWidget: (_, _, _) => _fallbackIcon(colors),
       );

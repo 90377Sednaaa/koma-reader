@@ -106,7 +106,7 @@ ButtonStyle _secondaryActionStyle(BuildContext context) {
 }
 
 ButtonStyle get _dangerTextStyle => TextButton.styleFrom(
-      foregroundColor: AppColors.secondary,
+      foregroundColor: AppColors.danger,
       minimumSize: const Size(0, 40),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
@@ -322,7 +322,7 @@ class _AniListCard extends StatelessWidget {
                   width: double.infinity,
                   padding: const EdgeInsets.all(12),
                   decoration: BoxDecoration(
-                    color: AppColors.secondary.withValues(alpha: 0.12),
+                    color: AppColors.danger.withValues(alpha: 0.12),
                     borderRadius: BorderRadius.circular(12),
                   ),
                   child: const Row(
@@ -330,7 +330,7 @@ class _AniListCard extends StatelessWidget {
                       Icon(
                         Icons.error_outline_rounded,
                         size: 18,
-                        color: AppColors.secondary,
+                        color: AppColors.danger,
                       ),
                       SizedBox(width: 8),
                       Expanded(
@@ -409,7 +409,7 @@ class _AniListCard extends StatelessWidget {
       switch (state) {
         _CardState.connected => (AppColors.success, 'Connected'),
         _CardState.reconnectNeeded => (AppColors.warning, 'Reconnect needed'),
-        _CardState.error => (AppColors.secondary, 'Sync error'),
+        _CardState.error => (AppColors.danger, 'Sync error'),
         _CardState.disconnected => (context.komaColors.textMuted, 'Off'),
       };
 
@@ -498,7 +498,7 @@ class _AniListCard extends StatelessWidget {
         ),
         FilledButton(
           style: FilledButton.styleFrom(
-            backgroundColor: AppColors.secondary,
+            backgroundColor: AppColors.danger,
             foregroundColor: Colors.white,
           ),
           onPressed: () => Navigator.pop(context, true),

@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:koma/theme/app_theme.dart';
 import 'package:koma/widgets/home_updates_pill.dart';
+import 'package:koma/widgets/pressable.dart';
 
 void main() {
   Widget wrap(Widget child) => MaterialApp(
@@ -22,20 +23,20 @@ void main() {
       ),
     ));
 
-    final opacity = tester.widget<Opacity>(
+    expect(
       find.descendant(
         of: find.byType(HomeUpdatesPill),
-        matching: find.byType(Opacity),
-      ).first,
+        matching: find.byType(BackdropFilter),
+      ),
+      findsNothing,
     );
-    expect(opacity.opacity, 0.0);
-    final ignore = tester.widget<IgnorePointer>(
+    expect(
       find.descendant(
         of: find.byType(HomeUpdatesPill),
-        matching: find.byType(IgnorePointer),
-      ).first,
+        matching: find.byType(PressableScale),
+      ),
+      findsNothing,
     );
-    expect(ignore.ignoring, isTrue);
 
     await tester.pumpWidget(wrap(
       HomeUpdatesPill(
@@ -46,13 +47,13 @@ void main() {
     ));
     await tester.pumpAndSettle();
 
-    final opacityZero = tester.widget<Opacity>(
+    expect(
       find.descendant(
         of: find.byType(HomeUpdatesPill),
-        matching: find.byType(Opacity),
-      ).first,
+        matching: find.byType(BackdropFilter),
+      ),
+      findsNothing,
     );
-    expect(opacityZero.opacity, 0.0);
     expect(tapped, isFalse);
   });
 

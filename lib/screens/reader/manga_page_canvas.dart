@@ -267,59 +267,66 @@ class _MangaPageCanvasState extends State<MangaPageCanvas>
     final providerAtResolve = widget.imageProvider;
     _imageStreamListener = ImageStreamListener(
       (ImageInfo info, bool _) {
-        final size = Size(
-          info.image.width.toDouble(),
-          info.image.height.toDouble(),
-        );
-        final sizeChanged = _resolvedImageSize != size;
-        _resolvedImageSize = size;
-        var cachedBorderApplied = false;
-        if (widget.cropBorders) {
-          final cached = ReaderBorderCropCache.peek(providerAtResolve);
-          if (cached != null) {
-            if (_borderCrop != cached) {
-              _borderCrop = cached;
-              cachedBorderApplied = true;
+        try {
+          final size = Size(
+            info.image.width.toDouble(),
+            info.image.height.toDouble(),
+          );
+          final sizeChanged = _resolvedImageSize != size;
+          _resolvedImageSize = size;
+          var cachedBorderApplied = false;
+          if (widget.cropBorders) {
+            final cached = ReaderBorderCropCache.peek(providerAtResolve);
+            if (cached != null) {
+              if (_borderCrop != cached) {
+                _borderCrop = cached;
+                cachedBorderApplied = true;
+              }
+            } else {
+              // Retain a clone while waiting for pager idle so the underlying
+              // ui.Image stays valid if the stream disposes it mid-swipe.
+              final retainedImage = info.image.clone();
+              final idleWait =
+                  widget.waitForIdle?.call() ?? Future<void>.value();
+              idleWait.then<BorderCropInsets?>((_) {
+                if (!mounted || widget.imageProvider != providerAtResolve) {
+                  retainedImage.dispose();
+                  return null;
+                }
+                return ReaderBorderCropCache.analyze(
+                  retainedImage,
+                  cacheKey: providerAtResolve,
+                  filePath: _localFilePathFor(providerAtResolve),
+                ).whenComplete(retainedImage.dispose);
+              }).then((insets) {
+                if (insets == null ||
+                    !mounted ||
+                    widget.imageProvider != providerAtResolve) {
+                  return;
+                }
+                if (insets != _borderCrop) {
+                  setState(() => _borderCrop = insets);
+                }
+                _syncGeometryAndSpread();
+              });
             }
-          } else {
-            // Retain a clone while waiting for pager idle so the underlying
-            // ui.Image stays valid if the stream disposes it mid-swipe.
-            final retainedImage = info.image.clone();
-            final idleWait = widget.waitForIdle?.call() ?? Future<void>.value();
-            idleWait.then<BorderCropInsets?>((_) {
-              if (!mounted || widget.imageProvider != providerAtResolve) {
-                retainedImage.dispose();
-                return null;
-              }
-              return ReaderBorderCropCache.analyze(
-                retainedImage,
-                cacheKey: providerAtResolve,
-                filePath: _localFilePathFor(providerAtResolve),
-              ).whenComplete(retainedImage.dispose);
-            }).then((insets) {
-              if (insets == null ||
-                  !mounted ||
-                  widget.imageProvider != providerAtResolve) {
-                return;
-              }
-              if (insets != _borderCrop) {
-                setState(() => _borderCrop = insets);
-              }
-              _syncGeometryAndSpread();
-            });
           }
-        }
-        if (mounted) {
-          _syncGeometryAndSpread();
-          final needsSplitRebuild = sizeChanged &&
-              widget.spreadMode == ReaderSpreadMode.splitHalves &&
-              isDoublePageSpread(size);
-          final needsScaleRebuild = sizeChanged &&
-              widget.scaleType != ReaderScaleType.fitScreen;
-          if (needsSplitRebuild || needsScaleRebuild || cachedBorderApplied) {
-            setState(() {});
+          if (mounted) {
+            _syncGeometryAndSpread();
+            final needsSplitRebuild = sizeChanged &&
+                widget.spreadMode == ReaderSpreadMode.splitHalves &&
+                isDoublePageSpread(size);
+            final needsScaleRebuild = sizeChanged &&
+                widget.scaleType != ReaderScaleType.fitScreen;
+            if (needsSplitRebuild || needsScaleRebuild || cachedBorderApplied) {
+              setState(() {});
+            }
+            widget.onImageSettled?.call();
           }
-          widget.onImageSettled?.call();
+        } finally {
+          // Release this listener's cloned ui.Image handle so textures don't
+          // stay pinned in GPU memory after eviction.
+          info.dispose();
         }
       },
       onError: (_, _) {

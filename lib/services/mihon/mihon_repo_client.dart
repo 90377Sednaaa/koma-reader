@@ -68,16 +68,33 @@ class MihonRepoClient {
     final errors = <String, String>{};
     final metadataByRepoUrl = <String, MihonRepoMetadata>{};
 
-    for (final url in repositoryOrder(configuredRepos, only: onlyRepoUrl)) {
-      if (cancelToken?.isCancelled == true) break;
-      try {
-        final parsed = await fetchOne(url, cancelToken: cancelToken);
+    final urls = repositoryOrder(configuredRepos, only: onlyRepoUrl);
+    if (cancelToken?.isCancelled != true && urls.isNotEmpty) {
+      // Fetch configured repositories concurrently, then merge in configured
+      // order so one slow/dead repository never stalls the rest.
+      final results = await Future.wait<({String url, MihonRepoIndex? parsed, Object? error})>([
+        for (final url in urls)
+          () async {
+            try {
+              final parsed = await fetchOne(url, cancelToken: cancelToken);
+              return (url: url, parsed: parsed, error: null);
+            } catch (e) {
+              return (url: url, parsed: null, error: e);
+            }
+          }(),
+      ]);
+      for (final result in results) {
+        final parsed = result.parsed;
+        if (parsed == null) {
+          errors[result.url] = describeFailure(result.error!);
+          continue;
+        }
         final meta = parsed.metadata ??
             (parsed.repoName != null && parsed.repoName!.trim().isNotEmpty
                 ? MihonRepoMetadata(name: parsed.repoName!.trim())
                 : null);
         if (meta != null && !meta.isEmpty) {
-          metadataByRepoUrl[url] = meta;
+          metadataByRepoUrl[result.url] = meta;
         }
         for (final ext in parsed.extensions) {
           if (byPkg.containsKey(ext.pkg)) continue;
@@ -85,8 +102,6 @@ class MihonRepoClient {
           order.add(ext.pkg);
           signaturesByPkg[ext.pkg] = parsed.signingFingerprint;
         }
-      } catch (e) {
-        errors[url] = describeFailure(e);
       }
     }
 

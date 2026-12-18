@@ -370,5 +370,36 @@ void main() {
       expect(overall.titlesRead, 2);
       expect(overall.activeDays, 4);
     });
+
+    test('activityWeeksForYear keeps every cell at local midnight and matches UTC events', () {
+      // Midnight UTC converts consistently via .toLocal() in both
+      // buildReadingStats and activityWeeks/activityCells.
+      final localSample = DateTime(2026, 6, 15, 14, 30);
+      final utcEvent = ReadEventEntry(
+        timestamp: localSample.toUtc(),
+        bookmarkKey: 'k1',
+        chapterId: 'ch_utc',
+      );
+      final weeks = activityWeeksForYear(
+        [utcEvent],
+        year: 2026,
+        now: DateTime(2026, 6, 16, 12),
+      );
+      for (final w in weeks) {
+        expect(w.start.hour, 0);
+        expect(w.start.minute, 0);
+        for (final d in w.days) {
+          expect(d.date.hour, 0);
+          expect(d.date.minute, 0);
+        }
+      }
+      final hit = weeks
+          .expand((w) => w.days)
+          .singleWhere((d) =>
+              d.date.year == localSample.year &&
+              d.date.month == localSample.month &&
+              d.date.day == localSample.day);
+      expect(hit.count, 1);
+    });
   });
 }

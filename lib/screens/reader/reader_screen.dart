@@ -1088,6 +1088,7 @@ class ReaderScreenState extends State<ReaderScreen>
     // their own (PhotoView's) zoom.
     if (mode != ReaderMode.vertical) {
       _verticalFlingAnim?.stop();
+      _verticalZoomAnim?.stop();
       _verticalZoom = 1.0;
       _verticalOffset = Offset.zero;
       _verticalZoomActive.value = false;
@@ -3574,7 +3575,12 @@ class ReaderScreenState extends State<ReaderScreen>
       // A new chapter is a new strip - the zoom does not carry over.
       _pagedZoomAnim?.stop();
       _pagedZoomActive.value = false;
+      _verticalFlingAnim?.stop();
+      _verticalZoomAnim?.stop();
       _verticalZoom = 1.0;
+      _verticalOffset = Offset.zero;
+      _verticalZoomActive.value = false;
+      _verticalMatrixNotifier.value = Matrix4.identity();
 
       // Mount the pager / vertical list directly on the target page's raw slot
       // so Frame 1 never flashes rawIndex 0 (PREVIOUS or START OF BOOK) while
@@ -4734,7 +4740,11 @@ class ReaderScreenState extends State<ReaderScreen>
     bool coalesce = true,
   }) {
     if (_pagerIdle) {
-      if (!coalesce) {
+      if (coalesce) {
+        _idleWork
+          ..clear()
+          ..add(action);
+      } else {
         _criticalIdleWork.add(action);
       }
       // Debounce even when idle so that rapid consecutive page turns coalesce
@@ -4747,8 +4757,10 @@ class ReaderScreenState extends State<ReaderScreen>
         for (final item in critical) {
           item();
         }
-        if (coalesce) {
-          action();
+        final pending = List<VoidCallback>.from(_idleWork);
+        _idleWork.clear();
+        for (final item in pending) {
+          item();
         }
       });
       return;
@@ -5077,8 +5089,6 @@ class ReaderScreenState extends State<ReaderScreen>
     // The top edge is the anchor, not the centre: a page shorter than the
     // viewport would put the centre on the NEXT page, so the reader would
     // be told they had already moved on.
-    final layout = _verticalLayout;
-
     // The very END of the strip is decided by the scroll position itself:
     // the tile heights are only known once the tiles have been laid out,
     // so the index mapping can still lag behind the real geometry and the
@@ -5104,12 +5114,13 @@ class ReaderScreenState extends State<ReaderScreen>
         }
         return;
       }
+      final layout = _verticalLayout;
       _handleDisplayIndex((layout.itemCount - 1).clamp(0, layout.itemCount));
       return;
     }
 
     final liveRaw = _visibleVerticalRawIndex();
-    _handleDisplayIndex(liveRaw ?? layout.itemAt(controller.offset));
+    _handleDisplayIndex(liveRaw ?? _verticalLayout.itemAt(controller.offset));
   }
 
   Future<void> _saveProgress({
@@ -5554,8 +5565,8 @@ class ReaderScreenState extends State<ReaderScreen>
       _clearPagedStepTarget();
       _syncPagedZoomLock();
     }
+    _pageIndex = target;
     _pageNotifier.value = target;
-    setState(() => _pageIndex = target);
     _armActivePageGate(_chapterIndex, target);
     _prefetchAheadImages();
   }
@@ -6442,6 +6453,9 @@ class ReaderScreenState extends State<ReaderScreen>
       },
       onChangeEnd: (_) {
         _isScrubbingSlider = false;
+        _prefetchAheadImages();
+        _checkSmartNextChapterBuffering();
+        _checkPrevChapterBuffering();
         _showOverlay();
       },
       onPageChanged: (target) {

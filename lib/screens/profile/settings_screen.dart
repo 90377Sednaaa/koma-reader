@@ -438,14 +438,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
         return (s.id, s.name, lang);
       },
     );
-    final tracker = Provider.of<TrackerProvider?>(context);
-    final aniListAccount =
-        (tracker != null && tracker.isConnected) ? tracker.account : null;
+    final trackerState = context.select<TrackerProvider?, (bool, String?)>(
+      (t) => (t?.isConnected ?? false, t?.account?.username),
+    );
     final integrationsSubtitle =
-        aniListAccount != null && aniListAccount.username.trim().isNotEmpty
-            ? 'Connected as ${aniListAccount.username.trim()}'
+        trackerState.$1 && (trackerState.$2?.trim().isNotEmpty ?? false)
+            ? 'Connected as ${trackerState.$2!.trim()}'
             : 'AniList tracking';
-    final hasDownloads = Provider.of<DownloadService?>(context) != null;
+    final hasDownloads = context.read<DownloadService?>() != null;
 
     final sourceSubtitle = primarySource.$3 != null
         ? '${primarySource.$2} (${primarySource.$3})'

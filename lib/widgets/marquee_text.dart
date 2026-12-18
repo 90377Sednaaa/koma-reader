@@ -82,7 +82,9 @@ class _MarqueeTextState extends State<MarqueeText> {
       maxLines: 1,
       textDirection: Directionality.maybeOf(context) ?? TextDirection.ltr,
     )..layout(minWidth: 0, maxWidth: double.infinity);
-    return textPainter.size.width;
+    final width = textPainter.size.width;
+    textPainter.dispose();
+    return width;
   }
 
   void _checkOverflowAndAnimate() {

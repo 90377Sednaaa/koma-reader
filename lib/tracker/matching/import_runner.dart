@@ -5,6 +5,7 @@ import '../../providers/bookmark_provider.dart';
 import '../../providers/catalog_provider.dart';
 import '../../providers/tracker_provider.dart';
 import '../../services/chapter_source.dart';
+import '../../services/title_normalizer.dart';
 import '../anilist/anilist_models.dart';
 import 'match_engine.dart';
 
@@ -83,8 +84,7 @@ class ImportRunner {
   void cancel() => _cancelled = true;
   bool get isCancelled => _cancelled;
 
-  String _normalize(String s) =>
-      s.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '');
+  String _normalize(String s) => normalizeTitleForMatch(s);
 
   SourceEntry? _candidateFor(
       AniListMediaListEntry entry, Map<String, SourceMatch?> matches) {

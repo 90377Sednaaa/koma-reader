@@ -24,6 +24,7 @@ class LocalProgressStore {
   final KomaDatabase? _dbOverride;
   SharedPreferences? _prefs;
   bool _loaded = false;
+  Future<void>? _loading;
 
   final Map<String, Bookmark> _rows = {};
 
@@ -35,8 +36,19 @@ class LocalProgressStore {
 
   /// Decodes persisted rows into memory. Safe to call repeatedly; writes
   /// call it first so a stray early upsert cannot wipe persisted state.
-  Future<void> load() async {
-    _rows.clear();
+  Future<void> load() {
+    if (_loaded) return Future<void>.value();
+    final inflight = _loading;
+    if (inflight != null) return inflight;
+    final future = _loadInternal();
+    _loading = future;
+    return future.whenComplete(() {
+      if (identical(_loading, future)) _loading = null;
+    });
+  }
+
+  Future<void> _loadInternal() async {
+    final nextRows = <String, Bookmark>{};
     final String? raw;
     if (_useDatabase) {
       raw = await _db.readString(storageKey, legacyPrefs: _prefsOverride);
@@ -49,7 +61,7 @@ class LocalProgressStore {
         final decoded = jsonDecode(raw) as Map<String, dynamic>;
         decoded.forEach((key, value) {
           if (value is Map<String, dynamic>) {
-            _rows[key] = Bookmark.fromMap(key, value);
+            nextRows[key] = Bookmark.fromMap(key, value);
           }
         });
       } catch (_) {
@@ -57,6 +69,9 @@ class LocalProgressStore {
         // the next write re-serializes whatever rows exist in memory.
       }
     }
+    _rows
+      ..clear()
+      ..addAll(nextRows);
     _loaded = true;
   }
 

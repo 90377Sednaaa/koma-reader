@@ -1001,6 +1001,9 @@ class _BackupScreenState extends State<BackupScreen> {
       await MihonExtensionService.instance.memoStore.clear();
       await tracker?.clearMappings();
     }
+    if (!plan.wipeFirst && plan.obsoleteKeys.isNotEmpty) {
+      await bookmarks.deleteKeysForRestore(plan.obsoleteKeys);
+    }
     await bookmarks.restoreBookmarks(plan.savedWrites);
     if (plan.categoriesSeen.isNotEmpty || plan.wipeFirst) {
       await bookmarks.restoreCategories(
@@ -1090,7 +1093,7 @@ class _BackupScreenState extends State<BackupScreen> {
       await restoredPrefs.save();
     }
     if (selection.includeTrackers) {
-      _restoreTrackerMappings(plan);
+      await _restoreTrackerMappings(plan);
     }
     if (!mounted) return;
     setState(() => _importNotice = _Notice(
@@ -1103,7 +1106,7 @@ class _BackupScreenState extends State<BackupScreen> {
   }
 
   /// Best-effort mapping restore; a tracking-off build simply skips it.
-  void _restoreTrackerMappings(RestorePlan plan) {
+  Future<void> _restoreTrackerMappings(RestorePlan plan) async {
     if (plan.trackerMappings.isEmpty) return;
     try {
       final tracker = Provider.of<TrackerProvider>(context, listen: false);
@@ -1121,7 +1124,7 @@ class _BackupScreenState extends State<BackupScreen> {
               coverUrl: b.coverUrl,
             ),
       ];
-      unawaited(tracker.restoreMappings(mappings));
+      await tracker.restoreMappings(mappings);
     } on ProviderNotFoundException {
       // No tracker on this build/harness: nothing to restore.
     }

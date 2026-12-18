@@ -61,7 +61,7 @@ class AppBootstrap extends ChangeNotifier {
     await Future.wait<void>([
       loadTheme().timeout(prefsTimeout).catchError((Object _) {}),
       loadMangaPrefs().timeout(prefsTimeout).catchError((Object _) {}),
-      loadPrimarySource().catchError((Object _) {}),
+      loadPrimarySource().timeout(const Duration(seconds: 2)).catchError((Object _) {}),
     ]);
     timingsMs['prefs'] = sw.elapsedMilliseconds;
 

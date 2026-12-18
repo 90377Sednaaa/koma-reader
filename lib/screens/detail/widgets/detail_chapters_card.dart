@@ -231,9 +231,26 @@ class _ChaptersCardState extends State<_ChaptersCard> {
     );
   }
 
+  Set<String> _completedIdSet = const {};
+  Map<String, int> _ascendingIndexById = const {};
+
+  void _rebuildChapterLookups() {
+    final completed = widget.completedChapterIds;
+    _completedIdSet = completed.isEmpty ? const {} : completed.toSet();
+    final chapters = widget.chapters;
+    if (chapters == null || chapters.isEmpty) {
+      _ascendingIndexById = const {};
+      return;
+    }
+    _ascendingIndexById = {
+      for (var i = 0; i < chapters.length; i++) chapters[i].id: i,
+    };
+  }
+
   @override
   void initState() {
     super.initState();
+    _rebuildChapterLookups();
     _selectedPage = _anchorPageOf(
       chapters: widget.chapters,
       currentIndex: widget.currentIndex,
@@ -244,6 +261,10 @@ class _ChaptersCardState extends State<_ChaptersCard> {
   @override
   void didUpdateWidget(_ChaptersCard oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.chapters, widget.chapters) ||
+        !identical(oldWidget.completedChapterIds, widget.completedChapterIds)) {
+      _rebuildChapterLookups();
+    }
     // Follow the resume anchor when chapters first populate (empty -> non-empty)
     // or the pin/last-read target changes (e.g. after returning from the reader).
     // Do NOT yank the user's current page when a background refresh replaces the
@@ -308,8 +329,7 @@ class _ChaptersCardState extends State<_ChaptersCard> {
         pinnedChapterId: widget.pinnedChapterId,
       );
 
-  bool _isRead(Chapter chapter) =>
-      widget.completedChapterIds.contains(chapter.id);
+  bool _isRead(Chapter chapter) => _completedIdSet.contains(chapter.id);
 
   /// Whether [chapter] survives the active filters.
   ///
@@ -380,9 +400,7 @@ class _ChaptersCardState extends State<_ChaptersCard> {
   int _ascendingIndexOf(Chapter chapter) {
     final chapters = widget.chapters;
     if (chapters == null || chapters.isEmpty) return 0;
-    final index =
-        chapters.indexWhere((c) => identical(c, chapter) || c.id == chapter.id);
-    return index < 0 ? 0 : index;
+    return _ascendingIndexById[chapter.id] ?? 0;
   }
 
   @override

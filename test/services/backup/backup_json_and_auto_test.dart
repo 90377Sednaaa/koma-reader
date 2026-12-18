@@ -68,7 +68,7 @@ void main() {
     ));
     expect(plan.savedWrites, hasLength(1));
     expect(plan.extensionRepos, ['https://example.com/repo/index.min.json']);
-    expect(plan.mutedUpdates, ['wc1']);
+    expect(plan.mutedUpdates, [plan.savedWrites.single.key]);
     expect(plan.libraryDisplayPrefs['displayMode'], 'list');
   });
 

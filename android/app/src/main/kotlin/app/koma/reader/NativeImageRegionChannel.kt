@@ -11,13 +11,17 @@ import android.os.Looper
 import app.koma.reader.mihon.NativeImageCache
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -31,6 +35,11 @@ class NativeImageRegionChannel(
     private val mainHandler = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val writeCounter = AtomicInteger(0)
+    // Cap concurrent native BitmapRegionDecoder allocations to prevent OOM
+    // spikes during fast webtoon flings, and deduplicate concurrent slices of
+    // the exact same source file + geometry.
+    private val sliceSemaphore = Semaphore(2)
+    private val inFlightSlices = ConcurrentHashMap<String, CompletableDeferred<List<String>?>>()
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
@@ -45,7 +54,7 @@ class NativeImageRegionChannel(
                 }
                 scope.launch {
                     val tiles = runCatching {
-                        sliceTallImageFile(
+                        sliceTallImageDeduped(
                             sourceFile = File(path),
                             tilesDir = File(context.cacheDir, "koma_tiles"),
                             maxHeight = maxHeight,
@@ -74,6 +83,40 @@ class NativeImageRegionChannel(
                 }
             }
             else -> mainHandler.post { result.notImplemented() }
+        }
+    }
+
+    private suspend fun sliceTallImageDeduped(
+        sourceFile: File,
+        tilesDir: File,
+        maxHeight: Int,
+        tileHeight: Int,
+        maxWidth: Int,
+    ): List<String>? {
+        if (!sourceFile.exists() || sourceFile.length() <= 0L) return null
+        val dedupeKey = "${sourceFile.absolutePath}|${sourceFile.length()}|${sourceFile.lastModified()}|$maxHeight|$tileHeight|$maxWidth"
+        val mine = CompletableDeferred<List<String>?>()
+        val existing = inFlightSlices.putIfAbsent(dedupeKey, mine)
+        if (existing != null) {
+            return existing.await()
+        }
+        return try {
+            val result = sliceSemaphore.withPermit {
+                sliceTallImageFile(
+                    sourceFile = sourceFile,
+                    tilesDir = tilesDir,
+                    maxHeight = maxHeight,
+                    tileHeight = tileHeight,
+                    maxWidth = maxWidth,
+                )
+            }
+            mine.complete(result)
+            result
+        } catch (t: Throwable) {
+            mine.complete(null)
+            throw t
+        } finally {
+            inFlightSlices.remove(dedupeKey, mine)
         }
     }
 
@@ -141,7 +184,9 @@ class NativeImageRegionChannel(
                             }
                             out.flush()
                         }
-                        if (target.exists()) target.delete()
+                        // Rely on atomic POSIX rename replacement instead of
+                        // deleting target first, which opens a FileNotFound
+                        // race window for concurrent ImageProviders.
                         if (!tmp.renameTo(target)) {
                             tmp.copyTo(target, overwrite = true)
                             tmp.delete()

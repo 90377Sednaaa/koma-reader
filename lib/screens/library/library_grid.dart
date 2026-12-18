@@ -272,7 +272,7 @@ class _LibraryGridState extends State<_LibraryGrid> {
               children: [
                 if (KomaExpressions.enabled(context)) ...[
                   Image.asset(
-                    'assets/stickers/library_no_match.png',
+                    'assets/stickers/library_no_match.webp',
                     width: 130,
                     height: 130,
                     fit: BoxFit.contain,

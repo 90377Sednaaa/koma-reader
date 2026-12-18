@@ -149,9 +149,13 @@ class TrackerProvider extends ChangeNotifier {
 
   void attach(
       {required CatalogProvider catalog, required BookmarkProvider bookmarks}) {
+    final bookmarksChanged = !identical(_bookmarks, bookmarks);
     _catalog = catalog;
     _bookmarks = bookmarks;
-    if (_listening || _eventSub != null) _wireEventSubscription();
+    if ((_listening || _eventSub != null) &&
+        (bookmarksChanged || _eventSub == null)) {
+      _wireEventSubscription();
+    }
   }
 
   void startListening() {
@@ -306,9 +310,18 @@ class TrackerProvider extends ChangeNotifier {
 
   Future<void> _persistRepairedMappings(
       List<TrackerMangaMapping> mappings) async {
+    final repo = _repository;
+    if (repo is LocalTrackerRepository) {
+      try {
+        await repo.saveMappingsBatch(uid, mappings);
+      } catch (_) {
+        // Best-effort: the in-memory map already serves this session.
+      }
+      return;
+    }
     for (final mapping in mappings) {
       try {
-        await _repository.saveMapping(uid, mapping);
+        await repo.saveMapping(uid, mapping);
       } catch (_) {
         // Best-effort: the in-memory map already serves this session.
       }
@@ -528,7 +541,9 @@ class TrackerProvider extends ChangeNotifier {
     final mapping = _mappingsByKey[bookmarkKey];
     if (mapping == null || !isConnected || !_settings.syncRatings) return;
     final clamped = score100.clamp(0, 100);
-    await _sync.pushScore(uid: uid, mapping: mapping, score100: clamped);
+    final ok =
+        await _sync.pushScore(uid: uid, mapping: mapping, score100: clamped);
+    if (!ok) return;
     _mappingsByKey[bookmarkKey] =
         mapping.copyWith(score100: clamped.toDouble());
     notifyListeners();

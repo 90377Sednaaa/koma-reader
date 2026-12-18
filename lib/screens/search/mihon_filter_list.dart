@@ -9,7 +9,7 @@ import 'mihon_select_picker.dart';
 /// Tachiyomi's tri-state accent colors: include is green, exclude is the
 /// app-wide danger red.
 const Color _kIncludeGreen = Color(0xFF00E676);
-const Color _kExcludeRed = Color(0xFFFF5370);
+const Color _kExcludeRed = AppColors.danger;
 
 /// How many chips a group renders before folding. Long vocabularies (external source
 /// ships ~53 genres) were the reason this sheet dropped frames: every chip was

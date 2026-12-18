@@ -71,7 +71,7 @@ interface CatalogueSource : Source {
  * host would leave the network call hanging. Here the subscription is unsubscribed
  * on cancellation, which lets OkHttp's `Call.await()` cancel the request.
  */
-private suspend fun <T> Observable<T>.awaitSingle(): T = suspendCancellableCoroutine { cont ->
+internal suspend fun <T> Observable<T>.awaitSingle(): T = suspendCancellableCoroutine { cont ->
     val subscription = single().subscribe(
         Action1<T> { value -> if (cont.isActive) cont.resume(value) },
         Action1<Throwable> { error -> if (cont.isActive) cont.resumeWithException(error) }

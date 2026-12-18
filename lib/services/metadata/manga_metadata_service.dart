@@ -65,7 +65,29 @@ class MangaMetadataService extends ChangeNotifier {
   /// Lightweight AniList media ID cache used by features decoupled from
   /// metadata enrichment (such as Suggestions) when `_useAniListMetadata` is
   /// disabled. Never exposes full metadata or triggers UI rebuilds.
+  static const int _maxResolvedIdEntries = 1200;
+  static const int _maxNegativeTitleEntries = 1000;
+  static const int _maxTitleSearchVariants = 5;
+
   final Map<String, int> _resolvedAniListIds = {};
+
+  void _rememberResolvedId(String key, int id) {
+    if (key.isEmpty || id <= 0) return;
+    _resolvedAniListIds.remove(key);
+    _resolvedAniListIds[key] = id;
+    while (_resolvedAniListIds.length > _maxResolvedIdEntries) {
+      _resolvedAniListIds.remove(_resolvedAniListIds.keys.first);
+    }
+  }
+
+  void _rememberNegativeTitle(String normTitle) {
+    if (normTitle.isEmpty) return;
+    _negativeTitleCache.remove(normTitle);
+    _negativeTitleCache.add(normTitle);
+    while (_negativeTitleCache.length > _maxNegativeTitleEntries) {
+      _negativeTitleCache.remove(_negativeTitleCache.first);
+    }
+  }
 
   static const String _legacyStorageKey = 'unified_manga_metadata_cache_v1';
   static const String _storageKey = 'unified_manga_metadata_cache_v2';
@@ -303,7 +325,12 @@ class MangaMetadataService extends ChangeNotifier {
     final titlesToSearch = <String>{
       entry.title,
       ...entry.altTitles,
-    }.where((t) => t.trim().isNotEmpty).toList();
+    }.where((t) {
+      final trimmed = t.trim();
+      if (trimmed.isEmpty) return false;
+      final norm = normalizeTitleForMatch(trimmed);
+      return norm.isEmpty || !_negativeTitleCache.contains(norm);
+    }).take(_maxTitleSearchVariants).toList();
 
     for (final titleQuery in titlesToSearch) {
       try {
@@ -314,13 +341,15 @@ class MangaMetadataService extends ChangeNotifier {
           final matched = _findBestMatch(entry, candidates);
           if (matched != null && matched.id > 0) {
             final directKey = '${entry.sourceId}:${entry.key}';
-            _resolvedAniListIds[directKey] = matched.id;
+            _rememberResolvedId(directKey, matched.id);
             final norm = normalizeTitleForMatch(entry.title);
             if (norm.isNotEmpty) {
-              _resolvedAniListIds[norm] = matched.id;
+              _rememberResolvedId(norm, matched.id);
             }
             return matched.id;
           }
+        } else {
+          _rememberNegativeTitle(normalizeTitleForMatch(titleQuery));
         }
       } catch (e) {
         lastNetworkError = e;
@@ -781,11 +810,17 @@ class MangaMetadataService extends ChangeNotifier {
       }
     }
 
-    // 4. Resolve via title search & TitleCluster matching
+    // 4. Resolve via title search & TitleCluster matching (capped to avoid
+    // multi-minute sequential POST storms on entries with 15-30 alt titles).
     final titlesToSearch = <String>{
       entry.title,
       ...entry.altTitles,
-    }.where((t) => t.trim().isNotEmpty).toList();
+    }.where((t) {
+      final trimmed = t.trim();
+      if (trimmed.isEmpty) return false;
+      final norm = normalizeTitleForMatch(trimmed);
+      return norm.isEmpty || !_negativeTitleCache.contains(norm);
+    }).take(_maxTitleSearchVariants).toList();
 
     for (final titleQuery in titlesToSearch) {
       try {
@@ -798,6 +833,8 @@ class MangaMetadataService extends ChangeNotifier {
             await _cacheMetadata(cacheKey, matched, lookupTitle: entry.title);
             return matched;
           }
+        } else {
+          _rememberNegativeTitle(normalizeTitleForMatch(titleQuery));
         }
       } catch (e) {
         lastNetworkError = e;

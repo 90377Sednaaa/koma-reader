@@ -130,10 +130,13 @@ class ReaderPrefetchQueue {
     _startedOrDone.remove(url);
   }
 
-  /// Drops all waiting requests (e.g. on chapter switch). In-flight requests
-  /// finish cleanly without launching further stale pages.
+  /// Drops all waiting requests (e.g. on chapter switch) and advances the
+  /// generation so slow in-flight requests from the previous chapter cannot
+  /// starve the new chapter's prefetch slots.
   void clearPending() {
     _pending.clear();
+    _generation++;
+    _activeCount = 0;
   }
 
   /// Resets both pending and completed URL tracking (e.g. when clearing cache).

@@ -15,6 +15,7 @@ import '../../widgets/glass/glass.dart';
 
 import '../../providers/tracker_provider.dart';
 import '../../services/chapter_source.dart';
+import '../../services/title_normalizer.dart';
 import '../../widgets/source_logo.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/koma_typography.dart';
@@ -124,8 +125,7 @@ class _AniListImportScreenState extends State<AniListImportScreen> {
     super.dispose();
   }
 
-  String _normalizeTitle(String s) =>
-      s.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '');
+  String _normalizeTitle(String s) => normalizeTitleForMatch(s);
 
   BookmarkProvider? _tryReadBookmarks() {
     final tracker = context.read<TrackerProvider>();

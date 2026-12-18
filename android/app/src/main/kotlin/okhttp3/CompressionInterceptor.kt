@@ -74,9 +74,15 @@ open class CompressionInterceptor(
             chainAlgorithms.add(algorithm)
         }
 
-        var source: BufferedSource = body.source()
-        for (algorithm in chainAlgorithms) {
-            source = algorithm.decompress(source).buffer()
+        val source: BufferedSource = try {
+            var s: BufferedSource = body.source()
+            for (algorithm in chainAlgorithms) {
+                s = algorithm.decompress(s).buffer()
+            }
+            s
+        } catch (t: Throwable) {
+            response.close()
+            throw t
         }
 
         val newBody = object : ResponseBody() {

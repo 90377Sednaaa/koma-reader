@@ -407,7 +407,14 @@ class SyncEngine {
     }
     if (completed) status = TrackerStatus.completed;
 
-    await _pushToAniList(uid, mapping, progress: n, status: status);
+    await _pushToAniList(
+      uid,
+      mapping,
+      progress: n,
+      // Only send status when this progress tick actually changed it, so a
+      // queued outbox status change (e.g. onHold set offline) is not clobbered.
+      status: status != mapping.status ? status : null,
+    );
   }
 
   /// Shared push core for [_flush], [pushStatus], [pushScore], [flushOutbox],
@@ -452,8 +459,11 @@ class SyncEngine {
           status: status,
           scoreRaw: scoreRaw,
         );
-        var next = mapping;
-        if (progress != null && progress > mapping.lastPushedProgress) {
+        // Re-read the latest persisted mapping so concurrent pulls or user
+        // status/score edits during a 429/retry sleep are not clobbered.
+        final latest = await _mappingFor(uid, mapping.bookmarkKey) ?? mapping;
+        var next = latest;
+        if (progress != null && progress > latest.lastPushedProgress) {
           next = next.copyWith(lastPushedProgress: progress);
         }
         if (status != null) {
@@ -490,9 +500,10 @@ class SyncEngine {
         }
       }
     }
+    final latestOnFail = await _mappingFor(uid, mapping.bookmarkKey) ?? mapping;
     await repository.saveMapping(
         uid,
-        mapping.copyWith(
+        latestOnFail.copyWith(
           state: TrackerMappingState.error,
           errorMessage:
               'AniList update failed after $maxAttemptsPerPush attempts: '
@@ -513,7 +524,7 @@ class SyncEngine {
 
   /// Score-only mutation (`0..100` normalized `scoreRaw`, `0` clears the score
   /// on AniList) sharing the engine's retry/backoff policy.
-  Future<void> pushScore({
+  Future<bool> pushScore({
     required String uid,
     required TrackerMangaMapping mapping,
     required int score100,
@@ -648,6 +659,7 @@ class SyncEngine {
     var updated = 0;
     var orphans = 0;
     var positionsApplied = 0;
+    final mappingsToSave = <TrackerMangaMapping>[];
 
     for (final mapping in mappings) {
       final entry = byMediaId[mapping.trackerMangaId];
@@ -656,8 +668,7 @@ class SyncEngine {
         if (mapping.titleSnapshot.isNotEmpty) {
           orphanedTitles.add(mapping.titleSnapshot);
         }
-        await repository.saveMapping(
-            uid, mapping.copyWith(state: TrackerMappingState.orphaned));
+        mappingsToSave.add(mapping.copyWith(state: TrackerMappingState.orphaned));
         continue;
       }
 
@@ -748,9 +759,9 @@ class SyncEngine {
       if (bookmark != null &&
           entry.progress > localProgress &&
           entry.progress > 0) {
-        // Persist the refreshed cache NOW; position fetches are bounded and
-        // may lag a cycle, but the cache must never wait on them.
-        await repository.saveMapping(uid, next);
+        // Queue the refreshed cache write for one batched commit after the
+        // reconcile loop instead of rewriting the full JSON blob per title.
+        mappingsToSave.add(next);
         if (changed || mapping.state != TrackerMappingState.ok) {
           updated++;
           updatedTitles.add(entry.media.titleUserPreferred);
@@ -762,7 +773,7 @@ class SyncEngine {
               mapping.lastSyncedAt ?? DateTime.fromMillisecondsSinceEpoch(0),
         ));
       } else if (changed || mapping.state != TrackerMappingState.ok) {
-        await repository.saveMapping(uid, next);
+        mappingsToSave.add(next);
         updated++;
         updatedTitles.add(entry.media.titleUserPreferred);
       }
@@ -780,6 +791,17 @@ class SyncEngine {
           bookmark != null &&
           bookmark.score100 != next.score100.round()) {
         await applyScore(bookmark.key, next.score100.round());
+      }
+    }
+
+    if (mappingsToSave.isNotEmpty) {
+      final repo = repository;
+      if (repo is LocalTrackerRepository) {
+        await repo.saveMappingsBatch(uid, mappingsToSave);
+      } else {
+        for (final m in mappingsToSave) {
+          await repo.saveMapping(uid, m);
+        }
       }
     }
 

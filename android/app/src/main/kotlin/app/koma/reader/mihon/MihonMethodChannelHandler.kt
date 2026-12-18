@@ -161,10 +161,10 @@ class MihonMethodChannelHandler(
         val safeReply = SafeReply(result, mainHandler, tag)
         val method = call.method
         val startedAt = android.os.SystemClock.elapsedRealtime()
-        // Written BEFORE the work starts: if the process is killed mid-call,
-        // this line is the evidence of which phase died.
-        MihonBreadcrumb.mark("$method begin")
         scope.launch {
+            // Written off the Android Main thread so channel dispatch never
+            // contends on MihonBreadcrumb.lock or starts its HandlerThread.
+            MihonBreadcrumb.mark("$method begin")
             try {
                 when (call.method) {
                     "listExtensions" -> {

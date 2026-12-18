@@ -99,6 +99,7 @@ class _HomeUpdatesPillState extends State<HomeUpdatesPill>
 
     return KomaSpringPresence(
       visible: visible,
+      maintainChildWhenHidden: false,
       slideOffset: const Offset(0, -1.2),
       initialScale: 0.92,
       enterSpring: KomaSprings.expressiveFastSpatial,

@@ -122,8 +122,11 @@ class _DataStorageScreenState extends State<DataStorageScreen> {
   }
 
   String? _downloadedSummary(BuildContext context) {
-    final downloads = Provider.of<DownloadService?>(context);
+    final downloads = context.read<DownloadService?>();
     if (downloads == null) return null;
+    context.select<DownloadService?, (int, int)>(
+      (d) => (d?.store.totalChapterCount ?? 0, d?.store.totalBytes ?? 0),
+    );
     final store = downloads.store;
     final seriesCount = store.titles.values
         .where(

@@ -297,32 +297,49 @@ class ReaderPageImage extends StatelessWidget {
         },
       );
     } else {
-      imageWidget = CachedNetworkImage(
+      // Decode directly via CachedNetworkImageProvider wrapped in ResizeImage
+      // so the page decodes ONCE at bounded resolution and shares the exact
+      // same ImageCache key with prefetched images (passing imageBuilder to
+      // CachedNetworkImage discarded OctoImage's ResizeImage and re-decoded
+      // the raw image at full native resolution).
+      final provider = wrapReaderImageProvider(
+        CachedNetworkImageProvider(
+          url,
+          cacheKey: generation == 0 ? null : '$url#retry$generation',
+          headers: headers,
+          cacheManager: cacheManager,
+        ),
+        maxWidth: memCacheWidth,
+      );
+      imageWidget = Image(
         key: ValueKey('$url#$generation'),
-        imageUrl: url,
-        cacheKey: generation == 0 ? null : '$url#retry$generation',
-        httpHeaders: headers,
-        cacheManager: cacheManager,
-        memCacheWidth: memCacheWidth,
+        image: provider,
         fit: fit,
+        gaplessPlayback: true,
         filterQuality: FilterQuality.medium,
-        fadeInDuration: Duration.zero,
-        fadeOutDuration: Duration.zero,
-        imageBuilder: (_, imageProvider) {
-          onPageSettled?.call();
-          return Image(
-            image: imageProvider,
-            fit: fit,
-            gaplessPlayback: true,
-            filterQuality: FilterQuality.medium,
+        frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
+          if (wasSynchronouslyLoaded || frame != null) {
+            onPageSettled?.call();
+            return child;
+          }
+          return _PagePlaceholder(
+            aspectRatio: knownAspectRatio,
+            backgroundColor: backgroundColor,
           );
         },
-        progressIndicatorBuilder: (_, _, progress) => _PagePlaceholder(
-          progress: progress.progress,
-          aspectRatio: knownAspectRatio,
-          backgroundColor: backgroundColor,
-        ),
-        errorWidget: (_, _, _) {
+        loadingBuilder: (context, child, loadingProgress) {
+          if (loadingProgress == null) return child;
+          final expected = loadingProgress.expectedTotalBytes;
+          final progress = expected != null && expected > 0
+              ? loadingProgress.cumulativeBytesLoaded / expected
+              : null;
+          return _PagePlaceholder(
+            progress: progress,
+            aspectRatio: knownAspectRatio,
+            backgroundColor: backgroundColor,
+          );
+        },
+        errorBuilder: (_, _, _) {
           onPageError?.call();
           onPageSettled?.call();
           return _failureBody(knownAspectRatio);

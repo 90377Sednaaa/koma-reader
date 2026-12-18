@@ -665,23 +665,27 @@ class DownloadService extends ChangeNotifier {
 
     for (final entry in summary.chapterIdsByTitle.entries) {
       final key = entry.key;
-      for (final chapterId in entry.value) {
+      final chapterIds = entry.value;
+      for (final chapterId in chapterIds) {
         await _cancelActiveMatching(
           (t) => t.key == key && t.id == chapterId,
           'read chapter deleted',
         );
         _queue.removeWhere((t) => t.key == key && t.id == chapterId);
         _failed.remove('$key\x00$chapterId');
-        await store.removeChapter(key, chapterId);
+      }
+      await store.removeChapters(key, chapterIds);
+      final safeKey = _sanitize(key);
+      for (final chapterId in chapterIds) {
         await _deleteDir(
-          Directory('${root.path}/${_sanitize(key)}/${_sanitize(chapterId)}'),
+          Directory('${root.path}/$safeKey/${_sanitize(chapterId)}'),
         );
       }
       if (store.chapterCount(key) == 0 &&
           !_queue.any((t) => t.key == key) &&
           !_activeBySource.values.any((t) => t.key == key)) {
         await store.removeTitle(key);
-        await _deleteDir(Directory('${root.path}/${_sanitize(key)}'));
+        await _deleteDir(Directory('${root.path}/$safeKey'));
       }
     }
     _notify();

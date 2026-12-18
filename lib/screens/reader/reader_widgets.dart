@@ -237,7 +237,7 @@ class _ReaderError extends StatelessWidget {
           children: [
             if (KomaExpressions.enabled(context)) ...[
               Image.asset(
-                'assets/stickers/disconnected.png',
+                'assets/stickers/disconnected.webp',
                 width: 124,
                 height: 124,
                 fit: BoxFit.contain,

@@ -20,6 +20,7 @@ import java.io.File
 import java.io.InterruptedIOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 class NetworkHelper {
 
@@ -38,8 +39,12 @@ class NetworkHelper {
     /** Runtime-switchable DNS-over-HTTPS resolver shared by [client]. */
     private val dohDns = SwitchableDohDns()
 
+    /** Guards one-time init so hot image fetches never lock prefs or race DoH. */
+    private val contextAttached = AtomicBoolean(false)
+
     /** Must be called before the [client] is first accessed (see manager init). */
     fun attachContext(context: Context) {
+        if (!contextAttached.compareAndSet(false, true)) return
         val app = context.applicationContext
         appContext = app
         CloudflareSolver.attach(context)
@@ -102,12 +107,14 @@ class NetworkHelper {
             .callTimeout(60, TimeUnit.SECONDS)
             .addInterceptor(UncaughtExceptionInterceptor())
             .addInterceptor(UserAgentInterceptor(defaultUserAgent))
-            .addInterceptor(RateLimitInterceptor())
             // Must run before CloudflareInterceptor: the solver reads the UA
             // from the request it is handed, and a clearance is only valid for
             // the UA that minted it.
             .addInterceptor(ClearanceUserAgentInterceptor())
             .addInterceptor(CloudflareInterceptor())
+            // Network interceptor so OkHttp disk-cache hits return immediately
+            // without paying the per-host 150ms sleep.
+            .addNetworkInterceptor(RateLimitInterceptor())
         // GET()/POST() set a 10-minute CacheControl; without a Cache attached
         // those directives are ignored, so no response is ever stored.
         httpCache?.let { builder.cache(it) }
@@ -173,6 +180,9 @@ private class RateLimitInterceptor : Interceptor {
     private val minIntervalMs = 150L
 
     override fun intercept(chain: Interceptor.Chain): Response {
+        if (chain.call().isCanceled()) {
+            throw InterruptedIOException("Canceled before rate-limit wait")
+        }
         val host = chain.request().url.host
         val waitMs = synchronized(lock) {
             val now = SystemClock.elapsedRealtime()
@@ -189,6 +199,9 @@ private class RateLimitInterceptor : Interceptor {
             } catch (e: InterruptedException) {
                 Thread.currentThread().interrupt()
                 throw InterruptedIOException("Rate-limit sleep interrupted").apply { initCause(e) }
+            }
+            if (chain.call().isCanceled()) {
+                throw InterruptedIOException("Canceled during rate-limit wait")
             }
         }
         return chain.proceed(chain.request())

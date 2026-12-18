@@ -220,10 +220,19 @@ class UpdatesProvider extends ChangeNotifier {
   /// Unmodifiable snapshot of recorded updates keyed by bookmark key.
   Map<String, TitleUpdate> get updatesByKey => Map.unmodifiable(_updates);
 
+  int _totalNewTitlesRevision = -1;
+  int _totalNewTitlesCache = 0;
+
   /// Count of titles currently holding at least one unseen newly detected chapter.
-  int get totalNewTitlesCount => _updates.values
-      .where((u) => u.newCount > 0 && !isMuted(u.key) && !isRead(u))
-      .length;
+  int get totalNewTitlesCount {
+    if (_totalNewTitlesRevision != _revision) {
+      _totalNewTitlesCache = _updates.values
+          .where((u) => u.newCount > 0 && !isMuted(u.key) && !isRead(u))
+          .length;
+      _totalNewTitlesRevision = _revision;
+    }
+    return _totalNewTitlesCache;
+  }
 
   /// Marks any unseen update notification for [key] as read (e.g. when the
   /// user opens that title's detail page from Library).
@@ -344,7 +353,6 @@ class UpdatesProvider extends ChangeNotifier {
     notifyListeners();
     await persisted;
     await baselinePut;
-    await _updatesStore.save(_updates, lastCheck: _lastCheck);
   }
 
   /// Dismisses all unread update notifications and persists read state immediately.
@@ -365,7 +373,6 @@ class UpdatesProvider extends ChangeNotifier {
     await _reads.markAllRead(keys);
     notifyListeners();
     await _known.putAll(baselines);
-    await _updatesStore.save(_updates, lastCheck: _lastCheck);
     unawaited(_notificationService.cancel());
   }
 
@@ -379,7 +386,6 @@ class UpdatesProvider extends ChangeNotifier {
       await _known.put(update.key, prevBaseline);
     }
     notifyListeners();
-    await _updatesStore.save(_updates, lastCheck: _lastCheck);
   }
 
   /// Raises (never lowers) [update.key]'s stored baseline to

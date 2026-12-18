@@ -29,14 +29,17 @@ class DownloadStore {
   /// Storage key backing the whole registry.
   static const String storageKey = 'downloads';
 
+  static final RegExp _sanitizeRe = RegExp(r'[^A-Za-z0-9._-]');
+  static final RegExp _extRe = RegExp(r'^[a-z0-9]+$');
+
   /// Path segment sanitizer ensuring directory names are filesystem-safe.
-  static String sanitize(String s) =>
-      s.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
+  static String sanitize(String s) => s.replaceAll(_sanitizeRe, '_');
 
   final SharedPreferences? _prefsOverride;
   final KomaDatabase? _dbOverride;
   SharedPreferences? _prefs;
   bool _loaded = false;
+  Future<void>? _loading;
 
   Map<String, Map<String, dynamic>> _titles = {};
   final Map<String, String> _urlPaths = {};
@@ -57,11 +60,12 @@ class DownloadStore {
     await load();
   }
 
-  void _parseLegacyPayload(String raw) {
+  void _parseLegacyPayload(String raw, [Map<String, Map<String, dynamic>>? target]) {
+    final dest = target ?? _titles;
     try {
       final decoded = jsonDecode(raw) as Map<String, dynamic>;
       decoded.forEach((key, value) {
-        if (value is Map<String, dynamic>) _titles[key] = value;
+        if (value is Map<String, dynamic>) dest[key] = value;
       });
     } catch (_) {
       // Corrupt payloads degrade to an empty registry rather than crashing.
@@ -69,9 +73,19 @@ class DownloadStore {
   }
 
   /// Decodes persisted rows into memory. Safe to call repeatedly.
-  Future<void> load() async {
-    _titles = {};
-    _urlPaths.clear();
+  Future<void> load() {
+    if (_loaded) return Future<void>.value();
+    final inflight = _loading;
+    if (inflight != null) return inflight;
+    final future = _loadInternal();
+    _loading = future;
+    return future.whenComplete(() {
+      if (identical(_loading, future)) _loading = null;
+    });
+  }
+
+  Future<void> _loadInternal() async {
+    final nextTitles = <String, Map<String, dynamic>>{};
 
     final sqlDb = await _openSqlDb();
     if (sqlDb != null) {
@@ -104,7 +118,7 @@ class DownloadStore {
             record['allChapters'] = jsonDecode(allChaptersJson);
           } catch (_) {}
         }
-        _titles[key] = record;
+        nextTitles[key] = record;
       }
 
       final chapterRows = await sqlDb.query(KomaDatabase.tableDownloads);
@@ -112,7 +126,7 @@ class DownloadStore {
         final key = row['bookmark_key'] as String? ?? '';
         final chId = row['chapter_id'] as String? ?? '';
         if (key.isEmpty || chId.isEmpty) continue;
-        final title = _titles.putIfAbsent(
+        final title = nextTitles.putIfAbsent(
           key,
           () => <String, dynamic>{
             'sourceId': '',
@@ -148,19 +162,20 @@ class DownloadStore {
         };
       }
 
-      if (_titles.isEmpty) {
+      if (nextTitles.isEmpty) {
         // One-time migration for any unmigrated SharedPreferences/kv_store blob.
         final legacyRaw =
             await _db.readString(storageKey, legacyPrefs: _prefsOverride);
         if (legacyRaw != null && legacyRaw.isNotEmpty) {
-          _parseLegacyPayload(legacyRaw);
-          if (_titles.isNotEmpty) {
-            await _writeAllSql(sqlDb, _titles);
+          _parseLegacyPayload(legacyRaw, nextTitles);
+          if (nextTitles.isNotEmpty) {
+            await _writeAllSql(sqlDb, nextTitles);
           }
           await _db.remove(storageKey);
         }
       }
 
+      _titles = nextTitles;
       _rebuildIndex();
       _loaded = true;
       return;
@@ -174,8 +189,9 @@ class DownloadStore {
       raw = prefs.getString(storageKey);
     }
     if (raw != null && raw.isNotEmpty) {
-      _parseLegacyPayload(raw);
+      _parseLegacyPayload(raw, nextTitles);
     }
+    _titles = nextTitles;
     _rebuildIndex();
     _loaded = true;
   }
@@ -185,13 +201,14 @@ class DownloadStore {
     _titles.forEach((key, title) {
       final chapters = title['chapters'];
       if (chapters is! Map<String, dynamic>) return;
+      final safeKey = sanitize(key);
       chapters.forEach((chapterId, raw) {
         if (raw is! Map<String, dynamic>) return;
         final pages = raw['pages'];
         if (pages is! List) return;
+        final safeChapterId = sanitize(chapterId);
         for (var i = 0; i < pages.length; i++) {
-          _urlPaths['${pages[i]}'] =
-              '${sanitize(key)}/${sanitize(chapterId)}/$i${_extOf(pages[i])}';
+          _urlPaths['${pages[i]}'] = '$safeKey/$safeChapterId/$i${_extOf(pages[i])}';
         }
       });
     });
@@ -203,7 +220,7 @@ class DownloadStore {
     final slash = clean.lastIndexOf('/');
     if (dot > slash && dot >= 0) {
       final ext = clean.substring(dot + 1).toLowerCase();
-      if (ext.length <= 5 && RegExp(r'^[a-z0-9]+$').hasMatch(ext)) {
+      if (ext.length <= 5 && _extRe.hasMatch(ext)) {
         return '.$ext';
       }
     }
@@ -657,9 +674,10 @@ class DownloadStore {
       'downloadedAt': DateTime.now().millisecondsSinceEpoch,
     };
     (title['chapters'] as Map<String, dynamic>)[chapterId] = chapterMap;
+    final safeKey = sanitize(key);
+    final safeChapterId = sanitize(chapterId);
     for (var i = 0; i < pages.length; i++) {
-      _urlPaths[pages[i]] =
-          '${sanitize(key)}/${sanitize(chapterId)}/$i${_extOf(pages[i])}';
+      _urlPaths[pages[i]] = '$safeKey/$safeChapterId/$i${_extOf(pages[i])}';
     }
     final sqlDb = await _openSqlDb();
     if (sqlDb != null) {
@@ -673,21 +691,36 @@ class DownloadStore {
     await _persistLegacy();
   }
 
-  Future<void> removeChapter(String key, String chapterId) async {
+  Future<void> removeChapters(String key, Iterable<String> chapterIds) async {
     await _ensureLoaded();
     final chapters = _titles[key]?['chapters'] as Map<String, dynamic>?;
-    if (chapters == null || chapters.remove(chapterId) == null) return;
+    if (chapters == null) return;
+    final removed = <String>[];
+    for (final chapterId in chapterIds) {
+      if (chapters.remove(chapterId) != null) removed.add(chapterId);
+    }
+    if (removed.isEmpty) return;
     _rebuildIndex();
     final sqlDb = await _openSqlDb();
     if (sqlDb != null) {
-      await sqlDb.delete(
-        KomaDatabase.tableDownloads,
-        where: 'bookmark_key = ? AND chapter_id = ?',
-        whereArgs: [key, chapterId],
-      );
+      await sqlDb.transaction((txn) async {
+        final batch = txn.batch();
+        for (final chapterId in removed) {
+          batch.delete(
+            KomaDatabase.tableDownloads,
+            where: 'bookmark_key = ? AND chapter_id = ?',
+            whereArgs: [key, chapterId],
+          );
+        }
+        await batch.commit(noResult: true);
+      });
       return;
     }
     await _persistLegacy();
+  }
+
+  Future<void> removeChapter(String key, String chapterId) async {
+    await removeChapters(key, [chapterId]);
   }
 
   Future<void> removeTitle(String key) async {

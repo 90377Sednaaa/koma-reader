@@ -75,11 +75,12 @@ int? readerDecodeWidth(
   double zoomHeadroom = kReaderDecodeZoomHeadroom,
 }) {
   if (scaleType == ReaderScaleType.originalSize) return null;
-  final mq = MediaQuery.maybeOf(context);
-  if (mq == null || mq.size.width <= 0) return null;
+  final size = MediaQuery.maybeSizeOf(context);
+  if (size == null || size.width <= 0) return null;
+  final dpr = MediaQuery.maybeDevicePixelRatioOf(context) ?? 1.0;
   return readerDecodeWidthForMetrics(
-    logicalWidth: mq.size.width,
-    devicePixelRatio: mq.devicePixelRatio,
+    logicalWidth: size.width,
+    devicePixelRatio: dpr,
     scaleType: scaleType,
     zoomHeadroom: zoomHeadroom,
   );

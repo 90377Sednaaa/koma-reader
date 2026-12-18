@@ -49,6 +49,24 @@ class LocalTrackerRepository implements TrackerRepository {
   final Map<String, StreamController<TrackerAccount?>> _accountControllers = {};
   final Map<String, StreamController<List<TrackerMangaMapping>>>
       _mappingsControllers = {};
+  final Map<String, Future<void>> _writeTails = {};
+  final Map<String, Map<String, TrackerMangaMapping>> _mappingsCache = {};
+
+  /// Serializes read-modify-write mutations per tracker so parallel workers
+  /// (e.g. ImportRunner) never drop sibling mappings on the shared JSON blob.
+  Future<T> _serialized<T>(String trackerId, Future<T> Function() action) {
+    final prev = _writeTails[trackerId] ?? Future<void>.value();
+    final completer = Completer<T>();
+    final next = prev.catchError((_) {}).then((_) async {
+      try {
+        completer.complete(await action());
+      } catch (e, st) {
+        completer.completeError(e, st);
+      }
+    });
+    _writeTails[trackerId] = next;
+    return completer.future;
+  }
 
   static String _accountKey(String trackerId) => 'tracker_account_$trackerId';
   static String _mappingsKey(String trackerId) => 'tracker_mappings_$trackerId';
@@ -117,12 +135,17 @@ class LocalTrackerRepository implements TrackerRepository {
 
   Future<Map<String, TrackerMangaMapping>> _readMappingsMap(
       String trackerId) async {
+    final cached = _mappingsCache[trackerId];
+    if (cached != null) return Map<String, TrackerMangaMapping>.of(cached);
     final raw = await _db.readString(
       _mappingsKey(trackerId),
       legacyPrefs: _prefsOverride,
     );
     final result = <String, TrackerMangaMapping>{};
-    if (raw == null || raw.isEmpty) return result;
+    if (raw == null || raw.isEmpty) {
+      _mappingsCache[trackerId] = result;
+      return Map<String, TrackerMangaMapping>.of(result);
+    }
     try {
       final decoded = jsonDecode(raw);
       if (decoded is Map<String, dynamic>) {
@@ -133,7 +156,8 @@ class LocalTrackerRepository implements TrackerRepository {
         });
       }
     } catch (_) {}
-    return result;
+    _mappingsCache[trackerId] = result;
+    return Map<String, TrackerMangaMapping>.of(result);
   }
 
   Future<void> _writeMappingsMap(
@@ -149,6 +173,7 @@ class LocalTrackerRepository implements TrackerRepository {
       encoded,
       fallbackPrefs: _prefsOverride,
     );
+    _mappingsCache[trackerId] = Map<String, TrackerMangaMapping>.of(mappings);
     if (_mappingsControllers.containsKey(trackerId) &&
         !_mappingsControllers[trackerId]!.isClosed) {
       _mappingsControllers[trackerId]!.add(mappings.values.toList(growable: false));
@@ -172,19 +197,21 @@ class LocalTrackerRepository implements TrackerRepository {
   }
 
   @override
-  Future<void> saveMapping(String uid, TrackerMangaMapping mapping) async {
-    final map = await _readMappingsMap(mapping.tracker);
-    map[mapping.documentId] = mapping;
-    await _writeMappingsMap(mapping.tracker, map);
-  }
+  Future<void> saveMapping(String uid, TrackerMangaMapping mapping) =>
+      _serialized(mapping.tracker, () async {
+        final map = await _readMappingsMap(mapping.tracker);
+        map[mapping.documentId] = mapping;
+        await _writeMappingsMap(mapping.tracker, map);
+      });
 
   @override
   Future<void> deleteMapping(
-      String uid, String trackerId, int trackerMangaId) async {
-    final map = await _readMappingsMap(trackerId);
-    if (map.remove('$trackerId:$trackerMangaId') == null) return;
-    await _writeMappingsMap(trackerId, map);
-  }
+      String uid, String trackerId, int trackerMangaId) =>
+      _serialized(trackerId, () async {
+        final map = await _readMappingsMap(trackerId);
+        if (map.remove('$trackerId:$trackerMangaId') == null) return;
+        await _writeMappingsMap(trackerId, map);
+      });
 }
 
 /// Batched persistence helpers for [LocalTrackerRepository] so backup restores
@@ -201,15 +228,18 @@ extension LocalTrackerRepositoryBatch on LocalTrackerRepository {
       byTracker.putIfAbsent(m.tracker, () => []).add(m);
     }
     for (final entry in byTracker.entries) {
-      final map = await _readMappingsMap(entry.key);
-      for (final m in entry.value) {
-        map[m.documentId] = m;
-      }
-      await _writeMappingsMap(entry.key, map);
+      await _serialized(entry.key, () async {
+        final map = await _readMappingsMap(entry.key);
+        for (final m in entry.value) {
+          map[m.documentId] = m;
+        }
+        await _writeMappingsMap(entry.key, map);
+      });
     }
   }
 
-  Future<void> clearMappingsForTracker(String uid, String trackerId) async {
-    await _writeMappingsMap(trackerId, const {});
-  }
+  Future<void> clearMappingsForTracker(String uid, String trackerId) =>
+      _serialized(trackerId, () async {
+        await _writeMappingsMap(trackerId, const {});
+      });
 }

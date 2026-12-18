@@ -4,6 +4,7 @@ import eu.kanade.tachiyomi.network.HttpException
 import eu.kanade.tachiyomi.network.NetworkHelper
 import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.source.CatalogueSource
+import eu.kanade.tachiyomi.source.awaitSingle
 import eu.kanade.tachiyomi.source.model.FilterList
 import eu.kanade.tachiyomi.source.model.MangasPage
 import eu.kanade.tachiyomi.source.model.Page
@@ -166,7 +167,7 @@ abstract class HttpSource : CatalogueSource {
                         mangaDetailsParse(response).apply { initialized = true }
                     }
                 } catch (_: UnsupportedOperationException) {
-                    fetchMangaDetails(manga).toBlocking().single()
+                    fetchMangaDetails(manga).awaitSingle()
                 }
             }
         } else {
@@ -179,7 +180,7 @@ abstract class HttpSource : CatalogueSource {
                         chapterListParse(response)
                     }
                 } catch (_: UnsupportedOperationException) {
-                    fetchChapterList(manga).toBlocking().single()
+                    fetchChapterList(manga).awaitSingle()
                 }
             }
         } else {
@@ -207,7 +208,7 @@ abstract class HttpSource : CatalogueSource {
                 pageListParse(response)
             }
         } catch (_: UnsupportedOperationException) {
-            fetchPageList(chapter).toBlocking().single()
+            fetchPageList(chapter).awaitSingle()
         }
     }
 
@@ -239,7 +240,7 @@ abstract class HttpSource : CatalogueSource {
                 imageUrlParse(response)
             }
         } catch (_: UnsupportedOperationException) {
-            fetchImageUrl(page).toBlocking().single()
+            fetchImageUrl(page).awaitSingle()
         }
     }
 

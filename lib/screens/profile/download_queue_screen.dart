@@ -606,12 +606,12 @@ class _DownloadStorageTab extends StatelessWidget {
                     width: 40,
                     height: 40,
                     decoration: BoxDecoration(
-                      color: colors.primary.withValues(alpha: 0.14),
+                      color: colors.surfaceHigh,
                       borderRadius: BorderRadius.circular(12),
                     ),
                     child: Icon(
                       Icons.sd_storage_outlined,
-                      color: colors.primary,
+                      color: colors.textPrimary,
                       size: 22,
                     ),
                   ),
@@ -859,7 +859,7 @@ class _StorageSeriesTile extends StatelessWidget {
                     value: 'delete_all',
                     child: Text(
                       'Delete all downloads',
-                      style: TextStyle(color: AppColors.secondary),
+                      style: TextStyle(color: AppColors.danger),
                     ),
                   ),
                 ],

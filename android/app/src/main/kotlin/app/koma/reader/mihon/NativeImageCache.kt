@@ -1,5 +1,6 @@
 package app.koma.reader.mihon
 
+import eu.kanade.tachiyomi.network.await
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -39,8 +40,10 @@ class NativeImageCache(
         val deferred: CompletableDeferred<File>,
     ) {
         val callRef = AtomicReference<Call?>(null)
-        val tags: MutableSet<String> =
-            Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
+        // Reference-counted per tag so two callers sharing the same
+        // (sourceId, pool, url, tag) do not strip each other's cancel handle
+        // when one exits early.
+        val tagCounts = ConcurrentHashMap<String, AtomicInteger>()
     }
 
     private val inFlight = ConcurrentHashMap<String, InFlightFetch>()
@@ -138,7 +141,7 @@ class NativeImageCache(
     }
 
     private fun attachTag(entry: InFlightFetch, tagKey: String) {
-        entry.tags.add(tagKey)
+        entry.tagCounts.computeIfAbsent(tagKey) { AtomicInteger(0) }.incrementAndGet()
         val bucket = activeFetchesByTag.computeIfAbsent(tagKey) {
             Collections.newSetFromMap(ConcurrentHashMap<InFlightFetch, Boolean>())
         }
@@ -146,16 +149,19 @@ class NativeImageCache(
     }
 
     private fun detachTag(entry: InFlightFetch, tagKey: String) {
-        entry.tags.remove(tagKey)
-        activeFetchesByTag[tagKey]?.let { bucket ->
-            bucket.remove(entry)
-            if (bucket.isEmpty()) {
-                activeFetchesByTag.remove(tagKey, bucket)
+        val count = entry.tagCounts[tagKey] ?: return
+        if (count.decrementAndGet() <= 0) {
+            entry.tagCounts.remove(tagKey, count)
+            activeFetchesByTag[tagKey]?.let { bucket ->
+                bucket.remove(entry)
+                if (bucket.isEmpty()) {
+                    activeFetchesByTag.remove(tagKey, bucket)
+                }
             }
         }
     }
 
-    private fun downloadAtomically(
+    private suspend fun downloadAtomically(
         target: File,
         client: OkHttpClient,
         request: Request,
@@ -167,7 +173,7 @@ class NativeImageCache(
 
         val call = client.newCall(request)
         entry.callRef.set(call)
-        if (entry.tags.isEmpty()) {
+        if (entry.tagCounts.isEmpty()) {
             // Cancelled before the call was constructed.
             call.cancel()
         }
@@ -177,7 +183,9 @@ class NativeImageCache(
             "${target.name}.${System.nanoTime()}.tmp",
         )
         try {
-            call.execute().use { response ->
+            // Cancellable OkHttp enqueue so withTimeoutOrNull aborts DNS /
+            // connect / TTFB immediately instead of blocking Dispatchers.IO.
+            call.await().use { response ->
                 if (!response.isSuccessful) {
                     throw IOException("HTTP ${response.code} fetching image")
                 }
@@ -225,7 +233,7 @@ class NativeImageCache(
         if (tag == null) {
             for (set in activeFetchesByTag.values) {
                 for (entry in set) {
-                    entry.tags.clear()
+                    entry.tagCounts.clear()
                     entry.callRef.get()?.let { runCatching { it.cancel() } }
                 }
             }
@@ -234,10 +242,10 @@ class NativeImageCache(
         }
         val bucket = activeFetchesByTag.remove(tag) ?: return
         for (entry in bucket) {
-            entry.tags.remove(tag)
+            entry.tagCounts.remove(tag)
             // Only cancel the underlying OkHttp call if no other caller tag
             // is still awaiting this deduplicated fetch.
-            if (entry.tags.isEmpty()) {
+            if (entry.tagCounts.isEmpty()) {
                 entry.callRef.get()?.let { runCatching { it.cancel() } }
             }
         }

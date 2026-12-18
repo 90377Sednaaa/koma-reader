@@ -5,7 +5,7 @@ import 'package:koma/screens/reader/reader_page_image.dart';
 
 void main() {
   group('ReaderPageImage', () {
-    testWidgets('renders CachedNetworkImage with custom fit', (tester) async {
+    testWidgets('renders single Image backed by ResizeImage<CachedNetworkImageProvider> with custom fit', (tester) async {
       await tester.pumpWidget(
         const MaterialApp(
           home: Scaffold(
@@ -18,12 +18,17 @@ void main() {
         ),
       );
 
-      final imageFinder = find.byType(CachedNetworkImage);
+      expect(find.byType(CachedNetworkImage), findsNothing);
+      final imageFinder = find.byType(Image);
       expect(imageFinder, findsOneWidget);
 
-      final cachedImage = tester.widget<CachedNetworkImage>(imageFinder);
-      expect(cachedImage.fit, BoxFit.fitWidth);
-      expect(cachedImage.imageUrl, 'https://example.com/test.jpg');
+      final image = tester.widget<Image>(imageFinder);
+      expect(image.fit, BoxFit.fitWidth);
+      final provider = image.image is ResizeImage
+          ? (image.image as ResizeImage).imageProvider
+          : image.image;
+      expect(provider, isA<CachedNetworkImageProvider>());
+      expect((provider as CachedNetworkImageProvider).url, 'https://example.com/test.jpg');
     });
 
     testWidgets('renders ReaderPageRetryView on error', (tester) async {

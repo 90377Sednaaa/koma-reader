@@ -356,6 +356,7 @@ class MihonExtensionManager(private val context: Context) {
             .map { it.key }
         for (apkName in staleApkMeta) {
             apkMeta.remove(apkName)
+            iconCache.keys.removeIf { it.startsWith("$apkName:") }
         }
         persistSourceIndex()
         persistSourceMeta()
@@ -387,7 +388,6 @@ class MihonExtensionManager(private val context: Context) {
                     cachedApk.lastModified == apkLastModified &&
                     cachedApk.apkSize == apkSize &&
                     indexedIds.isNotEmpty() &&
-                    sourcesByPkg[cachedApk.pkg].isNullOrEmpty() &&
                     indexedIds.all { sourceMeta.containsKey(it) }
                 ) {
                     val sourcesInfo = indexedIds.mapNotNull { id ->
@@ -803,6 +803,7 @@ class MihonExtensionManager(private val context: Context) {
     }
 
     fun getSource(sourceId: Long): Source? {
+        if (sourceId <= 0L) return null
         loadedSources[sourceId]?.let { return it }
 
         // Fast path: the persisted index names exactly ONE package. Loading a

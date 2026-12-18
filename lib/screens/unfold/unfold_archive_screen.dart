@@ -119,8 +119,22 @@ class _KomaUnfoldArchiveScreenState extends State<KomaUnfoldArchiveScreen> {
 
   late int _selectedYear;
   late int _selectedMonth;
-  bool _headerGlowPaused = false;
+  final ValueNotifier<bool> _headerGlowPaused = ValueNotifier<bool>(false);
   bool _modalOpen = false;
+
+  // Memoized aggregation cache so modal toggles and unrelated provider
+  // notifications do not rerun full yearly/monthly unfold aggregations.
+  int? _cachedActiveYear;
+  int? _cachedActiveMonth;
+  int _cachedEventCount = -1;
+  DateTime? _cachedLastEventAt;
+  int _cachedBookmarkCount = -1;
+  List<int> _cachedYears = const [];
+  List<int> _cachedMonths = const [];
+  KomaUnfoldData? _cachedMonthData;
+  KomaUnfoldData? _cachedYearData;
+  List<UnfoldMilestone> _cachedMilestones = const [];
+  List<UnfoldMilestone> _cachedMilestoneCatalog = const [];
 
   DateTime get _now => widget.now ?? DateTime.now();
 
@@ -142,14 +156,15 @@ class _KomaUnfoldArchiveScreenState extends State<KomaUnfoldArchiveScreen> {
     _scrollController.removeListener(_onScroll);
     _scrollController.dispose();
     _monthStripController.dispose();
+    _headerGlowPaused.dispose();
     super.dispose();
   }
 
   void _onScroll() {
     if (!_scrollController.hasClients) return;
     final paused = _scrollController.offset > 260;
-    if (paused != _headerGlowPaused) {
-      setState(() => _headerGlowPaused = paused);
+    if (paused != _headerGlowPaused.value) {
+      _headerGlowPaused.value = paused;
     }
   }
 
@@ -337,46 +352,77 @@ class _KomaUnfoldArchiveScreenState extends State<KomaUnfoldArchiveScreen> {
     };
 
     final now = _now;
-    final years = availableUnfoldYears(events: events, now: now);
+    final eventCount = events.length;
+    final lastEventAt = eventCount == 0 ? null : events.last.timestamp;
+    final bookmarkCount = bookmarks.length;
+    final baseChanged = _cachedEventCount != eventCount ||
+        _cachedLastEventAt != lastEventAt ||
+        _cachedBookmarkCount != bookmarkCount;
+
+    final years = (!baseChanged && _cachedYears.isNotEmpty)
+        ? _cachedYears
+        : availableUnfoldYears(events: events, now: now);
     final activeYear = years.contains(_selectedYear) ? _selectedYear : years.first;
-    final months = availableMonthsForYear(
-      year: activeYear,
-      events: events,
-      now: now,
-    );
+    final yearChanged = baseChanged || _cachedActiveYear != activeYear;
+    final months = (!yearChanged && _cachedMonths.isNotEmpty)
+        ? _cachedMonths
+        : availableMonthsForYear(
+            year: activeYear,
+            events: events,
+            now: now,
+          );
     final activeMonth = months.contains(_selectedMonth)
         ? _selectedMonth
         : (months.isNotEmpty ? months.last : 1);
+    final monthChanged = yearChanged || _cachedActiveMonth != activeMonth;
 
-    final genresByKey = resolveGenresForBookmarks(
-      bookmarks,
-      MangaMetadataService.instance,
-    );
+    if (yearChanged || monthChanged) {
+      final genresByKey = resolveGenresForBookmarks(
+        bookmarks,
+        MangaMetadataService.instance,
+      );
+      if (monthChanged || _cachedMonthData == null) {
+        final monthPeriod =
+            UnfoldPeriod.monthly(year: activeYear, month: activeMonth);
+        _cachedMonthData = buildKomaUnfold(
+          period: monthPeriod,
+          events: events,
+          bookmarks: bookmarks,
+          genresByBookmarkKey: genresByKey,
+        );
+      }
+      if (yearChanged || _cachedYearData == null) {
+        final yearPeriod = UnfoldPeriod.yearly(year: activeYear);
+        _cachedYearData = buildKomaUnfold(
+          period: yearPeriod,
+          events: events,
+          bookmarks: bookmarks,
+          genresByBookmarkKey: genresByKey,
+        );
+        _cachedMilestones =
+            computeYearlyMilestones(year: activeYear, events: events);
+        _cachedMilestoneCatalog =
+            computeYearlyMilestoneCatalog(year: activeYear, events: events);
+      }
+      _cachedYears = years;
+      _cachedMonths = months;
+      _cachedActiveYear = activeYear;
+      _cachedActiveMonth = activeMonth;
+      _cachedEventCount = eventCount;
+      _cachedLastEventAt = lastEventAt;
+      _cachedBookmarkCount = bookmarkCount;
+    }
 
-    final monthPeriod = UnfoldPeriod.monthly(year: activeYear, month: activeMonth);
-    final monthData = buildKomaUnfold(
-      period: monthPeriod,
-      events: events,
-      bookmarks: bookmarks,
-      genresByBookmarkKey: genresByKey,
-    );
-
-    final yearPeriod = UnfoldPeriod.yearly(year: activeYear);
-    final yearData = buildKomaUnfold(
-      period: yearPeriod,
-      events: events,
-      bookmarks: bookmarks,
-      genresByBookmarkKey: genresByKey,
-    );
-    final milestones = computeYearlyMilestones(year: activeYear, events: events);
-    final milestoneCatalog =
-        computeYearlyMilestoneCatalog(year: activeYear, events: events);
+    final monthData = _cachedMonthData!;
+    final yearData = _cachedYearData!;
+    final milestones = _cachedMilestones;
+    final milestoneCatalog = _cachedMilestoneCatalog;
     final showYearlyCard = yearData.totalChapters > 0 &&
         isYearlyUnfoldAvailable(year: activeYear, now: now);
 
     final palette = UnfoldPosterSpec.fromSeed(monthData.proceduralSeed).palette;
     final tickerActive = TickerMode.valuesOf(context).enabled;
-    final glowPaused = _headerGlowPaused || _modalOpen || !tickerActive;
+    final baseGlowPaused = _modalOpen || !tickerActive;
     final topSeries = monthData.topSeries.isNotEmpty
         ? monthData.topSeries
         : monthData.top5;
@@ -396,10 +442,13 @@ class _KomaUnfoldArchiveScreenState extends State<KomaUnfoldArchiveScreen> {
             right: 0,
             height: 300 + topInset,
             child: IgnorePointer(
-              child: UnfoldAmbientGlow(
-                palette: palette,
-                intensity: isDark ? 0.62 : 0.26,
-                isPaused: glowPaused,
+              child: ValueListenableBuilder<bool>(
+                valueListenable: _headerGlowPaused,
+                builder: (context, scrolledPaused, _) => UnfoldAmbientGlow(
+                  palette: palette,
+                  intensity: isDark ? 0.62 : 0.26,
+                  isPaused: scrolledPaused || baseGlowPaused,
+                ),
               ),
             ),
           ),

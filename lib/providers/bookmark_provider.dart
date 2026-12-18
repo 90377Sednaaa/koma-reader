@@ -319,6 +319,10 @@ class BookmarkProvider extends ChangeNotifier {
     unawaited(ensureLocalProgressLoaded());
     _sub = _store.streamBookmarks().listen(
       (bookmarks) {
+        // Skip self-originated echoes (e.g. from _writeProgress with notify:
+        // false or optimistic updates already notified synchronously) when the
+        // incoming snapshot holds the exact same Bookmark instances and keys.
+        if (_sameBookmarkSnapshot(_items, bookmarks)) return;
         _items = {for (final b in bookmarks) b.key: b};
         _reapplyPendingWrites();
         notifyListeners();
@@ -327,6 +331,17 @@ class BookmarkProvider extends ChangeNotifier {
         debugPrint('Bookmark stream error: $e');
       },
     );
+  }
+
+  static bool _sameBookmarkSnapshot(
+    Map<String, Bookmark> current,
+    List<Bookmark> incoming,
+  ) {
+    if (current.length != incoming.length) return false;
+    for (final b in incoming) {
+      if (!identical(current[b.key], b)) return false;
+    }
+    return true;
   }
 
   void stopListening() {
@@ -565,18 +580,21 @@ class BookmarkProvider extends ChangeNotifier {
     String? chapterLabel,
     double? chapterNumber,
     bool wasPinned = false,
+    bool recordEvent = true,
   }) {
     if (_progressEvents.isClosed) return;
     // Stats logging rides the same broadcast, best-effort: a chapter
     // counts once (the store dedupes by key+chapterId) and never blocks
     // the reader's own write path.
-    final events = readEvents;
-    if (events != null) {
-      unawaited(events.record(
-        DateTime.now(),
-        row.key,
-        chapterId,
-      ).catchError((Object _) {}));
+    if (recordEvent) {
+      final events = readEvents;
+      if (events != null) {
+        unawaited(events.record(
+          DateTime.now(),
+          row.key,
+          chapterId,
+        ).catchError((Object _) {}));
+      }
     }
     onChapterCompleted?.call(row.key, chapterId, isPinned: wasPinned);
     _progressEvents.add(BookmarkProgressEvent(
@@ -882,7 +900,19 @@ class BookmarkProvider extends ChangeNotifier {
       } else {
         ids.removeAll(chapterIds);
       }
-      if (read) {
+      if (read && freshlyAdded.isNotEmpty) {
+        final events = readEvents;
+        if (events != null) {
+          final now = DateTime.now();
+          unawaited(events.recordAll([
+            for (final id in freshlyAdded)
+              ReadEventEntry(
+                timestamp: now,
+                bookmarkKey: existing.key,
+                chapterId: id,
+              ),
+          ]).catchError((Object _) {}));
+        }
         // Identity comes from the row itself; mark-read events carry no real
         // list position (-1) because the source chapter list is not in hand.
         for (final id in freshlyAdded) {
@@ -892,6 +922,7 @@ class BookmarkProvider extends ChangeNotifier {
             chapterIndex: -1,
             chapterNumber: chapterNumbersById[id],
             wasPinned: existing.pinnedChapterId == id,
+            recordEvent: false,
           );
         }
       }
@@ -947,6 +978,7 @@ class BookmarkProvider extends ChangeNotifier {
         sourceId: sourceId,
         sourceKey: sourceKey,
         chapterCompleted: chapterCompleted,
+        addReadDurationMs: addReadDurationMs,
         notify: notify,
       );
       return;
@@ -1221,12 +1253,44 @@ class BookmarkProvider extends ChangeNotifier {
   }) async {
     await _writeProgress(newBookmark);
     if (removeOriginal && oldBookmark.key != newBookmark.key) {
-      await remove(oldBookmark.key);
+      // Delete the old row outright instead of demoting its progress into
+      // LocalProgressStore, which would double-count completed chapters in
+      // Overall stats now that progress lives on [newBookmark].
+      _items.remove(oldBookmark.key);
+      _progressMemory.remove(oldBookmark.key);
+      notifyListeners();
+      try {
+        await _store.deleteBookmark(oldBookmark.key);
+      } catch (_) {}
+      unawaited(UpdatesStore.deleteRowByKey(oldBookmark.key));
+      unawaited(UpdateSettingsStore.instance.clearNextDueFor(oldBookmark.key));
+      onBookmarkRemoved?.call(oldBookmark.key);
+    }
+  }
+
+  /// Removes pre-canonical duplicate keys folded during a Merge restore.
+  Future<void> deleteKeysForRestore(List<String> keys) async {
+    if (keys.isEmpty) return;
+    for (final key in keys) {
+      _items.remove(key);
+      _progressMemory.remove(key);
+    }
+    notifyListeners();
+    try {
+      await _store.deleteAllBookmarks(keys);
+    } catch (e, st) {
+      CrashLogService.instance.recordSoftError(
+        e,
+        stack: st,
+        context: 'BookmarkProvider.deleteKeysForRestore',
+      );
+      rethrow;
     }
   }
 
   /// Bulk restore write: optimistic in-memory + notify, then one batched
-  /// SQLite upsert.
+  /// SQLite upsert. Rethrows persistence failures so Restore never reports
+  /// success after a failed write.
   Future<void> restoreBookmarks(List<Bookmark> bookmarks) async {
     if (bookmarks.isEmpty) return;
     for (final b in bookmarks) {
@@ -1236,7 +1300,13 @@ class BookmarkProvider extends ChangeNotifier {
     notifyListeners();
     try {
       await _store.upsertBookmarks(bookmarks);
-    } catch (_) {
+    } catch (e, st) {
+      CrashLogService.instance.recordSoftError(
+        e,
+        stack: st,
+        context: 'BookmarkProvider.restoreBookmarks',
+      );
+      rethrow;
     } finally {
       for (final b in bookmarks) {
         if (identical(_pendingWrites[b.key], b)) _pendingWrites.remove(b.key);

@@ -56,6 +56,7 @@ class RestorePlan {
     this.mutedUpdates = const [],
     this.libraryDisplayPrefs = const {},
     this.sourcePreferences = const {},
+    this.obsoleteKeys = const [],
   });
 
   final List<Bookmark> savedWrites;
@@ -100,6 +101,11 @@ class RestorePlan {
   final List<String> extensionRepos;
   final List<String> mutedUpdates;
   final Map<String, dynamic> libraryDisplayPrefs;
+
+  /// Pre-canonical keys present in `currentSaved` that were folded onto a
+  /// canonical key during Merge planning and must be deleted so a restore
+  /// never leaves two rows for one title.
+  final List<String> obsoleteKeys;
 }
 
 /// Monotonic merge: completed chapters union; position latest-wins; pins and
@@ -282,8 +288,12 @@ RestorePlan planRestore(RestoreInput input) {
   // the same document, so they must fold into one entry - otherwise the same
   // title is written twice and every count downstream is wrong.
   final currentSavedByKey = <String, Bookmark>{};
+  final obsoleteKeys = <String>[];
   for (final b in input.currentSaved.values) {
     final key = canonicalBookmarkKey(b);
+    if (!input.replace && key != b.key) {
+      obsoleteKeys.add(b.key);
+    }
     final row = rekeyedBookmark(b, key);
     final existing = currentSavedByKey[key];
     currentSavedByKey[key] = existing == null ? row : mergeBookmarks(existing, row);
@@ -577,9 +587,12 @@ RestorePlan planRestore(RestoreInput input) {
     stubSources: stubSources,
     mihonMemo: payload?.mihonMemo ?? const {},
     extensionRepos: extensionRepos,
-    mutedUpdates: payload?.mutedUpdates ?? const [],
+    mutedUpdates: [
+      for (final k in payload?.mutedUpdates ?? const <String>[]) rekey(k),
+    ],
     libraryDisplayPrefs: payload?.libraryDisplayPrefs ?? const {},
     sourcePreferences: payload?.sourcePreferences ?? const {},
+    obsoleteKeys: obsoleteKeys,
   );
 }
 

@@ -173,7 +173,6 @@ class _SearchScreenState extends State<SearchScreen> {
     _debounce = Timer(const Duration(milliseconds: 400), () {
       _bumpSearch(query: value);
     });
-    setState(() {});
   }
 
   @override
@@ -296,19 +295,24 @@ class _SearchScreenState extends State<SearchScreen> {
                             ),
                             prefixIcon: Icon(Icons.search_rounded,
                                 color: colors.textMuted),
-                            suffixIcon: _controller.text.isEmpty
-                                ? null
-                                : IconButton(
-                                    icon: Icon(Icons.close_rounded,
-                                        size: 19, color: colors.textMuted),
-                                    onPressed: () {
-                                      _controller.clear();
-                                      _debounce?.cancel();
-                                      _bumpSearch(query: '');
-                                      _focus.requestFocus();
-                                      setState(() {});
-                                    },
-                                  ),
+                            suffixIcon: ValueListenableBuilder<TextEditingValue>(
+                              valueListenable: _controller,
+                              builder: (context, value, _) {
+                                if (value.text.isEmpty) {
+                                  return const SizedBox.shrink();
+                                }
+                                return IconButton(
+                                  icon: Icon(Icons.close_rounded,
+                                      size: 19, color: colors.textMuted),
+                                  onPressed: () {
+                                    _controller.clear();
+                                    _debounce?.cancel();
+                                    _bumpSearch(query: '');
+                                    _focus.requestFocus();
+                                  },
+                                );
+                              },
+                            ),
                             border: InputBorder.none,
                             enabledBorder: InputBorder.none,
                             focusedBorder: InputBorder.none,

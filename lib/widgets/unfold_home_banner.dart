@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:koma/screens/unfold/unfold_ambient_glow.dart';
 import 'package:koma/screens/unfold/unfold_models.dart';
 import 'package:koma/screens/unfold/unfold_visuals.dart';
+import 'package:koma/services/koma_image_caches.dart';
 
 /// Celebratory banner appearing on the Home feed when a monthly or yearly recap is available.
 class UnfoldHomeBanner extends StatelessWidget {
@@ -139,6 +140,8 @@ class UnfoldHomeBanner extends StatelessWidget {
                               ),
                               child: CachedNetworkImage(
                                 imageUrl: data!.topTitle.coverUrl,
+                                cacheManager: KomaImageCaches.covers,
+                                memCacheWidth: 160,
                                 fit: BoxFit.cover,
                                 errorWidget: (context, error, stackTrace) =>
                                     _buildFallbackBadge(),

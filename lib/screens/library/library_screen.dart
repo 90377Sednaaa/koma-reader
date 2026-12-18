@@ -123,7 +123,11 @@ class _LibraryScreenState extends State<LibraryScreen>
       vsync: this,
     )..addListener(_onTabChanged);
     _syncedCategories = List<String>.unmodifiable(categories);
-    old.dispose();
+    // Defer disposal until after the current build frame so TabBar/TabBarView
+    // elements referencing the outgoing controller cleanly detach first.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      old.dispose();
+    });
   }
 
   static bool _listsEqual(List<String> a, List<String> b) {
@@ -375,16 +379,28 @@ class _LibraryScreenState extends State<LibraryScreen>
                       ),
                       const SizedBox(width: 8),
                       Expanded(
-                        child: Text(
-                          updates!.activeRefreshScope != null
-                              ? 'Checking "${updates.activeRefreshScope}" (${updates.checkedCount}/${updates.totalBatchCount})'
-                              : 'Checking updates (${updates.checkedCount}/${updates.totalBatchCount})',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: context.komaText.meta.copyWith(
-                            color: colors.textMuted,
-                            fontWeight: FontWeight.w600,
-                          ),
+                        child: Builder(
+                          builder: (bannerCtx) {
+                            final (scope, checked, total) = bannerCtx.select<
+                                UpdatesProvider?, (String?, int, int)>(
+                              (u) => (
+                                u?.activeRefreshScope,
+                                u?.checkedCount ?? 0,
+                                u?.totalBatchCount ?? 0,
+                              ),
+                            );
+                            return Text(
+                              scope != null
+                                  ? 'Checking "$scope" ($checked/$total)'
+                                  : 'Checking updates ($checked/$total)',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: context.komaText.meta.copyWith(
+                                color: colors.textMuted,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            );
+                          },
                         ),
                       ),
                     ],

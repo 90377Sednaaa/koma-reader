@@ -45,6 +45,7 @@ class ReadEventStore {
   final KomaDatabase? _dbOverride;
   SharedPreferences? _prefs;
   bool _loaded = false;
+  Future<void>? _loading;
 
   final List<ReadEventEntry> _entries = [];
   final Set<String> _seen = {};
@@ -90,9 +91,20 @@ class ReadEventStore {
 
   /// Decodes persisted entries into memory. Safe to call repeatedly;
   /// writes call it first so a stray early write cannot wipe the log.
-  Future<void> load() async {
-    _entries.clear();
-    _seen.clear();
+  Future<void> load() {
+    if (_loaded) return Future<void>.value();
+    final inflight = _loading;
+    if (inflight != null) return inflight;
+    final future = _loadInternal();
+    _loading = future;
+    return future.whenComplete(() {
+      if (identical(_loading, future)) _loading = null;
+    });
+  }
+
+  Future<void> _loadInternal() async {
+    final nextEntries = <ReadEventEntry>[];
+    final nextSeen = <String>{};
 
     final sqlDb = await _openSqlDb();
     if (sqlDb != null) {
@@ -106,26 +118,40 @@ class ReadEventStore {
         final tsMs = (row['timestamp_ms'] as num?)?.toInt();
         if (k.isEmpty || tsMs == null) continue;
         final dedupeKey = '$k\u0000$c';
-        if (!_seen.add(dedupeKey)) continue;
-        _entries.add(ReadEventEntry(
+        if (!nextSeen.add(dedupeKey)) continue;
+        nextEntries.add(ReadEventEntry(
           timestamp: DateTime.fromMillisecondsSinceEpoch(tsMs),
           bookmarkKey: k,
           chapterId: c,
         ));
       }
 
-      if (_entries.isEmpty) {
+      if (nextEntries.isEmpty) {
         // One-time migration for any unmigrated SharedPreferences/kv_store blob.
         final legacyRaw =
             await _db.readString(storageKey, legacyPrefs: _prefsOverride);
         if (legacyRaw != null && legacyRaw.isNotEmpty) {
+          _entries
+            ..clear()
+            ..addAll(nextEntries);
+          _seen
+            ..clear()
+            ..addAll(nextSeen);
           _parseLegacyPayload(legacyRaw);
           if (_entries.isNotEmpty) {
             await _insertRowsSql(sqlDb, _entries);
           }
           await _db.remove(storageKey);
+          _loaded = true;
+          return;
         }
       }
+      _entries
+        ..clear()
+        ..addAll(nextEntries);
+      _seen
+        ..clear()
+        ..addAll(nextSeen);
       _loaded = true;
       return;
     }
@@ -137,6 +163,8 @@ class ReadEventStore {
       final prefs = await _ensurePrefs();
       raw = prefs.getString(storageKey);
     }
+    _entries.clear();
+    _seen.clear();
     if (raw != null && raw.isNotEmpty) {
       _parseLegacyPayload(raw);
     }
@@ -159,15 +187,24 @@ class ReadEventStore {
       bookmarkKey: bookmarkKey,
       chapterId: chapterId,
     );
-    _entries.add(entry);
-    _entries.sort((a, b) => a.timestamp.compareTo(b.timestamp));
-
-    final pruned = <ReadEventEntry>[];
-    while (_entries.length > cap) {
-      final removed = _entries.removeAt(0);
-      _seen.remove('${removed.bookmarkKey}\u0000${removed.chapterId}');
-      pruned.add(removed);
+    if (_entries.isEmpty || !entry.timestamp.isBefore(_entries.last.timestamp)) {
+      _entries.add(entry);
+    } else {
+      // Binary-insert out-of-order entries without resorting the full list.
+      var lo = 0;
+      var hi = _entries.length;
+      while (lo < hi) {
+        final mid = (lo + hi) >> 1;
+        if (_entries[mid].timestamp.isAfter(entry.timestamp)) {
+          hi = mid;
+        } else {
+          lo = mid + 1;
+        }
+      }
+      _entries.insert(lo, entry);
     }
+
+    final pruned = _pruneToCap();
 
     final sqlDb = await _openSqlDb();
     if (sqlDb != null) {
@@ -190,26 +227,41 @@ class ReadEventStore {
     await _persistLegacy();
   }
 
+  List<ReadEventEntry> _pruneToCap() {
+    if (_entries.length <= cap) return const [];
+    final excess = _entries.length - cap;
+    final pruned = _entries.sublist(0, excess);
+    for (final removed in pruned) {
+      _seen.remove('${removed.bookmarkKey}\u0000${removed.chapterId}');
+    }
+    _entries.removeRange(0, excess);
+    return pruned;
+  }
+
   /// Appends many occurrences in ONE transaction / write.
   Future<void> recordAll(Iterable<ReadEventEntry> events) async {
     if (!_loaded) await load();
     final added = <ReadEventEntry>[];
+    var needsSort = false;
+    var tail = _entries.isEmpty ? null : _entries.last.timestamp;
     for (final event in events) {
       if (event.bookmarkKey.isEmpty) continue;
       final dedupeKey = '${event.bookmarkKey}\u0000${event.chapterId}';
       if (!_seen.add(dedupeKey)) continue;
+      if (tail != null && event.timestamp.isBefore(tail)) {
+        needsSort = true;
+      } else {
+        tail = event.timestamp;
+      }
       _entries.add(event);
       added.add(event);
     }
     if (added.isEmpty) return;
-    _entries.sort((a, b) => a.timestamp.compareTo(b.timestamp));
-
-    final pruned = <ReadEventEntry>[];
-    while (_entries.length > cap) {
-      final removed = _entries.removeAt(0);
-      _seen.remove('${removed.bookmarkKey}\u0000${removed.chapterId}');
-      pruned.add(removed);
+    if (needsSort) {
+      _entries.sort((a, b) => a.timestamp.compareTo(b.timestamp));
     }
+
+    final pruned = _pruneToCap();
 
     final sqlDb = await _openSqlDb();
     if (sqlDb != null) {

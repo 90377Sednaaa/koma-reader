@@ -12,6 +12,7 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
@@ -102,19 +103,21 @@ internal class MangaUpdateCoordinator(
             } else {
                 lateinit var created: Deferred<MangaUpdateOutcome>
                 created = scope.async(start = CoroutineStart.LAZY) {
-                    withPerMangaLock(cacheKey) {
-                        // Re-check cache after waiting on a sibling call (e.g. a
-                        // combined `dc` fetch may have populated our half).
-                        cachedOutcomeIfFresh(cacheKey, fetchDetails, fetchChapters)
-                            ?: executeMangaUpdate(
-                                source = source,
-                                cacheKey = cacheKey,
-                                mangaUrl = mangaUrl,
-                                memoStr = memoStr,
-                                title = title,
-                                fetchDetails = fetchDetails,
-                                fetchChapters = fetchChapters,
-                            )
+                    withTimeout(25_000L) {
+                        withPerMangaLock(cacheKey) {
+                            // Re-check cache after waiting on a sibling call (e.g. a
+                            // combined `dc` fetch may have populated our half).
+                            cachedOutcomeIfFresh(cacheKey, fetchDetails, fetchChapters)
+                                ?: executeMangaUpdate(
+                                    source = source,
+                                    cacheKey = cacheKey,
+                                    mangaUrl = mangaUrl,
+                                    memoStr = memoStr,
+                                    title = title,
+                                    fetchDetails = fetchDetails,
+                                    fetchChapters = fetchChapters,
+                                )
+                        }
                     }
                 }
                 created.invokeOnCompletion {
