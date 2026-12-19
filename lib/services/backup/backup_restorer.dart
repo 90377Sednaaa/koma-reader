@@ -344,7 +344,7 @@ RestorePlan planRestore(RestoreInput input) {
   final unsupportedSourceManga = <MihonBackupManga>[];
   final chapterRecords = <ChapterRecord>[];
   final historyEvents = <ReadEventEntry>[];
-  final mihonTrackerByKey = <String, int>{};
+  final mihonTrackers = <(String, String), BackupTrackerMapping>{};
   final stubSources = <MihonBackupSource>[];
   final stubSourceIds = <String>{};
   final modes = <String, String>{};
@@ -461,8 +461,13 @@ RestorePlan planRestore(RestoreInput input) {
     }
     _collectChapters(m, derived, chapterRecords, historyEvents);
     for (final t in m.tracking) {
-      if (t.syncId == kAniListSyncId && t.mediaId > 0) {
-        mihonTrackerByKey[derived.key] = t.mediaId;
+      final trackerId = trackerIdForMihonSyncId(t.syncId);
+      if (trackerId != null && t.mediaId > 0) {
+        mihonTrackers[(derived.key, trackerId)] = BackupTrackerMapping(
+          bookmarkKey: derived.key,
+          tracker: trackerId,
+          remoteId: t.mediaId,
+        );
       }
     }
     final payloadMode = payloadModes.remove(derived.key) ??
@@ -575,17 +580,19 @@ RestorePlan planRestore(RestoreInput input) {
         rekey(entry.key): entry.value,
     },
     trackerMappings: [
-      for (final entry in {
-        ...mihonTrackerByKey,
+      for (final mapping in {
+        ...mihonTrackers,
         for (final mapping
             in payload?.trackerMappings ?? const <BackupTrackerMapping>[])
-          if (mapping.anilistMediaId > 0)
-            rekey(mapping.bookmarkKey): mapping.anilistMediaId,
-      }.entries)
-        BackupTrackerMapping(
-          bookmarkKey: entry.key,
-          anilistMediaId: entry.value,
-        ),
+          if (mapping.remoteId > 0)
+            (rekey(mapping.bookmarkKey), mapping.tracker): BackupTrackerMapping(
+              bookmarkKey: rekey(mapping.bookmarkKey),
+              tracker: mapping.tracker,
+              remoteId: mapping.remoteId,
+              remoteEntryId: mapping.remoteEntryId,
+            ),
+      }.values)
+        mapping,
     ],
     wipeFirst: input.replace,
     categoriesSeen: categoriesSeen,

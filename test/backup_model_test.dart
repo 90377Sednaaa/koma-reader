@@ -152,4 +152,44 @@ void main() {
     expect(scalarBack.saved.single.title, 'ok');
     expect(scalarBack.mangaPreferencesJson, '{}');
   });
+
+  test('multi-tracker BackupTrackerMapping keeps AniList shape and preserves other trackers', () {
+    const al = BackupTrackerMapping(bookmarkKey: 'k1', anilistMediaId: 105398);
+    expect(al.toMap(), {'key': 'k1', 'mediaId': 105398});
+
+    final backup = KomaBackup(
+      schemaVersion: kKomaBackupSchemaVersion,
+      appVersion: 'koma',
+      createdAt: DateTime.utc(2026, 12, 19),
+      trackerMappings: const [
+        al,
+        BackupTrackerMapping(bookmarkKey: 'k1', tracker: 'mal', remoteId: 121496),
+        BackupTrackerMapping(
+          bookmarkKey: 'k1',
+          tracker: 'kitsu',
+          remoteId: 40870,
+          remoteEntryId: 'le_42',
+        ),
+        BackupTrackerMapping(
+          bookmarkKey: 'k1',
+          tracker: 'mangaupdates',
+          remoteId: 50741911589,
+          remoteEntryId: 'exists',
+        ),
+      ],
+    );
+
+    final back = komaPayloadFromJson(komaPayloadToJson(backup));
+    expect(back.trackerMappings, hasLength(4));
+    expect(back.trackerMappings[0].tracker, 'anilist');
+    expect(back.trackerMappings[0].remoteId, 105398);
+    expect(back.trackerMappings[1].tracker, 'mal');
+    expect(back.trackerMappings[1].remoteId, 121496);
+    expect(back.trackerMappings[2].tracker, 'kitsu');
+    expect(back.trackerMappings[2].remoteId, 40870);
+    expect(back.trackerMappings[2].remoteEntryId, 'le_42');
+    expect(back.trackerMappings[3].tracker, 'mangaupdates');
+    expect(back.trackerMappings[3].remoteId, 50741911589);
+    expect(back.trackerMappings[3].remoteEntryId, 'exists');
+  });
 }

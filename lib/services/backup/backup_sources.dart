@@ -4,8 +4,27 @@ library;
 
 import '../../models/bookmark.dart';
 
-/// AniList's sync id in Mihon's TrackerManager (MAL=1, AniList=2, Kitsu=3).
+/// Tracker sync ids in Mihon's TrackerManager (MAL=1, AniList=2, Kitsu=3, MangaUpdates=7).
+const int kMalSyncId = 1;
 const int kAniListSyncId = 2;
+const int kKitsuSyncId = 3;
+const int kMangaUpdatesSyncId = 7;
+
+int? mihonSyncIdForTracker(String trackerId) => switch (trackerId) {
+      'mal' => kMalSyncId,
+      'anilist' => kAniListSyncId,
+      'kitsu' => kKitsuSyncId,
+      'mangaupdates' => kMangaUpdatesSyncId,
+      _ => null,
+    };
+
+String? trackerIdForMihonSyncId(int syncId) => switch (syncId) {
+      kMalSyncId => 'mal',
+      kAniListSyncId => 'anilist',
+      kKitsuSyncId => 'kitsu',
+      kMangaUpdatesSyncId => 'mangaupdates',
+      _ => null,
+    };
 
 /// Local source id in Mihon `.tachibk` backups.
 const int kLocalMihonSourceId = 0;

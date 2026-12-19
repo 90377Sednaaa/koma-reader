@@ -23,6 +23,7 @@ import 'package:koma/services/chapter_source.dart';
 import 'package:koma/services/bookmark_store.dart';
 import 'package:koma/services/local_progress_store.dart';
 import 'package:koma/services/metadata/manga_metadata_service.dart';
+import 'package:koma/services/metadata/suggestions_preferences.dart';
 import 'package:koma/services/metadata/suggestions_service.dart';
 import 'package:koma/services/mihon/mihon_extension_service.dart';
 import 'package:koma/services/mihon/mihon_source_adapter.dart';
@@ -30,6 +31,7 @@ import 'package:koma/theme/app_theme.dart';
 import 'package:koma/tracker/anilist/anilist_api.dart';
 import 'package:koma/tracker/tracker_models.dart';
 import 'package:koma/tracker/tracker_repository.dart';
+import 'package:koma/tracker/tracker_service_id.dart';
 import 'package:koma/tracker/tracker_token_store.dart';
 
 class _FakeFirestore extends BookmarkStore {
@@ -1083,5 +1085,211 @@ void main() {
       reason: 'Hidden-language extension must not be searched on suggestion open',
     );
     expect(find.text('Ch. 1'), findsOneWidget);
+  });
+
+  testWidgets(
+      'SuggestionsScreen shows side-by-side provider filter chips and source attribution pills',
+      (tester) async {
+    tester.view.physicalSize = const Size(800, 1400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    SharedPreferences.setMockInitialValues({});
+
+    final prefs = SuggestionsPreferences();
+    await prefs.load();
+
+    const sharedItem = MangaSuggestion(
+      metadata: UnifiedMangaMetadata(
+        id: 105778,
+        titleEnglish: 'Omniscient Reader',
+        coverUrl: '',
+      ),
+      kind: SuggestionKind.recommended,
+      sources: {TrackerServiceId.anilist, TrackerServiceId.mal},
+      malId: 132214,
+    );
+    const malOnly = MangaSuggestion(
+      metadata: UnifiedMangaMetadata(
+        id: 0,
+        titleEnglish: 'MAL Pick',
+        coverUrl: '',
+      ),
+      kind: SuggestionKind.recommended,
+      sources: {TrackerServiceId.mal},
+      malId: 9001,
+    );
+    const kitsuOnly = MangaSuggestion(
+      metadata: UnifiedMangaMetadata(
+        id: 0,
+        titleEnglish: 'Kitsu Pick',
+        coverUrl: '',
+      ),
+      kind: SuggestionKind.recommended,
+      sources: {TrackerServiceId.kitsu},
+      kitsuId: '777',
+    );
+    const muOnly = MangaSuggestion(
+      metadata: UnifiedMangaMetadata(
+        id: 0,
+        titleEnglish: 'MU Pick',
+        coverUrl: '',
+      ),
+      kind: SuggestionKind.recommended,
+      sources: {TrackerServiceId.mangaupdates},
+      mangaUpdatesId: 888,
+    );
+
+    const bundle = MangaSuggestionsBundle(
+      anilistId: 105398,
+      malId: 121496,
+      kitsuId: '40870',
+      mangaUpdatesId: 50741911589,
+      recommended: [sharedItem, malOnly, kitsuOnly, muOnly],
+      related: [],
+      queriedProviders: {
+        TrackerServiceId.anilist,
+        TrackerServiceId.mal,
+        TrackerServiceId.kitsu,
+        TrackerServiceId.mangaupdates,
+      },
+      recommendedByProvider: {
+        TrackerServiceId.anilist: [sharedItem],
+        TrackerServiceId.mal: [sharedItem, malOnly],
+        TrackerServiceId.kitsu: [kitsuOnly],
+        TrackerServiceId.mangaupdates: [muOnly],
+      },
+      relatedByProvider: {
+        TrackerServiceId.anilist: [],
+        TrackerServiceId.mal: [],
+        TrackerServiceId.kitsu: [],
+        TrackerServiceId.mangaupdates: [],
+      },
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.pureDark,
+        home: SuggestionsScreen(
+          baseTitle: 'Solo Leveling',
+          initialBundle: bundle,
+          suggestionsPreferences: prefs,
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    final filterStrip = find.byKey(const Key('suggestions_provider_filter'));
+    expect(filterStrip, findsOneWidget);
+    expect(find.descendant(of: filterStrip, matching: find.text('All')), findsOneWidget);
+    expect(find.descendant(of: filterStrip, matching: find.text('AniList')), findsOneWidget);
+    expect(find.descendant(of: filterStrip, matching: find.text('MAL')), findsOneWidget);
+    expect(find.descendant(of: filterStrip, matching: find.text('Kitsu')), findsOneWidget);
+    expect(find.descendant(of: filterStrip, matching: find.text('MU')), findsOneWidget);
+    // Cover attribution pills render alongside the filter chips in All view.
+    expect(find.text('AniList · MAL'), findsOneWidget);
+    expect(find.text('MAL'), findsNWidgets(2));
+    expect(find.text('Kitsu'), findsNWidgets(2));
+    expect(find.text('MU'), findsNWidgets(2));
+    expect(find.text('Omniscient Reader'), findsOneWidget);
+    expect(find.text('MAL Pick'), findsOneWidget);
+    expect(find.text('Kitsu Pick'), findsOneWidget);
+    expect(find.text('MU Pick'), findsOneWidget);
+    expect(find.byIcon(Icons.check), findsNothing);
+
+    await tester.tap(find.byKey(const Key('suggestions_filter_kitsu')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('Kitsu Pick'), findsOneWidget);
+    expect(find.text('MAL Pick'), findsNothing);
+    expect(find.text('MU Pick'), findsNothing);
+    expect(find.text('Omniscient Reader'), findsNothing);
+
+    await tester.tap(find.byKey(const Key('suggestions_filter_mangaupdates')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('MU Pick'), findsOneWidget);
+    expect(find.text('Kitsu Pick'), findsNothing);
+    expect(find.text('MAL Pick'), findsNothing);
+    expect(find.text('Omniscient Reader'), findsNothing);
+
+    await tester.tap(find.byKey(const Key('suggestions_filter_mal')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('MAL Pick'), findsOneWidget);
+    expect(find.text('Omniscient Reader'), findsOneWidget);
+    expect(find.text('Kitsu Pick'), findsNothing);
+    expect(find.text('MU Pick'), findsNothing);
+  });
+
+  testWidgets(
+      'SuggestionsScreen top bar opens Suggestion sources sheet and enforces minimum 1 provider',
+      (tester) async {
+    tester.view.physicalSize = const Size(800, 1400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    SharedPreferences.setMockInitialValues({});
+
+    final prefs = SuggestionsPreferences();
+    await prefs.load();
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.pureDark,
+        home: SuggestionsScreen(
+          baseTitle: 'Solo Leveling',
+          initialBundle: const MangaSuggestionsBundle(
+            anilistId: 105398,
+            recommended: [
+              MangaSuggestion(
+                metadata: UnifiedMangaMetadata(
+                  id: 1,
+                  titleEnglish: 'Rec A',
+                  coverUrl: '',
+                ),
+                kind: SuggestionKind.recommended,
+              ),
+            ],
+            related: [],
+            queriedProviders: {
+              TrackerServiceId.anilist,
+              TrackerServiceId.mal,
+              TrackerServiceId.kitsu,
+            },
+          ),
+          suggestionsPreferences: prefs,
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    await tester.tap(find.byKey(const ValueKey('suggestions_sources_button')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+
+    expect(find.text('Suggestion sources'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('suggestion_source_switch_mal')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.byKey(const Key('suggestion_source_switch_kitsu')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.byKey(const Key('suggestion_source_switch_mangaupdates')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(prefs.orderedEnabledProviders, [TrackerServiceId.anilist]);
+
+    // Attempting to turn off the final enabled source keeps it active and shows toast.
+    await tester.tap(find.byKey(const Key('suggestion_source_switch_anilist')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+
+    expect(prefs.orderedEnabledProviders, [TrackerServiceId.anilist]);
+    expect(find.text('Keep at least one suggestion source enabled'), findsOneWidget);
+
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pump(const Duration(milliseconds: 300));
   });
 }

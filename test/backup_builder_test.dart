@@ -95,6 +95,66 @@ void main() {
     expect(payload.schemaVersion, kKomaBackupSchemaVersion);
   });
 
+  test('multi-tracker mappings round-trip across Mihon sync IDs and Koma payload', () {
+    final backup = buildKomaBackup(BackupBuildInput(
+      saved: [_extBookmark()],
+      local: const [],
+      readerSeriesModes: const {},
+      defaultReaderMode: '',
+      readingEvents: const [],
+      mangaPreferencesJson: '',
+      updateBaselines: const {},
+      trackerMappings: [
+        BackupTrackerMapping(bookmarkKey: _kExtKey, tracker: 'anilist', remoteId: 30013),
+        BackupTrackerMapping(bookmarkKey: _kExtKey, tracker: 'mal', remoteId: 13),
+        BackupTrackerMapping(
+          bookmarkKey: _kExtKey,
+          tracker: 'kitsu',
+          remoteId: 38,
+          remoteEntryId: 'le_9',
+        ),
+        BackupTrackerMapping(
+          bookmarkKey: _kExtKey,
+          tracker: 'mangaupdates',
+          remoteId: 319,
+          remoteEntryId: 'exists',
+        ),
+      ],
+      appVersion: 'koma',
+    ));
+
+    final mihon = toMihonBackup(backup);
+    expect(
+      mihon.manga.single.tracking.map((t) => (t.syncId, t.mediaId)),
+      [
+        (kAniListSyncId, 30013),
+        (kMalSyncId, 13),
+        (kKitsuSyncId, 38),
+        (kMangaUpdatesSyncId, 319),
+      ],
+    );
+
+    final decoded = decodeBackupBytes(encodeBackupFile(backup));
+    final plan = planRestore(RestoreInput(
+      koma: komaPayloadFromJson(decoded.komaPayloadJson!),
+      mihon: decoded.mihon,
+      currentSaved: const {},
+      currentLocal: const {},
+      currentMangaPrefsAreDefault: true,
+      replace: false,
+      appSupportsSchemaVersion: kKomaBackupSchemaVersion,
+      installedSourceIds: const {_kExtSourceId},
+    ));
+    expect(plan.trackerMappings, hasLength(4));
+    final byTracker = {for (final m in plan.trackerMappings) m.tracker: m};
+    expect(byTracker['anilist']?.remoteId, 30013);
+    expect(byTracker['mal']?.remoteId, 13);
+    expect(byTracker['kitsu']?.remoteId, 38);
+    expect(byTracker['kitsu']?.remoteEntryId, 'le_9');
+    expect(byTracker['mangaupdates']?.remoteId, 319);
+    expect(byTracker['mangaupdates']?.remoteEntryId, 'exists');
+  });
+
   test('an override-less title exports viewer 0 and restores no override', () {
     final backup = buildKomaBackup(BackupBuildInput(
       saved: [_extBookmark()],

@@ -794,9 +794,16 @@ class _SavedGridCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final tracked = context.select<TrackerProvider, bool>(
-      (t) => t.mappingFor(bookmark.key) != null,
+    final trackedSig = context.select<TrackerProvider, String>(
+      (t) => [for (final m in t.mappingsForBookmark(bookmark.key)) m.tracker]
+          .join(','),
     );
+    final trackedServices = trackedSig.isEmpty
+        ? const <TrackerServiceId>[]
+        : [
+            for (final raw in trackedSig.split(','))
+              ?TrackerServiceId.tryParse(raw),
+          ];
     final newChapters = context.select<UpdatesProvider?, int>(
       (u) => u?.newCountFor(bookmark.key) ?? 0,
     );
@@ -888,8 +895,12 @@ class _SavedGridCard extends StatelessWidget {
               ),
             ),
           ),
-        if (displayPrefs.showTrackerBadge && tracked)
-          const Positioned(top: 6, right: 6, child: TrackerBadge()),
+        if (displayPrefs.showTrackerBadge && trackedServices.isNotEmpty)
+          Positioned(
+            top: 6,
+            right: 6,
+            child: TrackerBadge(services: trackedServices),
+          ),
         // Bottom-left: the count badges own the top-left corner and the
         // tracker badge owns the top-right, so a third status marker needs its
         // own edge to stay legible.
@@ -1043,9 +1054,16 @@ class _SavedListTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final tracked = context.select<TrackerProvider, bool>(
-      (t) => t.mappingFor(bookmark.key) != null,
+    final trackedSig = context.select<TrackerProvider, String>(
+      (t) => [for (final m in t.mappingsForBookmark(bookmark.key)) m.tracker]
+          .join(','),
     );
+    final trackedServices = trackedSig.isEmpty
+        ? const <TrackerServiceId>[]
+        : [
+            for (final raw in trackedSig.split(','))
+              ?TrackerServiceId.tryParse(raw),
+          ];
     final newChapters = context.select<UpdatesProvider?, int>(
       (u) => u?.newCountFor(bookmark.key) ?? 0,
     );
@@ -1115,8 +1133,8 @@ class _SavedListTile extends StatelessWidget {
               ),
             ),
             const SizedBox(width: 8),
-            if (displayPrefs.showTrackerBadge && tracked) ...[
-              const TrackerBadge(),
+            if (displayPrefs.showTrackerBadge && trackedServices.isNotEmpty) ...[
+              TrackerBadge(services: trackedServices),
               const SizedBox(width: 6),
             ],
             if (displayPrefs.showNewChaptersBadge &&

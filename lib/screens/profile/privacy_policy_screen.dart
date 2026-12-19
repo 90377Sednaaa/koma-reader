@@ -30,7 +30,7 @@ class PrivacyPolicyScreen extends StatelessWidget {
       title: 'Third-party extensions & metadata',
       paragraphs: [
         'Koma does not host, own, bundle, or publish manga content, and ships with no built-in online sources or extension repositories. When you read local files, everything stays offline. If you choose to add external extension repositories and install extensions, your device communicates directly with those third-party services under their own terms and privacy policies.',
-        'To enrich series covers, synopses, and suggestions, Koma can query AniList through its public GraphQL API. If you choose to connect your AniList account via official OAuth, your access token is stored securely on your device and used solely to synchronize reading progress and scores with your AniList profile.',
+        'To enrich series covers, synopses, and suggestions, Koma can query AniList, MyAnimeList, Kitsu, and MangaUpdates through their public APIs. If you choose to connect tracker accounts (AniList or MyAnimeList via OAuth, or Kitsu or MangaUpdates via session login), passwords are sent once over HTTPS and never stored—only access or session tokens are stored securely in Android Keystore and used solely to synchronize your reading progress, statuses, and scores.',
       ],
     ),
     (
@@ -50,7 +50,7 @@ class PrivacyPolicyScreen extends StatelessWidget {
       paragraphs: [
         '• Incognito mode: Pause reading history and chapter progress globally (under Profile > Reading) or per community extension.',
         '• Cookies & WebView data: Clear stored source cookies individually from an extension\'s info screen.',
-        '• Trackers & backups: Disconnect AniList tracking, export or delete local backups, or clear diagnostic crash logs at any time.',
+        '• Trackers & backups: Disconnect AniList, MyAnimeList, Kitsu, or MangaUpdates tracking, export or delete local backups, or clear diagnostic crash logs at any time.',
       ],
     ),
     (

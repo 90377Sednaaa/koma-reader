@@ -13,7 +13,9 @@ Koma is a 100% local-first Flutter + Kotlin Android manga reader (`package:koma`
   - **Hard rule:** Never bundle built-in site scrapers, site-specific headers/CDNs, or default third-party extension repository URLs. `MihonExtensionService` always starts with an empty repository list (`[]`).
 - **Tracking & Metadata:**
   - `AniListApiClient.shared` (`lib/tracker/anilist/anilist_api.dart`) serializes GraphQL requests with adaptive `X-RateLimit-*` pacing and priority queueing.
-  - `ANILIST_CLIENT_ID` and `ANILIST_CLIENT_SECRET` are injected at build time via `--dart-define` / `--dart-define-from-file=anilist_secrets.json` (gitignored) and default to `''`.
+  - Zero-secret multi-tracker support covers **AniList** (Implicit Grant), **MyAnimeList** (OAuth2 PKCE `plain`), **Kitsu** (Password Grant), and **MangaUpdates** (API v1 session login), simultaneously linkable per title via `TrackerProvider`.
+  - Public `ANILIST_CLIENT_ID` (`58854`) and `MAL_CLIENT_ID` (`5f263c8457c7e7fbb12fc1eab878b59f`) are built-in `defaultValue`s overridable at build time via `--dart-define` / `--dart-define-from-file=anilist_secrets.json` (gitignored). Kitsu, MangaUpdates, and all four public suggestion APIs require zero build configuration.
+  - Multi-tracker mappings export and restore across `.tachibk` (Mihon sync IDs `1`/`2`/`3`/`7`) and Koma's additive JSON payload (`BackupTrackerMapping`, preserving `tracker` and `remoteEntryId`).
 - **Caching & Startup:**
   - `KomaImageCaches` (`lib/services/koma_image_caches.dart`) isolates cover, page, and download-aware image caches.
   - `AppBootstrap` (`lib/services/app_bootstrap.dart`) warms theme, preferences, and primary source while `RootScreen` holds `SplashScreen` and transitions directly into `HomeShell` with no login wall.

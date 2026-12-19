@@ -12,11 +12,23 @@ import '../../tracker/anilist/anilist_oauth.dart';
 
 enum LoginRedirectDecision { allow, block, complete }
 
+class AniListOAuthResult {
+  const AniListOAuthResult({
+    required this.value,
+    required this.isAccessToken,
+  });
+
+  final String value;
+  final bool isAccessToken;
+}
+
 LoginRedirectDecision decideLoginNavigation(Uri url) {
   if (isOAuthRedirect(url)) return LoginRedirectDecision.complete;
   if (isAniListHost(url)) return LoginRedirectDecision.allow;
   return LoginRedirectDecision.block;
 }
+
+String? extractAccessTokenFromUrl(String url) => extractAccessToken(url);
 
 String? extractAuthorizationCodeFromUrl(String url) {
   final uri = Uri.parse(url);
@@ -28,7 +40,9 @@ String? extractAuthorizationCodeFromUrl(String url) {
 }
 
 class AniListLoginWebview extends StatefulWidget {
-  const AniListLoginWebview({super.key});
+  const AniListLoginWebview({super.key, this.clientId});
+
+  final String? clientId;
 
   @override
   State<AniListLoginWebview> createState() => _AniListLoginWebviewState();
@@ -37,17 +51,27 @@ class AniListLoginWebview extends StatefulWidget {
 class _AniListLoginWebviewState extends State<AniListLoginWebview> {
   late final WebViewController _controller;
 
-  /// Once-flag so the redirect code pops exactly one route even when the
+  /// Once-flag so the redirect token pops exactly one route even when the
   /// platform surfaces the custom-scheme redirect through more than one
   /// callback.
   bool _completed = false;
 
-  void _finishWithCode(String url) {
+  void _finishWithToken(String url) {
     if (_completed || !mounted) return;
+    final token = extractAccessTokenFromUrl(url);
+    if (token != null) {
+      _completed = true;
+      Navigator.of(context).pop(
+        AniListOAuthResult(value: token, isAccessToken: true),
+      );
+      return;
+    }
     final code = extractAuthorizationCodeFromUrl(url);
-    if (code == null) return; // redirect without a code: not a completion
+    if (code == null) return; // redirect without token/code: not a completion
     _completed = true;
-    Navigator.of(context).pop(code);
+    Navigator.of(context).pop(
+      AniListOAuthResult(value: code, isAccessToken: false),
+    );
   }
 
   @override
@@ -65,15 +89,15 @@ class _AniListLoginWebviewState extends State<AniListLoginWebview> {
             case LoginRedirectDecision.block:
               return NavigationDecision.prevent;
             case LoginRedirectDecision.complete:
-              _finishWithCode(request.url);
+              _finishWithToken(request.url);
               return NavigationDecision.prevent;
           }
         },
         // Defense-in-depth: some WebView builds deliver custom-scheme
-        // redirects outside onNavigationRequest; catch the code there too.
-        onPageStarted: _finishWithCode,
+        // redirects outside onNavigationRequest; catch the token there too.
+        onPageStarted: _finishWithToken,
       ))
-      ..loadRequest(buildAuthorizeUrl());
+      ..loadRequest(buildAuthorizeUrl(clientId: widget.clientId));
   }
 
   Future<void> _handlePopInvoked(bool didPop, Object? _) async {

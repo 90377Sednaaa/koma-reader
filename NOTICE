@@ -4,10 +4,10 @@ Copyright 2026 90377Sednaaa and Koma Contributors
 This product includes software and compatibility interfaces adapted from the
 following open-source projects:
 
-- Mihon / Tachiyomi Source API & Network Interfaces
+- Mihon / Tachiyomi Source API, Network Interfaces & Adapted Tracker Brand Marks
   Copyright (C) Mihon & Tachiyomi Contributors
   Licensed under the Apache License, Version 2.0
-  (android/app/src/main/kotlin/eu/kanade/tachiyomi/)
+  (android/app/src/main/kotlin/eu/kanade/tachiyomi/, assets/logo/MAL.svg, assets/logo/KITSU.svg, assets/logo/MANGAUPDATES.svg)
 
 - OkHttp Compression & Zstd Interop Shims
   Copyright (C) Square, Inc.

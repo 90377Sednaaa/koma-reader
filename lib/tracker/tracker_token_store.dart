@@ -17,7 +17,9 @@ class TrackerTokenStore {
         _write = write ?? _defaultWrite,
         _delete = delete ?? _defaultDelete;
 
-  static const String _aniListKey = 'tracker_token_anilist';
+  static const String _keyPrefix = 'tracker_token_';
+  static const String _refreshPrefix = 'tracker_refresh_';
+  static const String _aniListId = 'anilist';
 
   final Future<String?> Function(String key) _read;
   final Future<void> Function(String key, String? value) _write;
@@ -32,10 +34,34 @@ class TrackerTokenStore {
 
   static Future<void> _defaultDelete(String key) => _storage.delete(key: key);
 
-  Future<String?> readAniListToken() => _read(_aniListKey);
+  static String _keyFor(String trackerId) => '$_keyPrefix$trackerId';
+  static String _refreshKeyFor(String trackerId) => '$_refreshPrefix$trackerId';
+
+  Future<String?> readToken(String trackerId) => _read(_keyFor(trackerId));
+
+  Future<void> writeToken(String trackerId, String token) =>
+      _write(_keyFor(trackerId), token);
+
+  Future<void> deleteToken(String trackerId) => _delete(_keyFor(trackerId));
+
+  Future<String?> readRefreshToken(String trackerId) =>
+      _read(_refreshKeyFor(trackerId));
+
+  Future<void> writeRefreshToken(String trackerId, String token) =>
+      _write(_refreshKeyFor(trackerId), token);
+
+  Future<void> deleteRefreshToken(String trackerId) =>
+      _delete(_refreshKeyFor(trackerId));
+
+  Future<void> clearTrackerTokens(String trackerId) async {
+    await deleteToken(trackerId);
+    await deleteRefreshToken(trackerId);
+  }
+
+  Future<String?> readAniListToken() => readToken(_aniListId);
 
   Future<void> writeAniListToken(String token) =>
-      _write(_aniListKey, token);
+      writeToken(_aniListId, token);
 
-  Future<void> deleteAniListToken() => _delete(_aniListKey);
+  Future<void> deleteAniListToken() => deleteToken(_aniListId);
 }

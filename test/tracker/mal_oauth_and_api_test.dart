@@ -1,0 +1,136 @@
+import 'dart:convert';
+import 'dart:math';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:koma/tracker/mal/mal_oauth.dart';
+import 'package:koma/tracker/mal/mal_tracker_api.dart';
+import 'package:koma/tracker/tracker_status.dart';
+
+void main() {
+  test('MAL PKCE OAuth uses plain challenge, raw redirect URI, and no secret', () {
+    final verifier = generateMalPkceVerifier(Random(42));
+    expect(verifier.length, 64);
+    expect(RegExp(r'^[A-Za-z0-9._~-]+$').hasMatch(verifier), isTrue);
+
+    final url = buildMalAuthorizeUrl(
+      codeVerifier: verifier,
+      clientId: 'mal-pub-id',
+    );
+    expect(url.queryParameters['response_type'], 'code');
+    expect(url.queryParameters['client_id'], 'mal-pub-id');
+    expect(url.queryParameters['code_challenge'], verifier);
+    expect(url.queryParameters['code_challenge_method'], 'plain');
+    expect(url.queryParameters.containsKey('client_secret'), isFalse);
+    expect(url.toString(), contains('redirect_uri=koma://mal'));
+
+    expect(
+      extractMalAuthorizationCode('koma://mal?code=abc123'),
+      'abc123',
+    );
+    expect(isMalAuthHost(Uri.parse('https://myanimelist.net/v1/oauth2/authorize')), isTrue);
+    expect(isMalAuthHost(Uri.parse('http://myanimelist.net/login')), isFalse);
+    expect(isMalOAuthRedirect(Uri.parse('koma://mal?code=x')), isTrue);
+    expect(isMalOAuthRedirect(Uri.parse('koma://anilist?code=x')), isFalse);
+    expect(malClientId, '5f263c8457c7e7fbb12fc1eab878b59f');
+    expect(isMalConfigured, isTrue);
+  });
+
+  test('MalTrackerApiClient exchanges PKCE code without secret, searches manga, updates status, and throws on 401', () async {
+    String? lastTokenBody;
+    String? lastPatchBody;
+    final mock = MockClient((request) async {
+      if (request.url.path.endsWith('/oauth2/token')) {
+        lastTokenBody = request.body;
+        return http.Response(
+          jsonEncode({
+            'access_token': 'mal_access',
+            'refresh_token': 'mal_refresh',
+            'expires_in': 2678400,
+          }),
+          200,
+        );
+      }
+      if (request.url.path.endsWith('/users/@me')) {
+        return http.Response(
+          jsonEncode({
+            'id': 55,
+            'name': 'MalUser',
+            'picture': 'https://img.test/mal.png',
+          }),
+          200,
+        );
+      }
+      if (request.url.path == '/v2/manga') {
+        return http.Response(
+          jsonEncode({
+            'data': [
+              {
+                'node': {
+                  'id': 1,
+                  'title': 'Some Novel',
+                  'media_type': 'light_novel',
+                },
+              },
+              {
+                'node': {
+                  'id': 121496,
+                  'title': 'Solo Leveling',
+                  'media_type': 'manhwa',
+                  'num_chapters': 200,
+                  'main_picture': {'large': 'https://img.test/sl.jpg'},
+                },
+              },
+            ],
+          }),
+          200,
+        );
+      }
+      if (request.url.path.endsWith('/my_list_status') &&
+          request.method == 'PATCH') {
+        lastPatchBody = request.body;
+        return http.Response('{}', 200);
+      }
+      return http.Response('unauthorized', 401);
+    });
+
+    final client = MalTrackerApiClient(client: mock);
+    final bundle = await client.exchangeCode(
+      code: 'c1',
+      codeVerifier: 'v1',
+      clientId: 'pub_id',
+    );
+    expect(bundle.accessToken, 'mal_access');
+    expect(bundle.refreshToken, 'mal_refresh');
+    expect(lastTokenBody, contains('code_verifier=v1'));
+    expect(lastTokenBody, isNot(contains('client_secret')));
+
+    final viewer = await client.fetchViewer(bundle.accessToken);
+    expect(viewer.username, 'MalUser');
+    expect(viewer.id, 55);
+
+    final hits = await client.searchManga(
+      accessToken: bundle.accessToken,
+      query: 'Solo Leveling',
+    );
+    expect(hits, hasLength(1));
+    expect(hits.single.remoteId, 121496);
+
+    await client.updateMangaListStatus(
+      accessToken: bundle.accessToken,
+      mangaId: 121496,
+      status: TrackerStatus.reading,
+      numChaptersRead: 12,
+      score100: 90,
+    );
+    expect(lastPatchBody, contains('status=reading'));
+    expect(lastPatchBody, contains('num_chapters_read=12'));
+    expect(lastPatchBody, contains('score=9'));
+
+    await expectLater(
+      client.fetchMangaEntry(accessToken: 'bad', mangaId: 121496),
+      throwsA(isA<MalTrackerAuthException>()),
+    );
+  });
+}

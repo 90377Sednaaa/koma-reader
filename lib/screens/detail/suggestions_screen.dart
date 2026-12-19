@@ -6,16 +6,19 @@ import '../../models/detail_args.dart';
 import '../../providers/bookmark_provider.dart';
 import '../../services/chapter_source.dart';
 import '../../services/metadata/manga_metadata_service.dart';
+import '../../services/metadata/suggestions_preferences.dart';
 import '../../services/metadata/suggestions_service.dart';
 import '../../services/title_normalizer.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/koma_typography.dart';
+import '../../tracker/tracker_service_id.dart';
 import '../../widgets/app_top_bar.dart';
 import '../../widgets/cover_image.dart';
 import '../../widgets/glass/koma_segmented_control.dart';
 import '../../widgets/koma_expressive_progress.dart';
 import '../../widgets/koma_motion_widgets.dart';
 import '../../widgets/pressable.dart';
+import '../../widgets/suggestion_sources_sheet.dart';
 import '../search/search_screen.dart';
 
 /// All candidate titles (primary, English, Romaji, userPreferred, synonyms)
@@ -132,8 +135,9 @@ class SuggestionInLibraryBadge extends StatelessWidget {
   }
 }
 
-/// Full-screen Komikku-style Suggestions browser displaying AniList-backed
-/// community recommendations and franchise relations for a manga entry.
+/// Full-screen Komikku-style Suggestions browser displaying community/tag
+/// recommendations and franchise relations across AniList, MyAnimeList, and
+/// Kitsu side by side.
 class SuggestionsScreen extends StatefulWidget {
   const SuggestionsScreen({
     super.key,
@@ -143,6 +147,7 @@ class SuggestionsScreen extends StatefulWidget {
     this.preferredSourceId,
     this.sourceEntry,
     this.suggestionsService,
+    this.suggestionsPreferences,
     this.metadataService,
   });
 
@@ -152,6 +157,7 @@ class SuggestionsScreen extends StatefulWidget {
   final String? preferredSourceId;
   final SourceEntry? sourceEntry;
   final SuggestionsService? suggestionsService;
+  final SuggestionsPreferences? suggestionsPreferences;
   final MangaMetadataService? metadataService;
 
   @override
@@ -162,10 +168,15 @@ class _SuggestionsScreenState extends State<SuggestionsScreen> {
   late MangaSuggestionsBundle _bundle;
   bool _loading = false;
   SuggestionKind _activeKind = SuggestionKind.recommended;
+  TrackerServiceId? _activeProvider;
+  late String _loadedProviderSig;
   late final PageController _pageController;
 
   SuggestionsService get _service =>
       widget.suggestionsService ?? SuggestionsService.instance;
+
+  SuggestionsPreferences get _prefs =>
+      widget.suggestionsPreferences ?? SuggestionsPreferences.instance;
 
   MangaMetadataService get _metadata =>
       widget.metadataService ?? MangaMetadataService.instance;
@@ -174,12 +185,14 @@ class _SuggestionsScreenState extends State<SuggestionsScreen> {
   void initState() {
     super.initState();
     _bundle = widget.initialBundle ?? const MangaSuggestionsBundle.empty();
+    _loadedProviderSig = _prefs.cacheSignature;
     if (_bundle.recommended.isEmpty && _bundle.related.isNotEmpty) {
       _activeKind = SuggestionKind.related;
     }
     _pageController = PageController(
       initialPage: _activeKind == SuggestionKind.related ? 1 : 0,
     );
+    _prefs.addListener(_onPreferencesChanged);
     if (_bundle.isEmpty) {
       _load();
     }
@@ -187,8 +200,36 @@ class _SuggestionsScreenState extends State<SuggestionsScreen> {
 
   @override
   void dispose() {
+    _prefs.removeListener(_onPreferencesChanged);
     _pageController.dispose();
     super.dispose();
+  }
+
+  void _onPreferencesChanged() {
+    final nextSig = _prefs.cacheSignature;
+    if (!mounted || nextSig == _loadedProviderSig) return;
+    _loadedProviderSig = nextSig;
+    if (_activeProvider != null && !_prefs.isEnabled(_activeProvider!)) {
+      _activeProvider = null;
+    }
+    _load(forceRefresh: false);
+  }
+
+  List<TrackerServiceId> _filterProviders() {
+    final hasMultiBundle = _bundle.queriedProviders.length > 1;
+    if (hasMultiBundle) {
+      return [
+        for (final p in TrackerServiceId.values)
+          if (_bundle.queriedProviders.contains(p)) p,
+      ];
+    }
+    if (widget.initialBundle != null && _bundle.isNotEmpty) {
+      return [
+        for (final p in TrackerServiceId.values)
+          if (_bundle.queriedProviders.contains(p)) p,
+      ];
+    }
+    return _prefs.orderedEnabledProviders;
   }
 
   void _selectKind(SuggestionKind next) {
@@ -215,11 +256,18 @@ class _SuggestionsScreenState extends State<SuggestionsScreen> {
       forceRefresh: forceRefresh,
     );
     if (!mounted) return;
+    final nextActive =
+        (_activeProvider != null && !result.queriedProviders.contains(_activeProvider))
+            ? null
+            : _activeProvider;
+    final recs = result.recommendedFor(nextActive);
+    final rels = result.relatedFor(nextActive);
     final shouldSwitchToRelated = _activeKind == SuggestionKind.recommended &&
-        result.recommended.isEmpty &&
-        result.related.isNotEmpty;
+        recs.isEmpty &&
+        rels.isNotEmpty;
     setState(() {
       _bundle = result;
+      _activeProvider = nextActive;
       _loading = false;
       if (shouldSwitchToRelated) {
         _activeKind = SuggestionKind.related;
@@ -250,6 +298,10 @@ class _SuggestionsScreenState extends State<SuggestionsScreen> {
         savedBookmark: savedBookmark,
       ),
     );
+  }
+
+  void _openManageSources() {
+    showSuggestionSourcesSheet(context, preferences: _prefs);
   }
 
   void _openGlobalSearch() {
@@ -284,6 +336,15 @@ class _SuggestionsScreenState extends State<SuggestionsScreen> {
   Widget build(BuildContext context) {
     final colors = context.komaColors;
     final savedByTitle = _savedBookmarksByTitle(context);
+    final filterProviders = _filterProviders();
+    final showProviderFilter = filterProviders.length > 1;
+    final activeProvider =
+        (_activeProvider != null && filterProviders.contains(_activeProvider))
+            ? _activeProvider
+            : null;
+    final recommendedItems = _bundle.recommendedFor(activeProvider);
+    final relatedItems = _bundle.relatedFor(activeProvider);
+    final showSourceBadge = activeProvider == null && showProviderFilter;
 
     return Scaffold(
       backgroundColor: colors.background,
@@ -296,6 +357,15 @@ class _SuggestionsScreenState extends State<SuggestionsScreen> {
               plainBack: true,
               showDownloads: false,
               actions: [
+                IconButton(
+                  key: const ValueKey('suggestions_sources_button'),
+                  tooltip: 'Suggestion sources',
+                  onPressed: _openManageSources,
+                  icon: Icon(
+                    Icons.tune_rounded,
+                    color: colors.textPrimary,
+                  ),
+                ),
                 IconButton(
                   tooltip: 'Search "${widget.baseTitle}" across sources',
                   onPressed: _openGlobalSearch,
@@ -318,7 +388,7 @@ class _SuggestionsScreenState extends State<SuggestionsScreen> {
               ),
             ),
             Padding(
-              padding: const EdgeInsets.fromLTRB(20, 0, 20, 14),
+              padding: EdgeInsets.fromLTRB(20, 0, 20, showProviderFilter ? 10 : 14),
               child: KomaSegmentedControl<SuggestionKind>(
                 value: _activeKind,
                 showCheckmark: false,
@@ -335,6 +405,16 @@ class _SuggestionsScreenState extends State<SuggestionsScreen> {
                 ],
               ),
             ),
+            if (showProviderFilter)
+              _ProviderFilterStrip(
+                key: const Key('suggestions_provider_filter'),
+                providers: filterProviders,
+                selected: activeProvider,
+                onSelected: (next) {
+                  if (_activeProvider == next) return;
+                  setState(() => _activeProvider = next);
+                },
+              ),
             Expanded(
               child: KomaFadeThroughSwitcher(
                 child: _loading
@@ -362,14 +442,18 @@ class _SuggestionsScreenState extends State<SuggestionsScreen> {
                         _buildSuggestionTab(
                           context,
                           kind: SuggestionKind.recommended,
-                          items: _bundle.recommended,
+                          items: recommendedItems,
                           savedByTitle: savedByTitle,
+                          activeProvider: activeProvider,
+                          showSourceBadge: showSourceBadge,
                         ),
                         _buildSuggestionTab(
                           context,
                           kind: SuggestionKind.related,
-                          items: _bundle.related,
+                          items: relatedItems,
                           savedByTitle: savedByTitle,
+                          activeProvider: activeProvider,
+                          showSourceBadge: showSourceBadge,
                         ),
                       ],
                     ),
@@ -386,12 +470,15 @@ class _SuggestionsScreenState extends State<SuggestionsScreen> {
     required SuggestionKind kind,
     required List<MangaSuggestion> items,
     required Map<String, Bookmark> savedByTitle,
+    required TrackerServiceId? activeProvider,
+    required bool showSourceBadge,
   }) {
     final colors = context.komaColors;
     if (items.isEmpty) {
       return _EmptySuggestionsState(
-        hasError: _bundle.hasError,
+        hasError: _bundle.hasErrorFor(activeProvider),
         kind: kind,
+        activeProvider: activeProvider,
         onRetry: () => _load(forceRefresh: true),
         onSearch: _openGlobalSearch,
       );
@@ -433,6 +520,7 @@ class _SuggestionsScreenState extends State<SuggestionsScreen> {
               return _SuggestionGridCard(
                 suggestion: item,
                 inLibrary: savedBookmark != null,
+                showSourceBadge: showSourceBadge,
                 onTap: () => _openSuggestion(item, savedBookmark),
               );
             },
@@ -443,15 +531,110 @@ class _SuggestionsScreenState extends State<SuggestionsScreen> {
   }
 }
 
+class _ProviderFilterStrip extends StatelessWidget {
+  const _ProviderFilterStrip({
+    super.key,
+    required this.providers,
+    required this.selected,
+    required this.onSelected,
+  });
+
+  final List<TrackerServiceId> providers;
+  final TrackerServiceId? selected;
+  final ValueChanged<TrackerServiceId?> onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      height: 44,
+      child: ListView(
+        scrollDirection: Axis.horizontal,
+        physics: const BouncingScrollPhysics(),
+        padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+        children: [
+          _ProviderChip(
+            key: const Key('suggestions_filter_all'),
+            label: 'All',
+            selected: selected == null,
+            onTap: () => onSelected(null),
+          ),
+          for (final provider in providers) ...[
+            const SizedBox(width: 8),
+            _ProviderChip(
+              key: Key('suggestions_filter_${provider.id}'),
+              label: provider.shortLabel,
+              selected: selected == provider,
+              onTap: () => onSelected(provider),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _ProviderChip extends StatelessWidget {
+  const _ProviderChip({
+    super.key,
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.komaColors;
+    final isLight = Theme.of(context).brightness == Brightness.light;
+    final bg = selected
+        ? colors.primary.withValues(alpha: isLight ? 0.16 : 0.24)
+        : colors.surfaceHigh;
+    final borderColor = selected
+        ? colors.primary.withValues(alpha: isLight ? 0.45 : 0.52)
+        : context.komaHairline(
+            isLight
+                ? Colors.black.withValues(alpha: 0.08)
+                : Colors.white.withValues(alpha: 0.08),
+          );
+
+    return Material(
+      color: bg,
+      shape: StadiumBorder(side: BorderSide(color: borderColor, width: 1)),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+          child: Center(
+            child: Text(
+              label,
+              maxLines: 1,
+              style: context.komaText.meta.copyWith(
+                color: selected ? colors.textPrimary : colors.textMuted,
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _SuggestionGridCard extends StatelessWidget {
   const _SuggestionGridCard({
     required this.suggestion,
     required this.inLibrary,
+    required this.showSourceBadge,
     required this.onTap,
   });
 
   final MangaSuggestion suggestion;
   final bool inLibrary;
+  final bool showSourceBadge;
   final VoidCallback onTap;
 
   @override
@@ -461,6 +644,10 @@ class _SuggestionGridCard extends StatelessWidget {
             suggestion.relationLabel!.isNotEmpty)
         ? suggestion.relationLabel
         : null;
+    final sourceLabel =
+        (showSourceBadge && suggestion.sourceAttributionLabel.isNotEmpty)
+            ? suggestion.sourceAttributionLabel
+            : null;
 
     return PressableScale(
       onTap: onTap,
@@ -482,32 +669,28 @@ class _SuggestionGridCard extends StatelessWidget {
                     top: 6,
                     child: SuggestionInLibraryBadge(),
                   ),
-                if (badge != null)
+                if (badge != null || sourceLabel != null)
                   Positioned(
                     left: 6,
+                    right: 6,
                     bottom: 6,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 7,
-                        vertical: 3,
-                      ),
-                      decoration: BoxDecoration(
-                        color: Colors.black.withValues(alpha: 0.72),
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(
-                          color: Colors.white.withValues(alpha: 0.14),
-                          width: 0.7,
-                        ),
-                      ),
-                      child: Text(
-                        badge,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: context.komaText.meta.copyWith(
-                          color: Colors.white,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
+                    child: Row(
+                      children: [
+                        if (badge != null)
+                          Flexible(
+                            child: _CoverPill(label: badge),
+                          ),
+                        if (badge != null && sourceLabel != null)
+                          const SizedBox(width: 4),
+                        const Spacer(),
+                        if (sourceLabel != null)
+                          Flexible(
+                            child: _CoverPill(
+                              label: sourceLabel,
+                              subtle: true,
+                            ),
+                          ),
+                      ],
                     ),
                   ),
               ],
@@ -528,27 +711,86 @@ class _SuggestionGridCard extends StatelessWidget {
   }
 }
 
+class _CoverPill extends StatelessWidget {
+  const _CoverPill({
+    required this.label,
+    this.subtle = false,
+  });
+
+  final String label;
+  final bool subtle;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+      decoration: BoxDecoration(
+        color: Colors.black.withValues(alpha: subtle ? 0.68 : 0.74),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(
+          color: Colors.white.withValues(alpha: 0.14),
+          width: 0.7,
+        ),
+      ),
+      child: Text(
+        label,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: context.komaText.meta.copyWith(
+          color: Colors.white,
+          fontSize: subtle ? 9.5 : null,
+          fontWeight: FontWeight.w700,
+        ),
+      ),
+    );
+  }
+}
+
 class _EmptySuggestionsState extends StatelessWidget {
   const _EmptySuggestionsState({
     required this.hasError,
     required this.kind,
+    required this.activeProvider,
     required this.onRetry,
     required this.onSearch,
   });
 
   final bool hasError;
   final SuggestionKind kind;
+  final TrackerServiceId? activeProvider;
   final VoidCallback onRetry;
   final VoidCallback onSearch;
 
   @override
   Widget build(BuildContext context) {
     final colors = context.komaColors;
-    final message = hasError
-        ? 'Could not load suggestions right now.'
-        : kind == SuggestionKind.recommended
-            ? 'No community recommendations listed on AniList.'
-            : 'No related manga entries listed on AniList.';
+    final String message;
+    if (hasError) {
+      message = activeProvider == null
+          ? 'Could not load suggestions right now.'
+          : 'Could not load suggestions from ${activeProvider!.displayName}.';
+    } else if (kind == SuggestionKind.recommended) {
+      message = switch (activeProvider) {
+        TrackerServiceId.anilist =>
+          'No community recommendations listed on AniList.',
+        TrackerServiceId.mal =>
+          'No community recommendations listed on MyAnimeList.',
+        TrackerServiceId.kitsu => 'No similar manga found on Kitsu.',
+        TrackerServiceId.mangaupdates =>
+          'No recommendations listed on MangaUpdates.',
+        null => 'No recommendations listed by your enabled sources.',
+      };
+    } else {
+      message = switch (activeProvider) {
+        TrackerServiceId.anilist => 'No related manga entries listed on AniList.',
+        TrackerServiceId.mal =>
+          'No related manga entries listed on MyAnimeList.',
+        TrackerServiceId.kitsu => 'No related manga entries listed on Kitsu.',
+        TrackerServiceId.mangaupdates =>
+          'No related manga entries listed on MangaUpdates.',
+        null => 'No related manga entries listed by your enabled sources.',
+      };
+    }
 
     return Center(
       child: Padding(

@@ -4,10 +4,12 @@ import 'package:flutter/services.dart';
 import 'package:koma/providers/catalog_provider.dart';
 import 'package:koma/providers/tracker_provider.dart';
 import 'package:koma/screens/integrations/integrations_screen.dart';
+import 'package:koma/services/metadata/suggestions_preferences.dart';
 import 'package:koma/tracker/anilist/anilist_models.dart';
 import 'package:koma/tracker/sync/sync_engine.dart';
 import 'package:koma/tracker/tracker_models.dart';
 import 'package:koma/tracker/tracker_repository.dart';
+import 'package:koma/tracker/tracker_service_id.dart';
 import 'package:koma/tracker/tracker_settings_store.dart';
 import 'package:koma/tracker/tracker_token_store.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -24,7 +26,7 @@ class _MemRepo implements TrackerRepository {
   @override
   Future<TrackerAccount?> loadAccount(String uid, String trackerId) async {
     await Future<void>.delayed(Duration.zero);
-    return account;
+    return account?.trackerId == trackerId ? account : null;
   }
 
   @override
@@ -147,13 +149,19 @@ void main() {
 
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
+    SuggestionsPreferences.instanceForTesting = null;
     repo = _MemRepo();
   });
 
   // Starts listening BEFORE pumping so _hydrate() pulls repo.account and
   // settles before the first frame asserts against it. An optional
   // [provider] replaces the default one (canned-report subclasses).
-  Future<TrackerProvider> pump(WidgetTester tester, [TrackerProvider? provider]) async {
+  Future<TrackerProvider> pump(
+    WidgetTester tester, [
+    TrackerProvider? provider,
+    bool? isAniListConfiguredOverride,
+    bool? isMalConfiguredOverride,
+  ]) async {
     if (provider == null) {
       final settings = TrackerSettingsStore();
       await settings.load();
@@ -172,7 +180,12 @@ void main() {
           // The settings group lists source names from the catalog.
           ChangeNotifierProvider(create: (_) => CatalogProvider()),
         ],
-        child: const MaterialApp(home: IntegrationsScreen()),
+        child: MaterialApp(
+          home: IntegrationsScreen(
+            isAniListConfiguredOverride: isAniListConfiguredOverride,
+            isMalConfiguredOverride: isMalConfiguredOverride,
+          ),
+        ),
       ),
     );
     await tester.pumpAndSettle();
@@ -186,12 +199,8 @@ void main() {
   });
 
   testWidgets('Connect fails fast with a clear notice when the build lacks '
-      'the client secret', (tester) async {
-    // In tests the dart-define is absent, exactly like a bare `flutter
-    // run`/release build: AniList's authorization-code grant cannot
-    // exchange without the secret, so the app must report it BEFORE the
-    // login webview instead of after a silent login loop.
-    await pump(tester);
+      'the public client ID', (tester) async {
+    await pump(tester, null, false);
 
     await tester.tap(find.text('Connect AniList'));
     await tester.pump();
@@ -200,8 +209,8 @@ void main() {
       find.textContaining('OAuth is not configured in this build'),
       findsOneWidget,
     );
-    expect(find.textContaining('anilist_secrets.json'), findsOneWidget,
-        reason: 'the notice points at the fix (run with the dart-define)');
+    expect(find.textContaining('ANILIST_CLIENT_ID'), findsOneWidget);
+    expect(find.textContaining('no client secret needed'), findsOneWidget);
   });
 
   testWidgets('connected state shows username and actions', (tester) async {
@@ -498,6 +507,136 @@ void main() {
 
       expect(find.text('1 orphaned this sync'), findsNothing,
           reason: 'no detail data -> no empty sheet');
+    });
+  });
+
+  group('multi-tracker & discovery', () {
+    testWidgets(
+        'renders grouped Other trackers card and Suggestion sources tile without overflow on 360x640',
+        (tester) async {
+      tester.view.physicalSize = const Size(360, 640);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      await pump(tester);
+
+      final trackersCard = find.byKey(const Key('additional_trackers_card'));
+      await tester.scrollUntilVisible(
+        trackersCard,
+        250,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+
+      expect(trackersCard, findsOneWidget);
+      expect(find.byKey(const Key('tracker_row_mal')), findsOneWidget);
+      expect(find.byKey(const Key('tracker_row_kitsu')), findsOneWidget);
+      expect(find.byKey(const Key('tracker_row_mangaupdates')), findsOneWidget);
+      expect(find.text('MyAnimeList'), findsOneWidget);
+      expect(find.text('Kitsu'), findsOneWidget);
+      expect(find.text('MangaUpdates'), findsOneWidget);
+      expect(find.text('MORE TRACKERS'), findsNothing);
+
+      final tile = find.byKey(const Key('integrations_suggestion_sources_tile'));
+      await tester.scrollUntilVisible(
+        tile,
+        250,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+
+      expect(tile, findsOneWidget);
+      expect(find.text('AniList · MAL · Kitsu · MU'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets(
+        'MyAnimeList Connect reports missing public MAL_CLIENT_ID without needing a secret',
+        (tester) async {
+      await pump(tester, null, null, false);
+
+      final malBtn = find.byKey(const Key('connect_tracker_mal'));
+      await tester.scrollUntilVisible(
+        malBtn,
+        250,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(malBtn);
+      await tester.pump();
+
+      await tester.scrollUntilVisible(
+        find.textContaining('MAL_CLIENT_ID'),
+        -250,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('MAL_CLIENT_ID'), findsOneWidget);
+    });
+
+    testWidgets(
+        'Kitsu Connect opens credential login sheet with privacy notice',
+        (tester) async {
+      await pump(tester);
+
+      final kitsuBtn = find.byKey(const Key('connect_tracker_kitsu'));
+      await tester.scrollUntilVisible(
+        kitsuBtn,
+        250,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(kitsuBtn);
+      await tester.pumpAndSettle();
+
+      expect(find.text('Connect Kitsu'), findsOneWidget);
+      expect(find.byKey(const Key('credential_username_kitsu')), findsOneWidget);
+      expect(find.byKey(const Key('credential_password_kitsu')), findsOneWidget);
+      expect(
+        find.textContaining('never stored on this device'),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets(
+        'tapping Suggestion sources opens sheet and updates summary label live',
+        (tester) async {
+      await pump(tester);
+
+      final tile = find.byKey(const Key('integrations_suggestion_sources_tile'));
+      await tester.scrollUntilVisible(
+        tile,
+        250,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(tile);
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('suggestion_source_switch_mal')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('suggestion_source_switch_kitsu')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('suggestion_source_switch_mangaupdates')));
+      await tester.pumpAndSettle();
+
+      expect(
+        SuggestionsPreferences.instance.orderedEnabledProviders,
+        [TrackerServiceId.anilist],
+      );
+
+      Navigator.of(tester.element(find.byKey(const Key('suggestion_source_switch_anilist')))).pop();
+      await tester.pumpAndSettle();
+
+      expect(find.text('AniList only'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.text('AniList'),
+        -250,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('AniList'), findsOneWidget);
     });
   });
 }

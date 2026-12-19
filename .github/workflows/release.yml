@@ -86,30 +86,34 @@ jobs:
       - name: Build signed split & universal APKs
         env:
           ANILIST_CLIENT_ID: ${{ secrets.ANILIST_CLIENT_ID }}
-          ANILIST_CLIENT_SECRET: ${{ secrets.ANILIST_CLIENT_SECRET }}
+          MAL_CLIENT_ID: ${{ secrets.MAL_CLIENT_ID }}
         run: |
           flutter pub get
           DART_DEFINES="--dart-define=KOMA_GITHUB_REPO=${GITHUB_REPOSITORY}"
           if [ -n "$ANILIST_CLIENT_ID" ]; then
             DART_DEFINES="${DART_DEFINES} --dart-define=ANILIST_CLIENT_ID=${ANILIST_CLIENT_ID}"
           fi
-          if [ -n "$ANILIST_CLIENT_SECRET" ]; then
-            DART_DEFINES="${DART_DEFINES} --dart-define=ANILIST_CLIENT_SECRET=${ANILIST_CLIENT_SECRET}"
+          if [ -n "$MAL_CLIENT_ID" ]; then
+            DART_DEFINES="${DART_DEFINES} --dart-define=MAL_CLIENT_ID=${MAL_CLIENT_ID}"
           fi
           flutter build apk --release --split-per-abi ${DART_DEFINES} --android-project-arg=requireReleaseSigning=true
           flutter build apk --release ${DART_DEFINES} --android-project-arg=requireReleaseSigning=true
 
-      - name: Verify AniList secret landed (when configured) & stage artifacts
+      - name: Verify OAuth client IDs landed (when configured) & stage artifacts
         env:
-          ANILIST_CLIENT_SECRET: ${{ secrets.ANILIST_CLIENT_SECRET }}
+          ANILIST_CLIENT_ID: ${{ secrets.ANILIST_CLIENT_ID }}
+          MAL_CLIENT_ID: ${{ secrets.MAL_CLIENT_ID }}
         run: |
           TAG="${GITHUB_REF_NAME}"
           if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
             TAG="${{ github.event.inputs.tag }}"
           fi
           VERSION="${TAG#v}"
-          if [ -n "$ANILIST_CLIENT_SECRET" ]; then
-            unzip -p build/app/outputs/flutter-apk/app-arm64-v8a-release.apk lib/arm64-v8a/libapp.so | grep -qaF "$ANILIST_CLIENT_SECRET"
+          if [ -n "$ANILIST_CLIENT_ID" ]; then
+            unzip -p build/app/outputs/flutter-apk/app-arm64-v8a-release.apk lib/arm64-v8a/libapp.so | grep -qaF "$ANILIST_CLIENT_ID"
+          fi
+          if [ -n "$MAL_CLIENT_ID" ]; then
+            unzip -p build/app/outputs/flutter-apk/app-arm64-v8a-release.apk lib/arm64-v8a/libapp.so | grep -qaF "$MAL_CLIENT_ID"
           fi
           mkdir -p release_assets
           cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk "release_assets/koma-v${VERSION}-arm64-v8a.apk"

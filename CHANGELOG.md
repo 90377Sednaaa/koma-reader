@@ -4,6 +4,18 @@ All notable user-facing changes to Koma are documented in this file.
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-19
+
+### Added
+- **Multi-tracker sync (AniList, MyAnimeList, Kitsu & MangaUpdates):** Zero-secret login for all four trackers (AniList Implicit Grant, MyAnimeList OAuth2 PKCE, Kitsu Password Grant, and MangaUpdates API v1 session login) with tokens stored in Android Keystore, plus a per-manga multi-tracker tracking sheet letting you link multiple trackers simultaneously to a single title and fan out chapter progress, statuses, and ratings.
+- **4-source free recommendations & suggestions:** Browse recommendations and related titles powered by AniList, MyAnimeList (Jikan), Kitsu, and MangaUpdates side-by-side (with consensus ranking and source filter pills) or pick any individual source from **Integrations → Discovery** or **Suggestions**.
+
+### Improved
+- **Integrations & backup compatibility:** Redesigned Integrations with official tracker brand marks and grouped tracker rows, updated multi-tracker status/rating/profile copy and Privacy Policy, and extended `.tachibk` (Mihon sync IDs `1`/`2`/`3`/`7`) and Koma JSON backups to export and restore all linked trackers and remote entry IDs losslessly.
+
+### Fixed
+- **Tracker & backup hardening:** Prevented non-AniList tracker IDs from being exported as AniList IDs, eliminated Kitsu/MangaUpdates initial-bind duplicate entry races, isolated per-tracker 401 session expiration (`reconnectNeeded`) with toast feedback, added MangaUpdates rating clearing (`DELETE`), and made Kitsu mapping lookups fall back cleanly to title search on upstream errors.
+
 ## [1.0.13] - 2026-12-19
 
 ### Improved

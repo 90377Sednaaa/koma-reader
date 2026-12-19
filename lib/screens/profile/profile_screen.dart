@@ -106,20 +106,32 @@ class ProfileScreen extends StatelessWidget {
     );
     final trackerSummary = context.select<
         TrackerProvider?,
-        ({bool connected, String? username, String avatarUrl})>((tracker) {
-      final account =
-          (tracker != null && tracker.isConnected) ? tracker.account : null;
-      final name = account?.username.trim() ?? '';
-      return (
-        connected: account != null,
-        username: name.isNotEmpty ? name : null,
-        avatarUrl: account?.avatarUrl.trim() ?? '',
-      );
-    });
+        ({int count, String? serviceName, String? username, String avatarUrl})>(
+      (tracker) {
+        if (tracker == null) {
+          return (count: 0, serviceName: null, username: null, avatarUrl: '');
+        }
+        final connected = tracker.connectedTrackers;
+        if (connected.isEmpty) {
+          return (count: 0, serviceName: null, username: null, avatarUrl: '');
+        }
+        final primary = connected.first;
+        final account = tracker.accountFor(primary);
+        final name = account?.username.trim() ?? '';
+        return (
+          count: connected.length,
+          serviceName: primary.displayName,
+          username: name.isNotEmpty ? name : null,
+          avatarUrl: account?.avatarUrl.trim() ?? '',
+        );
+      },
+    );
     final headerTitle = trackerSummary.username;
-    final headerSubtitle = trackerSummary.connected
-        ? 'Connected to AniList'
-        : 'Local library';
+    final headerSubtitle = switch (trackerSummary.count) {
+      0 => 'Local library',
+      1 => 'Connected to ${trackerSummary.serviceName}',
+      final count => '$count trackers connected',
+    };
     final aniListAvatarUrl = trackerSummary.avatarUrl;
     final hasDownloads = context.select<DownloadService?, bool>(
       (d) => d != null,

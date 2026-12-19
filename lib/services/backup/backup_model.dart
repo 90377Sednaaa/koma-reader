@@ -40,22 +40,44 @@ class BackupSelection {
       );
 }
 
-/// One AniList mapping row: enough to re-link a restored bookmark to its
+/// One tracker mapping row: enough to re-link a restored bookmark to its
 /// tracked media without a re-match.
+///
+/// [tracker] defaults to `'anilist'` and is omitted in JSON when `'anilist'`
+/// so existing `schemaVersion = 1` payloads stay backwards-compatible.
 class BackupTrackerMapping {
-  const BackupTrackerMapping({required this.bookmarkKey, required this.anilistMediaId});
+  const BackupTrackerMapping({
+    required this.bookmarkKey,
+    this.tracker = 'anilist',
+    int? remoteId,
+    int? anilistMediaId,
+    this.remoteEntryId = '',
+  }) : remoteId = remoteId ?? anilistMediaId ?? 0;
 
   final String bookmarkKey;
-  final int anilistMediaId;
+  final String tracker;
+  final int remoteId;
+  final String remoteEntryId;
 
-  Map<String, dynamic> toMap() => {'key': bookmarkKey, 'mediaId': anilistMediaId};
+  int get anilistMediaId => remoteId;
+
+  Map<String, dynamic> toMap() => {
+        'key': bookmarkKey,
+        'mediaId': remoteId,
+        if (tracker != 'anilist') 'tracker': tracker,
+        if (remoteEntryId.isNotEmpty) 'remoteEntryId': remoteEntryId,
+      };
 
   factory BackupTrackerMapping.fromMap(Map<String, dynamic> map) {
     final mediaId = map['mediaId'];
+    final rawTracker = map['tracker']?.toString().trim() ?? '';
     return BackupTrackerMapping(
       bookmarkKey: map['key']?.toString() ?? '',
-      anilistMediaId:
-          mediaId is num ? mediaId.toInt() : int.tryParse(mediaId?.toString() ?? '') ?? 0,
+      tracker: rawTracker.isEmpty ? 'anilist' : rawTracker,
+      remoteId: mediaId is num
+          ? mediaId.toInt()
+          : int.tryParse(mediaId?.toString() ?? '') ?? 0,
+      remoteEntryId: map['remoteEntryId']?.toString() ?? '',
     );
   }
 }

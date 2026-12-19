@@ -33,6 +33,7 @@ import 'services/foreground_task_notification_manager.dart';
 import 'services/koma_database.dart';
 import 'services/local_progress_store.dart';
 import 'services/manga_preferences.dart';
+import 'services/metadata/suggestions_preferences.dart';
 import 'services/mihon/mihon_extension_service.dart';
 import 'services/mihon/mihon_source_adapter.dart';
 import 'services/muted_updates_store.dart';
@@ -233,6 +234,7 @@ Future<void> main() async {
       () async => connectivity.start(),
       AppVersionService.instance.init,
       DownloadCleanupPrefs.instance.load,
+      SuggestionsPreferences.instance.load,
       () => ReaderPrefsStore().load(),
     ],
   );

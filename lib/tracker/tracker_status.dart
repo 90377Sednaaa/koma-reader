@@ -26,6 +26,66 @@ TrackerStatus trackerStatusFor(String? anilistStatus) =>
       _ => TrackerStatus.reading,
     };
 
+/// MyAnimeList API v2 `my_list_status.status` wire value for [status].
+String malStatusFor(TrackerStatus status) => switch (status) {
+      TrackerStatus.reading => 'reading',
+      TrackerStatus.completed => 'completed',
+      TrackerStatus.onHold => 'on_hold',
+      TrackerStatus.dropped => 'dropped',
+      TrackerStatus.planToRead => 'plan_to_read',
+    };
+
+/// Parses a MyAnimeList API v2 list status string.
+TrackerStatus trackerStatusFromMal(String? malStatus) =>
+    switch (malStatus?.trim().toLowerCase()) {
+      'reading' => TrackerStatus.reading,
+      'completed' => TrackerStatus.completed,
+      'on_hold' => TrackerStatus.onHold,
+      'dropped' => TrackerStatus.dropped,
+      'plan_to_read' => TrackerStatus.planToRead,
+      _ => TrackerStatus.reading,
+    };
+
+/// Kitsu JSON:API `libraryEntries.status` wire value for [status].
+String kitsuStatusFor(TrackerStatus status) => switch (status) {
+      TrackerStatus.reading => 'current',
+      TrackerStatus.completed => 'completed',
+      TrackerStatus.onHold => 'on_hold',
+      TrackerStatus.dropped => 'dropped',
+      TrackerStatus.planToRead => 'planned',
+    };
+
+/// Parses a Kitsu JSON:API library entry status string.
+TrackerStatus trackerStatusFromKitsu(String? kitsuStatus) =>
+    switch (kitsuStatus?.trim().toLowerCase()) {
+      'current' => TrackerStatus.reading,
+      'completed' => TrackerStatus.completed,
+      'on_hold' => TrackerStatus.onHold,
+      'dropped' => TrackerStatus.dropped,
+      'planned' => TrackerStatus.planToRead,
+      _ => TrackerStatus.reading,
+    };
+
+/// MangaUpdates API v1 list ID for [status].
+int mangaUpdatesListIdFor(TrackerStatus status) => switch (status) {
+      TrackerStatus.reading => 0,
+      TrackerStatus.planToRead => 1,
+      TrackerStatus.completed => 2,
+      TrackerStatus.dropped => 3,
+      TrackerStatus.onHold => 4,
+    };
+
+/// Parses a MangaUpdates API v1 list ID.
+TrackerStatus trackerStatusFromMangaUpdatesListId(int? listId) =>
+    switch (listId) {
+      0 => TrackerStatus.reading,
+      1 => TrackerStatus.planToRead,
+      2 => TrackerStatus.completed,
+      3 => TrackerStatus.dropped,
+      4 => TrackerStatus.onHold,
+      _ => TrackerStatus.reading,
+    };
+
 /// Parses a device-local status name (as stored on `Bookmark.status`)
 /// back to [TrackerStatus]; null when empty or unknown (callers then keep
 /// showing the unset state). Distinct from [trackerStatusFor], which

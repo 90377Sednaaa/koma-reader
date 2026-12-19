@@ -1,74 +1,94 @@
-import 'package:koma/tracker/anilist/anilist_oauth.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:koma/tracker/anilist/anilist_oauth.dart';
 
 void main() {
   group('buildAuthorizeUrl', () {
-    test('uses the authorization-CODE grant with registered constants', () {
-      final url = buildAuthorizeUrl();
-      expect(url.toString(),
-          startsWith('https://anilist.co/api/v2/oauth/authorize'));
-      expect(url.queryParameters['client_id'], anilistClientId);
-      expect(url.queryParameters['redirect_uri'], anilistRedirectUri);
-      // AniList rejects implicit grants (response_type=token) for
-      // confidential clients with unsupported_grant_type.
-      expect(url.queryParameters['response_type'], 'code');
-    });
-
-    test('sends the redirect_uri RAW on the wire (AniList compares '
-        'redirects without decoding)', () {
-      final wire = buildAuthorizeUrl().toString();
-      expect(wire, contains('redirect_uri=koma://anilist'));
-      expect(wire, isNot(contains('%3A')));
-      expect(wire, isNot(contains('%2F')));
+    test('uses zero-secret Implicit Grant without redirect_uri or secret', () {
+      final url = buildAuthorizeUrl(clientId: '12345');
+      expect(
+        url.toString(),
+        'https://anilist.co/api/v2/oauth/authorize?client_id=12345&response_type=token',
+      );
+      expect(url.queryParameters['response_type'], 'token');
+      expect(url.queryParameters.containsKey('redirect_uri'), isFalse);
+      expect(url.queryParameters.containsKey('client_secret'), isFalse);
     });
   });
 
   group('isAniListHost', () {
     test('accepts HTTPS AniList pages', () {
-      expect(isAniListHost(Uri.parse('https://anilist.co/api/v2/oauth/authorize')),
-          isTrue);
+      expect(
+        isAniListHost(Uri.parse('https://anilist.co/api/v2/oauth/authorize')),
+        isTrue,
+      );
     });
 
     test('rejects cleartext, lookalike and subdomain hosts', () {
       expect(isAniListHost(Uri.parse('http://anilist.co/login')), isFalse);
-      expect(isAniListHost(Uri.parse('https://anilist.co.evil.com/login')),
-          isFalse);
-      expect(isAniListHost(Uri.parse('https://evil.anilist.co/login')), isFalse);
-      expect(isAniListHost(Uri.parse('https://example.com/anilist.co')), isFalse);
+      expect(
+        isAniListHost(Uri.parse('https://anilist.co.evil.com/login')),
+        isFalse,
+      );
+      expect(
+        isAniListHost(Uri.parse('https://evil.anilist.co/login')),
+        isFalse,
+      );
+      expect(
+        isAniListHost(Uri.parse('https://example.com/anilist.co')),
+        isFalse,
+      );
     });
   });
 
-  group('extractAuthorizationCode', () {
-    test('reads the code from a full redirect URL query', () {
+  group('extractAccessToken', () {
+    test('reads access_token from URL fragment', () {
       expect(
-        extractAuthorizationCode(
-            'koma://anilist?code=ABC123&state=xyz'),
-        'ABC123',
+        extractAccessToken(
+          'koma://anilist#access_token=TOK123&token_type=Bearer&expires_in=31536000',
+        ),
+        'TOK123',
       );
     });
 
-    test('reads a bare query string', () {
-      expect(extractAuthorizationCode('code=XYZ789'), 'XYZ789');
+    test('reads access_token from query fallback and bare fragment', () {
+      expect(
+        extractAccessToken('koma://anilist?access_token=QTOK456'),
+        'QTOK456',
+      );
+      expect(
+        extractAccessToken('access_token=BARE789&token_type=Bearer'),
+        'BARE789',
+      );
     });
 
-    test('returns null without a code parameter', () {
+    test('returns null without access_token', () {
+      expect(extractAccessToken('koma://anilist?state=xyz'), isNull);
+      expect(extractAccessToken('koma://anilist#error=access_denied'), isNull);
+      expect(extractAccessToken(''), isNull);
+    });
+  });
+
+  group('extractAuthorizationCode (legacy)', () {
+    test('reads the code from a full redirect URL query or bare string', () {
+      expect(
+        extractAuthorizationCode('koma://anilist?code=ABC123&state=xyz'),
+        'ABC123',
+      );
+      expect(extractAuthorizationCode('code=XYZ789'), 'XYZ789');
       expect(extractAuthorizationCode('koma://anilist?state=xyz'), isNull);
-      expect(extractAuthorizationCode('koma://anilist'), isNull);
-      expect(extractAuthorizationCode('koma://anilist#error=access_denied'),
-          isNull);
     });
   });
 
   test('host guards allow anilist pages and flag the redirect', () {
     expect(isAniListHost(Uri.parse('https://anilist.co/login')), isTrue);
     expect(isAniListHost(Uri.parse('https://evil.example.com')), isFalse);
-    expect(isOAuthRedirect(Uri.parse('koma://anilist?code=x')), isTrue);
-    expect(isOAuthRedirect(Uri.parse('koma://other?code=x')), isFalse);
+    expect(isOAuthRedirect(Uri.parse('koma://anilist#access_token=x')), isTrue);
+    expect(isOAuthRedirect(Uri.parse('koma://other#access_token=x')), isFalse);
   });
 
-  test('secret is injected from the environment (empty in tests)', () {
-    // The dart-define is absent under `flutter test`, so the app can
-    // detect an unconfigured build instead of failing exchanges.
+  test('public client ID defaults to Koma app ID and legacy secret defaults to empty', () {
+    expect(anilistClientId, '58854');
+    expect(isAniListConfigured, isTrue);
     expect(isAniListSecretConfigured, isFalse);
     expect(anilistClientSecret, isEmpty);
   });

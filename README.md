@@ -74,7 +74,7 @@ You can also check for new releases directly inside the app via **Profile → Ab
 
 - **Local Manga Reader (`LocalSource`):** Read your own `.cbz`, `.zip`, and image-folder manga offline out of the box with zero setup or account required.
 - **Koma Unfold & Reading Stats:** Yearly stories, monthly digests, milestone badges, reading streaks, and activity heatmaps computed strictly on-device.
-- **AniList-First Tracking, Metadata & Library Import:** Official AniList OAuth two-way progress & score sync, canonical cover/synopsis/creator enrichment, related/recommended suggestions, and **one-tap AniList library import** — automatically matching your AniList titles against the sources you've configured and marking your previously read chapters as read.
+- **Multi-Tracker Sync, 4-Source Suggestions & AniList Library Import:** Sync progress, statuses, and ratings across **AniList**, **MyAnimeList**, **Kitsu**, and **MangaUpdates** (multiple trackers can be linked simultaneously on the same title), enrich covers/synopses from AniList, browse free recommendations and related titles from all four databases side-by-side or individually, and use **one-tap AniList library import** to match your AniList titles against your configured sources and mark previously read chapters as read.
 - **Customizable Reader:** Left-to-Right, Right-to-Left, Webtoon/Vertical strip, double-page spreads (`Off`, `Smart Pan`, `Split Halves`), auto border crop, volume-key page turning, and per-series reader overrides.
 - **100% Local-First Library:** Stored on-device in SQLite with custom drag-to-reorder categories, offline chapter downloads with storage management, automatic & manual `.tachibk` / `.json` backup and restore.
 - **Optional User-Supplied Extensions:** Compatible with standard Mihon extension repositories that you add manually, including SHA-256 package signature verification and WebView session handling.
@@ -94,12 +94,12 @@ You can also check for new releases directly inside the app via **Profile → Ab
 flutter pub get
 ```
 
-*(Optional)* To enable AniList OAuth in your own build, register an OAuth application on AniList with redirect URI `koma://anilist`, copy `anilist_secrets.example.json` to `anilist_secrets.json`, and fill in your credentials:
+*(Optional)* All four trackers (**AniList**, **MyAnimeList**, **Kitsu**, and **MangaUpdates**) and all four public suggestion sources work out of the box with zero build configuration using Koma's public OAuth client IDs (`koma://anilist` Implicit Grant and `koma://mal` OAuth2 PKCE). Forks or custom builds can optionally override them by copying `anilist_secrets.example.json` to `anilist_secrets.json` (no client secrets are required):
 
 ```json
 {
   "ANILIST_CLIENT_ID": "YOUR_ANILIST_OAUTH_CLIENT_ID",
-  "ANILIST_CLIENT_SECRET": "YOUR_ANILIST_OAUTH_CLIENT_SECRET"
+  "MAL_CLIENT_ID": "YOUR_MAL_OAUTH_CLIENT_ID"
 }
 ```
 
@@ -113,7 +113,7 @@ flutter test
 # Android Kotlin unit tests
 cd android && ./gradlew :app:testDebugUnitTest && cd ..
 
-# Build release APKs (omit --dart-define-from-file if building without AniList OAuth)
+# Build release APKs (omit --dart-define-from-file if building without AniList/MAL OAuth)
 flutter build apk --release --split-per-abi --dart-define-from-file=anilist_secrets.json
 ```
 

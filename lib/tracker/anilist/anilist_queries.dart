@@ -93,6 +93,7 @@ query (\$search: String) {
 
 const String _anilistRichMediaFields = '''
       id
+      idMal
       chapters
       volumes
       status
@@ -176,6 +177,7 @@ const String anilistMediaSuggestionsQuery = '''
 query (\$id: Int) {
   Media(id: \$id, type: MANGA) {
     id
+    idMal
     relations {
       edges {
         relationType(version: 2)

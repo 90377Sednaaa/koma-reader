@@ -19,8 +19,10 @@ import '../../models/manga.dart';
 import '../../models/unified_manga_metadata.dart';
 import '../../services/metadata/manga_metadata_service.dart';
 import '../../services/metadata/suggestion_match_store.dart';
+import '../../services/metadata/suggestions_preferences.dart';
 import '../../services/metadata/suggestions_service.dart';
 import '../../services/title_normalizer.dart';
+import '../../tracker/tracker_service_id.dart';
 import '../../tracker/matching/title_matcher.dart';
 
 import '../../providers/bookmark_provider.dart';
@@ -59,7 +61,8 @@ import '../../widgets/cover_hero.dart';
 import '../../widgets/cover_image.dart';
 import '../../widgets/section_header.dart';
 import '../../widgets/source_entry_rail.dart';
-import '../../widgets/tracker_badge.dart' show anilistLogoAsset;
+import '../../widgets/manga_tracking_sheet.dart';
+import '../../widgets/tracker_badge.dart' show TrackerLogo;
 import '../../widgets/chapter_download_indicator.dart';
 import '../../widgets/chapter_page_picker_sheet.dart';
 import '../../widgets/koma_motion_widgets.dart';
@@ -649,11 +652,16 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
   bool _similarLoading = false;
   String? _similarKey;
 
-  // AniList-backed Suggestions (fallback for Community Extensions and sources
-  // without native similar-series endpoints).
+  // Multi-provider Suggestions (AniList, MyAnimeList/Jikan, Kitsu) fallback
+  // for Community Extensions and sources without native similar-series endpoints.
   MangaSuggestionsBundle? _suggestionsBundle;
   bool _suggestionsLoading = false;
   String? _suggestionsKey;
+  String _suggestionProvidersSig = SuggestionsPreferences.instance.cacheSignature;
+  ChapterSource? _lastSuggestionsSource;
+  SourceEntry? _lastSuggestionsEntry;
+  String _lastSuggestionsTitle = '';
+  int? _lastSuggestionsAnilistId;
 
   /// Search hits per source that the title matcher refused.
   ///
@@ -829,6 +837,22 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
     // Zero-network SQLite pre-warm so tapping Continue hits cached Mihon page
     // lists synchronously on the first frame.
     unawaited(MihonPageListCache.instance.load());
+    SuggestionsPreferences.instance.addListener(_onSuggestionProvidersChanged);
+  }
+
+  void _onSuggestionProvidersChanged() {
+    final nextSig = SuggestionsPreferences.instance.cacheSignature;
+    if (!mounted || nextSig == _suggestionProvidersSig) return;
+    _suggestionProvidersSig = nextSig;
+    final source = _lastSuggestionsSource;
+    if (source != null && _suggestionsKey != null) {
+      unawaited(_loadSuggestions(
+        source,
+        _lastSuggestionsEntry,
+        _lastSuggestionsTitle,
+        anilistId: _lastSuggestionsAnilistId,
+      ));
+    }
   }
 
   @override
@@ -859,6 +883,7 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
 
   @override
   void dispose() {
+    SuggestionsPreferences.instance.removeListener(_onSuggestionProvidersChanged);
     unawaited(_connectivitySub?.cancel());
     _onlineSettleRetryTimer?.cancel();
     _scrollController.removeListener(_onScroll);
@@ -951,10 +976,11 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
     int? anilistId,
   }) {
     final nsfwFlag = MihonExtensionService.instance.showNsfw ? 1 : 0;
+    final providersSig = SuggestionsPreferences.instance.cacheSignature;
     if (anilistId != null && anilistId > 0) {
-      return 'al:$anilistId:$nsfwFlag';
+      return 'al:$anilistId:$providersSig:$nsfwFlag';
     }
-    return '${source.id}:${entry?.key ?? title.trim()}:$nsfwFlag';
+    return '${source.id}:${entry?.key ?? title.trim()}:$providersSig:$nsfwFlag';
   }
 
   Future<void> _loadSuggestions(
@@ -966,6 +992,10 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
   }) async {
     final cleanTitle = title.trim();
     if (cleanTitle.isEmpty && (anilistId == null || anilistId <= 0)) return;
+    _lastSuggestionsSource = source;
+    _lastSuggestionsEntry = entry;
+    _lastSuggestionsTitle = cleanTitle;
+    _lastSuggestionsAnilistId = anilistId;
     final key = _suggestionsRequestKey(
       source,
       entry,
@@ -974,16 +1004,17 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
     );
     if (!forceRefresh && _suggestionsKey == key) return;
     final nsfwFlag = MihonExtensionService.instance.showNsfw ? 1 : 0;
-    // If we already have a non-error bundle for this exact AniList ID and
-    // NSFW setting (e.g. activeEntry resolved after initial anilistId load),
-    // adopt the canonical key without flashing the skeleton again.
+    final providersSig = SuggestionsPreferences.instance.cacheSignature;
+    // If we already have a non-error bundle for this exact AniList ID,
+    // provider selection, and NSFW setting, adopt the canonical key without
+    // flashing the skeleton again.
     if (!forceRefresh &&
         anilistId != null &&
         anilistId > 0 &&
         _suggestionsBundle != null &&
         !_suggestionsBundle!.hasError &&
         _suggestionsBundle!.anilistId == anilistId &&
-        (_suggestionsKey?.endsWith(':$nsfwFlag') ?? false)) {
+        (_suggestionsKey?.endsWith(':$providersSig:$nsfwFlag') ?? false)) {
       _suggestionsKey = key;
       return;
     }
@@ -1002,7 +1033,7 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
         _suggestionsBundle = bundle;
         _suggestionsLoading = false;
         if (!bundle.hasError && bundle.anilistId > 0) {
-          _suggestionsKey = 'al:${bundle.anilistId}:$nsfwFlag';
+          _suggestionsKey = 'al:${bundle.anilistId}:$providersSig:$nsfwFlag';
         }
       });
     } catch (_) {
@@ -2338,17 +2369,26 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
     // Local status names ('onHold') are NOT AniList wire values; parse
     // them through the local-name mapper so the pill can display them.
     final pillStatus = trackerStatusFromLocalName(currentStatus);
-    // Titles with a stored AniList mapping surface a tracker line under the
-    // source chips; the key follows the active source tab. Only the BOOLEAN
-    // is watched, so a tracker refresh elsewhere does not rebuild this
-    // screen (it is on top of the stack, and a rebuild here drops frames of
-    // the push transition).
-    final (tracked, trackedScore100) =
-        context.select<TrackerProvider, (bool, int)>((provider) {
-      final m = provider.mappingFor(bookmarkKey);
-      if (m == null) return (false, 0);
-      return (true, provider.settings.syncRatings ? m.score100.round() : 0);
+    // Titles linked to one or more trackers surface an interactive tracking pill
+    // beside the status and rating pills. Selecting a compact signature keeps
+    // rebuilds minimal during route transitions.
+    final (linkedServicesSig, trackedScore100, hasConnectedTracker) =
+        context.select<TrackerProvider, (String, int, bool)>((provider) {
+      final list = provider.mappingsForBookmark(bookmarkKey);
+      final sig = [
+        for (final m in list) m.tracker,
+      ].join(',');
+      final score = provider.settings.syncRatings && list.isNotEmpty
+          ? list.first.score100.round()
+          : 0;
+      return (sig, score, provider.hasAnyConnectedTracker);
     });
+    final linkedServices = linkedServicesSig.isEmpty
+        ? const <TrackerServiceId>[]
+        : [
+            for (final raw in linkedServicesSig.split(','))
+              ?TrackerServiceId.tryParse(raw),
+          ];
     final currentScore100 =
         (bookmark?.score100 ?? 0) > 0 ? bookmark!.score100 : trackedScore100;
 
@@ -2782,28 +2822,74 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
                       padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
                       child: Row(
                         children: [
-                          if (tracked && isBookmarked) ...[
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: 10, vertical: 6),
-                              decoration: BoxDecoration(
-                                color: colors.surfaceHigh,
-                                borderRadius: BorderRadius.circular(999),
+                          if (isBookmarked &&
+                              (linkedServices.isNotEmpty ||
+                                  hasConnectedTracker)) ...[
+                            PressableScale(
+                              onTap: () => showMangaTrackingSheet(
+                                context,
+                                bookmarkKey: bookmarkKey,
+                                title: display.displayTitle,
                               ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  ClipRRect(
-                                    borderRadius: BorderRadius.circular(4),
-                                    child: Image.asset(anilistLogoAsset,
-                                        width: 16, height: 16),
-                                  ),
-                                  const SizedBox(width: 6),
-                                  const Text(
-                                    'AniList',
-                                    style: KomaText.label,
-                                  ),
-                                ],
+                              child: Container(
+                                key: const Key('detail_tracking_button'),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 6,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: colors.surfaceHigh,
+                                  borderRadius: BorderRadius.circular(999),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    if (linkedServices.isEmpty) ...[
+                                      Icon(
+                                        Icons.sync_rounded,
+                                        size: 15,
+                                        color: colors.textMuted,
+                                      ),
+                                      const SizedBox(width: 5),
+                                      Text(
+                                        'Track',
+                                        style: context.komaText.label.copyWith(
+                                          color: colors.textMuted,
+                                        ),
+                                      ),
+                                    ] else if (linkedServices.length == 1) ...[
+                                      TrackerLogo(
+                                        service: linkedServices.first,
+                                        size: 16,
+                                        borderRadius: 4,
+                                      ),
+                                      const SizedBox(width: 6),
+                                      Text(
+                                        linkedServices.first.shortLabel,
+                                        style: KomaText.label,
+                                      ),
+                                    ] else ...[
+                                      for (var i = 0;
+                                          i <
+                                              (linkedServices.length > 3
+                                                  ? 3
+                                                  : linkedServices.length);
+                                          i++) ...[
+                                        if (i > 0) const SizedBox(width: 3),
+                                        TrackerLogo(
+                                          service: linkedServices[i],
+                                          size: 15,
+                                          borderRadius: 4,
+                                        ),
+                                      ],
+                                      const SizedBox(width: 6),
+                                      Text(
+                                        '${linkedServices.length} trackers',
+                                        style: KomaText.label,
+                                      ),
+                                    ],
+                                  ],
+                                ),
                               ),
                             ),
                             const SizedBox(width: 6),
@@ -2850,7 +2936,7 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
                                                 ? '${_metadata!.id}'
                                                 : null));
                                 if (parsed != null) {
-                                  if (tracker.isConnected) {
+                                  if (tracker.hasAnyConnectedTracker) {
                                     unawaited(tracker
                                         .statusAndTrackIfNeeded(
                                           bookmarkKey: bookmarkKey,
@@ -2923,7 +3009,7 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
                                 currentScore100: currentScore100,
                                 isBookmarked:
                                     bookmarks.isBookmarkedKey(bookmarkKey),
-                                isConnected: tracker.isConnected,
+                                isConnected: tracker.hasAnyConnectedTracker,
                                 syncRatingsEnabled:
                                     tracker.settings.syncRatings,
                                 onToggleSyncRatings: (enabled) {
@@ -2951,7 +3037,7 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
                                     key: bookmarkKey,
                                     score100: score100,
                                   );
-                                  if (tracker.isConnected &&
+                                  if (tracker.hasAnyConnectedTracker &&
                                       tracker.settings.syncRatings) {
                                     unawaited(tracker
                                         .rateAndTrackIfNeeded(
@@ -3206,6 +3292,8 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
                         _SuggestionsRail(
                           suggestions: _suggestionsBundle!.allMerged,
                           preferredSourceId: activeSource.id,
+                          showSources:
+                              _suggestionsBundle!.queriedProviders.length > 1,
                         )
                       else
                         // An empty or failed lookup keeps its section: a title
@@ -3375,7 +3463,7 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
 
 /// Opens the tracking-status picker sheet. [onPick] receives the chosen
 /// status ('' = clear) and whether to save to library after the sheet closes;
-/// the caller owns the save and the AniList push.
+/// the caller owns the save and the tracker push.
 void _showStatusSheet(
   BuildContext context,
   String current,
@@ -3386,7 +3474,7 @@ void _showStatusSheet(
   showKomaGlassSheet<void>(
     context: context,
     title: 'Tracking status',
-    subtitle: 'Saved on this device. Mirrored to AniList when connected.',
+    subtitle: 'Saved on this device. Mirrored to linked trackers when connected.',
     builder: (sheetContext) => StatefulBuilder(
       builder: (context, setSheetState) => Column(
         mainAxisSize: MainAxisSize.min,
@@ -3657,20 +3745,17 @@ void _showRatingSheet(
                   ),
                   child: Row(
                     children: [
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(4),
-                        child: Image.asset(
-                          anilistLogoAsset,
-                          width: 18,
-                          height: 18,
-                        ),
+                      Icon(
+                        Icons.sync_rounded,
+                        size: 18,
+                        color: colors.textMuted,
                       ),
                       const SizedBox(width: 10),
                       Expanded(
                         child: Text(
                           syncRatings
-                              ? 'Will also sync score to AniList'
-                              : 'Sync ratings to AniList',
+                              ? 'Will also sync score to linked trackers'
+                              : 'Sync ratings to linked trackers',
                           style: TextStyle(
                             color: syncRatings
                                 ? colors.textPrimary
@@ -3762,10 +3847,14 @@ class _SuggestionsEmptyCard extends StatelessWidget {
     final colors = context.komaColors;
     final headline =
         hasError ? "Suggestions didn't load" : 'No suggestions for this title';
+    final enabled = SuggestionsPreferences.instance.orderedEnabledProviders;
     final supporting = hasError
         ? 'The lookup timed out or the service is unreachable. Your library '
             'and chapters are unaffected.'
-        : 'AniList lists nothing recommended or related for it yet.';
+        : (enabled.length == 1 && enabled.first == TrackerServiceId.anilist)
+            ? 'AniList lists nothing recommended or related for it yet.'
+            : 'None of your enabled suggestion sources list recommendations '
+                'or related titles for it yet.';
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 20),
       child: Container(
@@ -3837,10 +3926,12 @@ class _SuggestionsRail extends StatelessWidget {
   const _SuggestionsRail({
     required this.suggestions,
     required this.preferredSourceId,
+    this.showSources = false,
   });
 
   final List<MangaSuggestion> suggestions;
   final String preferredSourceId;
+  final bool showSources;
 
   Map<String, Bookmark> _watchBookmarksByTitle(BuildContext context) {
     try {
@@ -3879,6 +3970,11 @@ class _SuggestionsRail extends StatelessWidget {
                   item.relationLabel!.isNotEmpty)
               ? item.relationLabel
               : null;
+          final sourceLabel =
+              ((showSources || item.sources.length > 1) &&
+                      item.sourceAttributionLabel.isNotEmpty)
+                  ? item.sourceAttributionLabel
+                  : null;
           final savedBookmark = findBookmarkedSuggestion(item, savedByTitle);
           final inLibrary = savedBookmark != null;
           return SizedBox(
@@ -3915,32 +4011,74 @@ class _SuggestionsRail extends StatelessWidget {
                             top: 6,
                             child: SuggestionInLibraryBadge(),
                           ),
-                        if (badge != null)
+                        if (badge != null || sourceLabel != null)
                           Positioned(
                             left: 6,
+                            right: 6,
                             bottom: 6,
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 7,
-                                vertical: 3,
-                              ),
-                              decoration: BoxDecoration(
-                                color: Colors.black.withValues(alpha: 0.72),
-                                borderRadius: BorderRadius.circular(8),
-                                border: Border.all(
-                                  color: Colors.white.withValues(alpha: 0.14),
-                                  width: 0.7,
-                                ),
-                              ),
-                              child: Text(
-                                badge,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: context.komaText.meta.copyWith(
-                                  color: Colors.white,
-                                  fontWeight: FontWeight.w700,
-                                ),
-                              ),
+                            child: Row(
+                              children: [
+                                if (badge != null)
+                                  Flexible(
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 7,
+                                        vertical: 3,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: Colors.black
+                                            .withValues(alpha: 0.72),
+                                        borderRadius: BorderRadius.circular(8),
+                                        border: Border.all(
+                                          color: Colors.white
+                                              .withValues(alpha: 0.14),
+                                          width: 0.7,
+                                        ),
+                                      ),
+                                      child: Text(
+                                        badge,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: context.komaText.meta.copyWith(
+                                          color: Colors.white,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                if (badge != null && sourceLabel != null)
+                                  const SizedBox(width: 4),
+                                const Spacer(),
+                                if (sourceLabel != null)
+                                  Flexible(
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 6,
+                                        vertical: 3,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: Colors.black
+                                            .withValues(alpha: 0.68),
+                                        borderRadius: BorderRadius.circular(8),
+                                        border: Border.all(
+                                          color: Colors.white
+                                              .withValues(alpha: 0.14),
+                                          width: 0.7,
+                                        ),
+                                      ),
+                                      child: Text(
+                                        sourceLabel,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: context.komaText.meta.copyWith(
+                                          color: Colors.white,
+                                          fontSize: 9.5,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                              ],
                             ),
                           ),
                       ],

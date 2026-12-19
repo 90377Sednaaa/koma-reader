@@ -100,9 +100,10 @@ MihonBackup toMihonBackup(
       if (c.isNotEmpty && !categoryOrder.contains(c)) categoryOrder.add(c);
     }
   }
-  final mediaIdByKey = {
-    for (final t in backup.trackerMappings) t.bookmarkKey: t.anilistMediaId,
-  };
+  final mappingsByKey = <String, List<BackupTrackerMapping>>{};
+  for (final t in backup.trackerMappings) {
+    mappingsByKey.putIfAbsent(t.bookmarkKey, () => []).add(t);
+  }
   final effectiveChaptersByKey = chaptersByKey.isNotEmpty
       ? chaptersByKey
       : () {
@@ -183,12 +184,13 @@ MihonBackup toMihonBackup(
     }
 
     final tracking = <MihonBackupTracking>[];
-    final mediaId = mediaIdByKey[b.key];
-    if (mediaId != null && mediaId > 0) {
+    for (final t in mappingsByKey[b.key] ?? const <BackupTrackerMapping>[]) {
+      final syncId = mihonSyncIdForTracker(t.tracker);
+      if (syncId == null || t.remoteId <= 0) continue;
       tracking.add(MihonBackupTracking(
-        syncId: kAniListSyncId,
-        libraryId: mediaId,
-        mediaId: mediaId,
+        syncId: syncId,
+        libraryId: t.remoteId,
+        mediaId: t.remoteId,
         title: b.title,
       ));
     }

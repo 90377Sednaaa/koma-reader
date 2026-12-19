@@ -253,10 +253,12 @@ class AutoBackupService {
             trackerMappings: [
               if (tracker != null)
                 for (final key in bookmarks.items.keys)
-                  if (tracker.mappingFor(key) case final m?)
+                  for (final m in tracker.mappingsForBookmark(key))
                     BackupTrackerMapping(
                       bookmarkKey: key,
-                      anilistMediaId: m.trackerMangaId,
+                      tracker: m.tracker,
+                      remoteId: m.trackerMangaId,
+                      remoteEntryId: m.remoteEntryId,
                     ),
             ],
             mihonMemo: memoStore.exportAll(),

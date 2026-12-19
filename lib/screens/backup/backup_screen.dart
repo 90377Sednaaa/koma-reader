@@ -478,9 +478,13 @@ class _BackupScreenState extends State<BackupScreen> {
       final tracker = Provider.of<TrackerProvider>(context, listen: false);
       return [
         for (final key in keys)
-          if (tracker.mappingFor(key) case final mapping?)
+          for (final mapping in tracker.mappingsForBookmark(key))
             BackupTrackerMapping(
-                bookmarkKey: key, anilistMediaId: mapping.trackerMangaId),
+              bookmarkKey: key,
+              tracker: mapping.tracker,
+              remoteId: mapping.trackerMangaId,
+              remoteEntryId: mapping.remoteEntryId,
+            ),
       ];
     } on ProviderNotFoundException {
       return const [];
@@ -728,7 +732,7 @@ class _BackupScreenState extends State<BackupScreen> {
                               child: Text(
                                 hasKomaPayload
                                     ? 'Koma backup: restores library, per-chapter progress, categories, and selected tiers below.'
-                                    : 'Mihon backup: restores library, chapters, categories, history, and AniList links. Koma-only display preferences stay unchanged.',
+                                    : 'Mihon backup: restores library, chapters, categories, history, and tracker links. Koma-only display preferences stay unchanged.',
                                 style: TextStyle(
                                   fontSize: 12,
                                   height: 1.35,
@@ -1115,13 +1119,14 @@ class _BackupScreenState extends State<BackupScreen> {
         for (final mapping in plan.trackerMappings)
           if (byKey[mapping.bookmarkKey] case final b?)
             TrackerMangaMapping(
-              tracker: 'anilist',
-              trackerMangaId: mapping.anilistMediaId,
+              tracker: mapping.tracker,
+              trackerMangaId: mapping.remoteId,
               bookmarkKey: b.key,
               sourceId: b.sourceId,
               sourceKey: b.sourceKey,
               titleSnapshot: b.title,
               coverUrl: b.coverUrl,
+              remoteEntryId: mapping.remoteEntryId,
             ),
       ];
       await tracker.restoreMappings(mappings);

@@ -6,7 +6,29 @@
 /// malformed fields so old/partial documents never crash the app.
 library;
 
+import 'tracker_service_id.dart';
 import 'tracker_status.dart';
+
+/// Search hit returned when binding a bookmark to any supported tracker.
+class TrackerSearchResult {
+  const TrackerSearchResult({
+    required this.service,
+    required this.remoteId,
+    required this.title,
+    this.coverUrl = '',
+    this.totalChapters,
+    this.mediaType,
+    this.status,
+  });
+
+  final TrackerServiceId service;
+  final int remoteId;
+  final String title;
+  final String coverUrl;
+  final int? totalChapters;
+  final String? mediaType;
+  final String? status;
+}
 
 enum TrackerConnectionState { connected, reconnectNeeded, error }
 
@@ -148,6 +170,7 @@ class TrackerMangaMapping {
     this.score100 = 0,
     this.mediaChapters,
     this.notes = '',
+    this.remoteEntryId = '',
     this.startedAt,
     this.completedAt,
     this.remoteUpdatedAt,
@@ -177,6 +200,10 @@ class TrackerMangaMapping {
   final double score100;
   final int? mediaChapters;
   final String notes;
+
+  /// Optional remote list-entry identifier (e.g. Kitsu JSON:API
+  /// `library-entries/{id}`) so updates PATCH directly without extra queries.
+  final String remoteEntryId;
   final DateTime? startedAt;
   final DateTime? completedAt;
   final DateTime? remoteUpdatedAt;
@@ -204,6 +231,7 @@ class TrackerMangaMapping {
     int? mediaChapters,
     bool clearMediaChapters = false,
     String? notes,
+    String? remoteEntryId,
     DateTime? startedAt,
     DateTime? completedAt,
     DateTime? remoteUpdatedAt,
@@ -227,6 +255,7 @@ class TrackerMangaMapping {
         mediaChapters:
             clearMediaChapters ? null : mediaChapters ?? this.mediaChapters,
         notes: notes ?? this.notes,
+        remoteEntryId: remoteEntryId ?? this.remoteEntryId,
         startedAt: startedAt ?? this.startedAt,
         completedAt: completedAt ?? this.completedAt,
         remoteUpdatedAt: remoteUpdatedAt ?? this.remoteUpdatedAt,
@@ -250,6 +279,7 @@ class TrackerMangaMapping {
         'score100': score100,
         if (mediaChapters != null) 'mediaChapters': mediaChapters,
         'notes': notes,
+        if (remoteEntryId.isNotEmpty) 'remoteEntryId': remoteEntryId,
         'startedAt': startedAt,
         'completedAt': completedAt,
         'remoteUpdatedAt': remoteUpdatedAt,
@@ -279,6 +309,7 @@ class TrackerMangaMapping {
         score100: (map['score100'] as num?)?.toDouble() ?? 0,
         mediaChapters: (map['mediaChapters'] as num?)?.toInt(),
         notes: map['notes']?.toString() ?? '',
+        remoteEntryId: map['remoteEntryId']?.toString() ?? '',
         startedAt: _timestamp(map['startedAt']),
         completedAt: _timestamp(map['completedAt']),
         remoteUpdatedAt: _timestamp(map['remoteUpdatedAt']),
