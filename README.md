@@ -11,7 +11,7 @@ A fast, local-first, open-source Android manga and comic reader built with Flutt
 [![Latest Release](https://img.shields.io/github/v/release/90377Sednaaa/koma-reader?label=Release&style=flat-square&color=6E85F7)](https://github.com/90377Sednaaa/koma-reader/releases/latest)
 [![CI](https://img.shields.io/github/actions/workflow/status/90377Sednaaa/koma-reader/ci.yml?branch=main&label=CI&style=flat-square)](https://github.com/90377Sednaaa/koma-reader/actions/workflows/ci.yml)
 [![Platform](https://img.shields.io/badge/Platform-Android%207.0%2B-3DDC84?style=flat-square&logo=android&logoColor=white)](#downloads--releases)
-[![Flutter](https://img.shields.io/badge/Flutter-3.47%2B-02569B?style=flat-square&logo=flutter&logoColor=white)](#building-from-source)
+[![Flutter](https://img.shields.io/badge/Flutter-3.50%2B-02569B?style=flat-square&logo=flutter&logoColor=white)](#building-from-source)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue?style=flat-square)](LICENSE)
 
 [Website](https://koma-site.sedna90377.workers.dev) • [Downloads & Releases](#downloads--releases) • [Koma Unfold](#koma-unfold) • [Features](#key-features) • [Build from Source](#building-from-source) • [Contributing](#contributing--support)
@@ -72,11 +72,12 @@ You can also check for new releases directly inside the app via **Profile → Ab
 
 ## Key Features
 
-- **Local Manga Reader (`LocalSource`):** Read your own `.cbz`, `.zip`, and image-folder manga offline out of the box with zero setup or account required.
-- **Koma Unfold & Reading Stats:** Yearly stories, monthly digests, milestone badges, reading streaks, and activity heatmaps computed strictly on-device.
+- **Local Manga Reader (`LocalSource`):** Read your own `.cbz`, `.zip`, and image-folder manga offline out of the box with zero setup or account required, including `ComicInfo.xml` metadata support.
+- **Koma Unfold, Reading History & Stats:** Yearly stories, monthly digests, milestone badges, reading streaks, activity heatmaps, and day-grouped reading history with session durations computed strictly on-device.
 - **Multi-Tracker Sync, 4-Source Suggestions & AniList Library Import:** Sync progress, statuses, and ratings across **AniList**, **MyAnimeList**, **Kitsu**, and **MangaUpdates** (multiple trackers can be linked simultaneously on the same title), enrich covers/synopses from AniList, browse free recommendations and related titles from all four databases side-by-side or individually, and use **one-tap AniList library import** to match your AniList titles against your configured sources and mark previously read chapters as read.
-- **Customizable Reader:** Left-to-Right, Right-to-Left, Webtoon/Vertical strip, double-page spreads (`Off`, `Smart Pan`, `Split Halves`), auto border crop, volume-key page turning, and per-series reader overrides.
-- **100% Local-First Library:** Stored on-device in SQLite with custom drag-to-reorder categories, offline chapter downloads with storage management, automatic & manual `.tachibk` / `.json` backup and restore.
+- **Unified Feed, Saved Searches & Headless Updates:** Toggle `Discover | Feed` in Search to pin up to 20 reorderable Popular, Latest, or saved-search rails with instant cached hydration; check updates natively in the background with grouped chapter alerts and an upcoming release calendar.
+- **Customizable Reader & App Polish:** Left-to-Right, Right-to-Left, Webtoon/Vertical strip, double-page spreads (`Off`, `Smart Pan`, `Split Halves`), auto border crop, volume-key page turning, per-series reader overrides, adaptive cover theming, biometric/PIN app lock, and Android home-screen widgets.
+- **100% Local-First Library & Mass Migration:** Stored on-device in SQLite with custom drag-to-reorder categories, offline chapter downloads with storage management, automatic & manual `.tachibk` / `.json` backup and restore, and a **Migrate library** hub for parallel batch migration with target priority and selective transfer flags.
 - **Optional User-Supplied Extensions:** Compatible with standard Mihon extension repositories that you add manually, including SHA-256 package signature verification and WebView session handling.
 - **Private & Clean:** No user accounts, no cloud backend, no ads, and no telemetry.
 
@@ -85,8 +86,8 @@ You can also check for new releases directly inside the app via **Profile → Ab
 ## Building from Source
 
 ### Prerequisites
-- Flutter `3.47.0` (Dart SDK `^3.13.0`)
-- Java 17 + Android SDK (for Android builds & Kotlin unit tests)
+- Flutter `3.50.4` (Dart SDK `^3.14.0`)
+- Java 21 (JDK 21) + Android SDK (for Android builds, AGP 9.3 Lint & Kotlin unit tests)
 
 ### Local Setup
 
