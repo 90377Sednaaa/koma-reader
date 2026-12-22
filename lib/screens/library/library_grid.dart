@@ -11,7 +11,6 @@ class _LibraryGrid extends StatefulWidget {
     this.showCategories = false,
     this.onSelectionModeChanged,
     this.onSelectionBarChanged,
-    this.topInset = 0,
     required this.emptyIcon,
     required this.emptyTitle,
     required this.emptyBody,
@@ -40,9 +39,6 @@ class _LibraryGrid extends StatefulWidget {
 
   /// Notifies parent when the selection bar widget should be displayed or cleared.
   final ValueChanged<Widget?>? onSelectionBarChanged;
-
-  /// Top inset reserved for an overlaid frosted top bar.
-  final double topInset;
 
   final IconData emptyIcon;
   final String emptyTitle;
@@ -295,84 +291,78 @@ class _LibraryGridState extends State<_LibraryGrid> {
       if (widget.isFiltering) {
         // A query emptied the grid - say so honestly instead of claiming
         // the library itself is empty.
-        return Padding(
-          padding: EdgeInsets.only(top: widget.topInset),
-          child: Center(
-            child: Padding(
-              padding: const EdgeInsets.all(40),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (KomaExpressions.enabled(context)) ...[
-                    Image.asset(
-                      'assets/stickers/library_no_match.webp',
-                      width: 130,
-                      height: 130,
-                      fit: BoxFit.contain,
-                    ),
-                    const SizedBox(height: 18),
-                  ],
-                  Text(
-                    'No titles match',
-                    style: context.komaText.subtitle,
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    'Try a different search or clear the filters.',
-                    textAlign: TextAlign.center,
-                    style: context.komaText.bodySmall,
-                  ),
-                  const SizedBox(height: 22),
-                  TextButton(
-                    onPressed: widget.onClearFilters,
-                    child: const Text('Clear filters'),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        );
-      }
-      return Padding(
-        padding: EdgeInsets.only(top: widget.topInset),
-        child: Center(
+        return Center(
           child: Padding(
             padding: const EdgeInsets.all(40),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Container(
-                  width: 76,
-                  height: 76,
-                  decoration: BoxDecoration(
-                    color: context.komaColors.surface,
-                    borderRadius: BorderRadius.circular(24),
+                if (KomaExpressions.enabled(context)) ...[
+                  Image.asset(
+                    'assets/stickers/library_no_match.webp',
+                    width: 130,
+                    height: 130,
+                    fit: BoxFit.contain,
                   ),
-                  child: Icon(widget.emptyIcon,
-                      size: 34, color: context.komaColors.primary.withValues(alpha: .85)),
-                ),
-                const SizedBox(height: 18),
+                  const SizedBox(height: 18),
+                ],
                 Text(
-                  widget.emptyTitle,
+                  'No titles match',
                   style: context.komaText.subtitle,
                 ),
                 const SizedBox(height: 6),
                 Text(
-                  widget.emptyBody,
+                  'Try a different search or clear the filters.',
                   textAlign: TextAlign.center,
                   style: context.komaText.bodySmall,
                 ),
                 const SizedBox(height: 22),
-                GlowButton(
-                  label: 'Find titles',
-                  icon: Icons.explore_rounded,
-                  // Compact pill: hugging the icon + label keeps this CTA
-                  // from rendering as a full-width box under the copy.
-                  expanded: false,
-                  onPressed: () => widget.onExplore?.call(1),
+                TextButton(
+                  onPressed: widget.onClearFilters,
+                  child: const Text('Clear filters'),
                 ),
               ],
             ),
+          ),
+        );
+      }
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(40),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 76,
+                height: 76,
+                decoration: BoxDecoration(
+                  color: context.komaColors.surface,
+                  borderRadius: BorderRadius.circular(24),
+                ),
+                child: Icon(widget.emptyIcon,
+                    size: 34, color: context.komaColors.primary.withValues(alpha: .85)),
+              ),
+              const SizedBox(height: 18),
+              Text(
+                widget.emptyTitle,
+                style: context.komaText.subtitle,
+              ),
+              const SizedBox(height: 6),
+              Text(
+                widget.emptyBody,
+                textAlign: TextAlign.center,
+                style: context.komaText.bodySmall,
+              ),
+              const SizedBox(height: 22),
+              GlowButton(
+                label: 'Find titles',
+                icon: Icons.explore_rounded,
+                // Compact pill: hugging the icon + label keeps this CTA
+                // from rendering as a full-width box under the copy.
+                expanded: false,
+                onPressed: () => widget.onExplore?.call(1),
+              ),
+            ],
           ),
         ),
       );
@@ -395,7 +385,7 @@ class _LibraryGridState extends State<_LibraryGrid> {
                   physics: const BouncingScrollPhysics(),
                   padding: EdgeInsets.fromLTRB(
                     16,
-                    widget.topInset + 10,
+                    10,
                     16,
                     MediaQuery.paddingOf(context).bottom +
                         kShellBottomClearance +
@@ -420,7 +410,7 @@ class _LibraryGridState extends State<_LibraryGrid> {
                   scrollCacheExtent: const ScrollCacheExtent.pixels(600),
                   padding: EdgeInsets.fromLTRB(
                     16,
-                    widget.topInset + 10,
+                    10,
                     16,
                     MediaQuery.paddingOf(context).bottom +
                         kShellBottomClearance +

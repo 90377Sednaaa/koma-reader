@@ -12,6 +12,7 @@ import '../services/metadata/manga_metadata_service.dart';
 import '../theme/app_theme.dart';
 import '../theme/koma_motion.dart';
 import '../widgets/koma_motion_widgets.dart';
+import '../widgets/koma_nav_icon.dart';
 import '../widgets/pill_nav_bar.dart';
 import 'library/library_screen.dart';
 import 'home/home_screen.dart';
@@ -182,26 +183,58 @@ class _HomeShellState extends State<HomeShell>
               selectedIndex: _index.value,
               onDestinationSelected: _select,
               labelType: NavigationRailLabelType.all,
-              destinations: const [
+              destinations: [
                 NavigationRailDestination(
-                  icon: Icon(Icons.home_outlined),
-                  selectedIcon: Icon(Icons.home_rounded),
-                  label: Text('Home'),
+                  icon: KomaNavIcon(
+                    kind: KomaNavIconKind.home,
+                    selected: false,
+                    color: colors.textMuted,
+                  ),
+                  selectedIcon: KomaNavIcon(
+                    kind: KomaNavIconKind.home,
+                    selected: true,
+                    color: colors.primary,
+                  ),
+                  label: const Text('Home'),
                 ),
                 NavigationRailDestination(
-                  icon: Icon(Icons.collections_bookmark_outlined),
-                  selectedIcon: Icon(Icons.collections_bookmark_rounded),
-                  label: Text('Library'),
+                  icon: KomaNavIcon(
+                    kind: KomaNavIconKind.library,
+                    selected: false,
+                    color: colors.textMuted,
+                  ),
+                  selectedIcon: KomaNavIcon(
+                    kind: KomaNavIconKind.library,
+                    selected: true,
+                    color: colors.primary,
+                  ),
+                  label: const Text('Library'),
                 ),
                 NavigationRailDestination(
-                  icon: Icon(Icons.notifications_none_rounded),
-                  selectedIcon: Icon(Icons.notifications_rounded),
-                  label: Text('Updates'),
+                  icon: KomaNavIcon(
+                    kind: KomaNavIconKind.updates,
+                    selected: false,
+                    color: colors.textMuted,
+                  ),
+                  selectedIcon: KomaNavIcon(
+                    kind: KomaNavIconKind.updates,
+                    selected: true,
+                    color: colors.primary,
+                  ),
+                  label: const Text('Updates'),
                 ),
                 NavigationRailDestination(
-                  icon: Icon(Icons.person_outline_rounded),
-                  selectedIcon: Icon(Icons.person_rounded),
-                  label: Text('Profile'),
+                  icon: KomaNavIcon(
+                    kind: KomaNavIconKind.profile,
+                    selected: false,
+                    color: colors.textMuted,
+                  ),
+                  selectedIcon: KomaNavIcon(
+                    kind: KomaNavIconKind.profile,
+                    selected: true,
+                    color: colors.primary,
+                  ),
+                  label: const Text('Profile'),
                 ),
               ],
             ),

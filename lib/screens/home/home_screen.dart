@@ -612,17 +612,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               children: [
                 Padding(
                   padding: const EdgeInsets.fromLTRB(20, 4, 20, 14),
-                  child: Row(
-                    children: [
-                      const Expanded(
-                        child: Align(
-                          alignment: Alignment.centerLeft,
-                          child: HomeSourceSwitcherPill(),
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      _FeedManagePill(onTap: () => _openManageFeeds(catalog)),
-                    ],
+                  child: HomeSourceSwitcherPill(
+                    pinnedFeedCount: customRails.length,
+                    onManageFeeds: () => _openManageFeeds(catalog),
                   ),
                 ),
                 const _ContinueReadingRail(),
@@ -792,8 +784,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             scrolled: _activePage == 0 && _feedScrolled,
             child: _Header(
               activePage: _activePage,
+              pageController: _pageController,
               onSelectPage: (page) => _switchToPage(page),
-              onQuickSearch: () => _switchToPage(1, focusSearch: true),
             ),
           ),
         ),
@@ -820,50 +812,6 @@ class _KeepAlivePageState extends State<_KeepAlivePage>
   Widget build(BuildContext context) {
     super.build(context);
     return widget.child;
-  }
-}
-
-class _FeedManagePill extends StatelessWidget {
-  const _FeedManagePill({required this.onTap});
-
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.komaColors;
-    return Material(
-      color: colors.surface,
-      borderRadius: BorderRadius.circular(18),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        key: const ValueKey('home_manage_feeds_button'),
-        onTap: onTap,
-        child: Container(
-          height: 34,
-          padding: const EdgeInsets.symmetric(horizontal: 11),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(
-              color: context.komaHairline(Colors.white.withValues(alpha: 0.08)),
-            ),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(Icons.tune_rounded, size: 15, color: colors.textMuted),
-              const SizedBox(width: 5),
-              Text(
-                'Feeds',
-                style: context.komaText.label.copyWith(
-                  color: colors.textPrimary,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
   }
 }
 
@@ -1167,105 +1115,177 @@ class _ResumeCard extends StatelessWidget {
 class _Header extends StatelessWidget {
   const _Header({
     this.activePage = 0,
+    this.pageController,
     this.onSelectPage,
-    this.onQuickSearch,
   });
 
   final int activePage;
+  final PageController? pageController;
   final ValueChanged<int>? onSelectPage;
-  final VoidCallback? onQuickSearch;
 
   @override
   Widget build(BuildContext context) {
-    final colors = context.komaColors;
     return SizedBox(
       height: _HomeScreenState._kHomeHeaderHeight,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(20, 0, 12, 0),
+        padding: const EdgeInsets.fromLTRB(20, 0, 20, 0),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.center,
           children: [
             const KomaMark(height: 26),
             const Spacer(),
-            Container(
-              height: 34,
-              padding: const EdgeInsets.all(3),
-              decoration: BoxDecoration(
-                color: colors.surface,
-                borderRadius: BorderRadius.circular(17),
-                border: Border.all(
-                  color: context.komaHairline(
-                    Colors.white.withValues(alpha: 0.08),
-                  ),
-                ),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  _modeSegment(
-                    context,
-                    key: const ValueKey('home_mode_feed'),
-                    label: 'Feed',
-                    active: activePage == 0,
-                    onTap: () => onSelectPage?.call(0),
-                  ),
-                  _modeSegment(
-                    context,
-                    key: const ValueKey('home_mode_discover'),
-                    label: 'Discover',
-                    active: activePage == 1,
-                    onTap: () => onSelectPage?.call(1),
-                  ),
-                ],
-              ),
+            _HomeModeToggle(
+              activePage: activePage,
+              pageController: pageController,
+              onSelectPage: onSelectPage,
             ),
-            if (activePage == 0 && onQuickSearch != null)
-              IconButton(
-                key: const ValueKey('home_quick_search_button'),
-                icon: Icon(
-                  Icons.search_rounded,
-                  size: 21,
-                  color: colors.textPrimary,
-                ),
-                tooltip: 'Search catalog',
-                padding: EdgeInsets.zero,
-                constraints: const BoxConstraints.tightFor(
-                  width: 40,
-                  height: 40,
-                ),
-                onPressed: onQuickSearch,
-              )
-            else
-              const SizedBox(width: 8),
           ],
         ),
       ),
     );
   }
+}
 
-  Widget _modeSegment(
+/// Segmented `Feed | Discover` toggle with a sliding active capsule that
+/// tracks [pageController] 1:1 during horizontal swipes and glides smoothly on
+/// tap, honoring [MediaQuery.disableAnimationsOf].
+class _HomeModeToggle extends StatelessWidget {
+  const _HomeModeToggle({
+    required this.activePage,
+    this.pageController,
+    this.onSelectPage,
+  });
+
+  final int activePage;
+  final PageController? pageController;
+  final ValueChanged<int>? onSelectPage;
+
+  static const double _segmentWidth = 76.0;
+  static const double _toggleHeight = 34.0;
+  static const double _inset = 3.0;
+
+  double _liveProgress() {
+    final controller = pageController;
+    if (controller != null &&
+        controller.hasClients &&
+        controller.position.haveDimensions) {
+      final raw = controller.page ?? activePage.toDouble();
+      return raw.clamp(0.0, 1.0);
+    }
+    return activePage.clamp(0, 1).toDouble();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.komaColors;
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
+    final inner = _buildTrack(context, colors, disableAnimations);
+
+    return Container(
+      height: _toggleHeight,
+      width: _segmentWidth * 2 + _inset * 2,
+      padding: const EdgeInsets.all(_inset),
+      decoration: BoxDecoration(
+        color: colors.surface,
+        borderRadius: BorderRadius.circular(_toggleHeight / 2),
+        border: Border.all(
+          color: context.komaHairline(
+            Colors.white.withValues(alpha: 0.08),
+          ),
+        ),
+      ),
+      child: inner,
+    );
+  }
+
+  Widget _buildTrack(
+    BuildContext context,
+    KomaColors colors,
+    bool disableAnimations,
+  ) {
+    final controller = pageController;
+    if (controller != null && !disableAnimations) {
+      return ListenableBuilder(
+        listenable: controller,
+        builder: (context, _) => _buildStack(context, colors, _liveProgress()),
+      );
+    }
+
+    if (disableAnimations) {
+      return _buildStack(context, colors, activePage.clamp(0, 1).toDouble());
+    }
+
+    return TweenAnimationBuilder<double>(
+      tween: Tween<double>(end: activePage.clamp(0, 1).toDouble()),
+      duration: const Duration(milliseconds: 240),
+      curve: Curves.easeOutCubic,
+      builder: (context, t, _) => _buildStack(context, colors, t),
+    );
+  }
+
+  Widget _buildStack(BuildContext context, KomaColors colors, double t) {
+    final feedColor = Color.lerp(colors.onPrimary, colors.textMuted, t)!;
+    final discoverColor = Color.lerp(colors.textMuted, colors.onPrimary, t)!;
+
+    return Stack(
+      children: [
+        Positioned(
+          left: t * _segmentWidth,
+          top: 0,
+          bottom: 0,
+          width: _segmentWidth,
+          child: DecoratedBox(
+            key: const ValueKey('home_mode_active_pill'),
+            decoration: BoxDecoration(
+              color: colors.primary,
+              borderRadius: BorderRadius.circular((_toggleHeight - _inset * 2) / 2),
+            ),
+          ),
+        ),
+        Row(
+          children: [
+            _segment(
+              context,
+              key: const ValueKey('home_mode_feed'),
+              label: 'Feed',
+              color: feedColor,
+              onTap: () => onSelectPage?.call(0),
+            ),
+            _segment(
+              context,
+              key: const ValueKey('home_mode_discover'),
+              label: 'Discover',
+              color: discoverColor,
+              onTap: () => onSelectPage?.call(1),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _segment(
     BuildContext context, {
     required Key key,
     required String label,
-    required bool active,
+    required Color color,
     required VoidCallback onTap,
   }) {
-    final colors = context.komaColors;
-    return Material(
-      color: active ? colors.primary : Colors.transparent,
-      borderRadius: BorderRadius.circular(14),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        key: key,
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 11),
+    return Expanded(
+      child: Material(
+        type: MaterialType.transparency,
+        borderRadius: BorderRadius.circular((_toggleHeight - _inset * 2) / 2),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          key: key,
+          onTap: onTap,
           child: Center(
             child: Text(
               label,
+              maxLines: 1,
               style: context.komaText.label.copyWith(
                 fontWeight: FontWeight.w700,
-                color: active ? colors.onPrimary : colors.textMuted,
+                color: color,
               ),
             ),
           ),

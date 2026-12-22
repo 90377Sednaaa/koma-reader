@@ -18,7 +18,20 @@ import 'source_logo.dart';
 /// One tap opens the quick sheet to switch between Local source and installed
 /// community extensions.
 class HomeSourceSwitcherPill extends StatelessWidget {
-  const HomeSourceSwitcherPill({super.key});
+  const HomeSourceSwitcherPill({
+    super.key,
+    this.pinnedFeedCount = 0,
+    this.onManageFeeds,
+  });
+
+  /// Number of pinned multi-source feeds configured on Home. When > 0, shown
+  /// inline inside the capsule so the user can tell custom feeds are active
+  /// without a second standalone button.
+  final int pinnedFeedCount;
+
+  /// Optional callback to open the Home feeds manager from inside the unified
+  /// Sources & feeds sheet.
+  final VoidCallback? onManageFeeds;
 
   @override
   Widget build(BuildContext context) {
@@ -29,14 +42,21 @@ class HomeSourceSwitcherPill extends StatelessWidget {
     final syncing = catalog.refreshingInBackground;
     final langTag =
         source is MihonSourceAdapter ? source.langAcronym : null;
+    final feedsSummary = pinnedFeedCount > 0
+        ? ' · $pinnedFeedCount ${pinnedFeedCount == 1 ? 'feed' : 'feeds'}'
+        : '';
 
     return Align(
       alignment: Alignment.centerLeft,
       child: PressableScale(
         key: const ValueKey('home_source_switcher_pill'),
-        onTap: () => showKomaSourceQuickSheet(context),
+        onTap: () => showKomaSourceQuickSheet(
+          context,
+          pinnedFeedCount: pinnedFeedCount,
+          onManageFeeds: onManageFeeds,
+        ),
         semanticLabel:
-            'Switch source. ${source.name}${langTag != null ? ' ($langTag)' : ''}.',
+            '${onManageFeeds != null ? 'Sources and feeds' : 'Switch source'}. ${source.name}${langTag != null ? ' ($langTag)' : ''}$feedsSummary.',
         child: Container(
           height: 34,
           padding: const EdgeInsets.only(left: 7, right: 9),
@@ -69,6 +89,17 @@ class HomeSourceSwitcherPill extends StatelessWidget {
                 const SizedBox(width: 5),
                 _LangAcronymTag(code: langTag),
               ],
+              if (pinnedFeedCount > 0) ...[
+                const SizedBox(width: 6),
+                Text(
+                  '· $pinnedFeedCount ${pinnedFeedCount == 1 ? 'feed' : 'feeds'}',
+                  maxLines: 1,
+                  style: context.komaText.meta.copyWith(
+                    color: colors.textMuted,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
               if (syncing) ...[
                 const SizedBox(width: 6),
                 Text(
@@ -93,16 +124,29 @@ class HomeSourceSwitcherPill extends StatelessWidget {
   }
 }
 
-/// Opens the Koma-only source picker.
-Future<void> showKomaSourceQuickSheet(BuildContext context) {
+/// Opens the Koma-only source (and optional Home feeds) picker.
+Future<void> showKomaSourceQuickSheet(
+  BuildContext context, {
+  int pinnedFeedCount = 0,
+  VoidCallback? onManageFeeds,
+}) {
   return showKomaGlassSheet<void>(
     context: context,
-    builder: (_) => const _SourceQuickSheet(),
+    builder: (_) => _SourceQuickSheet(
+      pinnedFeedCount: pinnedFeedCount,
+      onManageFeeds: onManageFeeds,
+    ),
   );
 }
 
 class _SourceQuickSheet extends StatelessWidget {
-  const _SourceQuickSheet();
+  const _SourceQuickSheet({
+    this.pinnedFeedCount = 0,
+    this.onManageFeeds,
+  });
+
+  final int pinnedFeedCount;
+  final VoidCallback? onManageFeeds;
 
   void _selectSource(BuildContext context, CatalogProvider catalog, String id) {
     HapticFeedback.selectionClick();
@@ -132,7 +176,7 @@ class _SourceQuickSheet extends StatelessWidget {
               children: [
                 Expanded(
                   child: Text(
-                    'Switch source',
+                    onManageFeeds != null ? 'Sources & feeds' : 'Switch source',
                     style: context.komaText.title.copyWith(
                       fontWeight: FontWeight.w700,
                       letterSpacing: -0.3,
@@ -142,6 +186,13 @@ class _SourceQuickSheet extends StatelessWidget {
                 _SheetCloseButton(onTap: () => Navigator.of(context).pop()),
               ],
             ),
+            if (onManageFeeds != null) ...[
+              const SizedBox(height: 14),
+              _ManageFeedsTile(
+                pinnedFeedCount: pinnedFeedCount,
+                onTap: onManageFeeds!,
+              ),
+            ],
             const SizedBox(height: 14),
             for (var i = 0; i < komaSources.length; i++) ...[
               if (i > 0) _rowDivider(context),
@@ -202,6 +253,95 @@ class _SourceQuickSheet extends StatelessWidget {
           ),
         ),
       );
+}
+
+/// Top action in the unified Sources & feeds sheet: opens the Home feeds
+/// manager in one tap while keeping the icon monochrome per the No-Neon rule.
+class _ManageFeedsTile extends StatelessWidget {
+  const _ManageFeedsTile({
+    required this.pinnedFeedCount,
+    required this.onTap,
+  });
+
+  final int pinnedFeedCount;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.komaColors;
+    final subtitle = pinnedFeedCount > 0
+        ? '$pinnedFeedCount pinned ${pinnedFeedCount == 1 ? 'rail' : 'rails'}'
+        : 'Pin Popular, Latest, or saved searches';
+
+    return Material(
+      color: colors.surfaceHigh.withValues(alpha: 0.35),
+      borderRadius: BorderRadius.circular(14),
+      child: InkWell(
+        key: const ValueKey('source_sheet_manage_feeds_tile'),
+        borderRadius: BorderRadius.circular(14),
+        onTap: () {
+          HapticFeedback.selectionClick();
+          Navigator.of(context).pop();
+          onTap();
+        },
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 9),
+          child: Row(
+            children: [
+              Container(
+                width: 34,
+                height: 34,
+                decoration: BoxDecoration(
+                  color: colors.surfaceHigh.withValues(alpha: 0.5),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: context.komaHairline(
+                      Colors.white.withValues(alpha: 0.06),
+                    ),
+                  ),
+                ),
+                child: Icon(
+                  Icons.tune_rounded,
+                  size: 19,
+                  color: colors.textMuted,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      'Home feeds',
+                      style: context.komaText.body.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 1),
+                    Text(
+                      subtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: context.komaText.meta.copyWith(
+                        color: colors.textMuted,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              Icon(
+                Icons.chevron_right_rounded,
+                size: 18,
+                color: colors.textMuted.withValues(alpha: 0.6),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 /// Bottom action in the source sheet: jumps straight to the extension

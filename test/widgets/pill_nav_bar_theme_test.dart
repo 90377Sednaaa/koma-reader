@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:koma/theme/app_theme.dart';
+import 'package:koma/widgets/koma_nav_icon.dart';
 import 'package:koma/widgets/pill_nav_bar.dart';
 
 void main() {
@@ -22,11 +23,13 @@ void main() {
       ),
     );
 
-    // Initial item at index 0 should be selected with Icons.home_rounded
-    final activeIconFinder = find.byIcon(Icons.home_rounded);
+    // Initial item at index 0 should be selected with KomaNavIconKind.home
+    final activeIconFinder = find.byWidgetPredicate(
+      (w) => w is KomaNavIcon && w.kind == KomaNavIconKind.home && w.selected,
+    );
     expect(activeIconFinder, findsOneWidget);
 
-    final activeIcon = tester.widget<Icon>(activeIconFinder);
+    final activeIcon = tester.widget<KomaNavIcon>(activeIconFinder);
     expect(activeIcon.color, equals(AppThemePreset.nord.primary));
 
     // Active label text style should also use preset primary
@@ -56,10 +59,13 @@ void main() {
       ),
     );
 
-    final activeIconFinder = find.byIcon(Icons.collections_bookmark_rounded);
+    final activeIconFinder = find.byWidgetPredicate(
+      (w) =>
+          w is KomaNavIcon && w.kind == KomaNavIconKind.library && w.selected,
+    );
     expect(activeIconFinder, findsOneWidget);
 
-    final activeIcon = tester.widget<Icon>(activeIconFinder);
+    final activeIcon = tester.widget<KomaNavIcon>(activeIconFinder);
     expect(activeIcon.color, equals(AppThemePreset.sakura.primary));
   });
 }

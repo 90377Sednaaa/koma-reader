@@ -87,15 +87,6 @@ class _LibraryScreenState extends State<LibraryScreen>
   bool _isSelecting = false;
   bool _showUpdateBanner = true;
   bool _wasCheckingUpdates = false;
-  final Map<int, bool> _tabScrolled = {};
-
-  bool get _activeTabScrolled => _tabScrolled[_tabController.index] ?? false;
-
-  void _setTabScrolled(int tabIndex, bool scrolled) {
-    if ((_tabScrolled[tabIndex] ?? false) == scrolled) return;
-    if (!mounted) return;
-    setState(() => _tabScrolled[tabIndex] = scrolled);
-  }
 
   @override
   void initState() {
@@ -356,11 +347,8 @@ class _LibraryScreenState extends State<LibraryScreen>
     required bool isCheckingUpdates,
     required int newTitlesCount,
     required LibraryQuery savedQuery,
-    required double topInset,
-    required int tabIndex,
   }) {
     final colors = context.komaColors;
-    final hasTopBanner = isCheckingUpdates || newTitlesCount > 0;
     final grid = _LibraryGrid(
       items: entries,
       displayPrefs: _displayPrefs,
@@ -368,7 +356,6 @@ class _LibraryScreenState extends State<LibraryScreen>
       onSelectionModeChanged: _onSelectionChanged,
       onSelectionBarChanged:
           widget.onSelectionBarChanged != null ? _onSelectionBarChanged : null,
-      topInset: hasTopBanner ? 0 : topInset,
       isFiltering: _query.isFiltering || categoryName != null,
       onClearFilters: _clearFilters,
       dismissRemovesEntry: true,
@@ -385,9 +372,7 @@ class _LibraryScreenState extends State<LibraryScreen>
     return Column(
       children: [
         if (isCheckingUpdates)
-          Padding(
-            padding: EdgeInsets.only(top: topInset),
-            child: ClipRect(
+          ClipRect(
             child: AnimatedAlign(
               key: const ValueKey('library_update_banner_align'),
               alignment: Alignment.topCenter,
@@ -440,16 +425,10 @@ class _LibraryScreenState extends State<LibraryScreen>
                 ),
               ),
             ),
-            ),
           ),
         if (newTitlesCount > 0)
           Padding(
-            padding: EdgeInsets.fromLTRB(
-              20,
-              isCheckingUpdates ? 8 : topInset + 8,
-              20,
-              10,
-            ),
+            padding: const EdgeInsets.fromLTRB(20, 8, 20, 10),
             child: Row(
               children: [
                 Material(
@@ -511,11 +490,8 @@ class _LibraryScreenState extends State<LibraryScreen>
         Expanded(
           child: NotificationListener<ScrollNotification>(
             onNotification: (notification) {
-              if (notification.metrics.axis != Axis.vertical) {
-                return false;
-              }
-              _setTabScrolled(tabIndex, notification.metrics.pixels > 4.0);
-              if (!isCheckingUpdates) {
+              if (!isCheckingUpdates ||
+                  notification.metrics.axis != Axis.vertical) {
                 return false;
               }
               if (notification is UserScrollNotification) {
@@ -545,7 +521,6 @@ class _LibraryScreenState extends State<LibraryScreen>
             },
             child: canCheckUpdates
                 ? RefreshIndicator(
-                    edgeOffset: hasTopBanner ? 0 : topInset,
                     color: colors.primary,
                     backgroundColor: colors.surface,
                     notificationPredicate: (n) =>
@@ -705,12 +680,6 @@ class _LibraryScreenState extends State<LibraryScreen>
       return tabLabels[idx];
     }
 
-    final activeTabHasBanner = _tabController.index > 0 &&
-        (isCheckingUpdates || newTitlesCount > 0);
-    final topBarHeight = MediaQuery.paddingOf(context).top +
-        54.0 +
-        (_displayPrefs.showCategoryTabs ? 40.0 : 0.0);
-
     return PopScope(
       canPop: !_searchOpen,
       onPopInvokedWithResult: (didPop, _) {
@@ -718,20 +687,78 @@ class _LibraryScreenState extends State<LibraryScreen>
       },
       child: Container(
         color: colors.background,
-        child: Stack(
-          children: [
-            Positioned.fill(
-              child: TabBarView(
-                controller: _tabController,
-                children: [
-                  NotificationListener<ScrollNotification>(
-                    onNotification: (notification) {
-                      if (notification.metrics.axis == Axis.vertical) {
-                        _setTabScrolled(0, notification.metrics.pixels > 4.0);
-                      }
-                      return false;
-                    },
-                    child: _LibraryGrid(
+        child: SafeArea(
+          bottom: false,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              AnimatedBuilder(
+                animation: _tabController.animation ?? _tabController,
+                builder: (context, _) {
+                  final rawIdx = _tabController.animation != null
+                      ? _tabController.animation!.value.round()
+                      : _tabController.index;
+                  final liveIdx = rawIdx.clamp(0, tabLabels.length - 1);
+                  return _LibraryTopBar(
+                    title: titleForIndex(liveIdx),
+                    onTitleTap: _displayPrefs.showCategoryTabs
+                        ? null
+                        : () => _showQuickJumpSheet(
+                              tabLabels: tabLabels,
+                              tabCounts: tabCounts,
+                            ),
+                    searchOpen: _searchOpen,
+                    searchController: _search,
+                    searchFocus: _searchFocus,
+                    onOpenSearch: _openSearch,
+                    onCloseSearch: _closeSearch,
+                    onSearchChanged: _onSearchChanged,
+                    onOpenFilterSheet: () =>
+                        _showSortFilterSheet(downloadedBookmarkCount),
+                    filterActive: savedQuery.hasActiveFilters ||
+                        savedQuery.hasNonDefaultSort,
+                    itemCount: tabCounts[liveIdx],
+                    showItemCount: _displayPrefs.showItemCount,
+                  );
+                },
+              ),
+              if (_displayPrefs.showCategoryTabs)
+                TabBar.secondary(
+                  controller: _tabController,
+                  isScrollable: groupNames.isNotEmpty,
+                  tabAlignment: groupNames.isNotEmpty
+                      ? TabAlignment.start
+                      : TabAlignment.fill,
+                  dividerColor: context.komaHairline(
+                    Colors.white.withValues(alpha: 0.06),
+                  ),
+                  indicatorColor: colors.primary,
+                  indicatorWeight: 2.5,
+                  labelColor: colors.textPrimary,
+                  unselectedLabelColor: colors.textMuted,
+                  labelStyle: context.komaText.bodySmallStrong.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+                  tabs: [
+                    for (final label in tabLabels)
+                      Tab(
+                        height: 40,
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 160),
+                          child: Text(
+                            label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              Expanded(
+                child: TabBarView(
+                  controller: _tabController,
+                  children: [
+                    _LibraryGrid(
                       items: continueEntries,
                       displayPrefs: _displayPrefs,
                       onExplore: widget.onExplore,
@@ -739,7 +766,6 @@ class _LibraryScreenState extends State<LibraryScreen>
                       onSelectionBarChanged: widget.onSelectionBarChanged != null
                           ? _onSelectionBarChanged
                           : null,
-                      topInset: topBarHeight,
                       isFiltering: _query.isFiltering,
                       onClearFilters: _clearFilters,
                       dismissRemovesEntry: false,
@@ -748,115 +774,32 @@ class _LibraryScreenState extends State<LibraryScreen>
                       emptyBody:
                           'Open any title and your spot will wait for you here.',
                     ),
-                  ),
-                  _buildSavedTabPage(
-                    context: context,
-                    entries: allSavedEntries,
-                    categoryName: null,
-                    updates: updates,
-                    canCheckUpdates: canCheckUpdates,
-                    isCheckingUpdates: isCheckingUpdates,
-                    newTitlesCount: newTitlesCount,
-                    savedQuery: savedQuery,
-                    topInset: topBarHeight,
-                    tabIndex: 1,
-                  ),
-                  for (var i = 0; i < groupNames.length; i++)
                     _buildSavedTabPage(
                       context: context,
-                      entries: categoryEntries[groupNames[i]]!,
-                      categoryName: groupNames[i],
+                      entries: allSavedEntries,
+                      categoryName: null,
                       updates: updates,
                       canCheckUpdates: canCheckUpdates,
                       isCheckingUpdates: isCheckingUpdates,
                       newTitlesCount: newTitlesCount,
                       savedQuery: savedQuery,
-                      topInset: topBarHeight,
-                      tabIndex: 2 + i,
                     ),
-                ],
-              ),
-            ),
-            Positioned(
-              top: 0,
-              left: 0,
-              right: 0,
-              child: KomaFrostedTopBar(
-                scrolled: _activeTabScrolled && !activeTabHasBanner,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    AnimatedBuilder(
-                      animation: _tabController.animation ?? _tabController,
-                      builder: (context, _) {
-                        final rawIdx = _tabController.animation != null
-                            ? _tabController.animation!.value.round()
-                            : _tabController.index;
-                        final liveIdx = rawIdx.clamp(0, tabLabels.length - 1);
-                        return _LibraryTopBar(
-                          title: titleForIndex(liveIdx),
-                          onTitleTap: _displayPrefs.showCategoryTabs
-                              ? null
-                              : () => _showQuickJumpSheet(
-                                    tabLabels: tabLabels,
-                                    tabCounts: tabCounts,
-                                  ),
-                          searchOpen: _searchOpen,
-                          searchController: _search,
-                          searchFocus: _searchFocus,
-                          onOpenSearch: _openSearch,
-                          onCloseSearch: _closeSearch,
-                          onSearchChanged: _onSearchChanged,
-                          onOpenFilterSheet: () =>
-                              _showSortFilterSheet(downloadedBookmarkCount),
-                          filterActive: savedQuery.hasActiveFilters ||
-                              savedQuery.hasNonDefaultSort,
-                          itemCount: tabCounts[liveIdx],
-                          showItemCount: _displayPrefs.showItemCount,
-                        );
-                      },
-                    ),
-                    if (_displayPrefs.showCategoryTabs)
-                      TabBar.secondary(
-                        controller: _tabController,
-                        isScrollable: groupNames.isNotEmpty,
-                        tabAlignment: groupNames.isNotEmpty
-                            ? TabAlignment.start
-                            : TabAlignment.fill,
-                        dividerColor: _activeTabScrolled
-                            ? Colors.transparent
-                            : context.komaHairline(
-                                Colors.white.withValues(alpha: 0.06),
-                              ),
-                        indicatorColor: colors.primary,
-                        indicatorWeight: 2.5,
-                        labelColor: colors.textPrimary,
-                        unselectedLabelColor: colors.textMuted,
-                        labelStyle: context.komaText.bodySmallStrong.copyWith(
-                          fontWeight: FontWeight.w700,
-                        ),
-                        tabs: [
-                          for (final label in tabLabels)
-                            Tab(
-                              height: 40,
-                              child: ConstrainedBox(
-                                constraints:
-                                    const BoxConstraints(maxWidth: 160),
-                                child: Text(
-                                  label,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ),
-                            ),
-                        ],
+                    for (final name in groupNames)
+                      _buildSavedTabPage(
+                        context: context,
+                        entries: categoryEntries[name]!,
+                        categoryName: name,
+                        updates: updates,
+                        canCheckUpdates: canCheckUpdates,
+                        isCheckingUpdates: isCheckingUpdates,
+                        newTitlesCount: newTitlesCount,
+                        savedQuery: savedQuery,
                       ),
                   ],
                 ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );

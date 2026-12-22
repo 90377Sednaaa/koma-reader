@@ -217,10 +217,8 @@ void main() {
     await tester.tap(find.text('Saved'));
     await pumpFrames(tester);
 
-    // Pull down on the Saved grid to trigger RefreshIndicator (GridView now
-    // spans the full viewport behind the overlaid top bar, so its pull
-    // threshold scales with the taller viewportDimension).
-    await tester.fling(find.byType(GridView), const Offset(0, 420), 800);
+    // Pull down on the Saved grid to trigger RefreshIndicator.
+    await tester.fling(find.byType(GridView), const Offset(0, 320), 800);
     await pumpFrames(tester, 14);
 
     expect(updates.refreshCalls, 1);

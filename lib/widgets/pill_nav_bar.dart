@@ -8,6 +8,7 @@ import '../services/mihon/mihon_extension_service.dart';
 import '../theme/app_theme.dart';
 import '../theme/koma_motion.dart';
 import '../theme/koma_typography.dart';
+import 'koma_nav_icon.dart';
 
 /// Floating pill bottom navigation bar used by the main shell.
 class PillNavBar extends StatefulWidget {
@@ -16,15 +17,11 @@ class PillNavBar extends StatefulWidget {
   final int index;
   final ValueChanged<int> onSelect;
 
-  static const _items = <(IconData, IconData, String)>[
-    (Icons.home_outlined, Icons.home_rounded, 'Home'),
-    (
-      Icons.collections_bookmark_outlined,
-      Icons.collections_bookmark_rounded,
-      'Library',
-    ),
-    (Icons.notifications_none_rounded, Icons.notifications_rounded, 'Updates'),
-    (Icons.person_outline_rounded, Icons.person_rounded, 'Profile'),
+  static const _items = <(KomaNavIconKind, String)>[
+    (KomaNavIconKind.home, 'Home'),
+    (KomaNavIconKind.library, 'Library'),
+    (KomaNavIconKind.updates, 'Updates'),
+    (KomaNavIconKind.profile, 'Profile'),
   ];
 
   @override
@@ -111,11 +108,12 @@ class _PillNavBarState extends State<PillNavBar>
                   child: LayoutBuilder(
                     builder: (context, constraints) {
                       final slot = constraints.maxWidth / PillNavBar._items.length;
+                      final pillWidth = (slot - 10).clamp(64.0, slot * 0.90);
                       return Stack(
                         children: [
-                          // Sliding active-pill that springs between
+                          // Sliding active-pill that glides between
                           // destinations and wraps the whole destination
-                          // (icon + label).
+                          // (icon + label) with concentric corners.
                           AnimatedBuilder(
                             animation: _pill,
                             builder: (context, child) {
@@ -124,17 +122,17 @@ class _PillNavBarState extends State<PillNavBar>
                                 PillNavBar._items.length - 1.0,
                               );
                               return Positioned(
-                                left: slot * t + (slot - slot * 0.74) / 2,
-                                top: 8,
-                                width: slot * 0.74,
-                                height: 54,
+                                left: slot * t + (slot - pillWidth) / 2,
+                                top: 6,
+                                width: pillWidth,
+                                height: 58,
                                 child: child!,
                               );
                             },
                             child: DecoratedBox(
                               key: const Key('pill_nav_active_pill'),
                               decoration: BoxDecoration(
-                                borderRadius: BorderRadius.circular(18),
+                                borderRadius: BorderRadius.circular(22),
                                 gradient: LinearGradient(
                                   begin: Alignment.topCenter,
                                   end: Alignment.bottomCenter,
@@ -187,7 +185,7 @@ class _NavItem extends StatelessWidget {
     this.showUpdateDot = false,
   });
 
-  final (IconData, IconData, String) item;
+  final (KomaNavIconKind, String) item;
   final bool selected;
   final VoidCallback onTap;
   final bool showUpdatesBadge;
@@ -195,7 +193,7 @@ class _NavItem extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final (idleIcon, activeIcon, label) = item;
+    final (kind, label) = item;
     final colors = context.komaColors;
 
     int unreadUpdates = 0;
@@ -207,16 +205,11 @@ class _NavItem extends StatelessWidget {
       } catch (_) {}
     }
 
-    final iconWidget = AnimatedSwitcher(
-      duration: KomaDurations.short3,
-      switchInCurve: Curves.easeOut,
-      switchOutCurve: Curves.easeIn,
-      child: Icon(
-        selected ? activeIcon : idleIcon,
-        key: ValueKey(selected),
-        size: 22,
-        color: selected ? colors.primary : colors.textMuted,
-      ),
+    final iconWidget = KomaNavIcon(
+      kind: kind,
+      selected: selected,
+      color: selected ? colors.primary : colors.textMuted,
+      size: 22,
     );
 
     return InkWell(

@@ -27,6 +27,8 @@ import 'package:koma/services/saved_search_store.dart';
 import 'package:koma/theme/app_theme.dart';
 import 'package:koma/tracker/matching/match_engine.dart';
 import 'package:koma/widgets/app_top_bar.dart';
+import 'package:koma/widgets/home_source_switcher_pill.dart';
+import 'package:koma/theme/koma_typography.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -660,14 +662,113 @@ void main() {
 
       expect(find.byKey(const ValueKey('home_mode_feed')), findsOneWidget);
       expect(find.byKey(const ValueKey('home_mode_discover')), findsOneWidget);
-      expect(find.byKey(const ValueKey('home_quick_search_button')), findsOneWidget);
+      expect(find.byKey(const ValueKey('home_quick_search_button')), findsNothing);
+      final pillFinder = find.byKey(const ValueKey('home_mode_active_pill'));
+      final startX = tester.getTopLeft(pillFinder).dx;
 
       await tester.tap(find.byKey(const ValueKey('home_mode_discover')));
       await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      final midX = tester.getTopLeft(pillFinder).dx;
+      expect(midX, greaterThan(startX));
+
       await tester.pump(const Duration(milliseconds: 350));
       await tester.pump(const Duration(milliseconds: 100));
+      expect(tester.getTopLeft(pillFinder).dx, greaterThan(midX));
       expect(find.byType(SearchScreen), findsOneWidget);
       expect(tester.takeException(), isNull);
+    });
+
+    testWidgets(
+        'FeedRailSection uses title scale, avoids Spacer truncation, and opens on title tap',
+        (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      var seeAllTaps = 0;
+      final rail = FeedRailState(
+        config: const FeedEntryConfig(
+          id: 'r1',
+          sourceId: 's1',
+          kind: FeedKind.latest,
+          label: 'Latest',
+        ),
+        entries: const [
+          SourceEntry(
+            sourceId: 's1',
+            key: 'k1',
+            title: 'Manga One',
+            coverUrl: '',
+          ),
+        ],
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.pureDark,
+          home: Scaffold(
+            body: FeedRailSection(
+              rail: rail,
+              sourceName: 'Weeb Central',
+              source: _FakeFeedSource(id: 's1', name: 'Weeb Central'),
+              bookmarks: null,
+              onSeeAll: () => seeAllTaps++,
+              onRetry: () {},
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      final titleFinder = find.text('Weeb Central');
+      expect(titleFinder, findsOneWidget);
+      final titleWidget = tester.widget<Text>(titleFinder);
+      expect(titleWidget.style?.fontSize, KomaText.sizeTitle);
+
+      // Tapping the source title itself triggers onSeeAll (no small-button hunting).
+      await tester.tap(titleFinder);
+      await tester.pump();
+      expect(seeAllTaps, 1);
+    });
+
+    testWidgets(
+        'HomeSourceSwitcherPill exposes Home feeds inside unified sheet when onManageFeeds is provided',
+        (tester) async {
+      var manageFeedsTapped = false;
+      final source = _FakeFeedSource(id: 's1', name: 'Weeb Central');
+      final catalog = CatalogProvider(chapterSources: [source]);
+
+      await tester.pumpWidget(
+        ChangeNotifierProvider<CatalogProvider>.value(
+          value: catalog,
+          child: MaterialApp(
+            theme: AppTheme.pureDark,
+            home: Scaffold(
+              body: Padding(
+                padding: const EdgeInsets.all(20),
+                child: HomeSourceSwitcherPill(
+                  pinnedFeedCount: 2,
+                  onManageFeeds: () => manageFeedsTapped = true,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.text('· 2 feeds'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('home_source_switcher_pill')));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Sources & feeds'), findsOneWidget);
+      final tileFinder =
+          find.byKey(const ValueKey('source_sheet_manage_feeds_tile'));
+      expect(tileFinder, findsOneWidget);
+      await tester.tap(tileFinder);
+      await tester.pumpAndSettle();
+      expect(manageFeedsTapped, isTrue);
     });
 
     testWidgets('Download preferences live in SettingsScreen, not DownloadQueueScreen',

@@ -285,63 +285,70 @@ class FeedRailSection extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(20, 0, 12, 10),
-            child: Row(
-              children: [
-                SourceLogo(
-                  sourceId: rail.config.sourceId,
-                  size: 24,
-                  borderRadius: 7,
-                ),
-                const SizedBox(width: 10),
-                Flexible(
-                  child: Text(
-                    sourceName,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: context.komaText.body.copyWith(
-                      fontWeight: FontWeight.w700,
-                      color: colors.textPrimary,
-                    ),
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 10),
+            child: Semantics(
+              button: true,
+              label: '$sourceName ${rail.config.label}, See all',
+              child: PressableScale(
+                onTap: onSeeAll,
+                pressedScale: 0.98,
+                child: Container(
+                  constraints: const BoxConstraints(minHeight: 44),
+                  alignment: Alignment.centerLeft,
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Row(
+                          children: [
+                            SourceLogo(
+                              sourceId: rail.config.sourceId,
+                              size: 24,
+                              borderRadius: 7,
+                            ),
+                            const SizedBox(width: 10),
+                            Flexible(
+                              child: Text(
+                                sourceName,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: context.komaText.title,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 3,
+                              ),
+                              decoration: BoxDecoration(
+                                color: colors.surfaceHigh,
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: Text(
+                                rail.config.label,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: context.komaText.meta.copyWith(
+                                  color: colors.textMuted,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Text(
+                        'See all',
+                        style: context.komaText.label.copyWith(
+                          fontWeight: FontWeight.w700,
+                          color: colors.primary,
+                        ),
+                      ),
+                    ],
                   ),
                 ),
-                const SizedBox(width: 8),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 3,
-                  ),
-                  decoration: BoxDecoration(
-                    color: colors.surfaceHigh,
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Text(
-                    rail.config.label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: context.komaText.meta.copyWith(
-                      color: colors.textMuted,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ),
-                const Spacer(),
-                TextButton(
-                  onPressed: onSeeAll,
-                  style: TextButton.styleFrom(
-                    minimumSize: const Size(48, 40),
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
-                    foregroundColor: colors.textMuted,
-                  ),
-                  child: Text(
-                    'See all',
-                    style: context.komaText.label.copyWith(
-                      color: colors.textMuted,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ),
-              ],
+              ),
             ),
           ),
           if (rail.entries.isNotEmpty)
