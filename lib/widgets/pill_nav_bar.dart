@@ -1,7 +1,9 @@
 import 'dart:ui';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:provider/provider.dart';
 
+import '../providers/updates_provider.dart';
 import '../services/mihon/mihon_extension_service.dart';
 import '../theme/app_theme.dart';
 import '../theme/koma_motion.dart';
@@ -16,12 +18,12 @@ class PillNavBar extends StatefulWidget {
 
   static const _items = <(IconData, IconData, String)>[
     (Icons.home_outlined, Icons.home_rounded, 'Home'),
-    (Icons.search_outlined, Icons.search_rounded, 'Search'),
     (
       Icons.collections_bookmark_outlined,
       Icons.collections_bookmark_rounded,
       'Library',
     ),
+    (Icons.notifications_none_rounded, Icons.notifications_rounded, 'Updates'),
     (Icons.person_outline_rounded, Icons.person_rounded, 'Profile'),
   ];
 
@@ -154,6 +156,7 @@ class _PillNavBarState extends State<PillNavBar>
                                   child: _NavItem(
                                     item: PillNavBar._items[i],
                                     selected: widget.index == i,
+                                    showUpdatesBadge: i == 2,
                                     showUpdateDot: i == 3,
                                     onTap: () => widget.onSelect(i),
                                   ),
@@ -180,18 +183,29 @@ class _NavItem extends StatelessWidget {
     required this.item,
     required this.selected,
     required this.onTap,
+    this.showUpdatesBadge = false,
     this.showUpdateDot = false,
   });
 
   final (IconData, IconData, String) item;
   final bool selected;
   final VoidCallback onTap;
+  final bool showUpdatesBadge;
   final bool showUpdateDot;
 
   @override
   Widget build(BuildContext context) {
     final (idleIcon, activeIcon, label) = item;
     final colors = context.komaColors;
+
+    int unreadUpdates = 0;
+    if (showUpdatesBadge) {
+      try {
+        unreadUpdates = context.select<UpdatesProvider?, int>(
+          (u) => u?.totalNewTitlesCount ?? 0,
+        );
+      } catch (_) {}
+    }
 
     final iconWidget = AnimatedSwitcher(
       duration: KomaDurations.short3,
@@ -212,7 +226,42 @@ class _NavItem extends StatelessWidget {
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          if (showUpdateDot)
+          if (showUpdatesBadge)
+            Stack(
+              clipBehavior: Clip.none,
+              children: [
+                iconWidget,
+                if (unreadUpdates > 0)
+                  Positioned(
+                    right: -6,
+                    top: -3,
+                    child: Container(
+                      key: const Key('pill_nav_updates_badge'),
+                      constraints: const BoxConstraints(
+                        minWidth: 15,
+                        minHeight: 15,
+                      ),
+                      padding: const EdgeInsets.symmetric(horizontal: 3),
+                      decoration: BoxDecoration(
+                        color: colors.primary,
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                          color: colors.surface,
+                          width: 1.5,
+                        ),
+                      ),
+                      alignment: Alignment.center,
+                      child: Text(
+                        unreadUpdates > 99 ? '99+' : '$unreadUpdates',
+                        style: context.komaText.badge.copyWith(
+                          color: colors.onPrimary,
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            )
+          else if (showUpdateDot)
             ListenableBuilder(
               listenable: MihonExtensionService.instance,
               builder: (context, _) {

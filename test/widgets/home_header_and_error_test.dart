@@ -103,11 +103,11 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));
 
-    // Error state is visible, and the top bar (logo, bell, source switcher) stays mounted.
+    // Error state is visible, and the top bar (logo, Feed/Discover, quick search, source switcher) stays mounted.
     expect(find.text('Could not load the shelf'), findsOneWidget);
     expect(find.byType(KomaMark), findsOneWidget);
     expect(find.text('Koma'), findsNothing);
     expect(find.byType(HomeSourceSwitcherPill), findsOneWidget);
-    expect(find.byIcon(Icons.notifications_none_rounded), findsOneWidget);
+    expect(find.byKey(const ValueKey('home_quick_search_button')), findsOneWidget);
   });
 }

@@ -12,7 +12,7 @@ import 'package:koma/providers/updates_provider.dart';
 import 'package:koma/screens/home_shell.dart';
 import 'package:koma/screens/library/library_screen.dart';
 import 'package:koma/screens/profile/profile_screen.dart';
-import 'package:koma/screens/search/search_screen.dart';
+import 'package:koma/screens/updates/updates_screen.dart';
 import 'package:koma/services/chapter_source.dart';
 import 'package:koma/services/bookmark_store.dart';
 import 'package:koma/services/local_progress_store.dart';
@@ -147,7 +147,7 @@ void main() {
     expect(find.byKey(const ValueKey('shell_pill_nav_bar')), findsOneWidget);
     expect(find.byKey(const ValueKey('library_bottom_selection_bar')), findsNothing);
 
-    // Switch to Library tab (index 2)
+    // Switch to Library tab (index 1)
     await tester.tap(find.text('Library'));
     await _settleFrames(tester);
 
@@ -218,7 +218,7 @@ void main() {
     await _settleFrames(tester);
 
     // Frame 0: only Home is mounted; secondary tabs are not in the tree yet.
-    expect(find.byType(SearchScreen, skipOffstage: false), findsNothing);
+    expect(find.byType(UpdatesScreen, skipOffstage: false), findsNothing);
     expect(find.byType(LibraryScreen, skipOffstage: false), findsNothing);
     expect(find.byType(ProfileScreen, skipOffstage: false), findsNothing);
 
@@ -226,7 +226,7 @@ void main() {
     await tester.tap(find.text('Library'));
     await _settleFrames(tester);
     expect(find.byType(LibraryScreen, skipOffstage: false), findsOneWidget);
-    expect(find.byType(SearchScreen, skipOffstage: false), findsNothing);
+    expect(find.byType(UpdatesScreen, skipOffstage: false), findsNothing);
     expect(find.byType(ProfileScreen, skipOffstage: false), findsNothing);
 
     // Return to Home -> Library stays alive offstage.

@@ -21,13 +21,18 @@ import '../../widgets/app_top_bar.dart';
 import '../../widgets/cover_image.dart';
 import '../../widgets/koma_expressive_progress.dart';
 import '../../widgets/koma_snackbar.dart';
+import '../../widgets/shell_metrics.dart';
 import '../profile/update_settings_screen.dart';
 import 'upcoming_calendar_screen.dart';
 import 'update_errors_screen.dart';
 
 /// Chapter updates for every followed title - opened from the app-bar bell.
 class UpdatesScreen extends StatefulWidget {
-  const UpdatesScreen({super.key});
+  const UpdatesScreen({super.key, this.embedded = false});
+
+  /// When true, the screen lives inside the bottom-nav shell and hides the
+  /// back button while reserving bottom clearance for the floating nav bar.
+  final bool embedded;
 
   @override
   State<UpdatesScreen> createState() => _UpdatesScreenState();
@@ -36,6 +41,7 @@ class UpdatesScreen extends StatefulWidget {
 class _UpdatesScreenState extends State<UpdatesScreen> {
   bool _checkedOnOpen = false;
   bool _checkInFlight = false;
+  bool _scrolled = false;
 
   @override
   void initState() {
@@ -151,268 +157,336 @@ class _UpdatesScreenState extends State<UpdatesScreen> {
           AppDateFormat.relative;
     } catch (_) {}
 
-    return RepaintBoundary(
-      child: Scaffold(
-        backgroundColor: context.komaColors.background,
-      body: SafeArea(
-        bottom: false,
-        child: Column(
-          children: [
-            AppTopBar(
-              title: 'Updates',
-              plainBack: true,
-              actions: [
-                IconButton(
-                  key: const ValueKey('updates_upcoming_button'),
-                  icon: Icon(
-                    Icons.calendar_month_rounded,
-                    size: 21,
-                    color: context.komaColors.textPrimary,
-                  ),
-                  tooltip: 'Upcoming releases',
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints.tightFor(
-                    width: 38,
-                    height: 38,
-                  ),
-                  onPressed: () => Navigator.of(context).push(
-                    MaterialPageRoute<void>(
-                      builder: (_) => const UpcomingCalendarScreen(),
-                    ),
-                  ),
-                ),
-                IconButton(
-                  icon: Icon(
-                    Icons.tune_rounded,
-                    size: 21,
-                    color: context.komaColors.textPrimary,
-                  ),
-                  tooltip: 'Update settings',
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints.tightFor(
-                    width: 38,
-                    height: 38,
-                  ),
-                  onPressed: () => Navigator.of(context).push(
-                    MaterialPageRoute<void>(
-                      builder: (_) => const UpdateSettingsScreen(),
-                    ),
-                  ),
-                ),
-                if (hasUnread)
-                  IconButton(
-                    icon: Icon(
-                      Icons.done_all_rounded,
-                      size: 21,
-                      color: context.komaColors.textPrimary,
-                    ),
-                    tooltip: 'Mark all as read',
-                    padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints.tightFor(
-                      width: 38,
-                      height: 38,
-                    ),
-                    onPressed: () {
-                      final unreadItems = items
-                          .where((u) =>
-                              !updates.isMuted(u.key) && !updates.isRead(u))
-                          .toList();
-                      context.read<UpdatesProvider>().markAllRead();
-                      showKomaSnackbar(
-                        context,
-                        message: 'Marked all as read',
-                        actionLabel: 'Undo',
-                        onAction: () async {
-                          final prov = context.read<UpdatesProvider>();
-                          for (final item in unreadItems) {
-                            await prov.unmarkRead(item);
-                          }
-                        },
-                      );
-                    },
-                  ),
-              ],
-            ),
-            if (updates.checking && items.isNotEmpty)
-              _CheckingBanner(
-                checked: updates.checkedCount,
-                total: updates.totalBatchCount,
-              ),
-            if (updates.persistentErrors.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
-                child: Material(
-                  color: context.komaColors.surface,
-                  borderRadius: BorderRadius.circular(12),
-                  clipBehavior: Clip.antiAlias,
-                  child: InkWell(
-                    key: const ValueKey('updates_errors_banner'),
-                    onTap: () => Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => const UpdateErrorsScreen(),
-                      ),
-                    ),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 10,
-                      ),
-                      child: Row(
-                        children: [
-                          Icon(
-                            Icons.error_outline_rounded,
-                            size: 18,
-                            color: AppColors.danger,
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Text(
-                              '${updates.persistentErrors.length} update ${updates.persistentErrors.length == 1 ? 'error' : 'errors'}',
-                              style: TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w600,
-                                color: context.komaColors.textPrimary,
-                              ),
-                            ),
-                          ),
-                          Text(
-                            'View',
-                            style: TextStyle(
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w700,
-                              color: context.komaColors.primary,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
+    final headerInnerHeight = widget.embedded ? 56.0 : 62.0;
+    final topBarHeight = MediaQuery.paddingOf(context).top + headerInnerHeight;
+    final hasBanners = (updates.checking && items.isNotEmpty) ||
+        updates.persistentErrors.isNotEmpty;
+
+    Widget buildRefreshArea({
+      required double contentTopPadding,
+      required double edgeOffset,
+      required bool padEmptyStates,
+    }) {
+      return RefreshIndicator(
+        edgeOffset: edgeOffset,
+        color: context.komaColors.primary,
+        backgroundColor: context.komaColors.surfaceHigh,
+        notificationPredicate: (n) => n.depth == 0 && !updates.checking,
+        onRefresh: () async {
+          final bookmarks = context.read<BookmarkProvider>();
+          final updatesProv = context.read<UpdatesProvider>();
+          final catalog = context.read<CatalogProvider>();
+          final nav = Navigator.of(context);
+          await _ensureMihonSourcesReady(bookmarks, catalog);
+          if (!context.mounted) return;
+          final fut = updatesProv.refresh(
+            bookmarks.all,
+            sources: catalog.orderedSources,
+            force: true,
+          );
+          if (items.isNotEmpty) {
+            // _CheckingBanner owns progress once rows are visible so
+            // the floating spinner does not linger alongside it.
+            unawaited(fut);
+            return;
+          }
+          await fut.timeout(
+            const Duration(milliseconds: 1200),
+            onTimeout: () {},
+          );
+          if (!context.mounted) return;
+          if (!updatesProv.checking &&
+              bookmarks.all.isNotEmpty &&
+              updatesProv.totalBatchCount == 0 &&
+              updatesProv.lastSkippedCount > 0) {
+            showKomaSnackbar(
+              context,
+              message:
+                  'All ${updatesProv.lastSkippedCount} titles skipped by Smart Update rules',
+              actionLabel: 'Settings',
+              onAction: () => nav.push(
+                MaterialPageRoute<void>(
+                  builder: (_) => const UpdateSettingsScreen(),
                 ),
               ),
-            Expanded(
-              child: RefreshIndicator(
-                color: context.komaColors.primary,
-                backgroundColor: context.komaColors.surfaceHigh,
-                notificationPredicate: (n) =>
-                    n.depth == 0 && !updates.checking,
-                onRefresh: () async {
-                  final bookmarks = context.read<BookmarkProvider>();
-                  final updatesProv = context.read<UpdatesProvider>();
-                  final catalog = context.read<CatalogProvider>();
-                  final nav = Navigator.of(context);
-                  await _ensureMihonSourcesReady(bookmarks, catalog);
-                  if (!context.mounted) return;
-                  final fut = updatesProv.refresh(
-                    bookmarks.all,
-                    sources: catalog.orderedSources,
-                    force: true,
-                  );
-                  if (items.isNotEmpty) {
-                    // _CheckingBanner owns progress once rows are visible so
-                    // the floating spinner does not linger alongside it.
-                    unawaited(fut);
-                    return;
-                  }
-                  await fut.timeout(
-                    const Duration(milliseconds: 1200),
-                    onTimeout: () {},
-                  );
-                  if (!context.mounted) return;
-                  if (!updatesProv.checking &&
-                      bookmarks.all.isNotEmpty &&
-                      updatesProv.totalBatchCount == 0 &&
-                      updatesProv.lastSkippedCount > 0) {
-                    showKomaSnackbar(
-                      context,
-                      message:
-                          'All ${updatesProv.lastSkippedCount} titles skipped by Smart Update rules',
-                      actionLabel: 'Settings',
-                      onAction: () => nav.push(
+            );
+          }
+        },
+        child: updates.checking && items.isEmpty
+            ? Padding(
+                padding: EdgeInsets.only(top: padEmptyStates ? topBarHeight : 0),
+                child: _CheckingView(
+                  checked: updates.checkedCount,
+                  total: updates.totalBatchCount,
+                ),
+              )
+            : items.isEmpty
+                ? Padding(
+                    padding: EdgeInsets.only(
+                      top: padEmptyStates ? topBarHeight : 0,
+                    ),
+                    child: _EmptyUpdates(
+                      title: updates.updates.isEmpty
+                          ? 'No tracked titles yet'
+                          : 'All caught up',
+                      icon: updates.updates.isEmpty
+                          ? Icons.notifications_off_rounded
+                          : Icons.done_all_rounded,
+                      subtitle: updates.updates.isEmpty
+                          ? 'Save a manga and its chapter updates will show up here.'
+                          : 'New releases appear here once they are published.',
+                      skippedCount: updates.totalBatchCount == 0
+                          ? updates.lastSkippedCount
+                          : 0,
+                      onOpenSettings: () => Navigator.of(context).push(
                         MaterialPageRoute<void>(
                           builder: (_) => const UpdateSettingsScreen(),
                         ),
                       ),
-                    );
+                    ),
+                  )
+                : ListView.separated(
+                    physics: const BouncingScrollPhysics(
+                      parent: AlwaysScrollableScrollPhysics(),
+                    ),
+                    padding: EdgeInsets.fromLTRB(
+                      20,
+                      contentTopPadding,
+                      20,
+                      widget.embedded
+                          ? MediaQuery.paddingOf(context).bottom +
+                              kShellBottomClearance
+                          : 32,
+                    ),
+                    itemCount: items.length,
+                    separatorBuilder: (_, _) => const SizedBox(height: 12),
+                    itemBuilder: (context, i) {
+                      final update = items[i];
+                      // ClipRRect keeps the sliding card and green
+                      // reveal strictly inside the 18dp rounded card
+                      // silhouette so no dark corner box peeks out.
+                      return ClipRRect(
+                        borderRadius: BorderRadius.circular(18),
+                        child: Dismissible(
+                          key: ValueKey(updates.readKeyOf(update)),
+                          direction: DismissDirection.endToStart,
+                          background: const _MarkReadReveal(),
+                          onDismissed: (_) {
+                            final prov = context.read<UpdatesProvider>();
+                            prov.markRead(update);
+                            showKomaSnackbar(
+                              context,
+                              message: 'Marked as read',
+                              subtitle: update.title,
+                              actionLabel: 'Undo',
+                              onAction: () {
+                                prov.unmarkRead(update);
+                              },
+                            );
+                          },
+                          child: _UpdateCard(
+                            update: update,
+                            dateFormat: dateFormat,
+                            muted: updates.isMuted(update.key),
+                            error: updates.errorFor(update.key),
+                            onLongPress: () => _showMuteSheet(context, update),
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+      );
+    }
+
+    return RepaintBoundary(
+      child: Scaffold(
+        backgroundColor: context.komaColors.background,
+        body: Stack(
+          children: [
+            Positioned.fill(
+              child: NotificationListener<ScrollNotification>(
+                onNotification: (notification) {
+                  if (notification.metrics.axis == Axis.vertical) {
+                    final next = notification.metrics.pixels > 4.0;
+                    if (next != _scrolled && mounted) {
+                      setState(() => _scrolled = next);
+                    }
                   }
+                  return false;
                 },
-                child: updates.checking && items.isEmpty
-                    ? _CheckingView(
-                        checked: updates.checkedCount,
-                        total: updates.totalBatchCount,
-                      )
-                    : items.isEmpty
-                        ? _EmptyUpdates(
-                            title: updates.updates.isEmpty
-                                ? 'No tracked titles yet'
-                                : 'All caught up',
-                            icon: updates.updates.isEmpty
-                                ? Icons.notifications_off_rounded
-                                : Icons.done_all_rounded,
-                            subtitle: updates.updates.isEmpty
-                                ? 'Save a manga and its chapter updates will show up here.'
-                                : 'New releases appear here once they are published.',
-                            skippedCount: updates.totalBatchCount == 0
-                                ? updates.lastSkippedCount
-                                : 0,
-                            onOpenSettings: () => Navigator.of(context).push(
-                              MaterialPageRoute<void>(
-                                builder: (_) => const UpdateSettingsScreen(),
-                              ),
+                child: hasBanners
+                    ? Column(
+                        children: [
+                          SizedBox(height: topBarHeight),
+                          if (updates.checking && items.isNotEmpty)
+                            _CheckingBanner(
+                              checked: updates.checkedCount,
+                              total: updates.totalBatchCount,
                             ),
-                          )
-                        : ListView.separated(
-                            physics: const BouncingScrollPhysics(
-                              parent: AlwaysScrollableScrollPhysics(),
-                            ),
-                            padding: const EdgeInsets.fromLTRB(
-                                20, 16, 20, 32),
-                            itemCount: items.length,
-                            separatorBuilder: (_, _) =>
-                                const SizedBox(height: 12),
-                            itemBuilder: (context, i) {
-                              final update = items[i];
-                              // ClipRRect keeps the sliding card and green
-                              // reveal strictly inside the 18dp rounded card
-                              // silhouette so no dark corner box peeks out.
-                              return ClipRRect(
-                                borderRadius: BorderRadius.circular(18),
-                                child: Dismissible(
-                                  key: ValueKey(updates.readKeyOf(update)),
-                                  direction: DismissDirection.endToStart,
-                                  background: const _MarkReadReveal(),
-                                  onDismissed: (_) {
-                                    final prov =
-                                        context.read<UpdatesProvider>();
-                                    prov.markRead(update);
-                                    showKomaSnackbar(
-                                      context,
-                                      message: 'Marked as read',
-                                      subtitle: update.title,
-                                      actionLabel: 'Undo',
-                                      onAction: () {
-                                        prov.unmarkRead(update);
-                                      },
-                                    );
-                                  },
-                                  child: _UpdateCard(
-                                    update: update,
-                                    dateFormat: dateFormat,
-                                    muted: updates.isMuted(update.key),
-                                    error: updates.errorFor(update.key),
-                                    onLongPress: () =>
-                                        _showMuteSheet(context, update),
+                          if (updates.persistentErrors.isNotEmpty)
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+                              child: Material(
+                                color: context.komaColors.surface,
+                                borderRadius: BorderRadius.circular(12),
+                                clipBehavior: Clip.antiAlias,
+                                child: InkWell(
+                                  key: const ValueKey('updates_errors_banner'),
+                                  onTap: () => Navigator.of(context).push(
+                                    MaterialPageRoute<void>(
+                                      builder: (_) =>
+                                          const UpdateErrorsScreen(),
+                                    ),
+                                  ),
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 14,
+                                      vertical: 10,
+                                    ),
+                                    child: Row(
+                                      children: [
+                                        Icon(
+                                          Icons.error_outline_rounded,
+                                          size: 18,
+                                          color: AppColors.danger,
+                                        ),
+                                        const SizedBox(width: 10),
+                                        Expanded(
+                                          child: Text(
+                                            '${updates.persistentErrors.length} update ${updates.persistentErrors.length == 1 ? 'error' : 'errors'}',
+                                            style: TextStyle(
+                                              fontSize: 13,
+                                              fontWeight: FontWeight.w600,
+                                              color: context
+                                                  .komaColors.textPrimary,
+                                            ),
+                                          ),
+                                        ),
+                                        Text(
+                                          'View',
+                                          style: TextStyle(
+                                            fontSize: 12.5,
+                                            fontWeight: FontWeight.w700,
+                                            color: context.komaColors.primary,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
                                   ),
                                 ),
+                              ),
+                            ),
+                          Expanded(
+                            child: buildRefreshArea(
+                              contentTopPadding: 16,
+                              edgeOffset: 0,
+                              padEmptyStates: false,
+                            ),
+                          ),
+                        ],
+                      )
+                    : buildRefreshArea(
+                        contentTopPadding: topBarHeight + 12,
+                        edgeOffset: topBarHeight,
+                        padEmptyStates: true,
+                      ),
+              ),
+            ),
+            Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              child: KomaFrostedTopBar(
+                scrolled: _scrolled && !hasBanners,
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(minHeight: headerInnerHeight),
+                  child: Align(
+                    alignment: Alignment.center,
+                    child: AppTopBar(
+                      title: 'Updates',
+                      showBack: !widget.embedded,
+                      plainBack: true,
+                      actions: [
+                        IconButton(
+                          key: const ValueKey('updates_upcoming_button'),
+                          icon: Icon(
+                            Icons.calendar_month_rounded,
+                            size: 21,
+                            color: context.komaColors.textPrimary,
+                          ),
+                          tooltip: 'Upcoming releases',
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints.tightFor(
+                            width: 38,
+                            height: 38,
+                          ),
+                          onPressed: () => Navigator.of(context).push(
+                            MaterialPageRoute<void>(
+                              builder: (_) => const UpcomingCalendarScreen(),
+                            ),
+                          ),
+                        ),
+                        IconButton(
+                          icon: Icon(
+                            Icons.tune_rounded,
+                            size: 21,
+                            color: context.komaColors.textPrimary,
+                          ),
+                          tooltip: 'Update settings',
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints.tightFor(
+                            width: 38,
+                            height: 38,
+                          ),
+                          onPressed: () => Navigator.of(context).push(
+                            MaterialPageRoute<void>(
+                              builder: (_) => const UpdateSettingsScreen(),
+                            ),
+                          ),
+                        ),
+                        if (hasUnread)
+                          IconButton(
+                            icon: Icon(
+                              Icons.done_all_rounded,
+                              size: 21,
+                              color: context.komaColors.textPrimary,
+                            ),
+                            tooltip: 'Mark all as read',
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints.tightFor(
+                              width: 38,
+                              height: 38,
+                            ),
+                            onPressed: () {
+                              final unreadItems = items
+                                  .where((u) =>
+                                      !updates.isMuted(u.key) &&
+                                      !updates.isRead(u))
+                                  .toList();
+                              context.read<UpdatesProvider>().markAllRead();
+                              showKomaSnackbar(
+                                context,
+                                message: 'Marked all as read',
+                                actionLabel: 'Undo',
+                                onAction: () async {
+                                  final prov = context.read<UpdatesProvider>();
+                                  for (final item in unreadItems) {
+                                    await prov.unmarkRead(item);
+                                  }
+                                },
                               );
                             },
                           ),
+                      ],
+                    ),
+                  ),
+                ),
               ),
             ),
           ],
         ),
       ),
-    ),
-  );
+    );
   }
 }
 

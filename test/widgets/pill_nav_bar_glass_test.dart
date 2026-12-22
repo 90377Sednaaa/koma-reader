@@ -36,13 +36,13 @@ void main() {
     // Verify RepaintBoundary wraps the glass bar for texture caching
     expect(find.byType(RepaintBoundary), findsWidgets);
 
-    // Tap Search tab (index 1)
-    await tester.tap(find.text('Search'));
+    // Tap Updates tab (index 2)
+    await tester.tap(find.text('Updates'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 150)); // Halfway through spring scale
 
     // Settle animation
     await tester.pumpAndSettle();
-    expect(selectedIndex, 1);
+    expect(selectedIndex, 2);
   });
 }

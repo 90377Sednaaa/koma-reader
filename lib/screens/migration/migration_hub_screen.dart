@@ -85,7 +85,7 @@ class MigrationHubScreen extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const AppTopBar(title: 'Migrate library'),
+            const AppTopBar(title: 'Migrate library', plainBack: true),
             if (groups.isEmpty)
               Expanded(
                 child: Center(
@@ -340,6 +340,7 @@ class _SourceTitlesPickerScreenState extends State<_SourceTitlesPickerScreen> {
           children: [
             AppTopBar(
               title: widget.group.displayName,
+              plainBack: true,
               actions: [
                 TextButton(
                   onPressed: _toggleAll,

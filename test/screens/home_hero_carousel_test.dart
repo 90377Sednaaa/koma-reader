@@ -88,7 +88,9 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
     await tester.pump(const Duration(seconds: 1));
 
-    final pageViewFinder = find.byType(PageView);
+    final pageViewFinder = find.byWidgetPredicate(
+      (w) => w is PageView && w.allowImplicitScrolling,
+    );
     expect(pageViewFinder, findsOneWidget);
 
     final pageView = tester.widget<PageView>(pageViewFinder);
@@ -137,8 +139,10 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
     await tester.pump(const Duration(seconds: 1));
 
-    // Swipe page view horizontally to trigger dot animation
-    final pageViewFinder = find.byType(PageView);
+    // Swipe hero carousel PageView horizontally to trigger dot animation
+    final pageViewFinder = find.byWidgetPredicate(
+      (w) => w is PageView && w.allowImplicitScrolling,
+    );
     await tester.drag(pageViewFinder, const Offset(-200, 0));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));

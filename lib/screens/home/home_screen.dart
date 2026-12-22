@@ -21,19 +21,23 @@ import '../../services/koma_expressions.dart';
 import '../../services/metadata/manga_metadata_service.dart';
 import '../../services/mihon/mihon_extension_service.dart';
 import '../../services/read_event_store.dart' show ReadEventEntry;
+import '../../services/saved_search_store.dart';
 import '../../services/update_notification_service.dart';
 import '../../services/update_settings_store.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/koma_typography.dart';
 import '../../widgets/cover_hero.dart';
 import '../../widgets/cover_image.dart';
+import '../../widgets/glass/glass.dart';
 import '../../services/chapter_source.dart';
 import '../extensions/extensions_screen.dart';
+import '../search/search_screen.dart';
+import '../search/unified_feed_controller.dart';
+import '../search/unified_feed_view.dart';
 import '../updates/updates_screen.dart';
 import 'catalog_list_screen.dart';
 import '../../widgets/glow_button.dart';
 import '../../widgets/home_source_switcher_pill.dart';
-import '../../widgets/home_updates_pill.dart';
 import '../../widgets/app_update_dialog.dart';
 import '../../widgets/koma_mark.dart';
 import '../../widgets/pressable.dart';
@@ -49,12 +53,22 @@ import '../unfold/unfold_models.dart';
 import '../unfold/unfold_pipeline.dart';
 import '../unfold/unfold_story_screen.dart';
 
-/// Discover feed: hero banner plus the home rails.
+/// Merged Home hub: swipeable **Feed** (default, with Continue Reading and
+/// pinned multi-source rails) and **Discover** (compact catalog search & browse).
 class HomeScreen extends StatefulWidget {
-  const HomeScreen({super.key, this.onExplore});
+  const HomeScreen({
+    super.key,
+    this.onExplore,
+    this.pageRequest,
+  });
 
-  /// Invoked when the user taps an action that should open the search tab.
+  /// Invoked when the user taps an action that should switch shell tabs
+  /// (e.g. index `2` = Updates).
   final ValueChanged<int>? onExplore;
+
+  /// Optional external signal requesting a page switch inside Home (`0` = Feed,
+  /// `1` = Discover), e.g. from Library's empty-state CTA.
+  final ValueNotifier<int>? pageRequest;
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
@@ -90,16 +104,61 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   StreamSubscription<bool>? _connectivitySub;
   bool _connectivityBound = false;
 
-  /// Tracks whether the top-header notification bell has scrolled out of view.
-  /// Driven by [NotificationListener] so scrolling never rebuilds [HomeScreen].
-  final ValueNotifier<bool> _bellOutOfView = ValueNotifier<bool>(false);
-  static const double _bellShowOffset = 88.0;
-  static const double _bellHideOffset = 64.0;
+  static const double _kHomeHeaderHeight = 54.0;
+
+  /// Tracks the active sub-page inside Home (`0` = Feed, `1` = Discover).
+  late final PageController _pageController = PageController(initialPage: 0);
+  int _activePage = 0;
+  bool _feedScrolled = false;
+  final UnifiedFeedController _feedController = UnifiedFeedController();
+  final FocusNode _discoverFocus = FocusNode();
+  final ValueNotifier<({String sourceId, SavedSearch? savedSearch})?>
+      _discoverOpenRequest = ValueNotifier(null);
+  bool _didLoadFeed = false;
+
+  void _handleExternalPageRequest() {
+    final target = widget.pageRequest?.value;
+    if (target == null || !mounted) return;
+    if (target == 1) {
+      _switchToPage(1, focusSearch: false);
+    } else if (target == 0) {
+      _switchToPage(0);
+    }
+  }
+
+  void _switchToPage(int page, {bool focusSearch = false}) {
+    if (page == 0) {
+      _discoverFocus.unfocus();
+    }
+    if (_activePage != page) {
+      setState(() => _activePage = page);
+    }
+    if (_pageController.hasClients && _pageController.page?.round() != page) {
+      unawaited(
+        _pageController
+            .animateToPage(
+              page,
+              duration: const Duration(milliseconds: 260),
+              curve: Curves.easeOutCubic,
+            )
+            .whenComplete(() {
+          if (focusSearch && mounted && _activePage == 1) {
+            _discoverFocus.requestFocus();
+          }
+        }),
+      );
+    } else if (focusSearch && page == 1) {
+      _discoverFocus.requestFocus();
+    }
+  }
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    widget.pageRequest?.addListener(_handleExternalPageRequest);
+    unawaited(_feedController.feedConfig.load());
+    unawaited(_feedController.savedSearches.load());
     BackgroundUpdateScheduler.instance.setOnBackgroundTick(
       _onBackgroundUpdateTick,
     );
@@ -125,14 +184,27 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   @override
+  void didUpdateWidget(HomeScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.pageRequest != widget.pageRequest) {
+      oldWidget.pageRequest?.removeListener(_handleExternalPageRequest);
+      widget.pageRequest?.addListener(_handleExternalPageRequest);
+    }
+  }
+
+  @override
   void dispose() {
+    widget.pageRequest?.removeListener(_handleExternalPageRequest);
     BackgroundUpdateScheduler.instance.setOnBackgroundTick(null);
     UpdateNotificationService.instance.setOnOpenUpdates(null);
     UpdateNotificationService.instance.setOnOpenExtensions(null);
     WidgetsBinding.instance.removeObserver(this);
     _deferredMaintenanceTimer?.cancel();
     unawaited(_connectivitySub?.cancel());
-    _bellOutOfView.dispose();
+    _pageController.dispose();
+    _discoverFocus.dispose();
+    _discoverOpenRequest.dispose();
+    _feedController.dispose();
     if (_bookmarkProviderForRecommended != null &&
         _recommendedListener != null) {
       _bookmarkProviderForRecommended!
@@ -342,6 +414,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   void _openUpdatesFromNotification() {
     if (!mounted) return;
     unawaited(UpdateNotificationService.instance.cancel());
+    if (widget.onExplore != null) {
+      widget.onExplore!(2);
+      return;
+    }
     Navigator.of(context).push(
       MaterialPageRoute<void>(builder: (_) => const UpdatesScreen()),
     );
@@ -427,25 +503,40 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _refresh() async {
-    await context.read<CatalogProvider>().loadHome(
-          bookmarks: context.read<BookmarkProvider>().all,
-        );
+    final catalog = context.read<CatalogProvider>();
+    await Future.wait([
+      catalog.loadHome(
+        bookmarks: context.read<BookmarkProvider>().all,
+      ),
+      if (_feedController.feedConfig.items.isNotEmpty)
+        _feedController.refresh(catalog.visibleOrderedSources, force: true),
+    ]);
     _autoCheckedUpdates = true; // manual pull always re-checks
     await _checkUpdates(force: true);
   }
 
-  bool _handleScroll(ScrollNotification notification) {
-    if (notification.depth != 0 ||
-        notification.metrics.axis != Axis.vertical) {
-      return false;
-    }
-    final pixels = notification.metrics.pixels;
-    if (!_bellOutOfView.value && pixels > _bellShowOffset) {
-      _bellOutOfView.value = true;
-    } else if (_bellOutOfView.value && pixels < _bellHideOffset) {
-      _bellOutOfView.value = false;
-    }
-    return false;
+  void _openManageFeeds(CatalogProvider catalog) {
+    unawaited(
+      showManageFeedsSheet(
+        context: context,
+        feedConfig: _feedController.feedConfig,
+        savedSearches: _feedController.savedSearches,
+        sources: catalog.visibleOrderedSources,
+        onChanged: () {
+          unawaited(
+            _feedController.refresh(catalog.visibleOrderedSources, force: true),
+          );
+        },
+      ),
+    );
+  }
+
+  void _openFeedRailInDiscover(String sourceId, String? savedSearchId) {
+    final saved = savedSearchId != null
+        ? _feedController.savedSearches.byId(savedSearchId)
+        : null;
+    _discoverOpenRequest.value = (sourceId: sourceId, savedSearch: saved);
+    _switchToPage(1);
   }
 
   @override
@@ -453,151 +544,323 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final catalog = context.watch<CatalogProvider>();
     final source = catalog.primarySource;
     final trending = catalog.homeTrending;
+    final sources = catalog.visibleOrderedSources;
+    final sourceById = {for (final s in sources) s.id: s};
 
-    return SafeArea(
-      bottom: false,
-      child: Stack(
-        children: [
-          NotificationListener<ScrollNotification>(
-            onNotification: _handleScroll,
-            child: RefreshIndicator(
-              color: context.komaColors.primary,
-              backgroundColor: context.komaColors.surfaceHigh,
-              onRefresh: _refresh,
-              child: catalog.loading && trending.isEmpty
-                  ? const _HomeSkeleton()
-                  : catalog.error != null && trending.isEmpty
-                  ? _ErrorPanel(message: catalog.error!, onRetry: _refresh)
-                  : ListView(
-                      physics: const AlwaysScrollableScrollPhysics(
-                        parent: BouncingScrollPhysics(),
+    if (!_didLoadFeed) {
+      _didLoadFeed = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          unawaited(_feedController.refresh(sources));
+        }
+      });
+    }
+
+    BookmarkProvider? bookmarks;
+    try {
+      bookmarks = context.read<BookmarkProvider?>();
+    } catch (_) {}
+
+    final topInset = MediaQuery.paddingOf(context).top + _kHomeHeaderHeight;
+
+    final feedPage = _KeepAlivePage(
+      child: NotificationListener<ScrollNotification>(
+        onNotification: (notification) {
+          if (notification.metrics.axis == Axis.vertical) {
+            final next = notification.metrics.pixels > 4.0;
+            if (next != _feedScrolled && mounted) {
+              setState(() => _feedScrolled = next);
+            }
+          }
+          return false;
+        },
+        child: RefreshIndicator(
+          edgeOffset: topInset,
+          color: context.komaColors.primary,
+          backgroundColor: context.komaColors.surfaceHigh,
+          onRefresh: _refresh,
+          child: ListenableBuilder(
+            listenable: Listenable.merge([
+              _feedController,
+              _feedController.feedConfig,
+            ]),
+            builder: (context, _) {
+              final customRails = _feedController.rails;
+              final hasCustomFeeds = customRails.isNotEmpty;
+
+              if (!hasCustomFeeds && catalog.loading && trending.isEmpty) {
+                return _HomeSkeleton(topInset: topInset);
+              }
+              if (!hasCustomFeeds && catalog.error != null && trending.isEmpty) {
+                return _ErrorPanel(
+                  message: catalog.error!,
+                  onRetry: _refresh,
+                  topInset: topInset,
+                );
+              }
+
+              return ListView(
+                physics: const AlwaysScrollableScrollPhysics(
+                  parent: BouncingScrollPhysics(),
+                ),
+                scrollCacheExtent: const ScrollCacheExtent.pixels(800),
+                padding: EdgeInsets.only(
+                  top: topInset + 4,
+                  bottom: MediaQuery.paddingOf(context).bottom +
+                      kShellBottomClearance,
+                ),
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 4, 20, 14),
+                  child: Row(
+                    children: [
+                      const Expanded(
+                        child: Align(
+                          alignment: Alignment.centerLeft,
+                          child: HomeSourceSwitcherPill(),
+                        ),
                       ),
-                      scrollCacheExtent: const ScrollCacheExtent.pixels(800),
-                      padding: EdgeInsets.only(
-                        bottom: MediaQuery.paddingOf(context).bottom +
-                            kShellBottomClearance,
+                      const SizedBox(width: 10),
+                      _FeedManagePill(onTap: () => _openManageFeeds(catalog)),
+                    ],
+                  ),
+                ),
+                const _ContinueReadingRail(),
+                if (hasCustomFeeds) ...[
+                  const _UnfoldBannerSection(),
+                  for (final rail in customRails)
+                    FeedRailSection(
+                      key: ValueKey('home-feed-rail-${rail.config.id}'),
+                      rail: rail,
+                      sourceName:
+                          sourceById[rail.config.sourceId]?.name ??
+                              rail.config.sourceId,
+                      source: sourceById[rail.config.sourceId],
+                      bookmarks: bookmarks,
+                      onSeeAll: () => _openFeedRailInDiscover(
+                        rail.config.sourceId,
+                        rail.config.savedSearchId,
                       ),
-                      children: [
-                        const _Header(),
-                        const _ContinueReadingRail(),
-                        if (catalog.extensionSources.isEmpty &&
-                            trending.isEmpty) ...[
-                          const StandaloneOnboardingCard(),
-                          const SizedBox(height: 16),
-                        ],
-                        if (trending.isNotEmpty) ...[
-                          _SourceHeroCarousel(
-                            items: trending.take(5).toList(),
-                            sourceName: source.name,
-                          ),
-                          const SizedBox(height: 28),
-                        ],
-                        // The recap banner lives in its own widget: it is the only
-                        // part of the home screen that depends on the READ
-                        // EVENTS, and keeping it out of this build means a
-                        // progress write (every few seconds while reading) no
-                        // longer rebuilds the whole screen.
-                        const _UnfoldBannerSection(),
-                        // Secondary rails are best-effort feeds: each block
-                        // (header + carousel) renders only when its own fetch
-                        // landed something.
-                        if (catalog.homeRecommended.isNotEmpty) ...[
-                          SectionHeader(
-                            title: 'Recommended Picks',
-                            actionLabel: 'See all',
-                            onAction: () => openCatalogSection(
-                                context, CatalogSection.recommended),
-                          ),
-                          const SizedBox(height: 14),
-                          SourceEntryRail(
-                            entries: catalog.homeRecommended,
-                            staggered: true,
-                            section: 'home-recommended',
-                          ),
-                          const SizedBox(height: 28),
-                        ],
-                        if (catalog.homeNewReleases.isNotEmpty) ...[
-                          SectionHeader(
-                            title: 'Latest Updates',
-                            actionLabel: 'See all',
-                            onAction: () => openCatalogSection(
-                                context, CatalogSection.newReleases),
-                          ),
-                          const SizedBox(height: 14),
-                          SourceEntryRail(
-                            entries: catalog.homeNewReleases,
-                            staggered: true,
-                            section: 'home-latest',
-                          ),
-                          const SizedBox(height: 28),
-                        ],
-                        if (trending.isNotEmpty) ...[
-                          SectionHeader(
-                            title: 'Trending',
-                            actionLabel: 'See all',
-                            onAction: () => openCatalogSection(
-                                context, CatalogSection.popularWeek),
-                          ),
-                          const SizedBox(height: 14),
-                          SourceEntryRail(
-                            entries: trending.length > 5
-                                ? trending.sublist(5)
-                                : trending,
-                            staggered: true,
-                            section: 'home-trending',
-                          ),
-                          const SizedBox(height: 28),
-                        ],
-                        if (catalog.homeRecentlyAdded.isNotEmpty) ...[
-                          SectionHeader(
-                            title: 'Recently Added',
-                            actionLabel: 'See all',
-                            onAction: () => openCatalogSection(
-                                context, CatalogSection.recentlyAdded),
-                          ),
-                          const SizedBox(height: 14),
-                          SourceEntryRail(
-                            entries: catalog.homeRecentlyAdded,
-                            staggered: true,
-                            section: 'home-recent',
-                          ),
-                        ],
-                      ],
+                      onRetry: () => unawaited(
+                        _feedController.retryFeed(rail.config.id, sources),
+                      ),
                     ),
-            ),
-          ),
-          // Floating glassmorphism pill: appears only when the header
-          // notification bell has scrolled out of view and unread updates exist.
-          Positioned(
-            top: 10,
-            left: 0,
-            right: 0,
-            child: Center(
-              child: _HomeUpdatesPillOverlay(bellOutOfView: _bellOutOfView),
-            ),
-          ),
-        ],
+                  if (catalog.homeRecommended.isNotEmpty) ...[
+                    const SizedBox(height: 18),
+                    SectionHeader(
+                      title: 'Recommended Picks',
+                      actionLabel: 'See all',
+                      onAction: () => openCatalogSection(
+                        context,
+                        CatalogSection.recommended,
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    SourceEntryRail(
+                      entries: catalog.homeRecommended,
+                      staggered: true,
+                      section: 'home-recommended',
+                    ),
+                  ],
+                ] else ...[
+                  if (catalog.extensionSources.isEmpty && trending.isEmpty) ...[
+                    const StandaloneOnboardingCard(),
+                    const SizedBox(height: 16),
+                  ],
+                  if (trending.isNotEmpty) ...[
+                    _SourceHeroCarousel(
+                      items: trending.take(5).toList(),
+                      sourceName: source.name,
+                    ),
+                    const SizedBox(height: 28),
+                  ],
+                  const _UnfoldBannerSection(),
+                  if (catalog.homeRecommended.isNotEmpty) ...[
+                    SectionHeader(
+                      title: 'Recommended Picks',
+                      actionLabel: 'See all',
+                      onAction: () => openCatalogSection(
+                        context,
+                        CatalogSection.recommended,
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    SourceEntryRail(
+                      entries: catalog.homeRecommended,
+                      staggered: true,
+                      section: 'home-recommended',
+                    ),
+                    const SizedBox(height: 28),
+                  ],
+                  if (catalog.homeNewReleases.isNotEmpty) ...[
+                    SectionHeader(
+                      title: 'Latest Updates',
+                      actionLabel: 'See all',
+                      onAction: () => openCatalogSection(
+                        context,
+                        CatalogSection.newReleases,
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    SourceEntryRail(
+                      entries: catalog.homeNewReleases,
+                      staggered: true,
+                      section: 'home-latest',
+                    ),
+                    const SizedBox(height: 28),
+                  ],
+                  if (trending.isNotEmpty) ...[
+                    SectionHeader(
+                      title: 'Trending',
+                      actionLabel: 'See all',
+                      onAction: () => openCatalogSection(
+                        context,
+                        CatalogSection.popularWeek,
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    SourceEntryRail(
+                      entries: trending.length > 5
+                          ? trending.sublist(5)
+                          : trending,
+                      staggered: true,
+                      section: 'home-trending',
+                    ),
+                    const SizedBox(height: 28),
+                  ],
+                  if (catalog.homeRecentlyAdded.isNotEmpty) ...[
+                    SectionHeader(
+                      title: 'Recently Added',
+                      actionLabel: 'See all',
+                      onAction: () => openCatalogSection(
+                        context,
+                        CatalogSection.recentlyAdded,
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    SourceEntryRail(
+                      entries: catalog.homeRecentlyAdded,
+                      staggered: true,
+                      section: 'home-recent',
+                    ),
+                  ],
+                ],
+              ],
+            );
+          },
+        ),
       ),
+      ),
+    );
+
+    final discoverPage = _KeepAlivePage(
+      child: Padding(
+        padding: EdgeInsets.only(top: topInset),
+        child: SearchScreen(
+          embedded: true,
+          externalFocusNode: _discoverFocus,
+          openRequest: _discoverOpenRequest,
+        ),
+      ),
+    );
+
+    return Stack(
+      children: [
+        Positioned.fill(
+          child: PageView(
+            controller: _pageController,
+            physics: const BouncingScrollPhysics(),
+            onPageChanged: (i) {
+              if (i == 0) {
+                _discoverFocus.unfocus();
+              }
+              if (_activePage != i) {
+                setState(() => _activePage = i);
+              }
+            },
+            children: [
+              feedPage,
+              discoverPage,
+            ],
+          ),
+        ),
+        Positioned(
+          top: 0,
+          left: 0,
+          right: 0,
+          child: KomaFrostedTopBar(
+            scrolled: _activePage == 0 && _feedScrolled,
+            child: _Header(
+              activePage: _activePage,
+              onSelectPage: (page) => _switchToPage(page),
+              onQuickSearch: () => _switchToPage(1, focusSearch: true),
+            ),
+          ),
+        ),
+      ],
     );
   }
 }
 
-class _HomeUpdatesPillOverlay extends StatelessWidget {
-  const _HomeUpdatesPillOverlay({required this.bellOutOfView});
+class _KeepAlivePage extends StatefulWidget {
+  const _KeepAlivePage({required this.child});
 
-  final ValueNotifier<bool> bellOutOfView;
+  final Widget child;
+
+  @override
+  State<_KeepAlivePage> createState() => _KeepAlivePageState();
+}
+
+class _KeepAlivePageState extends State<_KeepAlivePage>
+    with AutomaticKeepAliveClientMixin {
+  @override
+  bool get wantKeepAlive => true;
 
   @override
   Widget build(BuildContext context) {
-    final unreadCount =
-        context.select<UpdatesProvider, int>((u) => u.totalNewTitlesCount);
-    return ValueListenableBuilder<bool>(
-      valueListenable: bellOutOfView,
-      builder: (context, outOfView, _) => HomeUpdatesPill(
-        bellOutOfView: outOfView,
-        unreadCount: unreadCount,
-        onTap: () => Navigator.of(context).push(
-          MaterialPageRoute<void>(builder: (_) => const UpdatesScreen()),
+    super.build(context);
+    return widget.child;
+  }
+}
+
+class _FeedManagePill extends StatelessWidget {
+  const _FeedManagePill({required this.onTap});
+
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.komaColors;
+    return Material(
+      color: colors.surface,
+      borderRadius: BorderRadius.circular(18),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        key: const ValueKey('home_manage_feeds_button'),
+        onTap: onTap,
+        child: Container(
+          height: 34,
+          padding: const EdgeInsets.symmetric(horizontal: 11),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(
+              color: context.komaHairline(Colors.white.withValues(alpha: 0.08)),
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.tune_rounded, size: 15, color: colors.textMuted),
+              const SizedBox(width: 5),
+              Text(
+                'Feeds',
+                style: context.komaText.label.copyWith(
+                  color: colors.textPrimary,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -902,97 +1165,110 @@ class _ResumeCard extends StatelessWidget {
 }
 
 class _Header extends StatelessWidget {
-  const _Header();
+  const _Header({
+    this.activePage = 0,
+    this.onSelectPage,
+    this.onQuickSearch,
+  });
+
+  final int activePage;
+  final ValueChanged<int>? onSelectPage;
+  final VoidCallback? onQuickSearch;
 
   @override
   Widget build(BuildContext context) {
-    return const Padding(
-      padding: EdgeInsets.fromLTRB(20, 16, 20, 18),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              // 30px so the mark's hairline orbit and sparkle stay crisp.
-              KomaMark(height: 30),
-              Spacer(),
-              _NotificationsBell(),
-            ],
-          ),
-          SizedBox(height: 12),
-          HomeSourceSwitcherPill(),
-        ],
-      ),
-    );
-  }
-}
-
-/// App-bar bell: badge shows unread chapter updates across followed
-/// titles; tapping opens the updates panel.
-class _NotificationsBell extends StatelessWidget {
-  const _NotificationsBell();
-
-  @override
-  Widget build(BuildContext context) {
-    final count =
-        context.select<UpdatesProvider, int>((u) => u.totalNewTitlesCount);
     final colors = context.komaColors;
-
-    return PressableScale(
-      onTap: () => Navigator.of(context)
-          .push(MaterialPageRoute<void>(builder: (_) => const UpdatesScreen())),
-      child: Container(
-        width: 44,
-        height: 44,
-        decoration: BoxDecoration(
-          shape: BoxShape.circle,
-          color: colors.surfaceHigh.withValues(alpha: 0.7),
-        ),
-        child: Stack(
-          clipBehavior: Clip.none,
+    return SizedBox(
+      height: _HomeScreenState._kHomeHeaderHeight,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(20, 0, 12, 0),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
           children: [
-            Center(
-              child: Icon(
-                count > 0
-                    ? Icons.notifications_rounded
-                    : Icons.notifications_none_rounded,
-                size: 22,
-                color: count > 0 ? colors.primary : colors.textMuted,
-              ),
-            ),
-            if (count > 0)
-              Positioned(
-                top: 3,
-                right: 3,
-                child: Container(
-                  padding: EdgeInsets.symmetric(
-                    horizontal: count > 9 ? 5 : 0,
-                    vertical: 1,
-                  ),
-                  decoration: BoxDecoration(
-                    color: AppColors.danger,
-                    shape: count > 9 ? BoxShape.rectangle : BoxShape.circle,
-                    borderRadius:
-                        count > 9 ? BorderRadius.circular(999) : null,
-                    border: Border.all(color: colors.background, width: 1.5),
-                  ),
-                  constraints: const BoxConstraints(
-                    minWidth: 18,
-                    minHeight: 18,
-                  ),
-                  alignment: Alignment.center,
-                  child: Text(
-                    count > 99 ? '99+' : '$count',
-                    textAlign: TextAlign.center,
-                    style: context.komaText.badge.copyWith(
-                      color: Colors.white,
-                      height: 1.0,
-                    ),
+            const KomaMark(height: 26),
+            const Spacer(),
+            Container(
+              height: 34,
+              padding: const EdgeInsets.all(3),
+              decoration: BoxDecoration(
+                color: colors.surface,
+                borderRadius: BorderRadius.circular(17),
+                border: Border.all(
+                  color: context.komaHairline(
+                    Colors.white.withValues(alpha: 0.08),
                   ),
                 ),
               ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _modeSegment(
+                    context,
+                    key: const ValueKey('home_mode_feed'),
+                    label: 'Feed',
+                    active: activePage == 0,
+                    onTap: () => onSelectPage?.call(0),
+                  ),
+                  _modeSegment(
+                    context,
+                    key: const ValueKey('home_mode_discover'),
+                    label: 'Discover',
+                    active: activePage == 1,
+                    onTap: () => onSelectPage?.call(1),
+                  ),
+                ],
+              ),
+            ),
+            if (activePage == 0 && onQuickSearch != null)
+              IconButton(
+                key: const ValueKey('home_quick_search_button'),
+                icon: Icon(
+                  Icons.search_rounded,
+                  size: 21,
+                  color: colors.textPrimary,
+                ),
+                tooltip: 'Search catalog',
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints.tightFor(
+                  width: 40,
+                  height: 40,
+                ),
+                onPressed: onQuickSearch,
+              )
+            else
+              const SizedBox(width: 8),
           ],
+        ),
+      ),
+    );
+  }
+
+  Widget _modeSegment(
+    BuildContext context, {
+    required Key key,
+    required String label,
+    required bool active,
+    required VoidCallback onTap,
+  }) {
+    final colors = context.komaColors;
+    return Material(
+      color: active ? colors.primary : Colors.transparent,
+      borderRadius: BorderRadius.circular(14),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        key: key,
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 11),
+          child: Center(
+            child: Text(
+              label,
+              style: context.komaText.label.copyWith(
+                fontWeight: FontWeight.w700,
+                color: active ? colors.onPrimary : colors.textMuted,
+              ),
+            ),
+          ),
         ),
       ),
     );
@@ -1331,7 +1607,9 @@ class _Pill extends StatelessWidget {
 
 /// Horizontal source-entry carousel with staggered entrances.
 class _HomeSkeleton extends StatelessWidget {
-  const _HomeSkeleton();
+  const _HomeSkeleton({this.topInset = 0});
+
+  final double topInset;
 
   /// One live-layout block: section-header line pair over a shimmer rail
   /// of covers sized like SourceEntryCard (132 wide, 1.45 ratio).
@@ -1371,7 +1649,7 @@ class _HomeSkeleton extends StatelessWidget {
   Widget build(BuildContext context) {
     return ListView(
       physics: const NeverScrollableScrollPhysics(),
-      padding: const EdgeInsets.fromLTRB(20, 24, 20, 0),
+      padding: EdgeInsets.fromLTRB(20, topInset + 16, 20, 0),
       children: [
         Row(
           children: [
@@ -1401,10 +1679,15 @@ class _HomeSkeleton extends StatelessWidget {
 }
 
 class _ErrorPanel extends StatelessWidget {
-  const _ErrorPanel({required this.message, required this.onRetry});
+  const _ErrorPanel({
+    required this.message,
+    required this.onRetry,
+    this.topInset = 0,
+  });
 
   final String message;
   final VoidCallback onRetry;
+  final double topInset;
 
   @override
   Widget build(BuildContext context) {
@@ -1413,12 +1696,18 @@ class _ErrorPanel extends StatelessWidget {
         parent: BouncingScrollPhysics(),
       ),
       padding: EdgeInsets.only(
+        top: topInset + 4,
         bottom: MediaQuery.paddingOf(context).bottom + kShellBottomClearance,
       ),
       children: [
-        // Keep the brand logo, notifications bell, and source switcher
-        // accessible even when the active source fails to load.
-        const _Header(),
+        // Keep the source switcher accessible even when the active source fails to load.
+        const Padding(
+          padding: EdgeInsets.fromLTRB(20, 4, 20, 14),
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: HomeSourceSwitcherPill(),
+          ),
+        ),
         ConstrainedBox(
           constraints: BoxConstraints(
             minHeight: MediaQuery.sizeOf(context).height * 0.54,

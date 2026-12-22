@@ -4,13 +4,13 @@ import 'package:provider/provider.dart';
 
 import '../../models/detail_args.dart';
 import '../../providers/bookmark_provider.dart';
-import '../../services/download_cleanup_prefs.dart';
 import '../../services/download_service.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/cover_image.dart';
 import '../../widgets/downloaded_manga_sheet.dart';
 import '../../widgets/glass/glass.dart';
 import '../../widgets/koma_expressive_progress.dart';
+import 'settings_screen.dart';
 
 /// Screen allowing users to inspect, pause, resume, cancel, and reorder
 /// background chapter downloads, as well as manage downloaded storage and
@@ -108,6 +108,20 @@ class DownloadQueueScreen extends StatelessWidget {
               onPressed: () => _confirmClearQueue(context, downloads),
             ),
           ],
+          IconButton(
+            key: const ValueKey('download_queue_settings_button'),
+            icon: Icon(
+              Icons.tune_rounded,
+              color: context.komaColors.textPrimary,
+              size: 21,
+            ),
+            tooltip: 'Download settings',
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => const SettingsScreen(),
+              ),
+            ),
+          ),
           const SizedBox(width: 4),
         ],
         bottom: TabBar.secondary(
@@ -170,38 +184,6 @@ class DownloadQueueScreen extends StatelessWidget {
     }
   }
 
-  Widget _buildWifiOnlyRow(BuildContext context, DownloadService downloads) {
-    final colors = context.komaColors;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 8, 20, 4),
-      child: Material(
-        color: colors.surface,
-        borderRadius: BorderRadius.circular(14),
-        clipBehavior: Clip.antiAlias,
-        child: SwitchListTile(
-          key: const ValueKey('download_wifi_only_toggle'),
-          dense: true,
-          contentPadding: const EdgeInsets.symmetric(horizontal: 14),
-          secondary: Icon(
-            Icons.wifi_rounded,
-            size: 20,
-            color: colors.textMuted,
-          ),
-          title: Text(
-            'Wi-Fi only',
-            style: TextStyle(
-              fontSize: 13.5,
-              fontWeight: FontWeight.w600,
-              color: colors.textPrimary,
-            ),
-          ),
-          value: downloads.wifiOnly,
-          onChanged: (v) => downloads.setWifiOnly(v),
-        ),
-      ),
-    );
-  }
-
   Widget _buildPausedBanner(BuildContext context, String reason) {
     final colors = context.komaColors;
     return Padding(
@@ -242,7 +224,6 @@ class DownloadQueueScreen extends StatelessWidget {
   Widget _buildEmptyState(BuildContext context, DownloadService? downloads) {
     return Column(
       children: [
-        if (downloads != null) _buildWifiOnlyRow(context, downloads),
         Expanded(
           child: Center(
             child: Padding(
@@ -298,7 +279,6 @@ class DownloadQueueScreen extends StatelessWidget {
 
     return CustomScrollView(
       slivers: [
-        SliverToBoxAdapter(child: _buildWifiOnlyRow(context, downloads)),
         if (pausedReason != null)
           SliverToBoxAdapter(child: _buildPausedBanner(context, pausedReason)),
         const SliverPadding(padding: EdgeInsets.only(top: 4)),
@@ -636,6 +616,20 @@ class _QueuedChapterTile extends StatelessWidget {
               ),
             ],
           ),
+          IconButton(
+            key: const ValueKey('download_queue_settings_button'),
+            icon: Icon(
+              Icons.tune_rounded,
+              color: context.komaColors.textPrimary,
+              size: 21,
+            ),
+            tooltip: 'Download settings',
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => const SettingsScreen(),
+              ),
+            ),
+          ),
           const SizedBox(width: 4),
         ],
       ),
@@ -643,100 +637,6 @@ class _QueuedChapterTile extends StatelessWidget {
   }
 }
 
-
-class _DownloadCleanupPrefsCard extends StatelessWidget {
-  const _DownloadCleanupPrefsCard();
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.komaColors;
-    return ListenableBuilder(
-      listenable: DownloadCleanupPrefs.instance,
-      builder: (context, _) {
-        final prefs = DownloadCleanupPrefs.instance;
-        return Container(
-          padding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
-          decoration: BoxDecoration(
-            color: colors.surface,
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(
-              color: colors.textMuted.withValues(alpha: 0.12),
-            ),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      'Auto-download ahead',
-                      style: TextStyle(
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w600,
-                        color: colors.textPrimary,
-                      ),
-                    ),
-                  ),
-                  Text(
-                    '${prefs.autoDownloadAheadCount} ch',
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w700,
-                      color: colors.primary,
-                    ),
-                  ),
-                ],
-              ),
-              Slider(
-                key: const ValueKey('download_auto_ahead_slider'),
-                min: DownloadCleanupPrefs.minAutoDownloadAhead.toDouble(),
-                max: DownloadCleanupPrefs.maxAutoDownloadAhead.toDouble(),
-                divisions: DownloadCleanupPrefs.maxAutoDownloadAhead -
-                    DownloadCleanupPrefs.minAutoDownloadAhead,
-                value: prefs.autoDownloadAheadCount.toDouble(),
-                onChanged: (v) => prefs.setAutoDownloadAheadCount(v.round()),
-              ),
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      'Keep last read chapters',
-                      style: TextStyle(
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w600,
-                        color: colors.textPrimary,
-                      ),
-                    ),
-                  ),
-                  Text(
-                    prefs.removeAfterReadSlots == 0
-                        ? 'Immediate'
-                        : '${prefs.removeAfterReadSlots} ch',
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w700,
-                      color: colors.primary,
-                    ),
-                  ),
-                ],
-              ),
-              Slider(
-                key: const ValueKey('download_grace_slots_slider'),
-                min: DownloadCleanupPrefs.minRemoveAfterReadSlots.toDouble(),
-                max: DownloadCleanupPrefs.maxRemoveAfterReadSlots.toDouble(),
-                divisions: DownloadCleanupPrefs.maxRemoveAfterReadSlots -
-                    DownloadCleanupPrefs.minRemoveAfterReadSlots,
-                value: prefs.removeAfterReadSlots.toDouble(),
-                onChanged: (v) => prefs.setRemoveAfterReadSlots(v.round()),
-              ),
-            ],
-          ),
-        );
-      },
-    );
-  }
-}
 
 class _DownloadStorageTab extends StatelessWidget {
   const _DownloadStorageTab({required this.downloads});
@@ -772,7 +672,6 @@ class _DownloadStorageTab extends StatelessWidget {
       return ListView(
         padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
         children: [
-          const _DownloadCleanupPrefsCard(),
           const SizedBox(height: 48),
           Center(
             child: Padding(
@@ -822,8 +721,6 @@ class _DownloadStorageTab extends StatelessWidget {
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
       children: [
-        const _DownloadCleanupPrefsCard(),
-        const SizedBox(height: 12),
         Container(
           padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(

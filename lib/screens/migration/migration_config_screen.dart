@@ -98,7 +98,7 @@ class _MigrationConfigScreenState extends State<MigrationConfigScreen> {
         bottom: false,
         child: Column(
           children: [
-            const AppTopBar(title: 'Migration setup'),
+            const AppTopBar(title: 'Migration setup', plainBack: true),
             Expanded(
               child: ListView(
                 physics: const BouncingScrollPhysics(),

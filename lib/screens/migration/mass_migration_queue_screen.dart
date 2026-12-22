@@ -263,8 +263,9 @@ class _MassMigrationQueueScreenState extends State<MassMigrationQueueScreen> {
             bottom: false,
             child: Column(
               children: [
-                AppTopBar(
+                const AppTopBar(
                   title: 'Migration queue',
+                  plainBack: true,
                 ),
                 if (_engine.isSearching)
                   Padding(

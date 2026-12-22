@@ -637,125 +637,266 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ),
                     if (hasDownloads) ...[
                       const SizedBox(height: 20),
-                      ListenableBuilder(
-                        listenable: DownloadCleanupPrefs.instance,
-                        builder: (context, _) {
-                          final cleanup = DownloadCleanupPrefs.instance;
-                          return ProfileSectionGroup(
-                            label: 'Downloads',
-                            children: [
-                              ProfileListTile(
-                                icon: Icons.auto_awesome_motion_rounded,
-                                title: 'Auto-download next chapter',
-                                subtitle: _autoDownloadNext
-                                    ? (_autoDownloadWifiOnly
-                                        ? 'Wi-Fi only'
-                                        : 'Wi-Fi & mobile data')
-                                    : 'Save next chapter while reading',
-                                trailing: Switch.adaptive(
-                                  value: _autoDownloadNext,
-                                  onChanged: (v) async {
-                                    setState(() => _autoDownloadNext = v);
-                                    final prefs =
-                                        await SharedPreferences.getInstance();
-                                    await prefs.setBool(
-                                      'reader_auto_download_next',
-                                      v,
-                                    );
-                                  },
-                                ),
-                                onTap: () async {
-                                  final next = !_autoDownloadNext;
-                                  setState(() => _autoDownloadNext = next);
-                                  final prefs =
-                                      await SharedPreferences.getInstance();
-                                  await prefs.setBool(
-                                    'reader_auto_download_next',
-                                    next,
-                                  );
-                                },
-                              ),
-                              if (_autoDownloadNext) ...[
-                                const ProfileListDivider(),
-                                ProfileListTile(
-                                  icon: Icons.wifi_rounded,
-                                  title: 'Auto-download on Wi-Fi only',
-                                  subtitle:
-                                      'Pause auto-downloads on mobile data',
-                                  trailing: Switch.adaptive(
-                                    value: _autoDownloadWifiOnly,
-                                    onChanged: (v) async {
-                                      setState(
-                                          () => _autoDownloadWifiOnly = v);
-                                      final prefs =
-                                          await SharedPreferences.getInstance();
+                      Builder(
+                        builder: (context) {
+                          final downloads = context.watch<DownloadService?>();
+                          return ListenableBuilder(
+                            listenable: DownloadCleanupPrefs.instance,
+                            builder: (context, _) {
+                              final cleanup = DownloadCleanupPrefs.instance;
+                              final colors = context.komaColors;
+                              return ProfileSectionGroup(
+                                label: 'Downloads',
+                                children: [
+                                  if (downloads != null) ...[
+                                    ProfileListTile(
+                                      key: const ValueKey(
+                                        'download_wifi_only_toggle',
+                                      ),
+                                      icon: Icons.wifi_rounded,
+                                      title: 'Wi-Fi only',
+                                      subtitle:
+                                          'Pause chapter downloads on mobile data',
+                                      trailing: Switch.adaptive(
+                                        value: downloads.wifiOnly,
+                                        onChanged: (v) =>
+                                            downloads.setWifiOnly(v),
+                                      ),
+                                      onTap: () => downloads
+                                          .setWifiOnly(!downloads.wifiOnly),
+                                    ),
+                                    const ProfileListDivider(),
+                                  ],
+                                  ProfileListTile(
+                                    icon: Icons.auto_awesome_motion_rounded,
+                                    title: 'Auto-download next chapter',
+                                    subtitle: _autoDownloadNext
+                                        ? (_autoDownloadWifiOnly
+                                            ? 'Wi-Fi only'
+                                            : 'Wi-Fi & mobile data')
+                                        : 'Save next chapter while reading',
+                                    trailing: Switch.adaptive(
+                                      value: _autoDownloadNext,
+                                      onChanged: (v) async {
+                                        setState(() => _autoDownloadNext = v);
+                                        final prefs = await SharedPreferences
+                                            .getInstance();
+                                        await prefs.setBool(
+                                          'reader_auto_download_next',
+                                          v,
+                                        );
+                                      },
+                                    ),
+                                    onTap: () async {
+                                      final next = !_autoDownloadNext;
+                                      setState(() => _autoDownloadNext = next);
+                                      final prefs = await SharedPreferences
+                                          .getInstance();
                                       await prefs.setBool(
-                                        'reader_auto_download_wifi_only',
-                                        v,
+                                        'reader_auto_download_next',
+                                        next,
                                       );
                                     },
                                   ),
-                                  onTap: () async {
-                                    final next = !_autoDownloadWifiOnly;
-                                    setState(
-                                        () => _autoDownloadWifiOnly = next);
-                                    final prefs =
-                                        await SharedPreferences.getInstance();
-                                    await prefs.setBool(
-                                      'reader_auto_download_wifi_only',
-                                      next,
-                                    );
-                                  },
-                                ),
-                              ],
-                              const ProfileListDivider(),
-                              ProfileListTile(
-                                icon: Icons.auto_delete_outlined,
-                                title: 'Auto-delete after reading',
-                                subtitle:
-                                    'Remove downloaded chapters once marked read',
-                                trailing: Switch.adaptive(
-                                  value: cleanup.autoDeleteAfterReading,
-                                  onChanged: (v) => unawaited(
-                                    cleanup.setAutoDeleteAfterReading(v),
-                                  ),
-                                ),
-                                onTap: () => unawaited(
-                                  cleanup.setAutoDeleteAfterReading(
-                                    !cleanup.autoDeleteAfterReading,
-                                  ),
-                                ),
-                              ),
-                              if (cleanup.autoDeleteAfterReading) ...[
-                                const ProfileListDivider(),
-                                ProfileListTile(
-                                  icon: Icons.push_pin_outlined,
-                                  title: 'Keep pinned chapter',
-                                  subtitle:
-                                      'Protect the chapter pinned as your resume point',
-                                  trailing: Switch.adaptive(
-                                    value: cleanup.keepPinnedChapter,
-                                    onChanged: (v) => unawaited(
-                                      cleanup.setKeepPinnedChapter(v),
+                                  if (_autoDownloadNext) ...[
+                                    const ProfileListDivider(),
+                                    ProfileListTile(
+                                      icon: Icons.wifi_rounded,
+                                      title: 'Auto-download on Wi-Fi only',
+                                      subtitle:
+                                          'Pause auto-downloads on mobile data',
+                                      trailing: Switch.adaptive(
+                                        value: _autoDownloadWifiOnly,
+                                        onChanged: (v) async {
+                                          setState(() =>
+                                              _autoDownloadWifiOnly = v);
+                                          final prefs = await SharedPreferences
+                                              .getInstance();
+                                          await prefs.setBool(
+                                            'reader_auto_download_wifi_only',
+                                            v,
+                                          );
+                                        },
+                                      ),
+                                      onTap: () async {
+                                        final next = !_autoDownloadWifiOnly;
+                                        setState(() =>
+                                            _autoDownloadWifiOnly = next);
+                                        final prefs = await SharedPreferences
+                                            .getInstance();
+                                        await prefs.setBool(
+                                          'reader_auto_download_wifi_only',
+                                          next,
+                                        );
+                                      },
+                                    ),
+                                  ],
+                                  const ProfileListDivider(),
+                                  Padding(
+                                    padding: const EdgeInsets.fromLTRB(
+                                      16,
+                                      12,
+                                      16,
+                                      4,
+                                    ),
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Row(
+                                          children: [
+                                            Expanded(
+                                              child: Text(
+                                                'Auto-download ahead',
+                                                style: context.komaText.body
+                                                    .copyWith(
+                                                  fontWeight: FontWeight.w600,
+                                                  color: colors.textPrimary,
+                                                ),
+                                              ),
+                                            ),
+                                            Text(
+                                              '${cleanup.autoDownloadAheadCount} ch',
+                                              style: context.komaText.label
+                                                  .copyWith(
+                                                fontWeight: FontWeight.w700,
+                                                color: colors.primary,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                        Slider(
+                                          key: const ValueKey(
+                                            'download_auto_ahead_slider',
+                                          ),
+                                          min: DownloadCleanupPrefs
+                                              .minAutoDownloadAhead
+                                              .toDouble(),
+                                          max: DownloadCleanupPrefs
+                                              .maxAutoDownloadAhead
+                                              .toDouble(),
+                                          divisions: DownloadCleanupPrefs
+                                                  .maxAutoDownloadAhead -
+                                              DownloadCleanupPrefs
+                                                  .minAutoDownloadAhead,
+                                          value: cleanup.autoDownloadAheadCount
+                                              .toDouble(),
+                                          onChanged: (v) => cleanup
+                                              .setAutoDownloadAheadCount(
+                                                  v.round()),
+                                        ),
+                                      ],
                                     ),
                                   ),
-                                  onTap: () => unawaited(
-                                    cleanup.setKeepPinnedChapter(
-                                      !cleanup.keepPinnedChapter,
+                                  const ProfileListDivider(),
+                                  ProfileListTile(
+                                    icon: Icons.auto_delete_outlined,
+                                    title: 'Auto-delete after reading',
+                                    subtitle:
+                                        'Remove downloaded chapters once marked read',
+                                    trailing: Switch.adaptive(
+                                      value: cleanup.autoDeleteAfterReading,
+                                      onChanged: (v) => unawaited(
+                                        cleanup.setAutoDeleteAfterReading(v),
+                                      ),
+                                    ),
+                                    onTap: () => unawaited(
+                                      cleanup.setAutoDeleteAfterReading(
+                                        !cleanup.autoDeleteAfterReading,
+                                      ),
                                     ),
                                   ),
-                                ),
-                              ],
-                              const ProfileListDivider(),
-                              ProfileListTile(
-                                icon: Icons.speed_rounded,
-                                title: 'Parallel page downloads',
-                                subtitle: _concurrencyLabel(
-                                  cleanup.maxConcurrentPagesPerHost,
-                                ),
-                                onTap: _showDownloadConcurrencySheet,
-                              ),
-                            ],
+                                  const ProfileListDivider(),
+                                  Padding(
+                                    padding: const EdgeInsets.fromLTRB(
+                                      16,
+                                      12,
+                                      16,
+                                      4,
+                                    ),
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Row(
+                                          children: [
+                                            Expanded(
+                                              child: Text(
+                                                'Keep last read chapters',
+                                                style: context.komaText.body
+                                                    .copyWith(
+                                                  fontWeight: FontWeight.w600,
+                                                  color: colors.textPrimary,
+                                                ),
+                                              ),
+                                            ),
+                                            Text(
+                                              cleanup.removeAfterReadSlots == 0
+                                                  ? 'Immediate'
+                                                  : '${cleanup.removeAfterReadSlots} ch',
+                                              style: context.komaText.label
+                                                  .copyWith(
+                                                fontWeight: FontWeight.w700,
+                                                color: colors.primary,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                        Slider(
+                                          key: const ValueKey(
+                                            'download_grace_slots_slider',
+                                          ),
+                                          min: DownloadCleanupPrefs
+                                              .minRemoveAfterReadSlots
+                                              .toDouble(),
+                                          max: DownloadCleanupPrefs
+                                              .maxRemoveAfterReadSlots
+                                              .toDouble(),
+                                          divisions: DownloadCleanupPrefs
+                                                  .maxRemoveAfterReadSlots -
+                                              DownloadCleanupPrefs
+                                                  .minRemoveAfterReadSlots,
+                                          value: cleanup.removeAfterReadSlots
+                                              .toDouble(),
+                                          onChanged: (v) => cleanup
+                                              .setRemoveAfterReadSlots(
+                                                  v.round()),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  if (cleanup.autoDeleteAfterReading) ...[
+                                    const ProfileListDivider(),
+                                    ProfileListTile(
+                                      icon: Icons.push_pin_outlined,
+                                      title: 'Keep pinned chapter',
+                                      subtitle:
+                                          'Protect the chapter pinned as your resume point',
+                                      trailing: Switch.adaptive(
+                                        value: cleanup.keepPinnedChapter,
+                                        onChanged: (v) => unawaited(
+                                          cleanup.setKeepPinnedChapter(v),
+                                        ),
+                                      ),
+                                      onTap: () => unawaited(
+                                        cleanup.setKeepPinnedChapter(
+                                          !cleanup.keepPinnedChapter,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                  const ProfileListDivider(),
+                                  ProfileListTile(
+                                    icon: Icons.speed_rounded,
+                                    title: 'Parallel page downloads',
+                                    subtitle: _concurrencyLabel(
+                                      cleanup.maxConcurrentPagesPerHost,
+                                    ),
+                                    onTap: _showDownloadConcurrencySheet,
+                                  ),
+                                ],
+                              );
+                            },
                           );
                         },
                       ),

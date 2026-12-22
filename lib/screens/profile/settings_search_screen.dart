@@ -133,11 +133,19 @@ const List<SettingsSearchEntry> kSettingsSearchIndex = [
   ),
   SettingsSearchEntry(
     id: 'downloads_queue',
-    title: 'Download queue & cleanup',
-    subtitle: 'Wi-Fi only, auto-delete read, ComicInfo.xml',
+    title: 'Download queue & storage',
+    subtitle: 'Active queue, offline chapters, ComicInfo.xml',
     breadcrumb: 'Data • Downloads',
-    keywords: ['download', 'offline', 'queue', 'cleanup', 'grace'],
+    keywords: ['download', 'offline', 'queue', 'storage'],
     destination: 'downloads',
+  ),
+  SettingsSearchEntry(
+    id: 'downloads_settings',
+    title: 'Download preferences',
+    subtitle: 'Wi-Fi only, auto-download ahead, keep last read chapters',
+    breadcrumb: 'Settings • Downloads',
+    keywords: ['wifi', 'auto-download', 'ahead', 'keep', 'grace', 'cleanup'],
+    destination: 'settings',
   ),
   SettingsSearchEntry(
     id: 'data_storage',

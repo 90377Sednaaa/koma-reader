@@ -56,7 +56,7 @@ void main() {
       ),
     );
 
-    final activeIconFinder = find.byIcon(Icons.search_rounded);
+    final activeIconFinder = find.byIcon(Icons.collections_bookmark_rounded);
     expect(activeIconFinder, findsOneWidget);
 
     final activeIcon = tester.widget<Icon>(activeIconFinder);

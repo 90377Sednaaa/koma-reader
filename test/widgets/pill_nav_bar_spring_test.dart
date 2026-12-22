@@ -41,7 +41,7 @@ void main() {
     final pill = find.byKey(const Key('pill_nav_active_pill'));
     final startX = tester.getTopLeft(pill).dx;
 
-    await tester.tap(find.text('Library'));
+    await tester.tap(find.text('Updates'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 80));
 

@@ -19,6 +19,26 @@ import '../../widgets/source_entry_card.dart';
 import '../../widgets/source_logo.dart';
 import 'unified_feed_controller.dart';
 
+/// Opens the reorderable Manage Feeds modal sheet for configuring up to
+/// [FeedConfigStore.maxFeeds] pinned multi-source Feed rails.
+Future<void> showManageFeedsSheet({
+  required BuildContext context,
+  required FeedConfigStore feedConfig,
+  required SavedSearchStore savedSearches,
+  required List<ChapterSource> sources,
+  required VoidCallback onChanged,
+}) {
+  return showKomaSheetModal<void>(
+    context: context,
+    builder: (_) => _ManageFeedsSheet(
+      feedConfig: feedConfig,
+      savedSearches: savedSearches,
+      sources: sources,
+      onChanged: onChanged,
+    ),
+  );
+}
+
 /// Multi-source reorderable Feed surface inside Search (`Discover | Feed`).
 ///
 /// Renders up to 20 pinned Popular, Latest, or Saved Search rails with SWR
@@ -52,19 +72,15 @@ class _UnifiedFeedViewState extends State<UnifiedFeedView> {
     unawaited(widget.controller.refresh(widget.sources));
   }
 
-  Future<void> _openManageSheet() async {
-    await showKomaSheetModal<void>(
-      context: context,
-      builder: (_) => _ManageFeedsSheet(
+  Future<void> _openManageSheet() => showManageFeedsSheet(
+        context: context,
         feedConfig: widget.controller.feedConfig,
         savedSearches: widget.controller.savedSearches,
         sources: widget.sources,
         onChanged: () {
           unawaited(widget.controller.refresh(widget.sources, force: true));
         },
-      ),
-    );
-  }
+      );
 
   @override
   Widget build(BuildContext context) {
@@ -216,7 +232,7 @@ class _UnifiedFeedViewState extends State<UnifiedFeedView> {
               final rail = rails[index - 1];
               final source = sourceById[rail.config.sourceId];
               final sourceName = source?.name ?? rail.config.sourceId;
-              return _FeedRailSection(
+              return FeedRailSection(
                 key: ValueKey('feed-rail-${rail.config.id}'),
                 rail: rail,
                 sourceName: sourceName,
@@ -237,15 +253,15 @@ class _UnifiedFeedViewState extends State<UnifiedFeedView> {
   }
 }
 
-class _FeedRailSection extends StatelessWidget {
-  const _FeedRailSection({
+class FeedRailSection extends StatelessWidget {
+  const FeedRailSection({
     super.key,
     required this.rail,
     required this.sourceName,
     required this.source,
     required this.bookmarks,
-    required this.cardWidth,
-    required this.railHeight,
+    this.cardWidth = 118,
+    this.railHeight = 232,
     required this.onSeeAll,
     required this.onRetry,
   });

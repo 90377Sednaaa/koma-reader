@@ -16,7 +16,7 @@ import '../widgets/pill_nav_bar.dart';
 import 'library/library_screen.dart';
 import 'home/home_screen.dart';
 import 'profile/profile_screen.dart';
-import 'search/search_screen.dart';
+import 'updates/updates_screen.dart';
 
 /// Main navigation shell: Home, Search and Library tabs kept alive in an
 /// [IndexedStack], with a custom animated pill navigation bar.
@@ -40,6 +40,7 @@ class _HomeShellState extends State<HomeShell>
   final Set<int> _mountedTabs = {0};
   final List<Widget?> _builtTabs = List<Widget?>.filled(4, null);
   Timer? _postHomeTimer;
+  final ValueNotifier<int> _homePageSignal = ValueNotifier<int>(0);
 
   @override
   String get restorationId => 'home_shell';
@@ -55,6 +56,7 @@ class _HomeShellState extends State<HomeShell>
     WidgetsBinding.instance.removeObserver(this);
     BackgroundUpdateScheduler.instance.setOnBackgroundTick(null);
     _postHomeTimer?.cancel();
+    _homePageSignal.dispose();
     _index.dispose();
     super.dispose();
   }
@@ -86,14 +88,22 @@ class _HomeShellState extends State<HomeShell>
   /// Lazily creates each tab once on first visit and reuses the exact same
   /// widget instance thereafter so Flutter short-circuits offstage rebuilds
   /// while preserving tab state across switches.
+  void _openDiscoverOnHome() {
+    _homePageSignal.value = 1;
+    _select(0);
+  }
+
   Widget _tabAt(int index) {
     return _builtTabs[index] ??= switch (index) {
-      0 => HomeScreen(onExplore: _select),
-      1 => const SearchScreen(),
-      2 => LibraryScreen(
+      0 => HomeScreen(
           onExplore: _select,
+          pageRequest: _homePageSignal,
+        ),
+      1 => LibraryScreen(
+          onExplore: (_) => _openDiscoverOnHome(),
           onSelectionBarChanged: _handleSelectionBar,
         ),
+      2 => const UpdatesScreen(embedded: true),
       _ => const ProfileScreen(embedded: true),
     };
   }
@@ -179,14 +189,14 @@ class _HomeShellState extends State<HomeShell>
                   label: Text('Home'),
                 ),
                 NavigationRailDestination(
-                  icon: Icon(Icons.search_rounded),
-                  selectedIcon: Icon(Icons.search_rounded),
-                  label: Text('Search'),
-                ),
-                NavigationRailDestination(
                   icon: Icon(Icons.collections_bookmark_outlined),
                   selectedIcon: Icon(Icons.collections_bookmark_rounded),
                   label: Text('Library'),
+                ),
+                NavigationRailDestination(
+                  icon: Icon(Icons.notifications_none_rounded),
+                  selectedIcon: Icon(Icons.notifications_rounded),
+                  label: Text('Updates'),
                 ),
                 NavigationRailDestination(
                   icon: Icon(Icons.person_outline_rounded),
@@ -202,7 +212,7 @@ class _HomeShellState extends State<HomeShell>
             Expanded(child: stack),
           ],
         ),
-        bottomNavigationBar: (_index.value == 2 && _librarySelectionBar != null)
+        bottomNavigationBar: (_index.value == 1 && _librarySelectionBar != null)
             ? KeyedSubtree(
                 key: const ValueKey('library_bottom_selection_bar'),
                 child: _librarySelectionBar!,
@@ -227,7 +237,7 @@ class _HomeShellState extends State<HomeShell>
             ],
           );
         },
-        child: (_index.value == 2 && _librarySelectionBar != null)
+        child: (_index.value == 1 && _librarySelectionBar != null)
             ? KeyedSubtree(
                 key: const ValueKey('library_bottom_selection_bar'),
                 child: _librarySelectionBar!,

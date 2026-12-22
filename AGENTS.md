@@ -37,6 +37,7 @@ Koma is a 100% local-first Flutter + Kotlin Android manga reader (`package:koma`
 ## Design Guardrails
 
 - **No-Neon Rule:** Never add multi-colored neon icon boxes, colored translucent icon wells, or glowing colored icon borders on cards, stats, or rows. Utility icons remain monochrome (`textPrimary` / `textMuted` bare or on neutral `surfaceHigh` fills).
+- **Top-Bar Back Buttons:** Always use `AppTopBar(..., plainBack: true)` (bare arrow, no circular container) on standard pushed, hub, and utility screens. Reserve circular `GlassIconButton` strictly for floating controls overlaid on artwork or media backdrops (e.g., `DetailScreen`, `CoverViewerScreen`).
 - **Pill Dropdowns:** Always use `KomaGlassDropdownPill` (`lib/widgets/glass/koma_glass_dropdown_pill.dart`) instead of raw `PopupMenuButton` on pill triggers.
 - **Switches:** Rely on `AppTheme.buildTheme`'s centralized `switchTheme` (white active thumbs on `primary` tracks); avoid per-screen `activeThumbColor` overrides.
 - **Danger vs Secondary:** Use constant `AppColors.danger` (`#FF5370`) for destructive buttons, validation errors, error notices, and `18+` badges; reserve `KomaColors.secondary` for theme-secondary accents.

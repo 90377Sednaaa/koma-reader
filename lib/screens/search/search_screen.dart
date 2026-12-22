@@ -17,7 +17,6 @@ import '../../services/recent_search_store.dart';
 import '../../services/saved_search_store.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/koma_typography.dart';
-import '../../widgets/app_top_bar.dart';
 import '../../widgets/cover_hero.dart';
 import '../../widgets/glass/glass.dart';
 import '../../widgets/infinite_source_grid.dart';
@@ -31,8 +30,6 @@ import 'global_search_controller.dart';
 import 'global_source_rail.dart';
 import 'mihon_filter_list.dart';
 import 'recent_search_bar.dart';
-import 'unified_feed_controller.dart';
-import 'unified_feed_view.dart';
 
 part 'search_widgets.dart';
 part 'search_filter_sheet.dart';
@@ -67,9 +64,28 @@ class _SearchCatalog {
 /// Debounced unified search across LocalSource and installed community
 /// extensions.
 class SearchScreen extends StatefulWidget {
-  const SearchScreen({super.key, this.initialQuery});
+  const SearchScreen({
+    super.key,
+    this.initialQuery,
+    this.embedded = false,
+    this.externalFocusNode,
+    this.openRequest,
+  });
 
   final String? initialQuery;
+
+  /// When true, omits the standalone `"Search"` title bar and top `SafeArea`
+  /// inset because `HomeScreen` owns the shared `Feed | Discover` header.
+  final bool embedded;
+
+  /// Optional caller-owned focus node so Home's quick-search icon can focus
+  /// the search field right after sliding to Discover.
+  final FocusNode? externalFocusNode;
+
+  /// Optional trigger to jump Discover directly to a specific source and
+  /// saved search (used when tapping "See all" on a pinned Feed rail).
+  final ValueNotifier<({String sourceId, SavedSearch? savedSearch})?>?
+      openRequest;
 
   @override
   State<SearchScreen> createState() => _SearchScreenState();
@@ -77,7 +93,8 @@ class SearchScreen extends StatefulWidget {
 
 class _SearchScreenState extends State<SearchScreen> {
   final TextEditingController _controller = TextEditingController();
-  final FocusNode _focus = FocusNode();
+  FocusNode? _ownedFocus;
+  FocusNode get _focus => widget.externalFocusNode ?? (_ownedFocus ??= FocusNode());
   Timer? _debounce;
   String _scope = 'all';
   final Map<String, List<Map<String, dynamic>>> _mihonFilters = {};
@@ -87,18 +104,36 @@ class _SearchScreenState extends State<SearchScreen> {
   final RecentSearchStore _recents = RecentSearchStore();
   List<String> _recentQueries = const [];
   final GlobalSearchController _globalSearch = GlobalSearchController();
-  final UnifiedFeedController _feedController = UnifiedFeedController();
   final SavedSearchStore _savedSearches = SavedSearchStore.instance;
-  bool _showFeed = false;
+  final FeedConfigStore _feedConfig = FeedConfigStore.instance;
   bool _didInitialGlobalSync = false;
   String _lastGlobalSearchSignature = '';
+
+  void _handleOpenRequest() {
+    final req = widget.openRequest?.value;
+    if (req == null || !mounted) return;
+    widget.openRequest!.value = null;
+    final saved = req.savedSearch;
+    if (saved != null) {
+      _applySavedSearch(saved);
+      return;
+    }
+    setState(() {
+      _scope = req.sourceId;
+      _searchVersion++;
+    });
+  }
 
   @override
   void initState() {
     super.initState();
     unawaited(_globalSearch.loadPreferences());
     unawaited(_savedSearches.load());
-    unawaited(_feedController.feedConfig.load());
+    unawaited(_feedConfig.load());
+    widget.openRequest?.addListener(_handleOpenRequest);
+    if (widget.openRequest?.value != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _handleOpenRequest());
+    }
     final initial = widget.initialQuery?.trim();
     if (initial != null && initial.isNotEmpty) {
       _controller.text = initial;
@@ -170,13 +205,22 @@ class _SearchScreenState extends State<SearchScreen> {
   }
 
   @override
+  void didUpdateWidget(SearchScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.openRequest != widget.openRequest) {
+      oldWidget.openRequest?.removeListener(_handleOpenRequest);
+      widget.openRequest?.addListener(_handleOpenRequest);
+    }
+  }
+
+  @override
   void dispose() {
+    widget.openRequest?.removeListener(_handleOpenRequest);
     _debounce?.cancel();
     _controller.dispose();
-    _focus.dispose();
+    _ownedFocus?.dispose();
     _mihonCounts.dispose();
     _globalSearch.dispose();
-    _feedController.dispose();
     super.dispose();
   }
 
@@ -233,7 +277,6 @@ class _SearchScreenState extends State<SearchScreen> {
     final activeCount =
         saved.filters.isNotEmpty ? mihonActiveFilterCount(saved.filters) : 0;
     setState(() {
-      _showFeed = false;
       _scope = saved.sourceId;
       _controller.text = saved.query;
       _debouncedQuery = saved.query.trim();
@@ -272,7 +315,7 @@ class _SearchScreenState extends State<SearchScreen> {
                 title: const Text('Pin to Feed'),
                 onTap: () async {
                   Navigator.of(ctx).pop();
-                  final added = await _feedController.feedConfig.add(
+                  final added = await _feedConfig.add(
                     FeedEntryConfig(
                       id: '${saved.sourceId}:savedSearch:${saved.id}',
                       sourceId: saved.sourceId,
@@ -287,7 +330,7 @@ class _SearchScreenState extends State<SearchScreen> {
                       content: Text(
                         added
                             ? 'Pinned "${saved.name}" to Feed'
-                            : (_feedController.feedConfig.canAdd
+                            : (_feedConfig.canAdd
                                 ? 'Already pinned to Feed'
                                 : 'Feed limit reached (${FeedConfigStore.maxFeeds} max)'),
                       ),
@@ -310,7 +353,7 @@ class _SearchScreenState extends State<SearchScreen> {
                 onTap: () async {
                   Navigator.of(ctx).pop();
                   await _savedSearches.delete(saved.id);
-                  await _feedController.feedConfig.removeBySavedSearchId(saved.id);
+                  await _feedConfig.removeBySavedSearchId(saved.id);
                 },
               ),
             ),
@@ -319,21 +362,6 @@ class _SearchScreenState extends State<SearchScreen> {
         ),
       ),
     );
-  }
-
-  void _openFeedRail(FeedEntryConfig cfg) {
-    if (cfg.kind == FeedKind.savedSearch && cfg.savedSearchId != null) {
-      final saved = _savedSearches.byId(cfg.savedSearchId!);
-      if (saved != null) {
-        _applySavedSearch(saved);
-        return;
-      }
-    }
-    setState(() {
-      _showFeed = false;
-      _scope = cfg.sourceId;
-      _searchVersion++;
-    });
   }
 
   void _onChanged(String value) {
@@ -368,29 +396,35 @@ class _SearchScreenState extends State<SearchScreen> {
         behavior: HitTestBehavior.translucent,
         onTap: () => _focus.unfocus(),
         child: SafeArea(
+          top: !widget.embedded,
           bottom: false,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(20, 18, 20, 0),
-                child: Row(
-                  children: [
-                    if (showBack) ...[
-                      GlassIconButton(
-                        icon: Icons.arrow_back_rounded,
-                        size: 38,
-                        onTap: () => Navigator.of(context).maybePop(),
+              if (!widget.embedded) ...[
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 14, 20, 0),
+                  child: Row(
+                    children: [
+                      if (showBack) ...[
+                        IconButton(
+                          icon: Icon(
+                            Icons.arrow_back_rounded,
+                            size: 24,
+                            color: colors.textPrimary,
+                          ),
+                          tooltip: 'Back',
+                          onPressed: () => Navigator.of(context).maybePop(),
+                        ),
+                        const SizedBox(width: 4),
+                      ],
+                      Text(
+                        'Search',
+                        style: Theme.of(context).textTheme.headlineMedium,
                       ),
-                      const SizedBox(width: 12),
-                    ],
-                    Text(_showFeed ? 'Feed' : 'Search',
-                        style: Theme.of(context).textTheme.headlineMedium),
-                    const Spacer(),
-                    if (!_showFeed && _hasActiveFilters)
-                      Padding(
-                        padding: const EdgeInsets.only(right: 8),
-                        child: PressableScale(
+                      const Spacer(),
+                      if (_hasActiveFilters)
+                        PressableScale(
                           onTap: () {
                             setState(() {
                               _mihonFilters.clear();
@@ -400,18 +434,24 @@ class _SearchScreenState extends State<SearchScreen> {
                           },
                           child: Container(
                             padding: const EdgeInsets.symmetric(
-                                horizontal: 10, vertical: 6),
+                              horizontal: 10,
+                              vertical: 5,
+                            ),
                             decoration: BoxDecoration(
                               color: colors.primary.withValues(alpha: 0.12),
-                              borderRadius: BorderRadius.circular(20),
+                              borderRadius: BorderRadius.circular(18),
                               border: Border.all(
-                                  color: colors.primary.withValues(alpha: 0.2)),
+                                color: colors.primary.withValues(alpha: 0.2),
+                              ),
                             ),
                             child: Row(
                               mainAxisSize: MainAxisSize.min,
                               children: [
-                                Icon(Icons.clear_all_rounded,
-                                    size: 14, color: colors.primary),
+                                Icon(
+                                  Icons.clear_all_rounded,
+                                  size: 14,
+                                  color: colors.primary,
+                                ),
                                 const SizedBox(width: 4),
                                 Text(
                                   'Clear',
@@ -424,47 +464,28 @@ class _SearchScreenState extends State<SearchScreen> {
                             ),
                           ),
                         ),
-                      ),
-                    _SearchModePill(
-                      showFeed: _showFeed,
-                      onSelect: (feed) {
-                        if (_showFeed == feed) return;
-                        _focus.unfocus();
-                        setState(() => _showFeed = feed);
-                      },
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 14),
-              if (_showFeed)
-                Expanded(
-                  child: UnifiedFeedView(
-                    controller: _feedController,
-                    sources: catalog.sources,
-                    onOpenRail: _openFeedRail,
+                    ],
                   ),
-                )
-              else ...[
+                ),
+                const SizedBox(height: 10),
+              ] else
+                const SizedBox(height: 6),
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 20),
                 child: Row(
                   children: [
                     Expanded(
                       child: Container(
+                        height: 42,
                         clipBehavior: Clip.antiAlias,
                         decoration: BoxDecoration(
                           color: colors.surface,
-                          borderRadius: BorderRadius.circular(28),
+                          borderRadius: BorderRadius.circular(21),
                           border: Border.all(
-                              color: context.komaHairline(
-                                  Colors.white.withValues(alpha: 0.06))),
-                          boxShadow: [
-                            BoxShadow(
-                                color: Colors.black.withValues(alpha: 0.08),
-                                blurRadius: 12,
-                                offset: const Offset(0, 4))
-                          ],
+                            color: context.komaHairline(
+                              Colors.white.withValues(alpha: 0.08),
+                            ),
+                          ),
                         ),
                         child: TextField(
                           controller: _controller,
@@ -472,17 +493,28 @@ class _SearchScreenState extends State<SearchScreen> {
                           scrollPadding: EdgeInsets.zero,
                           onChanged: _onChanged,
                           textInputAction: TextInputAction.search,
-                          style: context.komaText.body.copyWith(
+                          style: context.komaText.bodySmall.copyWith(
+                            fontSize: 14,
                             fontWeight: FontWeight.w500,
+                            color: colors.textPrimary,
                           ),
                           decoration: InputDecoration(
                             filled: false,
+                            isDense: true,
                             hintText: 'Search the catalog...',
-                            hintStyle: context.komaText.body.copyWith(
+                            hintStyle: context.komaText.bodySmall.copyWith(
+                              fontSize: 14,
                               color: colors.textMuted.withValues(alpha: 0.8),
                             ),
-                            prefixIcon: Icon(Icons.search_rounded,
-                                color: colors.textMuted),
+                            prefixIcon: Icon(
+                              Icons.search_rounded,
+                              size: 19,
+                              color: colors.textMuted,
+                            ),
+                            prefixIconConstraints: const BoxConstraints(
+                              minWidth: 38,
+                              minHeight: 42,
+                            ),
                             suffixIcon: ValueListenableBuilder<TextEditingValue>(
                               valueListenable: _controller,
                               builder: (context, value, _) {
@@ -490,8 +522,16 @@ class _SearchScreenState extends State<SearchScreen> {
                                   return const SizedBox.shrink();
                                 }
                                 return IconButton(
-                                  icon: Icon(Icons.close_rounded,
-                                      size: 19, color: colors.textMuted),
+                                  icon: Icon(
+                                    Icons.close_rounded,
+                                    size: 18,
+                                    color: colors.textMuted,
+                                  ),
+                                  padding: EdgeInsets.zero,
+                                  constraints: const BoxConstraints.tightFor(
+                                    width: 36,
+                                    height: 42,
+                                  ),
                                   onPressed: () {
                                     _controller.clear();
                                     _debounce?.cancel();
@@ -501,8 +541,6 @@ class _SearchScreenState extends State<SearchScreen> {
                                 );
                               },
                             ),
-                            // Allow SizedBox.shrink() to collapse to 0px while
-                            // IconButton keeps its own 48x48 tap target.
                             suffixIconConstraints: const BoxConstraints(),
                             border: InputBorder.none,
                             enabledBorder: InputBorder.none,
@@ -510,7 +548,9 @@ class _SearchScreenState extends State<SearchScreen> {
                             errorBorder: InputBorder.none,
                             disabledBorder: InputBorder.none,
                             contentPadding: const EdgeInsets.symmetric(
-                                horizontal: 16, vertical: 14),
+                              horizontal: 12,
+                              vertical: 11,
+                            ),
                           ),
                           onSubmitted: (v) {
                             _debounce?.cancel();
@@ -525,45 +565,38 @@ class _SearchScreenState extends State<SearchScreen> {
                         key: const ValueKey('search_filter_button'),
                         onTap: () => _openFilterSheet(),
                         child: Container(
-                          width: 52,
-                          height: 52,
+                          width: 42,
+                          height: 42,
                           decoration: BoxDecoration(
                             color: _activeFilterCount > 0
                                 ? colors.primary
                                 : colors.surface,
-                            borderRadius: BorderRadius.circular(26),
+                            borderRadius: BorderRadius.circular(21),
                             border: Border.all(
-                                color: _activeFilterCount > 0
-                                    ? colors.primary
-                                    : context.komaHairline(
-                                        Colors.white.withValues(alpha: 0.06))),
-                            boxShadow: _activeFilterCount > 0
-                                ? [
-                                    BoxShadow(
-                                        color: colors.primary
-                                            .withValues(alpha: 0.25),
-                                        blurRadius: 10,
-                                        offset: const Offset(0, 4))
-                                  ]
-                                : null,
+                              color: _activeFilterCount > 0
+                                  ? colors.primary
+                                  : context.komaHairline(
+                                      Colors.white.withValues(alpha: 0.08),
+                                    ),
+                            ),
                           ),
                           child: Stack(
                             alignment: Alignment.center,
                             children: [
                               Icon(
                                 Icons.tune_rounded,
-                                size: 20,
+                                size: 18,
                                 color: _activeFilterCount > 0
                                     ? colors.onPrimary
                                     : colors.textMuted,
                               ),
                               if (_activeFilterCount > 0)
                                 Positioned(
-                                  right: 6,
-                                  top: 6,
+                                  right: 3,
+                                  top: 3,
                                   child: Container(
-                                    width: 16,
-                                    height: 16,
+                                    width: 15,
+                                    height: 15,
                                     decoration: BoxDecoration(
                                       color: colors.onPrimary,
                                       shape: BoxShape.circle,
@@ -591,7 +624,7 @@ class _SearchScreenState extends State<SearchScreen> {
                 ),
               ),
               if (_debouncedQuery.isEmpty && _recentQueries.isNotEmpty) ...[
-                const SizedBox(height: 10),
+                const SizedBox(height: 8),
                 RecentSearchBar(
                   queries: _recentQueries,
                   onTap: (q) {
@@ -610,7 +643,7 @@ class _SearchScreenState extends State<SearchScreen> {
                   },
                 ),
               ],
-              const SizedBox(height: 12),
+              const SizedBox(height: 8),
               SingleChildScrollView(
                 scrollDirection: Axis.horizontal,
                 padding: const EdgeInsets.symmetric(horizontal: 20),
@@ -673,7 +706,7 @@ class _SearchScreenState extends State<SearchScreen> {
                   },
                 ),
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: 8),
               if (_scope.startsWith('mihon_'))
                 ListenableBuilder(
                   listenable: _savedSearches,
@@ -752,7 +785,6 @@ class _SearchScreenState extends State<SearchScreen> {
                             : const _EmptySearch(query: ''))
                         : _Trending(items: browsingItems),
               ),
-              ],
             ],
           ),
         ),

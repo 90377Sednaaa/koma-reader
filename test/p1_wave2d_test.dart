@@ -1,14 +1,24 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:koma/models/bookmark.dart';
 import 'package:koma/models/chapter.dart';
 import 'package:koma/providers/bookmark_provider.dart';
 import 'package:koma/providers/catalog_provider.dart';
+import 'package:koma/providers/theme_provider.dart';
+import 'package:koma/providers/updates_provider.dart';
+import 'package:koma/screens/home/home_screen.dart';
 import 'package:koma/screens/migration/mass_migration_queue_screen.dart';
 import 'package:koma/screens/migration/migration_hub_screen.dart';
+import 'package:koma/screens/profile/download_queue_screen.dart';
+import 'package:koma/screens/profile/settings_screen.dart';
+import 'package:koma/screens/search/search_screen.dart';
 import 'package:koma/screens/search/unified_feed_controller.dart';
 import 'package:koma/screens/search/unified_feed_view.dart';
 import 'package:koma/services/bookmark_store.dart';
 import 'package:koma/services/chapter_source.dart';
+import 'package:koma/services/download_service.dart';
+import 'package:koma/services/download_store.dart';
 import 'package:koma/services/feed_config_store.dart';
 import 'package:koma/services/koma_feed_snapshot_store.dart';
 import 'package:koma/services/mass_migration_engine.dart';
@@ -16,6 +26,7 @@ import 'package:koma/services/migration_service.dart';
 import 'package:koma/services/saved_search_store.dart';
 import 'package:koma/theme/app_theme.dart';
 import 'package:koma/tracker/matching/match_engine.dart';
+import 'package:koma/widgets/app_top_bar.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -590,6 +601,135 @@ void main() {
       expect(find.text('Migrate library'), findsOneWidget);
       expect(find.text('Not installed'), findsOneWidget);
       expect(find.text('1 title'), findsOneWidget);
+      // Bare back arrow guardrail: no circular GlassIconButton on Migrate library.
+      expect(find.byType(GlassIconButton), findsNothing);
+      expect(find.byIcon(Icons.arrow_back_rounded), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('HomeScreen opens Feed first and switches to Discover cleanly',
+        (tester) async {
+      final source = _FakeFeedSource(
+        id: 's1',
+        name: 'Sample Source',
+        popularEntries: const [
+          SourceEntry(
+            sourceId: 's1',
+            key: 'k1',
+            title: 'Hero Manga',
+            coverUrl: '',
+          ),
+        ],
+      );
+      final catalog = CatalogProvider(chapterSources: [source]);
+      final bookmarks = BookmarkProvider(
+        store: BookmarkStore.inMemory(seed: [
+          Bookmark(
+            key: 'fake_s1_k1',
+            title: 'Continue Manga',
+            sourceId: 's1',
+            sourceKey: 'k1',
+            lastChapterId: 'c1',
+            lastChapterLabel: 'Ch. 1',
+            page: 3,
+            totalPages: 20,
+            updatedAt: DateTime.now(),
+          ),
+        ]),
+      );
+      bookmarks.startListening();
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 20)),
+      );
+      final updates = UpdatesProvider();
+
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider<CatalogProvider>.value(value: catalog),
+            ChangeNotifierProvider<BookmarkProvider>.value(value: bookmarks),
+            ChangeNotifierProvider<UpdatesProvider>.value(value: updates),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.pureDark,
+            home: const Scaffold(body: HomeScreen()),
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 250));
+
+      expect(find.byKey(const ValueKey('home_mode_feed')), findsOneWidget);
+      expect(find.byKey(const ValueKey('home_mode_discover')), findsOneWidget);
+      expect(find.byKey(const ValueKey('home_quick_search_button')), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('home_mode_discover')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.byType(SearchScreen), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('Download preferences live in SettingsScreen, not DownloadQueueScreen',
+        (tester) async {
+      final prefs = await SharedPreferences.getInstance();
+      final downloadStore = DownloadStore(prefs: prefs);
+      final downloads = DownloadService(
+        store: downloadStore,
+        root: Directory.systemTemp,
+      );
+      addTearDown(downloads.dispose);
+
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider<DownloadService>.value(value: downloads),
+            ChangeNotifierProvider<ThemeProvider>(create: (_) => ThemeProvider()),
+            ChangeNotifierProvider<CatalogProvider>(
+              create: (_) => CatalogProvider(),
+            ),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.pureDark,
+            home: const DownloadQueueScreen(),
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 200));
+
+      expect(find.byKey(const ValueKey('download_wifi_only_toggle')), findsNothing);
+      expect(find.byKey(const ValueKey('download_auto_ahead_slider')), findsNothing);
+      expect(find.byKey(const ValueKey('download_grace_slots_slider')), findsNothing);
+      expect(find.byKey(const ValueKey('download_queue_settings_button')), findsOneWidget);
+
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider<DownloadService>.value(value: downloads),
+            ChangeNotifierProvider<ThemeProvider>(create: (_) => ThemeProvider()),
+            ChangeNotifierProvider<CatalogProvider>(
+              create: (_) => CatalogProvider(),
+            ),
+            ChangeNotifierProvider<UpdatesProvider>(
+              create: (_) => UpdatesProvider(),
+            ),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.pureDark,
+            home: const SettingsScreen(),
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 200));
+
+      await tester.scrollUntilVisible(
+        find.byKey(const ValueKey('download_grace_slots_slider')),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.byKey(const ValueKey('download_wifi_only_toggle')), findsOneWidget);
+      expect(find.byKey(const ValueKey('download_auto_ahead_slider')), findsOneWidget);
+      expect(find.byKey(const ValueKey('download_grace_slots_slider')), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
 
