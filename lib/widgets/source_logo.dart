@@ -1,5 +1,5 @@
 import 'package:cached_network_image/cached_network_image.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import '../services/mihon/mihon_extension_model.dart';
 import '../services/mihon/mihon_extension_service.dart';
 import '../theme/app_theme.dart';

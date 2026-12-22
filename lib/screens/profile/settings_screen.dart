@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -9,6 +9,7 @@ import '../../models/reader_mode.dart';
 import '../../providers/catalog_provider.dart';
 import '../../providers/theme_provider.dart';
 import '../../providers/tracker_provider.dart';
+import '../../services/app_lock_service.dart';
 import '../../services/crash_log_service.dart';
 import '../../services/download_cleanup_prefs.dart';
 import '../../services/download_service.dart';
@@ -29,6 +30,7 @@ import 'crash_logs_screen.dart';
 import 'primary_source_sheet.dart';
 import 'profile_list_widgets.dart';
 import 'reader_settings_screen.dart';
+import 'settings_search_screen.dart';
 import 'update_settings_screen.dart';
 
 const List<({String id, String label, String subtitle})> _kDohOptions = [
@@ -75,6 +77,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool _autoDownloadWifiOnly = true;
   ReaderMode _defaultMode = ReaderMode.ltr;
   String _dohProvider = 'off';
+  String _selectedPane = 'appearance';
 
   @override
   void initState() {
@@ -82,6 +85,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     unawaited(_reloadReaderPrefs());
     unawaited(_loadDohProvider());
     unawaited(SecureScreenService.instance.load());
+    unawaited(AppLockService.instance.load());
     unawaited(DownloadCleanupPrefs.instance.load());
   }
 
@@ -114,6 +118,57 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ),
     );
     await _reloadReaderPrefs();
+  }
+
+  Future<void> _showAppLockTimeoutSheet() async {
+    final service = AppLockService.instance;
+    await showKomaGlassSheet<void>(
+      context: context,
+      title: 'App lock timeout',
+      builder: (sheetCtx) => Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final mins in AppLockService.allowedTimeouts)
+            ListTile(
+              title: Text(
+                AppLockService.timeoutLabel(mins),
+                style: sheetCtx.komaText.bodyStrong,
+              ),
+              trailing: service.timeoutMinutes == mins
+                  ? Icon(Icons.check_rounded, color: sheetCtx.komaColors.primary)
+                  : null,
+              onTap: () async {
+                final nav = Navigator.of(sheetCtx);
+                await service.setTimeoutMinutes(mins);
+                if (nav.mounted) nav.pop();
+              },
+            ),
+          const SizedBox(height: 12),
+        ],
+      ),
+    );
+  }
+
+  Widget _paneContent() => switch (_selectedPane) {
+        'reader' => const ReaderSettingsScreen(),
+        'updates' => const UpdateSettingsScreen(),
+        'preferences' => MangaPreferencesScreen(
+            store: context.read<CatalogProvider>().mangaPreferences ??
+                MangaPreferencesStore(),
+            catalog: context.read<CatalogProvider>(),
+          ),
+        'integrations' => const IntegrationsScreen(),
+        _ => const AppearanceScreen(),
+      };
+
+  void _openSettingsPage(String paneKey, Widget page) {
+    if (MediaQuery.sizeOf(context).width >= 840) {
+      setState(() => _selectedPane = paneKey);
+      return;
+    }
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(builder: (_) => page),
+    );
   }
 
   void _showSourcePicker() {
@@ -462,38 +517,30 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ? '${primarySource.$2} (${primarySource.$3})'
         : primarySource.$2;
 
-    return Scaffold(
-      backgroundColor: context.komaColors.background,
-      body: SafeArea(
-        bottom: false,
-        child: Column(
-          children: [
-            const AppTopBar(title: 'Settings', plainBack: true),
-            Expanded(
-              child: SingleChildScrollView(
-                physics: const BouncingScrollPhysics(),
-                padding: EdgeInsets.fromLTRB(
-                  20,
-                  12,
-                  20,
-                  MediaQuery.paddingOf(context).bottom + 32,
+    final isTwoPane = MediaQuery.sizeOf(context).width >= 840;
+    final listBody = SingleChildScrollView(
+      physics: const BouncingScrollPhysics(),
+      padding: EdgeInsets.fromLTRB(
+        20,
+        12,
+        20,
+        MediaQuery.paddingOf(context).bottom + 32,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          ProfileSectionGroup(
+            label: 'General',
+            children: [
+              ProfileListTile(
+                icon: Icons.palette_outlined,
+                title: 'Appearance',
+                subtitle:
+                    '${theme.preset.label} • ${theme.mode.label}${theme.pureBlack && theme.mode != ThemeModeOption.light ? ' (AMOLED)' : ''}',
+                onTap: () => _openSettingsPage(
+                  'appearance',
+                  const AppearanceScreen(),
                 ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    ProfileSectionGroup(
-                      label: 'General',
-                      children: [
-                        ProfileListTile(
-                          icon: Icons.palette_outlined,
-                          title: 'Appearance',
-                          subtitle:
-                              '${theme.preset.label} • ${theme.mode.label}${theme.pureBlack && theme.mode != ThemeModeOption.light ? ' (AMOLED)' : ''}',
-                          onTap: () => Navigator.of(context).push(
-                            MaterialPageRoute<void>(
-                              builder: (_) => const AppearanceScreen(),
-                            ),
-                          ),
                         ),
                         const ProfileListDivider(),
                         ProfileListTile(
@@ -726,6 +773,50 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             onTap: _showSecureScreenSheet,
                           ),
                         ),
+                        const ProfileListDivider(),
+                        ListenableBuilder(
+                          listenable: AppLockService.instance,
+                          builder: (context, _) {
+                            final lock = AppLockService.instance;
+                            return Column(
+                              children: [
+                                SwitchListTile(
+                                  key: const ValueKey('settings_app_lock_switch'),
+                                  contentPadding: const EdgeInsets.symmetric(
+                                    horizontal: 16,
+                                    vertical: 2,
+                                  ),
+                                  secondary: Icon(
+                                    Icons.fingerprint_rounded,
+                                    size: 20,
+                                    color: context.komaColors.textMuted,
+                                  ),
+                                  title: Text(
+                                    'App lock',
+                                    style: context.komaText.bodyStrong,
+                                  ),
+                                  subtitle: Text(
+                                    'Require biometrics or device credential',
+                                    style: context.komaText.bodySmall,
+                                  ),
+                                  value: lock.enabled,
+                                  onChanged: (v) => lock.setEnabled(v),
+                                ),
+                                if (lock.enabled) ...[
+                                  const ProfileListDivider(),
+                                  ProfileListTile(
+                                    icon: Icons.timer_outlined,
+                                    title: 'Lock timeout',
+                                    subtitle: AppLockService.timeoutLabel(
+                                      lock.timeoutMinutes,
+                                    ),
+                                    onTap: _showAppLockTimeoutSheet,
+                                  ),
+                                ],
+                              ],
+                            );
+                          },
+                        ),
                       ],
                     ),
                     const SizedBox(height: 20),
@@ -763,7 +854,55 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ),
                   ],
                 ),
-              ),
+              );
+
+    return Scaffold(
+      backgroundColor: context.komaColors.background,
+      body: SafeArea(
+        bottom: false,
+        child: Column(
+          children: [
+            AppTopBar(
+              title: 'Settings',
+              plainBack: true,
+              actions: [
+                IconButton(
+                  key: const ValueKey('settings_search_button'),
+                  tooltip: 'Search settings',
+                  icon: Icon(
+                    Icons.search_rounded,
+                    size: 21,
+                    color: context.komaColors.textPrimary,
+                  ),
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => const SettingsSearchScreen(),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            Expanded(
+              child: isTwoPane
+                  ? Row(
+                      key: const ValueKey('settings_two_pane'),
+                      children: [
+                        SizedBox(width: 340, child: listBody),
+                        VerticalDivider(
+                          width: 1,
+                          color: context.komaHairline(
+                            Colors.white.withValues(alpha: 0.08),
+                          ),
+                        ),
+                        Expanded(
+                          child: KeyedSubtree(
+                            key: ValueKey('settings_pane_$_selectedPane'),
+                            child: _paneContent(),
+                          ),
+                        ),
+                      ],
+                    )
+                  : listBody,
             ),
           ],
         ),

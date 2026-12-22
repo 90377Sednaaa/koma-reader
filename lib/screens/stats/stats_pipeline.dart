@@ -86,6 +86,7 @@ class ReadingStats {
     required this.topTitles,
     required this.bySource,
     required this.byStatus,
+    this.recordedDurationMs = 0,
   });
 
   /// Calendar year represented by these stats, or null for Overall (all time).
@@ -93,6 +94,7 @@ class ReadingStats {
   final int chaptersRead;
   final int titlesSaved;
   final int titlesInProgress;
+  final int recordedDurationMs;
 
   /// Distinct titles with at least one chapter completed in this scope.
   final int titlesRead;
@@ -465,4 +467,16 @@ List<int> activityCells(List<ReadEventEntry> events,
     cells[i] = perDay[day] ?? 0;
   }
   return cells;
+}
+
+/// Returns real recorded reading duration when available, falling back to the
+/// 2.5 minutes/chapter estimate for pre-history chapters.
+Duration resolveReadingDuration({
+  required int chaptersRead,
+  required int recordedDurationMs,
+}) {
+  if (recordedDurationMs > 0) {
+    return Duration(milliseconds: recordedDurationMs);
+  }
+  return Duration(milliseconds: (chaptersRead * 150000).round());
 }

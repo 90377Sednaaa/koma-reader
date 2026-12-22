@@ -25,6 +25,7 @@ class UpdateNotificationService {
   bool debugForceAndroid = false;
 
   VoidCallback? _onOpenUpdates;
+  VoidCallback? _onOpenExtensions;
   bool _handlerInstalled = false;
 
   bool get _isSupported =>
@@ -43,6 +44,15 @@ class UpdateNotificationService {
 
     final totalNew = valid.fold<int>(0, (sum, u) => sum + u.newCount);
     final titles = [for (final u in valid) u.title];
+    final items = [
+      for (final u in valid)
+        <String, Object>{
+          'bookmarkKey': u.key,
+          'title': u.title,
+          'latestLabel': u.latestLabel,
+          'newCount': u.newCount,
+        },
+    ];
     try {
       final shown = await _channel.invokeMethod<bool>(
         'showNewChapters',
@@ -50,7 +60,24 @@ class UpdateNotificationService {
           'titles': titles,
           'totalNewChapters': totalNew,
           'hideContent': hideContent,
+          'items': items,
         },
+      );
+      return shown ?? false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  /// Posts a grouped OS alert when library update checks encounter failures.
+  Future<bool> showUpdateErrors(int errorCount) async {
+    if (errorCount <= 0 || !_isSupported) return false;
+    try {
+      final shown = await _channel.invokeMethod<bool>(
+        'showUpdateErrors',
+        <String, Object>{'count': errorCount},
       );
       return shown ?? false;
     } on MissingPluginException {
@@ -88,13 +115,70 @@ class UpdateNotificationService {
     }
   }
 
+  /// Posts a grouped OS notification when installed extensions have updates ready.
+  Future<bool> showExtensionUpdates(List<String> extensionNames) async {
+    final valid = extensionNames
+        .map((n) => n.trim())
+        .where((n) => n.isNotEmpty)
+        .toList(growable: false);
+    if (valid.isEmpty || !_isSupported) return false;
+    try {
+      final shown = await _channel.invokeMethod<bool>(
+        'showExtensionUpdates',
+        <String, Object>{'names': valid},
+      );
+      return shown ?? false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  /// Dismisses any active extension-updates OS notification.
+  Future<void> cancelExtensionUpdates() async {
+    if (!_isSupported) return;
+    try {
+      await _channel.invokeMethod<bool>('cancelExtensionUpdates');
+    } on MissingPluginException {
+      // No-op on unsupported hosts.
+    } on PlatformException {
+      // Non-fatal.
+    }
+  }
+
+  /// Drains any cold-start tap on the extension-updates notification.
+  Future<bool> consumePendingOpenExtensions() async {
+    if (!_isSupported) return false;
+    try {
+      final open =
+          await _channel.invokeMethod<bool>('consumePendingOpenExtensions');
+      return open ?? false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
   /// Subscribes to warm-start taps on the new-chapters OS notification.
   void setOnOpenUpdates(VoidCallback? callback) {
     _onOpenUpdates = callback;
-    if (callback != null && !_handlerInstalled) {
+    _syncMethodCallHandler();
+  }
+
+  /// Subscribes to warm-start taps on the extension-updates OS notification.
+  void setOnOpenExtensions(VoidCallback? callback) {
+    _onOpenExtensions = callback;
+    _syncMethodCallHandler();
+  }
+
+  void _syncMethodCallHandler() {
+    final needsHandler = _onOpenUpdates != null || _onOpenExtensions != null;
+    if (needsHandler && !_handlerInstalled) {
       _handlerInstalled = true;
       _channel.setMethodCallHandler(_handleNativeCall);
-    } else if (callback == null && _handlerInstalled) {
+    } else if (!needsHandler && _handlerInstalled) {
       _handlerInstalled = false;
       _channel.setMethodCallHandler(null);
     }
@@ -103,6 +187,8 @@ class UpdateNotificationService {
   Future<Object?> _handleNativeCall(MethodCall call) async {
     if (call.method == 'onOpenUpdates') {
       _onOpenUpdates?.call();
+    } else if (call.method == 'onOpenExtensions') {
+      _onOpenExtensions?.call();
     }
     return null;
   }

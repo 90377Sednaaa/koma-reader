@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:math';
 import 'dart:ui';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Shimmer text animation moving a metallic light gradient smoothly across text.
 class KomaShinyText extends StatefulWidget {

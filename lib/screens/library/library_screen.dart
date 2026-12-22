@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -17,6 +17,7 @@ import '../../services/bookmark_source_entry.dart';
 import '../../services/chapter_source.dart';
 import '../../services/download_service.dart';
 import '../../services/koma_expressions.dart';
+import '../../services/metadata/manga_metadata_service.dart';
 import '../../services/mihon/mihon_extension_model.dart';
 import '../../services/mihon/mihon_extension_service.dart';
 import '../../theme/app_theme.dart';
@@ -93,6 +94,7 @@ class _LibraryScreenState extends State<LibraryScreen>
     _tabController = TabController(length: 2, vsync: this)
       ..addListener(_onTabChanged);
     unawaited(_loadDisplayPrefs());
+    unawaited(_loadQuery());
   }
 
   void _syncTabController(List<String> categories) {
@@ -153,6 +155,13 @@ class _LibraryScreenState extends State<LibraryScreen>
     setState(() => _displayPrefs = loaded);
   }
 
+  Future<void> _loadQuery() async {
+    final loaded = await LibraryQuery.load();
+    if (!mounted) return;
+    if (_query.differsInPersistedFieldsFrom(const LibraryQuery())) return;
+    setState(() => _query = loaded.copyWith(search: _query.search));
+  }
+
   void _onTabChanged() {
     if (!mounted) return;
     setState(() {});
@@ -178,7 +187,13 @@ class _LibraryScreenState extends State<LibraryScreen>
     super.dispose();
   }
 
-  void _applyQuery(LibraryQuery query) => setState(() => _query = query);
+  void _applyQuery(LibraryQuery query) {
+    final shouldPersist = query.differsInPersistedFieldsFrom(_query);
+    setState(() => _query = query);
+    if (shouldPersist) {
+      unawaited(query.save());
+    }
+  }
 
   void _applyDisplayPrefs(LibraryDisplayPrefs prefs) {
     setState(() => _displayPrefs = prefs);
@@ -210,6 +225,7 @@ class _LibraryScreenState extends State<LibraryScreen>
       _searchOpen = false;
       _query = const LibraryQuery();
     });
+    unawaited(const LibraryQuery().save());
     if (_tabController.index >= 2) {
       _tabController.animateTo(1);
     }
@@ -527,7 +543,6 @@ class _LibraryScreenState extends State<LibraryScreen>
   Widget build(BuildContext context) {
     final bookmarks = context.watch<BookmarkProvider>();
     final categories = bookmarks.categoryNames;
-    _syncTabController(categories);
 
     // Narrow provider watches so unrelated tracker ticks or per-title update
     // sweep progress notifications do not rebuild and re-sort every tab.
@@ -554,6 +569,21 @@ class _LibraryScreenState extends State<LibraryScreen>
     int newChaptersCount(Bookmark b) => updates?.newCountFor(b.key) ?? 0;
     DateTime? lastChapterUpdateAt(Bookmark b) =>
         updates?.lastCheckedAtFor(b.key);
+    double? trackerScore(Bookmark b) {
+      final m = tracker?.mappingFor(b.key);
+      if (m != null && m.score100 > 0) return m.score100;
+      return b.score100 > 0 ? b.score100.toDouble() : null;
+    }
+    String searchableMeta(Bookmark b) {
+      final srcName = catalog?.sourceFor(b.sourceId)?.name ?? '';
+      final meta = MangaMetadataService.instance.getCached(
+        b.sourceId,
+        b.sourceKey,
+      );
+      final tags = meta?.genres.join(' ') ?? '';
+      final authors = meta?.authors.join(' ') ?? '';
+      return '$srcName $tags $authors';
+    }
 
     final downloadedBookmarkCount = allBookmarks.where(isDownloaded).length;
     final savedQuery = _query;
@@ -566,6 +596,8 @@ class _LibraryScreenState extends State<LibraryScreen>
       isTracked: isTracked,
       newChaptersCount: newChaptersCount,
       lastChapterUpdateAt: lastChapterUpdateAt,
+      trackerScore: trackerScore,
+      searchableMeta: searchableMeta,
     );
     final allSavedEntries = applyLibraryPipeline(
       allBookmarks,
@@ -574,22 +606,64 @@ class _LibraryScreenState extends State<LibraryScreen>
       isTracked: isTracked,
       newChaptersCount: newChaptersCount,
       lastChapterUpdateAt: lastChapterUpdateAt,
+      trackerScore: trackerScore,
+      searchableMeta: searchableMeta,
     );
-    // Filter category tabs from the already-filtered & sorted `allSavedEntries`
-    // instead of re-running `applyLibraryPipeline()` once per category tab.
-    final categoryEntries = <String, List<Bookmark>>{
-      for (final name in categories)
-        name: [
-          for (final b in allSavedEntries)
-            if (b.categories.contains(name)) b,
-        ],
-    };
+    final List<String> groupNames;
+    final Map<String, List<Bookmark>> categoryEntries;
+    switch (savedQuery.groupBy) {
+      case LibraryGroupBy.defaultCategories:
+        final built = <String, List<Bookmark>>{
+          for (final name in categories)
+            name: [
+              for (final b in allSavedEntries)
+                if (b.categories.contains(name)) b,
+            ],
+        };
+        groupNames = savedQuery.isFiltering
+            ? [
+                for (final name in categories)
+                  if (built[name]!.isNotEmpty) name,
+              ]
+            : categories;
+        categoryEntries = built;
+      case LibraryGroupBy.status:
+        final built = <String, List<Bookmark>>{};
+        for (final b in allSavedEntries) {
+          final label = b.status.isEmpty ? 'Unset' : b.status;
+          built.putIfAbsent(label, () => []).add(b);
+        }
+        groupNames = built.keys.toList()..sort();
+        categoryEntries = built;
+      case LibraryGroupBy.source:
+        final built = <String, List<Bookmark>>{};
+        for (final b in allSavedEntries) {
+          final label = catalog?.sourceFor(b.sourceId)?.name ??
+              (b.sourceId.isEmpty ? 'Local' : b.sourceId);
+          built.putIfAbsent(label, () => []).add(b);
+        }
+        groupNames = built.keys.toList()..sort();
+        categoryEntries = built;
+      case LibraryGroupBy.tracker:
+        final built = <String, List<Bookmark>>{};
+        for (final b in allSavedEntries) {
+          final label =
+              tracker?.mappingFor(b.key) != null ? 'Tracked' : 'Untracked';
+          built.putIfAbsent(label, () => []).add(b);
+        }
+        groupNames = built.keys.toList()..sort();
+        categoryEntries = built;
+      case LibraryGroupBy.ungrouped:
+        groupNames = const [];
+        categoryEntries = const {};
+    }
+    _syncTabController(groupNames);
 
-    final tabLabels = ['Continue', 'Saved', ...categories];
+    final tabLabels = ['Continue', 'Saved', ...groupNames];
     final tabCounts = <int>[
       continueEntries.length,
       allSavedEntries.length,
-      for (final name in categories) categoryEntries[name]!.length,
+      for (final name in groupNames) categoryEntries[name]!.length,
     ];
 
     final colors = context.komaColors;
@@ -651,8 +725,8 @@ class _LibraryScreenState extends State<LibraryScreen>
               if (_displayPrefs.showCategoryTabs)
                 TabBar.secondary(
                   controller: _tabController,
-                  isScrollable: categories.isNotEmpty,
-                  tabAlignment: categories.isNotEmpty
+                  isScrollable: groupNames.isNotEmpty,
+                  tabAlignment: groupNames.isNotEmpty
                       ? TabAlignment.start
                       : TabAlignment.fill,
                   dividerColor: context.komaHairline(
@@ -710,7 +784,7 @@ class _LibraryScreenState extends State<LibraryScreen>
                       newTitlesCount: newTitlesCount,
                       savedQuery: savedQuery,
                     ),
-                    for (final name in categories)
+                    for (final name in groupNames)
                       _buildSavedTabPage(
                         context: context,
                         entries: categoryEntries[name]!,

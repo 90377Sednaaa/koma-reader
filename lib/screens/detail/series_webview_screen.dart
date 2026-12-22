@@ -1,9 +1,11 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
+import '../../theme/app_theme.dart';
 import '../../widgets/koma_expressive_progress.dart';
 
 /// In-app view of a series page on its source's site - the escape hatch
@@ -37,6 +39,8 @@ class SeriesWebViewScreen extends StatefulWidget {
 class _SeriesWebViewScreenState extends State<SeriesWebViewScreen> {
   late final WebViewController _controller;
   bool _canGoBack = false;
+  bool _canGoForward = false;
+  bool _isCloudflareChallenge = false;
   int _progress = 0;
   late Uri _currentUrl = widget.url;
 
@@ -98,19 +102,81 @@ class _SeriesWebViewScreenState extends State<SeriesWebViewScreen> {
         parsed.host.isEmpty) {
       return;
     }
-    if (!mounted || parsed == _currentUrl) return;
-    setState(() => _currentUrl = parsed);
+    final lower = raw.toLowerCase();
+    final isCf = lower.contains('__cf_chl') || lower.contains('challenges.cloudflare.com');
+    if (!mounted) return;
+    if (parsed != _currentUrl || isCf != _isCloudflareChallenge) {
+      setState(() {
+        _currentUrl = parsed;
+        _isCloudflareChallenge = isCf;
+      });
+    }
   }
 
   Future<void> _refreshNavState() async {
     bool canBack = false;
+    bool canForward = false;
+    bool isCf = _isCloudflareChallenge;
     try {
       canBack = await _controller.canGoBack();
     } catch (_) {
       canBack = false;
     }
-    if (!mounted || canBack == _canGoBack) return;
-    setState(() => _canGoBack = canBack);
+    try {
+      canForward = await _controller.canGoForward();
+    } catch (_) {
+      canForward = false;
+    }
+    try {
+      final pageTitle = (await _controller.getTitle())?.toLowerCase() ?? '';
+      if (pageTitle.contains('just a moment') ||
+          pageTitle.contains('attention required') ||
+          pageTitle.contains('checking your browser')) {
+        isCf = true;
+      } else if (pageTitle.isNotEmpty) {
+        final raw = _currentUrl.toString().toLowerCase();
+        isCf = raw.contains('__cf_chl') || raw.contains('challenges.cloudflare.com');
+      }
+    } catch (_) {}
+    if (!mounted ||
+        (canBack == _canGoBack &&
+            canForward == _canGoForward &&
+            isCf == _isCloudflareChallenge)) {
+      return;
+    }
+    setState(() {
+      _canGoBack = canBack;
+      _canGoForward = canForward;
+      _isCloudflareChallenge = isCf;
+    });
+  }
+
+  Future<void> _goForward() async {
+    try {
+      if (await _controller.canGoForward()) {
+        await _controller.goForward();
+      }
+    } catch (_) {}
+    await _refreshNavState();
+  }
+
+  Future<void> _shareCurrentUrl() async {
+    final target = await _resolveCurrentUri();
+    try {
+      await SharePlus.instance.share(ShareParams(uri: target));
+    } catch (_) {}
+  }
+
+  Future<void> _clearCookies() async {
+    try {
+      await WebViewCookieManager().clearCookies();
+    } catch (_) {}
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        const SnackBar(content: Text('Cleared WebView cookies')),
+      );
   }
 
   Future<void> _handlePopInvoked(bool didPop, Object? _) async {
@@ -234,6 +300,11 @@ class _SeriesWebViewScreenState extends State<SeriesWebViewScreen> {
               onPressed: _canGoBack ? _goBack : null,
             ),
             IconButton(
+              tooltip: 'Forward',
+              icon: const Icon(Icons.arrow_forward_rounded),
+              onPressed: _canGoForward ? _goForward : null,
+            ),
+            IconButton(
               tooltip: 'Reload',
               icon: const Icon(Icons.refresh_rounded),
               onPressed: _reload,
@@ -242,6 +313,35 @@ class _SeriesWebViewScreenState extends State<SeriesWebViewScreen> {
               tooltip: 'Open in browser',
               icon: const Icon(Icons.open_in_browser_rounded),
               onPressed: _openExternally,
+            ),
+            PopupMenuButton<String>(
+              key: const ValueKey('webview_overflow_menu'),
+              tooltip: 'More options',
+              icon: const Icon(Icons.more_vert_rounded),
+              onSelected: (value) {
+                switch (value) {
+                  case 'share':
+                    unawaited(_shareCurrentUrl());
+                  case 'cookies':
+                    unawaited(_clearCookies());
+                  case 'external':
+                    unawaited(_openExternally());
+                }
+              },
+              itemBuilder: (_) => const [
+                PopupMenuItem(
+                  value: 'share',
+                  child: Text('Share URL'),
+                ),
+                PopupMenuItem(
+                  value: 'cookies',
+                  child: Text('Clear cookies'),
+                ),
+                PopupMenuItem(
+                  value: 'external',
+                  child: Text('Open in browser'),
+                ),
+              ],
             ),
           ],
           bottom: showProgress
@@ -256,7 +356,34 @@ class _SeriesWebViewScreenState extends State<SeriesWebViewScreen> {
                 )
               : null,
         ),
-        body: WebViewWidget(controller: _controller),
+        body: Column(
+          children: [
+            if (_isCloudflareChallenge)
+              Container(
+                key: const ValueKey('webview_cf_banner'),
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                color: theme.colorScheme.surfaceContainerHighest,
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.verified_user_outlined,
+                      size: 16,
+                      color: context.komaColors.textPrimary,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Complete the Cloudflare check to continue.',
+                        style: theme.textTheme.bodySmall,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            Expanded(child: WebViewWidget(controller: _controller)),
+          ],
+        ),
       ),
     );
   }

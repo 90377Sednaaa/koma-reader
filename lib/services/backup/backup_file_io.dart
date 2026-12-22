@@ -4,6 +4,8 @@ import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 
+import 'backup_codec.dart';
+
 /// Upper bound for an importable backup; larger files are refused before
 /// any bytes are read.
 const int kMaxBackupBytes = 100 * 1024 * 1024;
@@ -48,7 +50,19 @@ class BackupFileIO {
       bytes: Uint8List.fromList(bytes),
     );
     if (uri == null) return null;
-    if (uri.scheme.isEmpty || uri.scheme == 'file') return uri.toFilePath();
+    if (uri.scheme.isEmpty || uri.scheme == 'file') {
+      final path = uri.toFilePath();
+      final file = File(path);
+      if (!await file.exists()) {
+        throw const BackupFormatException('Backup file missing after write');
+      }
+      final written = await file.readAsBytes();
+      if (written.isEmpty) {
+        throw const BackupFormatException('Backup file is empty after write');
+      }
+      decodeBackupBytes(written);
+      return path;
+    }
     return uri.toString();
   }
 
@@ -58,7 +72,19 @@ class BackupFileIO {
       dialogTitle: 'Select backup folder',
     );
     if (uri == null) return null;
-    if (uri.scheme.isEmpty || uri.scheme == 'file') return uri.toFilePath();
+    if (uri.scheme.isEmpty || uri.scheme == 'file') {
+      final path = uri.toFilePath();
+      final file = File(path);
+      if (!await file.exists()) {
+        throw const BackupFormatException('Backup file missing after write');
+      }
+      final written = await file.readAsBytes();
+      if (written.isEmpty) {
+        throw const BackupFormatException('Backup file is empty after write');
+      }
+      decodeBackupBytes(written);
+      return path;
+    }
     return uri.toString();
   }
 }

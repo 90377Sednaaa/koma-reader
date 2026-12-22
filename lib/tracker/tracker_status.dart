@@ -3,7 +3,7 @@
 /// The mapping registry is centralized here (spec: "Status Mapping") so
 /// adding MyAnimeList later means extending these functions, not touching
 /// synchronization logic.
-enum TrackerStatus { reading, completed, onHold, dropped, planToRead }
+enum TrackerStatus { reading, completed, onHold, dropped, planToRead, repeating }
 
 /// AniList `MediaListStatus` wire value for [status].
 String anilistStatusFor(TrackerStatus status) => switch (status) {
@@ -12,13 +12,15 @@ String anilistStatusFor(TrackerStatus status) => switch (status) {
       TrackerStatus.onHold => 'PAUSED',
       TrackerStatus.dropped => 'DROPPED',
       TrackerStatus.planToRead => 'PLANNING',
+      TrackerStatus.repeating => 'REPEATING',
     };
 
-/// Parses an AniList status string. REPEATING is a reread, i.e. reading;
-/// anything unknown degrades to reading rather than dropping the entry.
+/// Parses an AniList status string; anything unknown degrades to reading
+/// rather than dropping the entry.
 TrackerStatus trackerStatusFor(String? anilistStatus) =>
     switch (anilistStatus) {
-      'CURRENT' || 'REPEATING' => TrackerStatus.reading,
+      'CURRENT' => TrackerStatus.reading,
+      'REPEATING' => TrackerStatus.repeating,
       'COMPLETED' => TrackerStatus.completed,
       'PAUSED' => TrackerStatus.onHold,
       'DROPPED' => TrackerStatus.dropped,
@@ -28,7 +30,7 @@ TrackerStatus trackerStatusFor(String? anilistStatus) =>
 
 /// MyAnimeList API v2 `my_list_status.status` wire value for [status].
 String malStatusFor(TrackerStatus status) => switch (status) {
-      TrackerStatus.reading => 'reading',
+      TrackerStatus.reading || TrackerStatus.repeating => 'reading',
       TrackerStatus.completed => 'completed',
       TrackerStatus.onHold => 'on_hold',
       TrackerStatus.dropped => 'dropped',
@@ -48,7 +50,7 @@ TrackerStatus trackerStatusFromMal(String? malStatus) =>
 
 /// Kitsu JSON:API `libraryEntries.status` wire value for [status].
 String kitsuStatusFor(TrackerStatus status) => switch (status) {
-      TrackerStatus.reading => 'current',
+      TrackerStatus.reading || TrackerStatus.repeating => 'current',
       TrackerStatus.completed => 'completed',
       TrackerStatus.onHold => 'on_hold',
       TrackerStatus.dropped => 'dropped',
@@ -68,7 +70,7 @@ TrackerStatus trackerStatusFromKitsu(String? kitsuStatus) =>
 
 /// MangaUpdates API v1 list ID for [status].
 int mangaUpdatesListIdFor(TrackerStatus status) => switch (status) {
-      TrackerStatus.reading => 0,
+      TrackerStatus.reading || TrackerStatus.repeating => 0,
       TrackerStatus.planToRead => 1,
       TrackerStatus.completed => 2,
       TrackerStatus.dropped => 3,
@@ -105,4 +107,5 @@ String trackerStatusLabel(TrackerStatus status) => switch (status) {
       TrackerStatus.onHold => 'On Hold',
       TrackerStatus.dropped => 'Dropped',
       TrackerStatus.planToRead => 'Plan to Read',
+      TrackerStatus.repeating => 'Rereading',
     };

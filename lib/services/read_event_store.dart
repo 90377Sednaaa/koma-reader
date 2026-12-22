@@ -59,9 +59,22 @@ class ReadEventStore {
   Future<SharedPreferences> _ensurePrefs() async =>
       _prefs ??= _prefsOverride ?? await SharedPreferences.getInstance();
 
-  Future<Database?> _openSqlDb() async {
+  Future<DatabaseExecutor?> _openSqlExecutor() async {
     if (!_useDatabase) return null;
-    return _db.open();
+    return _db.executor;
+  }
+
+  Future<void> _withSqlTxn(
+    Future<void> Function(DatabaseExecutor txn) body,
+  ) async {
+    final active = _db.activeTransaction;
+    if (active != null) {
+      await body(active);
+      return;
+    }
+    final sqlDb = await _openSqlDb();
+    if (sqlDb == null) return;
+    await sqlDb.transaction((txn) => body(txn));
   }
 
   void _parseLegacyPayload(String raw) {
@@ -263,10 +276,10 @@ class ReadEventStore {
 
     final pruned = _pruneToCap();
 
-    final sqlDb = await _openSqlDb();
+    final sqlDb = await _openSqlExecutor();
     if (sqlDb != null) {
       try {
-        await sqlDb.transaction((txn) async {
+        await _withSqlTxn((txn) async {
           final batch = txn.batch();
           for (final e in added) {
             batch.insert(
@@ -288,7 +301,9 @@ class ReadEventStore {
           }
           await batch.commit(noResult: true);
         });
-      } catch (_) {}
+      } catch (_) {
+        if (_db.activeTransaction != null) rethrow;
+      }
       return;
     }
     await _persistLegacy();
@@ -339,10 +354,10 @@ class ReadEventStore {
       ..clear()
       ..addAll(nextSeen);
 
-    final sqlDb = await _openSqlDb();
+    final sqlDb = await _openSqlExecutor();
     if (sqlDb != null) {
       try {
-        await sqlDb.transaction((txn) async {
+        await _withSqlTxn((txn) async {
           final batch = txn.batch();
           for (final oldKey in affectedOldKeys) {
             batch.delete(
@@ -364,7 +379,9 @@ class ReadEventStore {
           }
           await batch.commit(noResult: true);
         });
-      } catch (_) {}
+      } catch (_) {
+        if (_db.activeTransaction != null) rethrow;
+      }
       return;
     }
     await _persistLegacy();
@@ -375,12 +392,14 @@ class ReadEventStore {
     if (!_loaded) await load();
     _entries.clear();
     _seen.clear();
-    final sqlDb = await _openSqlDb();
+    final sqlDb = await _openSqlExecutor();
     if (sqlDb != null) {
       try {
         await sqlDb.delete(KomaDatabase.tableReadingEvents);
         await _db.remove(storageKey);
-      } catch (_) {}
+      } catch (_) {
+        if (_db.activeTransaction != null) rethrow;
+      }
       return;
     }
     await _persistLegacy();
@@ -422,6 +441,11 @@ class ReadEventStore {
       }
       await batch.commit(noResult: true);
     });
+  }
+
+  Future<Database?> _openSqlDb() async {
+    if (!_useDatabase) return null;
+    return _db.open();
   }
 
   Future<void> _persistLegacy() async {

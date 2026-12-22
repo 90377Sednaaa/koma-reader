@@ -13,6 +13,13 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import io.flutter.plugin.common.MethodChannel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 
 /**
  * Pure JVM-testable schedule math for Koma's periodic background library
@@ -174,26 +181,50 @@ object BackgroundUpdateScheduler {
 }
 
 class BackgroundUpdateJobService : JobService() {
+    private var jobScope: CoroutineScope? = null
+    private var activeJob: Job? = null
+
     override fun onStartJob(params: JobParameters?): Boolean {
         val nowMs = System.currentTimeMillis()
         BackgroundUpdateScheduler.recordPendingTrigger(applicationContext, nowMs)
 
-        val channel = BackgroundUpdateScheduler.activeChannel
-        if (channel != null) {
-            Handler(Looper.getMainLooper()).post {
-                try {
-                    BackgroundUpdateScheduler.activeChannel?.invokeMethod(
-                        "onBackgroundUpdateTick",
-                        nowMs,
-                    )
-                } catch (_: Throwable) {
-                    // Pending flag stays persisted so next resume catches it.
+        activeJob?.cancel()
+        jobScope?.cancel()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        jobScope = scope
+        activeJob = scope.launch {
+            try {
+                HeadlessLibraryUpdateRunner(applicationContext).runSweep()
+                val channel = BackgroundUpdateScheduler.activeChannel
+                if (channel != null) {
+                    Handler(Looper.getMainLooper()).post {
+                        try {
+                            BackgroundUpdateScheduler.activeChannel?.invokeMethod(
+                                "onBackgroundUpdateTick",
+                                System.currentTimeMillis(),
+                            )
+                        } catch (_: Throwable) {
+                            // Pending flag stays persisted so next resume catches it.
+                        }
+                    }
                 }
+            } catch (_: CancellationException) {
+                // Job preempted by Android; onStopJob requests reschedule.
+            } catch (t: Throwable) {
+                Log.w("KomaBgUpdates", "Headless background update sweep failed", t)
+            } finally {
+                jobFinished(params, false)
             }
         }
-        jobFinished(params, false)
-        return false
+        return true
     }
 
-    override fun onStopJob(params: JobParameters?): Boolean = false
+    override fun onStopJob(params: JobParameters?): Boolean {
+        activeJob?.cancel()
+        activeJob = null
+        jobScope?.cancel()
+        jobScope = null
+        LibraryUpdateNotifier.cancelUpdateProgress(applicationContext)
+        return true
+    }
 }

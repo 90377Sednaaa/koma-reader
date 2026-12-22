@@ -7,6 +7,8 @@ library;
 
 import 'dart:math';
 
+import 'package:shared_preferences/shared_preferences.dart';
+
 /// Public MyAnimeList OAuth client identifier (overridable at build time via
 /// `--dart-define=MAL_CLIENT_ID=...`; not a secret).
 const String malClientId = String.fromEnvironment(
@@ -70,3 +72,48 @@ bool isMalAuthHost(Uri url) =>
 
 /// Whether [url] is this app's MyAnimeList OAuth redirect target.
 bool isMalOAuthRedirect(Uri url) => url.scheme == 'koma' && url.host == 'mal';
+
+const String malPkceVerifierPrefKey = 'mal_pkce_verifier';
+const String malPkceCreatedMsPrefKey = 'mal_pkce_created_ms';
+const Duration malPkceTtl = Duration(minutes: 15);
+
+/// Persists the active PKCE `code_verifier` so process death during browser
+/// authorization does not invalidate the returning OAuth callback.
+Future<void> savePendingMalPkceVerifier(
+  String verifier, {
+  SharedPreferences? prefs,
+  DateTime? now,
+}) async {
+  final store = prefs ?? await SharedPreferences.getInstance();
+  final ts = (now ?? DateTime.now()).millisecondsSinceEpoch;
+  await store.setString(malPkceVerifierPrefKey, verifier);
+  await store.setInt(malPkceCreatedMsPrefKey, ts);
+}
+
+/// Returns a non-expired persisted PKCE `code_verifier`, or null (clearing any
+/// expired residue).
+Future<String?> loadPendingMalPkceVerifier({
+  SharedPreferences? prefs,
+  DateTime? now,
+}) async {
+  final store = prefs ?? await SharedPreferences.getInstance();
+  final verifier = store.getString(malPkceVerifierPrefKey);
+  final createdMs = store.getInt(malPkceCreatedMsPrefKey);
+  if (verifier == null || verifier.isEmpty || createdMs == null) {
+    return null;
+  }
+  final age = (now ?? DateTime.now()).difference(
+    DateTime.fromMillisecondsSinceEpoch(createdMs),
+  );
+  if (age.isNegative || age > malPkceTtl) {
+    await clearPendingMalPkceVerifier(prefs: store);
+    return null;
+  }
+  return verifier;
+}
+
+Future<void> clearPendingMalPkceVerifier({SharedPreferences? prefs}) async {
+  final store = prefs ?? await SharedPreferences.getInstance();
+  await store.remove(malPkceVerifierPrefKey);
+  await store.remove(malPkceCreatedMsPrefKey);
+}

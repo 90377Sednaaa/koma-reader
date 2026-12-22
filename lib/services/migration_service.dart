@@ -367,10 +367,65 @@ class ChapterMigrationResult {
   final int totalPages;
 }
 
+/// User-configurable options controlling what transfers during migration.
+class MigrationFlags {
+  const MigrationFlags({
+    this.chapters = true,
+    this.fillReadUpToMax = true,
+    this.categories = true,
+    this.trackers = true,
+    this.customCover = false,
+    this.deleteOriginal = true,
+  });
+
+  final bool chapters;
+  final bool fillReadUpToMax;
+  final bool categories;
+  final bool trackers;
+  final bool customCover;
+  final bool deleteOriginal;
+
+  MigrationFlags copyWith({
+    bool? chapters,
+    bool? fillReadUpToMax,
+    bool? categories,
+    bool? trackers,
+    bool? customCover,
+    bool? deleteOriginal,
+  }) =>
+      MigrationFlags(
+        chapters: chapters ?? this.chapters,
+        fillReadUpToMax: fillReadUpToMax ?? this.fillReadUpToMax,
+        categories: categories ?? this.categories,
+        trackers: trackers ?? this.trackers,
+        customCover: customCover ?? this.customCover,
+        deleteOriginal: deleteOriginal ?? this.deleteOriginal,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'chapters': chapters,
+        'fillReadUpToMax': fillReadUpToMax,
+        'categories': categories,
+        'trackers': trackers,
+        'customCover': customCover,
+        'deleteOriginal': deleteOriginal,
+      };
+
+  static MigrationFlags fromJson(Map<String, dynamic> json) => MigrationFlags(
+        chapters: json['chapters'] as bool? ?? true,
+        fillReadUpToMax: json['fillReadUpToMax'] as bool? ?? true,
+        categories: json['categories'] as bool? ?? true,
+        trackers: json['trackers'] as bool? ?? true,
+        customCover: json['customCover'] as bool? ?? false,
+        deleteOriginal: json['deleteOriginal'] as bool? ?? true,
+      );
+}
+
 ChapterMigrationResult remapProgress({
   required List<Chapter> sourceChapters,
   required List<Chapter> targetChapters,
   required Bookmark originBookmark,
+  bool fillReadUpToMax = false,
 }) {
   final sourceNumberById = <String, double>{
     for (final c in sourceChapters) c.id: c.number,
@@ -384,7 +439,15 @@ ChapterMigrationResult remapProgress({
   final lastReadNumber = sourceNumberById[originBookmark.lastChapterId];
   final pinnedNumber = sourceNumberById[originBookmark.pinnedChapterId];
 
+  double? maxChapterRead = lastReadNumber;
+  for (final n in completedNumbers) {
+    if (n >= 0 && (maxChapterRead == null || n > maxChapterRead)) {
+      maxChapterRead = n;
+    }
+  }
+
   final targetCompletedIds = <String>[];
+  final targetCompletedSet = <String>{};
   Chapter? newLastChapter;
   var newLastIndex = 0;
   Chapter? newPinnedChapter;
@@ -392,7 +455,12 @@ ChapterMigrationResult remapProgress({
 
   for (var i = 0; i < targetChapters.length; i++) {
     final targetCh = targetChapters[i];
-    if (completedNumbers.contains(targetCh.number)) {
+    final matchesExact = completedNumbers.contains(targetCh.number);
+    final matchesBackfill = fillReadUpToMax &&
+        maxChapterRead != null &&
+        targetCh.number >= 0 &&
+        targetCh.number <= maxChapterRead;
+    if ((matchesExact || matchesBackfill) && targetCompletedSet.add(targetCh.id)) {
       targetCompletedIds.add(targetCh.id);
     }
     if (lastReadNumber != null && targetCh.number == lastReadNumber) {
@@ -406,10 +474,10 @@ ChapterMigrationResult remapProgress({
   }
 
   // If exact last-read chapter was not found on target, fall back to the highest
-  // completed chapter on target.
+  // completed chapter on target (or highest <= maxChapterRead when backfilling).
   if (newLastChapter == null && targetCompletedIds.isNotEmpty) {
     for (var i = targetChapters.length - 1; i >= 0; i--) {
-      if (targetCompletedIds.contains(targetChapters[i].id)) {
+      if (targetCompletedSet.contains(targetChapters[i].id)) {
         newLastChapter = targetChapters[i];
         newLastIndex = i;
         break;
@@ -448,35 +516,43 @@ Bookmark buildMigratedBookmark({
   required ChapterSource targetSource,
   required List<Chapter> targetChapters,
   required ChapterMigrationResult chapterResult,
+  MigrationFlags flags = const MigrationFlags(),
 }) {
   final newKey =
       Bookmark.keyFor(prefix: targetSource.keyPrefix, key: targetEntry.key);
+
+  final coverUrl = flags.customCover && originBookmark.coverUrl.isNotEmpty
+      ? originBookmark.coverUrl
+      : (targetEntry.coverUrl.isNotEmpty
+          ? targetEntry.coverUrl
+          : originBookmark.coverUrl);
 
   return Bookmark(
     key: newKey,
     title: targetEntry.title.isNotEmpty
         ? targetEntry.title
         : originBookmark.title,
-    coverUrl: targetEntry.coverUrl.isNotEmpty
-        ? targetEntry.coverUrl
-        : originBookmark.coverUrl,
+    coverUrl: coverUrl,
     sourceId: targetSource.id,
     sourceKey: targetEntry.key,
-    lastChapterId: chapterResult.newLastChapter?.id ?? '',
-    lastChapterLabel: chapterResult.newLastChapter?.title ?? '',
-    lastChapterIndex: chapterResult.newLastIndex,
-    page: chapterResult.page,
-    totalPages: chapterResult.totalPages,
+    lastChapterId: flags.chapters ? (chapterResult.newLastChapter?.id ?? '') : '',
+    lastChapterLabel:
+        flags.chapters ? (chapterResult.newLastChapter?.title ?? '') : '',
+    lastChapterIndex: flags.chapters ? chapterResult.newLastIndex : 0,
+    page: flags.chapters ? chapterResult.page : 0,
+    totalPages: flags.chapters ? chapterResult.totalPages : 0,
     chapterCount: targetChapters.length,
-    completedChapterIds: chapterResult.completedChapterIds,
-    pinnedChapterId: chapterResult.newPinnedChapter?.id ?? '',
-    pinnedChapterIndex: chapterResult.newPinnedIndex,
+    completedChapterIds:
+        flags.chapters ? chapterResult.completedChapterIds : const [],
+    pinnedChapterId:
+        flags.chapters ? (chapterResult.newPinnedChapter?.id ?? '') : '',
+    pinnedChapterIndex: flags.chapters ? chapterResult.newPinnedIndex : 0,
     status: originBookmark.status,
     score100: originBookmark.score100,
     malId: originBookmark.malId,
     mdMangaId: originBookmark.mdMangaId,
     updateStrategy: originBookmark.updateStrategy,
-    categories: originBookmark.categories,
+    categories: flags.categories ? originBookmark.categories : const [],
     updatedAt: DateTime.now(),
   );
 }

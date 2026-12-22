@@ -1,10 +1,12 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../providers/catalog_provider.dart';
+
+import '../models/bookmark.dart';
+import '../providers/bookmark_provider.dart';
 import '../services/chapter_source.dart';
 import '../services/koma_expressions.dart';
 import '../services/manga_preferences.dart';
@@ -350,10 +352,24 @@ class _InfiniteSourceGridState extends State<InfiniteSourceGrid> {
               return const SkeletonCover(height: double.infinity);
             }
             final entry = _items[i];
+            BookmarkProvider? bookmarks;
+            try {
+              bookmarks = context.watch<BookmarkProvider?>();
+            } catch (_) {}
+            final src = _catalog?.sourceFor(entry.sourceId);
+            final inLibrary = bookmarks != null &&
+                src != null &&
+                bookmarks.isBookmarkedKey(
+                  Bookmark.keyFor(
+                    prefix: src.keyPrefix,
+                    key: entry.key,
+                  ),
+                );
             return StaggerIn(
               index: i % 8,
               child: SourceEntryCard(
                 entry: entry,
+                inLibrary: inLibrary,
                 onTap: () =>
                     Navigator.of(context).pushNamed('/detail', arguments: entry),
               ),

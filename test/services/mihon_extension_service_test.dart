@@ -13,6 +13,7 @@ import 'package:koma/services/mihon/mihon_source_adapter.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:koma/services/mihon/mihon_memo_store.dart';
+import 'package:koma/services/update_notification_service.dart';
 
 import '../helpers/fake_mihon_channel.dart';
 
@@ -1123,7 +1124,7 @@ void main() {
 
     tearDown(() => fake.dispose());
 
-    test('the Dart backstop map covers all 28 channel methods', () {
+    test('the Dart backstop map covers all 29 channel methods', () {
       expect(
         MihonExtensionService.channelTimeouts,
         const {
@@ -1138,6 +1139,7 @@ void main() {
           'getPages': Duration(seconds: 30),
           'resolvePageUrl': Duration(seconds: 25),
           'resolvePageUrls': Duration(seconds: 30),
+          'evictPageUrl': Duration(seconds: 10),
           'fetchImageToFile': Duration(seconds: 40),
           'cancelImageFetches': Duration(seconds: 10),
           'getFilters': Duration(seconds: 30),
@@ -1169,7 +1171,7 @@ void main() {
           .map((m) => m.group(1)!)
           .toSet();
 
-      expect(callSites, hasLength(28),
+      expect(callSites, hasLength(29),
           reason: 'the contract regex must keep finding every call site');
       expect(
         callSites.difference(MihonExtensionService.channelTimeouts.keys.toSet()),
@@ -1847,4 +1849,159 @@ void main() {
       expect(service.installed.single.iconBytes, equals(pngBytes));
     });
   });
+
+  group('provider attribution persistence and update notifications', () {
+    late FakeMihonChannel fake;
+
+    setUp(() {
+      SharedPreferences.setMockInitialValues({});
+      fake = FakeMihonChannel();
+    });
+
+    tearDown(() => fake.dispose());
+
+    test('persists repoNamesByPkg across restarts and preserves hasUpdate/apk on loadInstalled',
+        () async {
+      MihonExtensionService.debugMockAndroid = true;
+      addTearDown(() => MihonExtensionService.debugMockAndroid = false);
+
+      const repoUrl =
+          'https://raw.githubusercontent.com/keiyoushi/extensions/repo/index.min.json';
+      const repoJsonUrl =
+          'https://raw.githubusercontent.com/keiyoushi/extensions/repo/repo.json';
+      SharedPreferences.setMockInitialValues({
+        'mihon_extension_repos': [repoUrl],
+      });
+
+      fake.responses['listExtensions'] = [
+        {
+          'pkg': 'pkg.exta',
+          'name': 'Ext A',
+          'versionName': '1.0',
+          'versionCode': 1,
+          'sources': [],
+        },
+        {
+          'pkg': 'pkg.extb',
+          'name': 'Ext B',
+          'versionName': '1.0',
+          'versionCode': 1,
+          'sources': [],
+        },
+      ];
+
+      final dio = Dio()
+        ..httpClientAdapter = _RoutingByteAdapter({
+          repoUrl: utf8.encode(jsonEncode([
+            {
+              'name': 'Ext A',
+              'pkg': 'pkg.exta',
+              'code': 2,
+              'version': '2.0',
+              'apk': 'exta-v2.apk',
+            },
+            {
+              'name': 'Ext B',
+              'pkg': 'pkg.extb',
+              'code': 2,
+              'version': '2.0',
+              'apk': 'extb-v2.apk',
+            },
+          ])),
+          repoJsonUrl: utf8.encode(jsonEncode({
+            'meta': {'name': 'Keiyoushi Extensions', 'shortName': 'Keiyoushi'},
+          })),
+        });
+
+      final notifier = _FakeUpdateNotificationService();
+      final service = MihonExtensionService(
+        dio: dio,
+        notificationService: notifier,
+      );
+      await service.initialize();
+      await service.checkForUpdatesIfDue(force: true);
+
+      expect(service.pendingUpdateCount, 2);
+      expect(notifier.shownBatches, hasLength(1));
+      expect(
+        service.repoLabelForExtension(service.installed.first),
+        'Keiyoushi',
+      );
+
+      // Re-running with identical update signature must not re-notify.
+      await service.checkForUpdatesIfDue(force: true);
+      expect(notifier.shownBatches, hasLength(1));
+
+      // Upgrading one extension (versionCode changes) preserves hasUpdate/apk on the other.
+      fake.responses['listExtensions'] = [
+        {
+          'pkg': 'pkg.exta',
+          'name': 'Ext A',
+          'versionName': '2.0',
+          'versionCode': 2,
+          'sources': [],
+        },
+        {
+          'pkg': 'pkg.extb',
+          'name': 'Ext B',
+          'versionName': '1.0',
+          'versionCode': 1,
+          'sources': [],
+        },
+      ];
+      await service.loadInstalled();
+      final extB = service.installed.firstWhere((e) => e.pkg == 'pkg.extb');
+      expect(extB.hasUpdate, isTrue);
+      expect(extB.apk, isNotNull);
+
+      // Fresh service instance restores persisted provider name from SharedPreferences.
+      final restarted = MihonExtensionService(
+        dio: dio,
+        notificationService: notifier,
+      );
+      await restarted.initialize();
+      expect(
+        restarted.repoLabelForExtension(restarted.installed.first),
+        'Keiyoushi',
+      );
+
+      // Once zero updates remain, checkForUpdatesIfDue cancels the OS notification.
+      fake.responses['listExtensions'] = [
+        {
+          'pkg': 'pkg.exta',
+          'name': 'Ext A',
+          'versionName': '2.0',
+          'versionCode': 2,
+          'sources': [],
+        },
+        {
+          'pkg': 'pkg.extb',
+          'name': 'Ext B',
+          'versionName': '2.0',
+          'versionCode': 2,
+          'sources': [],
+        },
+      ];
+      await service.loadInstalled();
+      await service.checkForUpdatesIfDue(force: true);
+      expect(service.pendingUpdateCount, 0);
+      expect(notifier.cancelCalls, greaterThanOrEqualTo(1));
+    });
+  });
+}
+
+class _FakeUpdateNotificationService extends UpdateNotificationService {
+  final List<List<String>> shownBatches = [];
+  int cancelCalls = 0;
+
+  @override
+  Future<bool> showExtensionUpdates(List<String> extensionNames) async {
+    shownBatches.add(List<String>.of(extensionNames));
+    return true;
+  }
+
+  @override
+  Future<void> cancelExtensionUpdates() async {
+    cancelCalls++;
+  }
 }

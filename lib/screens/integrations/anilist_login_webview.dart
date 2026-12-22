@@ -5,7 +5,7 @@
 /// which this screen hands back to the caller via Navigator.pop.
 library;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
 import '../../tracker/anilist/anilist_oauth.dart';

@@ -290,7 +290,7 @@ object CloudflareSolver {
         timeoutMs: Long,
     ): CloudflareSolveResult {
         val host = ClearanceUserAgents.hostOf(url)
-        val challengeUrl = if (method.equals("GET", ignoreCase = true)) url else rootUrl(url)
+        val challengeUrl = resolveCloudflareChallengeUrl(url, method)
         // Starts BEFORE the WebView is posted: creating the provider can take
         // seconds on a cold process, and that time used to sit OUTSIDE the
         // budget, so a solve could run 5s (setup) + 8s (poll) and blow the 15s
@@ -520,18 +520,6 @@ object CloudflareSolver {
     private fun isNewClearance(url: String, previous: String?): Boolean {
         val current = clearanceValue(url) ?: return false
         return current != previous
-    }
-
-    private fun rootUrl(url: String): String = try {
-        url.toHttpUrlOrNull()?.newBuilder()
-            ?.encodedPath("/")
-            ?.query(null)
-            ?.fragment(null)
-            ?.build()
-            ?.toString()
-            ?: url
-    } catch (_: Throwable) {
-        url
     }
 
     private fun originOf(url: String): String {

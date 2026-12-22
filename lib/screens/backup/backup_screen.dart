@@ -13,7 +13,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:isolate';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
 import 'package:share_plus/share_plus.dart';
@@ -24,6 +24,7 @@ import '../../models/reader_mode.dart';
 import '../../providers/catalog_provider.dart';
 import '../../models/stub_source.dart';
 import '../../services/chapter_store.dart';
+import '../../services/koma_database.dart';
 import '../../services/stub_source_store.dart';
 import '../../widgets/glass/glass.dart';
 import '../../widgets/koma_morphing_loader.dart';
@@ -994,20 +995,60 @@ class _BackupScreenState extends State<BackupScreen> {
       await events.load();
     }
     if (plan.wipeFirst) {
-      await bookmarks.wipeLibraryForRestore();
+      final savedSnapshot = bookmarks.items.values.toList(growable: false);
+      try {
+        await KomaDatabase.instance.runInTransaction(() async {
+          await bookmarks.wipeLibraryForRestore();
+          // Chapters hang off bookmark keys, so a replace has to clear them too -
+          // otherwise rows for titles that no longer exist linger in the table.
+          await _chapters.deleteAll();
+          await events.clear();
+          await bookmarks.restoreBookmarks(plan.savedWrites);
+          await _chapters.upsertAll(plan.chapters);
+          if (selection.includeHistory) {
+            await events.recordAll([
+              for (final event in plan.readingEvents)
+                ReadEventEntry(
+                  timestamp: event.timestamp,
+                  bookmarkKey: event.bookmarkKey,
+                  chapterId: event.chapterId,
+                ),
+            ]);
+          }
+        });
+      } catch (_) {
+        // SQLite rolled back cleanly; re-sync the in-memory bookmark mirror
+        // without wiping any SharedPreferences stores.
+        await bookmarks.restoreBookmarks(savedSnapshot);
+        rethrow;
+      }
+      // Only wipe SharedPreferences-backed stores AFTER the SQLite restore
+      // transaction has committed.
       await _readerPrefs.clearAll();
-      // Chapters hang off bookmark keys, so a replace has to clear them too -
-      // otherwise rows for titles that no longer exist linger in the table.
-      await _chapters.deleteAll();
-      await events.clear();
       await _known.clearAll();
       await _stubSources.clear();
       await MihonExtensionService.instance.memoStore.clear();
       await tracker?.clearMappings();
-    }
-    await bookmarks.restoreBookmarks(plan.savedWrites);
-    if (!plan.wipeFirst && plan.obsoleteKeys.isNotEmpty) {
-      await bookmarks.deleteKeysForRestore(plan.obsoleteKeys);
+    } else {
+      await bookmarks.restoreBookmarks(plan.savedWrites);
+      if (plan.obsoleteKeys.isNotEmpty) {
+        await bookmarks.deleteKeysForRestore(plan.obsoleteKeys);
+      }
+      // Per-chapter tier: written after the bookmarks so a chapter row can never
+      // reference a title that is not in the library yet.
+      await _chapters.upsertAll(plan.chapters);
+      // Same reason: the log is one JSON blob, so a per-event record re-encoded
+      // it once per row.
+      if (selection.includeHistory) {
+        await events.recordAll([
+          for (final event in plan.readingEvents)
+            ReadEventEntry(
+              timestamp: event.timestamp,
+              bookmarkKey: event.bookmarkKey,
+              chapterId: event.chapterId,
+            ),
+        ]);
+      }
     }
     if (plan.categoriesSeen.isNotEmpty || plan.wipeFirst) {
       await bookmarks.restoreCategories(
@@ -1015,9 +1056,6 @@ class _BackupScreenState extends State<BackupScreen> {
         replace: plan.wipeFirst,
       );
     }
-    // Per-chapter tier: written after the bookmarks so a chapter row can never
-    // reference a title that is not in the library yet.
-    await _chapters.upsertAll(plan.chapters);
     // Remember which extensions the restored titles need, so the library can
     // name them instead of showing a raw `mihon_8123456`.
     if (plan.stubSources.isNotEmpty) {
@@ -1043,18 +1081,6 @@ class _BackupScreenState extends State<BackupScreen> {
     if (plan.defaultReaderMode.isNotEmpty) {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString('reader_mode', plan.defaultReaderMode);
-    }
-    // Same reason: the log is one JSON blob, so a per-event record re-encoded
-    // it once per row.
-    if (selection.includeHistory) {
-      await events.recordAll([
-        for (final event in plan.readingEvents)
-          ReadEventEntry(
-            timestamp: event.timestamp,
-            bookmarkKey: event.bookmarkKey,
-            chapterId: event.chapterId,
-          ),
-      ]);
     }
     if (plan.mangaPreferencesJson != null) {
       await _mangaPrefs.replaceFromJson(plan.mangaPreferencesJson!);

@@ -14,16 +14,28 @@ class DownloadCleanupPrefs extends ChangeNotifier {
       'downloads_keep_pinned_chapter';
   static const String keyMaxConcurrentPagesPerHost =
       'downloads_max_concurrent_pages_per_host';
+  static const String keyAutoDownloadAheadCount =
+      'downloads_auto_download_ahead_count';
+  static const String keyRemoveAfterReadSlots =
+      'downloads_remove_after_read_slots';
 
   static const int minConcurrentPagesPerHost = 1;
   static const int maxConcurrentPagesPerHostLimit = 3;
   static const int defaultConcurrentPagesPerHost = 1;
+  static const int minAutoDownloadAhead = 1;
+  static const int maxAutoDownloadAhead = 10;
+  static const int defaultAutoDownloadAhead = 1;
+  static const int minRemoveAfterReadSlots = 0;
+  static const int maxRemoveAfterReadSlots = 5;
+  static const int defaultRemoveAfterReadSlots = 0;
 
   static DownloadCleanupPrefs instance = DownloadCleanupPrefs();
 
   bool _autoDeleteAfterReading = false;
   bool _keepPinnedChapter = true;
   int _maxConcurrentPagesPerHost = defaultConcurrentPagesPerHost;
+  int _autoDownloadAheadCount = defaultAutoDownloadAhead;
+  int _removeAfterReadSlots = defaultRemoveAfterReadSlots;
   bool _loaded = false;
 
   /// Invoked when a deferred chapter delete drains after the reader leaves
@@ -34,10 +46,13 @@ class DownloadCleanupPrefs extends ChangeNotifier {
   String? _activeKey;
   String? _activeChapterId;
   final Set<(String, String)> _deferredDeletes = <(String, String)>{};
+  final Map<String, List<String>> _graceBuffers = <String, List<String>>{};
 
   bool get autoDeleteAfterReading => _autoDeleteAfterReading;
   bool get keepPinnedChapter => _keepPinnedChapter;
   int get maxConcurrentPagesPerHost => _maxConcurrentPagesPerHost;
+  int get autoDownloadAheadCount => _autoDownloadAheadCount;
+  int get removeAfterReadSlots => _removeAfterReadSlots;
   bool get isLoaded => _loaded;
 
   /// Whether a downloaded chapter that just finished reading should be removed.
@@ -56,10 +71,44 @@ class DownloadCleanupPrefs extends ChangeNotifier {
       _activeKey == key && _activeChapterId == chapterId;
 
   /// Schedules [chapterId] of [key] to be deleted as soon as the reader moves
-  /// to another chapter or closes.
+  /// to another chapter or closes. When [removeAfterReadSlots] > 0, keeps the
+  /// most recent `N` finished chapters per series in a grace buffer and only
+  /// deletes chapters pushed past the buffer.
   void deferDelete(String key, String chapterId) {
     if (!_autoDeleteAfterReading) return;
-    _deferredDeletes.add((key, chapterId));
+    if (_removeAfterReadSlots <= 0) {
+      _deferredDeletes.add((key, chapterId));
+      return;
+    }
+    recordReadForGraceCleanup(key: key, chapterId: chapterId);
+  }
+
+  /// Tracks [chapterId] inside [key]'s grace buffer and schedules deletion for
+  /// any older chapters evicted past [removeAfterReadSlots].
+  List<String> recordReadForGraceCleanup({
+    required String key,
+    required String chapterId,
+  }) {
+    if (!_autoDeleteAfterReading) return const [];
+    final evicted = <String>[];
+    if (_removeAfterReadSlots <= 0) {
+      _deferredDeletes.add((key, chapterId));
+      evicted.add(chapterId);
+      _drainDeferredDeletes();
+      return evicted;
+    }
+    final buffer = _graceBuffers.putIfAbsent(key, () => <String>[]);
+    buffer.remove(chapterId);
+    buffer.add(chapterId);
+    while (buffer.length > _removeAfterReadSlots) {
+      final oldest = buffer.removeAt(0);
+      evicted.add(oldest);
+      _deferredDeletes.add((key, oldest));
+    }
+    if (evicted.isNotEmpty) {
+      _drainDeferredDeletes();
+    }
+    return evicted;
   }
 
   /// Marks [chapterId] of [key] as the chapter currently displayed by [owner],
@@ -114,6 +163,7 @@ class DownloadCleanupPrefs extends ChangeNotifier {
     _activeKey = null;
     _activeChapterId = null;
     _deferredDeletes.clear();
+    _graceBuffers.clear();
     onDeleteChapter = null;
   }
 
@@ -131,9 +181,51 @@ class DownloadCleanupPrefs extends ChangeNotifier {
           maxConcurrentPagesPerHostLimit,
         );
       }
+      final savedAhead = prefs.getInt(keyAutoDownloadAheadCount);
+      if (savedAhead != null) {
+        _autoDownloadAheadCount = savedAhead.clamp(
+          minAutoDownloadAhead,
+          maxAutoDownloadAhead,
+        );
+      }
+      final savedSlots = prefs.getInt(keyRemoveAfterReadSlots);
+      if (savedSlots != null) {
+        _removeAfterReadSlots = savedSlots.clamp(
+          minRemoveAfterReadSlots,
+          maxRemoveAfterReadSlots,
+        );
+      }
     } catch (_) {}
     _loaded = true;
     notifyListeners();
+  }
+
+  Future<void> setAutoDownloadAheadCount(int value) async {
+    final clamped = value.clamp(minAutoDownloadAhead, maxAutoDownloadAhead);
+    _autoDownloadAheadCount = clamped;
+    _loaded = true;
+    notifyListeners();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setInt(keyAutoDownloadAheadCount, clamped);
+    } catch (_) {}
+  }
+
+  Future<void> setRemoveAfterReadSlots(int value) async {
+    final clamped = value.clamp(
+      minRemoveAfterReadSlots,
+      maxRemoveAfterReadSlots,
+    );
+    _removeAfterReadSlots = clamped;
+    _loaded = true;
+    if (clamped == 0) {
+      _graceBuffers.clear();
+    }
+    notifyListeners();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setInt(keyRemoveAfterReadSlots, clamped);
+    } catch (_) {}
   }
 
   Future<void> setMaxConcurrentPagesPerHost(int value) async {

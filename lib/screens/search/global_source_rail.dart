@@ -1,9 +1,11 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
+import '../../models/bookmark.dart';
 import '../../models/detail_args.dart';
+import '../../providers/bookmark_provider.dart';
 import '../../providers/catalog_provider.dart';
 import '../../services/chapter_source.dart';
 import '../../services/crash_log_service.dart';
@@ -655,6 +657,10 @@ class _GlobalSourceRailState extends State<GlobalSourceRail>
   }
 
   Widget _buildSuccessRail(BuildContext context, dynamic colors) {
+    BookmarkProvider? bookmarks;
+    try {
+      bookmarks = context.watch<BookmarkProvider?>();
+    } catch (_) {}
     return SizedBox(
       height: _kRailContentHeight,
       child: ListView.separated(
@@ -665,6 +671,13 @@ class _GlobalSourceRailState extends State<GlobalSourceRail>
         separatorBuilder: (_, _) => const SizedBox(width: 12),
         itemBuilder: (context, index) {
           final entry = _effectiveEntries[index];
+          final inLibrary = bookmarks != null &&
+              bookmarks.isBookmarkedKey(
+                Bookmark.keyFor(
+                  prefix: widget.source.keyPrefix,
+                  key: entry.key,
+                ),
+              );
           final heroTag = coverHeroTag(
             section: 'search',
             sourceId: entry.sourceId,
@@ -703,10 +716,43 @@ class _GlobalSourceRailState extends State<GlobalSourceRail>
                         ),
                       ),
                       clipBehavior: Clip.antiAlias,
-                      child: CoverImage(
-                        url: entry.coverUrl,
-                        borderRadius: 12,
-                        fit: BoxFit.cover,
+                      child: Stack(
+                        children: [
+                          CoverImage(
+                            url: entry.coverUrl,
+                            borderRadius: 12,
+                            fit: BoxFit.cover,
+                          ),
+                          if (inLibrary) ...[
+                            Positioned.fill(
+                              child: ColoredBox(
+                                color: Colors.black.withValues(alpha: 0.40),
+                              ),
+                            ),
+                            Positioned(
+                              bottom: 6,
+                              left: 6,
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: context.komaColors.primary,
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: const Text(
+                                  'In library',
+                                  style: TextStyle(
+                                    fontSize: 9.5,
+                                    fontWeight: FontWeight.w800,
+                                    color: Colors.white,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
                       ),
                     ),
                   ),

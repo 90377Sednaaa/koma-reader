@@ -467,6 +467,36 @@ class MihonBackupSource {
   final String name;
 }
 
+/// One Mihon `BackupPreference` entry inside `BackupSourcePreferences`.
+class MihonBackupPreference {
+  const MihonBackupPreference({
+    required this.key,
+    required this.type,
+    required this.value,
+  });
+
+  final String key;
+
+  /// Protobuf `PreferenceValue.type` discriminator string (e.g.
+  /// `eu.kanade.tachiyomi.data.backup.models.StringPreferenceValue`).
+  final String type;
+
+  /// Supported values: `String`, `bool`, `int`, `double`, or `List<String>`.
+  final Object value;
+}
+
+/// Top-level `Backup.backupSourcePreferences` (field 105, NOT `BackupManga`
+/// field 105 which is `updateStrategy`).
+class MihonBackupSourcePreferences {
+  const MihonBackupSourcePreferences({
+    required this.sourceKey,
+    this.prefs = const [],
+  });
+
+  final String sourceKey;
+  final List<MihonBackupPreference> prefs;
+}
+
 class MihonBackup {
   MihonBackup({
     this.manga = const [],
@@ -474,6 +504,7 @@ class MihonBackup {
     this.categoryByOrder = const {},
     this.sources = const [],
     this.extensionRepos = const [],
+    this.sourcePreferences = const [],
   });
 
   final List<MihonBackupManga> manga;
@@ -484,4 +515,5 @@ class MihonBackup {
   final Map<int, String> categoryByOrder;
   final List<MihonBackupSource> sources;
   final List<String> extensionRepos;
+  final List<MihonBackupSourcePreferences> sourcePreferences;
 }

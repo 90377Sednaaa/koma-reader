@@ -193,6 +193,7 @@ class UpdateSettingsStore extends ChangeNotifier {
   Set<UpdateEligibleStatus> get includedStatuses =>
       Set.unmodifiable(_includedStatuses);
   Set<String> get excludedCategories => Set.unmodifiable(_excludedCategories);
+  Map<String, DateTime> get nextDueByKey => Map.unmodifiable(_nextDueAt);
   bool get loaded => _loaded;
 
   static Set<UpdateEligibleStatus> _deriveIncludedStatuses({

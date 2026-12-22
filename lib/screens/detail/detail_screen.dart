@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart' show DateFormat;
 import 'package:provider/provider.dart';
@@ -47,6 +47,7 @@ import '../../services/mihon/mihon_source_adapter.dart';
 import '../../services/download_cache_manager.dart';
 import '../../services/download_service.dart';
 import '../../theme/app_theme.dart';
+import '../../theme/cover_theme_service.dart';
 import '../../theme/koma_typography.dart';
 import '../extensions/extensions_screen.dart';
 import 'widgets/match_source_sheet.dart';
@@ -93,18 +94,37 @@ final RegExp _kSubtitleSplitPattern = RegExp(r'\s*(?::|—|–|\s-\s)\s*');
 final RegExp _kLatinWordPattern = RegExp(r'[A-Za-z]{3,}');
 final RegExp _kAllCapsAcronymPattern = RegExp(r'^[A-Z0-9]{2,4}$');
 const Set<String> _kSequelMarkers = {
+  '0',
+  'zero',
   '2',
   '3',
   '4',
+  '5',
   'ii',
   'iii',
   'iv',
+  'v',
   'ragnarok',
+  'arise',
   'gaiden',
   'prequel',
   'sequel',
   'spinoff',
+  'spin',
   'side',
+  'extra',
+  'omake',
+  'oneshot',
+  'doujinshi',
+  'prologue',
+  'epilogue',
+  'after',
+  'kai',
+  'ex',
+  'plus',
+  'returns',
+  'forever',
+  'chronicles',
   'anthology',
   'next',
   'part',
@@ -164,11 +184,99 @@ List<String> selectSuggestionFallbackSynonyms(
   return [...latin, ...other].take(maxSynonyms).toList();
 }
 
+const Set<String> _kTrailingTitleStopwords = {
+  'a',
+  'an',
+  'the',
+  'of',
+  'no',
+  'manga',
+  'manhwa',
+  'manhua',
+  'webtoon',
+  'comic',
+  'comics',
+  'official',
+};
+
+int _levenshtein(String a, String b) {
+  if (a == b) return 0;
+  if (a.isEmpty) return b.length;
+  if (b.isEmpty) return a.length;
+  var prev = List<int>.generate(b.length + 1, (i) => i);
+  var curr = List<int>.filled(b.length + 1, 0);
+  for (var i = 0; i < a.length; i++) {
+    curr[0] = i + 1;
+    for (var j = 0; j < b.length; j++) {
+      final cost = a.codeUnitAt(i) == b.codeUnitAt(j) ? 0 : 1;
+      var best = prev[j] + cost;
+      final del = prev[j + 1] + 1;
+      final ins = curr[j] + 1;
+      if (del < best) best = del;
+      if (ins < best) best = ins;
+      curr[j + 1] = best;
+    }
+    final tmp = prev;
+    prev = curr;
+    curr = tmp;
+  }
+  return prev[b.length];
+}
+
+double _strictFuzzyTitleScore(List<String> candidates, List<String> hitTitles) {
+  var best = 0.0;
+  for (final rawC in candidates) {
+    final c = normalizeMangaTitle(rawC);
+    if (c.isEmpty) continue;
+    final tokensC = c.split(' ');
+    for (final rawH in hitTitles) {
+      final h = normalizeMangaTitle(rawH);
+      if (h.isEmpty) continue;
+      if (c == h) return 1.0;
+      final tokensH = h.split(' ');
+      final maxTokens =
+          tokensC.length >= tokensH.length ? tokensC.length : tokensH.length;
+      final diffTokens = (tokensC.length - tokensH.length).abs();
+      if (diffTokens > 1) continue;
+
+      if (diffTokens == 1) {
+        final longer = tokensC.length > tokensH.length ? tokensC : tokensH;
+        final shorter = tokensC.length > tokensH.length ? tokensH : tokensC;
+        final shorterSet = shorter.toSet();
+        final extras = [
+          for (final tok in longer)
+            if (!shorterSet.contains(tok)) tok,
+        ];
+        // Only allow a single extra token when it is a benign stopword/format
+        // label, never a distinct content word like "Wizard" or "Max".
+        if (extras.length != 1 || !_kTrailingTitleStopwords.contains(extras.first)) {
+          continue;
+        }
+      }
+
+      final maxLen = c.length >= h.length ? c.length : h.length;
+      final dist = _levenshtein(c, h);
+      final editSim = maxLen == 0 ? 1.0 : 1.0 - (dist / maxLen);
+      final setC = tokensC.toSet();
+      final setH = tokensH.toSet();
+      final union = setC.union(setH).length;
+      final jaccard = union == 0 ? 0.0 : setC.intersection(setH).length / union;
+
+      final sameCountTypo = diffTokens == 0 && dist <= 2 && editSim >= 0.88;
+      final highOverlap = maxTokens >= 2 && editSim >= 0.88 && jaccard >= 0.75;
+      if (sameCountTypo || highOverlap) {
+        if (editSim > best) best = editSim;
+      }
+    }
+  }
+  return best;
+}
+
 /// Matches the best search hit for an AniList/MAL [manga] using:
 /// 1. Tier 1: Exact normalized title, leading-article/accent-folded exact match,
 ///    and scanlator-tag-stripped variants across English, Romaji, and synonyms.
-/// 2. Tier 2: Subtitle-stripped & fuzzy [TitleCluster] scoring (`>= 0.84`),
-///    guarded against false-matching sequels/spin-offs onto a base title.
+/// 2. Tier 2: Bidirectional sequel/variant guard, asymmetric subtitle-stripped
+///    exact prefix match, and strict full-title fuzzy similarity (`>= 0.88`).
 @visibleForTesting
 SourceEntry? matchSuggestionSearchHit(
   List<SourceEntry> hits, {
@@ -217,32 +325,40 @@ SourceEntry? matchSuggestionSearchHit(
     }
   }
 
-  // Tier 2: Subtitle-stripped exact / high-confidence fuzzy match with sequel guard.
-  final candidateWithPrefixes = <String>[
-    ...candidates,
-    for (final t in candidates) ?_stripSubtitlePrefix(t),
-  ];
-  final fuzzyCluster = TitleCluster(candidateWithPrefixes);
+  // Tier 2: Bidirectional sequel/variant guard + asymmetric subtitle-stripped
+  // exact prefix match + strict full-title fuzzy match.
   final allowedSequels = _sequelTokensOf(candidates);
+  final candidatePrefixes = <String>{
+    for (final t in candidates)
+      if (_stripSubtitlePrefix(t) case final p?) normalizeMangaTitle(p),
+  }..removeWhere((p) => p.isEmpty);
+
+  // First check safe asymmetric prefix match: candidate has a subtitle
+  // (e.g. "Frieren: Beyond Journey's End") and hit has NO subtitle ("Frieren").
+  for (final hit in hits) {
+    final stripped = hit.title.replaceAll(_kTrailingTagPattern, '').trim();
+    final hitSequels = _sequelTokensOf([hit.title, stripped]);
+    if (!setEquals(hitSequels, allowedSequels)) continue;
+    if (_stripSubtitlePrefix(stripped) == null) {
+      final hitSimple = normalizeMangaTitle(stripped);
+      if (hitSimple.isNotEmpty && candidatePrefixes.contains(hitSimple)) {
+        return hit;
+      }
+    }
+  }
 
   SourceEntry? bestHit;
   var bestScore = 0.0;
   for (final hit in hits) {
     final stripped = hit.title.replaceAll(_kTrailingTagPattern, '').trim();
     final hitSequels = _sequelTokensOf([hit.title, stripped]);
-    final introducesUnknownSequel =
-        hitSequels.any((token) => !allowedSequels.contains(token));
-    if (introducesUnknownSequel) continue;
+    if (!setEquals(hitSequels, allowedSequels)) continue;
 
-    final hitPrefix = _stripSubtitlePrefix(stripped);
-    final hitCluster = TitleCluster([
-      hit.title,
-      if (stripped.isNotEmpty) stripped,
-      ?hitPrefix,
-    ]);
-
-    final score = fuzzyCluster.fuzzyScoreAgainst(hitCluster);
-    if (score >= 0.84 && score > bestScore) {
+    final score = _strictFuzzyTitleScore(
+      candidates,
+      [hit.title, if (stripped.isNotEmpty) stripped],
+    );
+    if (score >= 0.88 && score > bestScore) {
       bestScore = score;
       bestHit = hit;
     }
@@ -537,6 +653,25 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
         ));
       }
 
+      // 3b. Bookmark / Unbookmark chapter
+      final isChapterBookmarked =
+          _chapterRecords[singleChapter.id]?.bookmarked ?? false;
+      actionButtons.add(actionIcon(
+        icon: isChapterBookmarked
+            ? Icons.bookmark_rounded
+            : Icons.bookmark_outline_rounded,
+        tooltip: isChapterBookmarked ? 'Remove bookmark' : 'Bookmark chapter',
+        color: isChapterBookmarked ? context.komaColors.primary : null,
+        onTap: () {
+          unawaited(_setChaptersBookmarked(
+            bookmarkKey,
+            [singleChapter.id],
+            !isChapterBookmarked,
+          ));
+          _endChapterSelection();
+        },
+      ));
+
       // 4. Download / Delete
       if (downloads != null) {
         final status = downloads.statusFor(bookmarkKey, singleChapter.id);
@@ -590,6 +725,28 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
             read: false,
             chapterNumbersById: {for (final c in chapters) c.id: c.number},
           );
+          _endChapterSelection();
+        },
+      ));
+
+      // 2b. Bookmark / Unbookmark selected chapters
+      final allBookmarked = _selectedChapterIds.every(
+        (id) => _chapterRecords[id]?.bookmarked ?? false,
+      );
+      actionButtons.add(actionIcon(
+        icon: allBookmarked
+            ? Icons.bookmark_remove_outlined
+            : Icons.bookmark_add_outlined,
+        tooltip: allBookmarked
+            ? 'Remove bookmark from selected'
+            : 'Bookmark selected',
+        color: allBookmarked ? context.komaColors.primary : null,
+        onTap: () {
+          unawaited(_setChaptersBookmarked(
+            bookmarkKey,
+            _selectedChapterIds.toList(),
+            !allBookmarked,
+          ));
           _endChapterSelection();
         },
       ));
@@ -656,6 +813,7 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
   // for Community Extensions and sources without native similar-series endpoints.
   MangaSuggestionsBundle? _suggestionsBundle;
   bool _suggestionsLoading = false;
+  bool _suggestionsLoadingMore = false;
   String? _suggestionsKey;
   String _suggestionProvidersSig = SuggestionsPreferences.instance.cacheSignature;
   ChapterSource? _lastSuggestionsSource;
@@ -686,30 +844,44 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
       _metadata != null &&
       (_metadata!.authors.isNotEmpty || _metadata!.description.isNotEmpty);
 
+  String _detailIdentityKey(Manga? manga, SourceEntry? entry, {int? anilistId}) {
+    if (entry != null) return '${entry.sourceId}:${entry.key}';
+    if (anilistId != null && anilistId > 0) return 'al:$anilistId';
+    if (manga != null && manga.id > 0) return 'mal:${manga.id}';
+    final norm = normalizeTitleForMatch(manga?.displayTitle ?? manga?.title ?? '');
+    return 'suggestion:$norm';
+  }
+
   void _loadUnifiedMetadata(Manga? manga, SourceEntry? entry, {int? anilistId}) {
     final hasExplicitAniList = anilistId != null && anilistId > 0;
-    final identityKey = entry != null
-        ? '${entry.sourceId}:${entry.key}'
-        : (hasExplicitAniList ? 'al:$anilistId' : 'mal${manga?.id}');
+    final identityKey = _detailIdentityKey(manga, entry, anilistId: anilistId);
     if (_metadataIdentityKey == identityKey && _metadata != null) return;
     _metadataIdentityKey = identityKey;
 
-    final sourceEntry = entry ??
-        (manga != null
-            ? SourceEntry(
-                sourceId: hasExplicitAniList ? 'al' : 'mal',
-                key: hasExplicitAniList ? '$anilistId' : '${manga.id}',
-                title: manga.displayTitle,
-                coverUrl: manga.coverUrl,
-                description: manga.synopsis,
-                authors: manga.authors,
-                genres: manga.genres,
-                status: manga.status,
-                externalIds: hasExplicitAniList
-                    ? {'al': '$anilistId'}
-                    : const {},
-              )
-            : null);
+    final SourceEntry? sourceEntry;
+    if (entry != null) {
+      sourceEntry = entry;
+    } else if (manga != null) {
+      final hasPositiveMalId = manga.id > 0;
+      final normTitle = normalizeTitleForMatch(manga.displayTitle);
+      sourceEntry = SourceEntry(
+        sourceId: hasExplicitAniList
+            ? 'al'
+            : (hasPositiveMalId ? 'mal' : 'suggestion'),
+        key: hasExplicitAniList
+            ? '$anilistId'
+            : (hasPositiveMalId ? '${manga.id}' : normTitle),
+        title: manga.displayTitle,
+        coverUrl: manga.coverUrl,
+        description: manga.synopsis,
+        authors: manga.authors,
+        genres: manga.genres,
+        status: manga.status,
+        externalIds: hasExplicitAniList ? {'al': '$anilistId'} : const {},
+      );
+    } else {
+      sourceEntry = null;
+    }
     if (sourceEntry == null) return;
 
     final cached = (hasExplicitAniList
@@ -736,7 +908,7 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
   }
 
   Manga? _resolved;
-  int? _resolvedKey;
+  String? _resolvedKey;
 
   /// Chapters per source id - populated by [_loadChapters].
   Map<String, List<Chapter>> _chaptersBySource = {};
@@ -1020,6 +1192,7 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
     }
     _suggestionsKey = key;
     _suggestionsLoading = true;
+    _suggestionsLoadingMore = false;
     if (mounted) setState(() {});
     try {
       final bundle = await SuggestionsService.instance.loadSuggestions(
@@ -1027,11 +1200,20 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
         anilistId: anilistId,
         entry: entry,
         forceRefresh: forceRefresh,
+        onPartial: (partial) {
+          if (!mounted || _suggestionsKey != key || partial.isEmpty) return;
+          setState(() {
+            _suggestionsBundle = partial;
+            _suggestionsLoading = false;
+            _suggestionsLoadingMore = true;
+          });
+        },
       );
       if (!mounted || _suggestionsKey != key) return;
       setState(() {
         _suggestionsBundle = bundle;
         _suggestionsLoading = false;
+        _suggestionsLoadingMore = false;
         if (!bundle.hasError && bundle.anilistId > 0) {
           _suggestionsKey = 'al:${bundle.anilistId}:$providersSig:$nsfwFlag';
         }
@@ -1043,6 +1225,7 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
         // has to stay on screen with a Retry rather than vanish.
         _suggestionsBundle = const MangaSuggestionsBundle.empty(hasError: true);
         _suggestionsLoading = false;
+        _suggestionsLoadingMore = false;
       });
     }
   }
@@ -1052,8 +1235,9 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
   /// Full Jikan record (score, synopsis, tags, authors...) merged over the
   /// possibly-bare manga argument (e.g. opened from Saved).
   void _ensureResolved(Manga manga) {
-    if (_resolvedKey == manga.id) return;
-    _resolvedKey = manga.id;
+    final key = _detailIdentityKey(manga, null);
+    if (_resolvedKey == key) return;
+    _resolvedKey = key;
     _resolved = manga;
   }
 
@@ -1235,11 +1419,7 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
     bool preserveExisting = false,
   }) async {
     if (_chaptersLoading) return;
-    final identityKey = entry != null
-        ? '${entry.sourceId}:${entry.key}'
-        : ((anilistId != null && anilistId > 0)
-            ? 'al:$anilistId'
-            : 'mal${manga?.id}');
+    final identityKey = _detailIdentityKey(manga, entry, anilistId: anilistId);
     if (_identityKey == identityKey) return;
     final gen = ++_loadGeneration;
     _identityKey = identityKey;
@@ -2035,6 +2215,25 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
   Map<String, ChapterRecord> _chapterRecords = const {};
   String _chapterRecordsKey = '';
 
+  Future<void> _setChaptersBookmarked(
+    String bookmarkKey,
+    List<String> chapterIds,
+    bool bookmarked,
+  ) async {
+    if (bookmarkKey.isEmpty || chapterIds.isEmpty) return;
+    final updated = Map<String, ChapterRecord>.from(_chapterRecords);
+    for (final id in chapterIds) {
+      final base =
+          updated[id] ?? ChapterRecord(bookmarkKey: bookmarkKey, chapterId: id);
+      updated[id] = base.copyWith(bookmarked: bookmarked);
+    }
+    setState(() => _chapterRecords = updated);
+    final store = ChapterStore();
+    for (final id in chapterIds) {
+      await store.setBookmarked(bookmarkKey, id, bookmarked: bookmarked);
+    }
+  }
+
   Future<void> _refreshChapterRecords(String key, {bool force = false}) async {
     if (key.isEmpty) return;
     if (!force && _chapterRecordsKey == key) return;
@@ -2346,7 +2545,9 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
     // Bookmark identity follows whichever source tab is active so progress
     // and completion state match what the reader saved for that source.
     final bookmarkKey = activeEntry == null
-        ? Bookmark.keyFor(malId: manga!.id)
+        ? (manga != null && manga.id > 0
+            ? Bookmark.keyFor(malId: manga.id)
+            : '')
         : Bookmark.keyFor(
             prefix: activeSource.keyPrefix,
             key: activeEntry.key,
@@ -2401,6 +2602,7 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
       chapterView,
       isRead: (c) => bookmark?.isChapterCompleted(c.id) ?? false,
       isDownloaded: (c) => _isChapterDownloaded(bookmarkKey, c),
+      isBookmarked: (c) => _chapterRecords[c.id]?.bookmarked ?? false,
     );
 
     // Resume anchor shared by the Continue button and the chapter list: a
@@ -2485,7 +2687,18 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
     }
     final bottomInset = (_lockedBottomPadding ?? hardwareBottom) + 90;
 
-    return RepaintBoundary(
+    ThemeProvider? themeProvider;
+    try {
+      themeProvider = context.watch<ThemeProvider?>();
+    } catch (_) {}
+
+    return CoverThemeScope(
+      coverUrl: manga?.coverUrl ?? '',
+      cacheKey: bookmarkKey,
+      enabled: themeProvider?.dynamicCoverTheme ?? false,
+      style: themeProvider?.coverPaletteStyle ?? CoverPaletteStyle.tonalSpot,
+      pureBlack: themeProvider?.pureBlack ?? false,
+      child: RepaintBoundary(
       child: Scaffold(
         primary: false,
         resizeToAvoidBottomInset: false,
@@ -3177,11 +3390,16 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
                           ? null
                           : (chapter) {
                               final rec = _chapterRecords[chapter.id];
-                              final resumePage = rec != null
-                                  ? (rec.read ? 0 : rec.lastPageRead)
-                                  : (chapter.id == bookmark?.lastChapterId
-                                      ? bookmark!.page
-                                      : 0);
+                              final isCompleted = (rec?.read ?? false) ||
+                                  (bookmark?.isChapterCompleted(chapter.id) ??
+                                      false);
+                              final resumePage = isCompleted
+                                  ? 0
+                                  : (rec != null
+                                      ? rec.lastPageRead
+                                      : (chapter.id == bookmark?.lastChapterId
+                                          ? bookmark!.page
+                                          : 0));
                               _openReader(
                                 source: activeSource,
                                 entry: activeEntry,
@@ -3292,8 +3510,7 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
                         _SuggestionsRail(
                           suggestions: _suggestionsBundle!.allMerged,
                           preferredSourceId: activeSource.id,
-                          showSources:
-                              _suggestionsBundle!.queriedProviders.length > 1,
+                          loadingMore: _suggestionsLoadingMore,
                         )
                       else
                         // An empty or failed lookup keeps its section: a title
@@ -3457,6 +3674,7 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
         ],
       ),
     ),
+  ),
   );
   }
 }
@@ -3922,16 +4140,23 @@ class _SuggestionsEmptyCard extends StatelessWidget {
   }
 }
 
-class _SuggestionsRail extends StatelessWidget {
+class _SuggestionsRail extends StatefulWidget {
   const _SuggestionsRail({
     required this.suggestions,
     required this.preferredSourceId,
-    this.showSources = false,
+    this.loadingMore = false,
   });
 
   final List<MangaSuggestion> suggestions;
   final String preferredSourceId;
-  final bool showSources;
+  final bool loadingMore;
+
+  @override
+  State<_SuggestionsRail> createState() => _SuggestionsRailState();
+}
+
+class _SuggestionsRailState extends State<_SuggestionsRail> {
+  int _visibleLimit = 10;
 
   Map<String, Bookmark> _watchBookmarksByTitle(BuildContext context) {
     try {
@@ -3956,69 +4181,98 @@ class _SuggestionsRail extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = context.komaColors;
     final savedByTitle = _watchBookmarksByTitle(context);
+    final total = widget.suggestions.length;
+    final displayCount = total < _visibleLimit ? total : _visibleLimit;
+    final trailingSkeletons = widget.loadingMore ? 2 : 0;
+
     return SizedBox(
       height: 256,
-      child: ListView.separated(
-        scrollDirection: Axis.horizontal,
-        physics: const BouncingScrollPhysics(),
-        padding: const EdgeInsets.symmetric(horizontal: 20),
-        itemCount: suggestions.length,
-        separatorBuilder: (_, _) => const SizedBox(width: 14),
-        itemBuilder: (context, index) {
-          final item = suggestions[index];
-          final badge = (item.relationLabel != null &&
-                  item.relationLabel!.isNotEmpty)
-              ? item.relationLabel
-              : null;
-          final sourceLabel =
-              ((showSources || item.sources.length > 1) &&
-                      item.sourceAttributionLabel.isNotEmpty)
-                  ? item.sourceAttributionLabel
-                  : null;
-          final savedBookmark = findBookmarkedSuggestion(item, savedByTitle);
-          final inLibrary = savedBookmark != null;
-          return SizedBox(
-            width: 132,
-            child: PressableScale(
-              onTap: () {
-                MangaMetadataService.instance.seedMetadata(item.metadata);
-                Navigator.of(context).pushNamed(
-                  '/detail',
-                  arguments: detailArgsForSuggestion(
-                    item,
-                    preferredSourceId: preferredSourceId,
-                    savedBookmark: savedBookmark,
-                  ),
-                );
-              },
-              semanticLabel: item.title,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  SizedBox(
-                    width: 132,
-                    height: 192,
-                    child: Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        CoverImage(
-                          url: item.coverUrl,
-                          borderRadius: 12,
-                        ),
-                        if (inLibrary)
-                          const Positioned(
-                            left: 6,
-                            top: 6,
-                            child: SuggestionInLibraryBadge(),
+      child: NotificationListener<ScrollNotification>(
+        onNotification: (notification) {
+          if (displayCount < total &&
+              notification.metrics.pixels >=
+                  notification.metrics.maxScrollExtent - 280) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (mounted && _visibleLimit < total) {
+                setState(() => _visibleLimit += 10);
+              }
+            });
+          }
+          return false;
+        },
+        child: ListView.separated(
+          scrollDirection: Axis.horizontal,
+          physics: const BouncingScrollPhysics(),
+          padding: const EdgeInsets.symmetric(horizontal: 20),
+          itemCount: displayCount + trailingSkeletons,
+          separatorBuilder: (_, _) => const SizedBox(width: 14),
+          itemBuilder: (context, index) {
+            if (index >= displayCount) {
+              return const SizedBox(
+                key: ValueKey('suggestions_rail_loading_more_card'),
+                width: 132,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    SkeletonCover(
+                      width: 132,
+                      height: 192,
+                      borderRadius: 12,
+                    ),
+                    SizedBox(height: 8),
+                    SkeletonLine(width: 96, height: 10),
+                  ],
+                ),
+              );
+            }
+            final item = widget.suggestions[index];
+            final badge = (item.relationLabel != null &&
+                    item.relationLabel!.isNotEmpty)
+                ? item.relationLabel
+                : null;
+            final savedBookmark = findBookmarkedSuggestion(item, savedByTitle);
+            final inLibrary = savedBookmark != null;
+            return SizedBox(
+              width: 132,
+              child: PressableScale(
+                onTap: () {
+                  MangaMetadataService.instance.seedMetadata(item.metadata);
+                  Navigator.of(context).pushNamed(
+                    '/detail',
+                    arguments: detailArgsForSuggestion(
+                      item,
+                      preferredSourceId: widget.preferredSourceId,
+                      savedBookmark: savedBookmark,
+                    ),
+                  );
+                },
+                semanticLabel: item.title,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    SizedBox(
+                      width: 132,
+                      height: 192,
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          CoverImage(
+                            url: item.coverUrl,
+                            borderRadius: 12,
                           ),
-                        if (badge != null || sourceLabel != null)
-                          Positioned(
-                            left: 6,
-                            right: 6,
-                            bottom: 6,
-                            child: Row(
-                              children: [
-                                if (badge != null)
+                          if (inLibrary)
+                            const Positioned(
+                              left: 6,
+                              top: 6,
+                              child: SuggestionInLibraryBadge(),
+                            ),
+                          if (badge != null)
+                            Positioned(
+                              left: 6,
+                              right: 6,
+                              bottom: 6,
+                              child: Row(
+                                children: [
                                   Flexible(
                                     child: Container(
                                       padding: const EdgeInsets.symmetric(
@@ -4046,58 +4300,27 @@ class _SuggestionsRail extends StatelessWidget {
                                       ),
                                     ),
                                   ),
-                                if (badge != null && sourceLabel != null)
-                                  const SizedBox(width: 4),
-                                const Spacer(),
-                                if (sourceLabel != null)
-                                  Flexible(
-                                    child: Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 6,
-                                        vertical: 3,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: Colors.black
-                                            .withValues(alpha: 0.68),
-                                        borderRadius: BorderRadius.circular(8),
-                                        border: Border.all(
-                                          color: Colors.white
-                                              .withValues(alpha: 0.14),
-                                          width: 0.7,
-                                        ),
-                                      ),
-                                      child: Text(
-                                        sourceLabel,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: context.komaText.meta.copyWith(
-                                          color: Colors.white,
-                                          fontSize: 9.5,
-                                          fontWeight: FontWeight.w700,
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                              ],
+                                ],
+                              ),
                             ),
-                          ),
-                      ],
+                        ],
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    item.title,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: context.komaText.bodySmallStrong.copyWith(
-                      color: colors.textPrimary,
+                    const SizedBox(height: 8),
+                    Text(
+                      item.title,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: context.komaText.bodySmallStrong.copyWith(
+                        color: colors.textPrimary,
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
-            ),
-          );
-        },
+            );
+          },
+        ),
       ),
     );
   }

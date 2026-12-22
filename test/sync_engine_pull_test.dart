@@ -370,7 +370,7 @@ void main() {
         applyStatus: (_, _) async {},
         autoImportEntry: (_, _) async {});
     expect(trackerStatusFor(repo.mappings['anilist:98661']!.statusRaw),
-        TrackerStatus.reading); // REPEATING reads as reading
+        TrackerStatus.repeating); // REPEATING maps to repeating
   });
 
   test('syncRatings=false keeps the cached score; true adopts remote',

@@ -1,11 +1,16 @@
 import 'package:cached_network_image/cached_network_image.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 
 import '../services/koma_image_caches.dart';
 import '../services/mihon/mihon_native_image_provider.dart';
 import '../theme/app_theme.dart';
 import 'skeleton.dart';
+
+/// True when a cover's natural aspect ratio is wide enough (> 1.15) to use a
+/// panorama banner layout instead of a portrait side thumbnail.
+bool isPanoramaAspectRatio(double width, double height) =>
+    width > 0 && height > 0 && (width / height) > 1.15;
 
 /// Optional per-URL HTTP headers resolver for cover images.
 ///

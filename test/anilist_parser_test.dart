@@ -44,7 +44,7 @@ void main() {
       expect(trackerStatusFor(entries[0].statusRaw), TrackerStatus.reading);
       final repeating =
           entries.singleWhere((e) => e.media.id == 98661);
-      expect(trackerStatusFor(repeating.statusRaw), TrackerStatus.reading);
+      expect(trackerStatusFor(repeating.statusRaw), TrackerStatus.repeating);
       final planning =
           entries.singleWhere((e) => e.media.id == 104246);
       expect(trackerStatusFor(planning.statusRaw), TrackerStatus.planToRead);

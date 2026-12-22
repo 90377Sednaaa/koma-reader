@@ -205,6 +205,12 @@ List<int> encodeMihonBackup(MihonBackup backup, {required String komaPayloadJson
       ..intField(2, s.sourceId);
     w.bytesField(101, sw.take());
   }
+  for (final sp in backup.sourcePreferences) {
+    final encoded = _encodeSourcePreferences(sp);
+    if (encoded != null) {
+      w.bytesField(105, encoded);
+    }
+  }
   for (final repoUrl in backup.extensionRepos) {
     final baseUrl = _mihonRepoBaseUrl(repoUrl);
     if (baseUrl.isEmpty) continue;
@@ -407,6 +413,10 @@ DecodedBackup decodeBackupBytes(List<int> raw) {
             when normalized.isNotEmpty)
           normalized,
   ];
+  final sourcePreferences = <MihonBackupSourcePreferences>[
+    for (final bytes in _messages(fields, 105))
+      ?_decodeSourcePreferences(bytes),
+  ];
   return DecodedBackup(
     mihon: MihonBackup(
       manga: manga,
@@ -414,9 +424,111 @@ DecodedBackup decodeBackupBytes(List<int> raw) {
       categoryByOrder: categoryByOrder,
       sources: sources,
       extensionRepos: extensionRepos,
+      sourcePreferences: sourcePreferences,
     ),
     komaPayloadJson: _singleString(fields, 50),
   );
+}
+
+List<int>? _encodeSourcePreferences(MihonBackupSourcePreferences sp) {
+  if (sp.sourceKey.isEmpty || sp.prefs.isEmpty) return null;
+  final w = _ProtoWriter()..stringField(1, sp.sourceKey);
+  var wroteAny = false;
+  for (final pref in sp.prefs) {
+    final valueBytes = _encodePreferenceValue(pref.type, pref.value);
+    if (valueBytes == null) continue;
+    final pw = _ProtoWriter()
+      ..stringField(1, pref.key)
+      ..bytesField(2, valueBytes);
+    w.bytesField(2, pw.take());
+    wroteAny = true;
+  }
+  return wroteAny ? w.take() : null;
+}
+
+List<int>? _encodePreferenceValue(String type, Object value) {
+  final inner = _ProtoWriter();
+  final shortType = type.split('.').last;
+  switch (shortType) {
+    case 'StringPreferenceValue':
+      if (value is! String) return null;
+      inner.stringField(1, value);
+    case 'BooleanPreferenceValue':
+      if (value is! bool) return null;
+      inner.boolField(1, value);
+    case 'IntPreferenceValue':
+      if (value is! int) return null;
+      inner.intField(1, value);
+    case 'LongPreferenceValue':
+      if (value is! int) return null;
+      inner.intField(1, value);
+    case 'FloatPreferenceValue':
+      if (value is! num) return null;
+      inner.floatField(1, value.toDouble());
+    case 'StringSetPreferenceValue':
+      if (value is! List) return null;
+      for (final item in value) {
+        inner.stringField(1, item.toString());
+      }
+    default:
+      return null;
+  }
+  final outer = _ProtoWriter()
+    ..stringField(1, type)
+    ..bytesField(2, inner.take());
+  return outer.take();
+}
+
+MihonBackupSourcePreferences? _decodeSourcePreferences(List<int> bytes) {
+  final fields = _ProtoReader(bytes).readAll();
+  final sourceKey = _singleString(fields, 1) ?? '';
+  if (sourceKey.isEmpty) return null;
+  final prefs = <MihonBackupPreference>[];
+  for (final pBytes in _messages(fields, 2)) {
+    final pf = _ProtoReader(pBytes).readAll();
+    final key = _singleString(pf, 1) ?? '';
+    if (key.isEmpty) continue;
+    final valueMsgs = _messages(pf, 2);
+    if (valueMsgs.isEmpty) continue;
+    final vf = _ProtoReader(valueMsgs.first).readAll();
+    final type = _singleString(vf, 1) ?? '';
+    final payloadMsgs = _messages(vf, 2);
+    if (type.isEmpty || payloadMsgs.isEmpty) continue;
+    final decodedValue = _decodePreferenceValue(type, payloadMsgs.first);
+    if (decodedValue == null) continue;
+    prefs.add(MihonBackupPreference(
+      key: key,
+      type: type,
+      value: decodedValue,
+    ));
+  }
+  if (prefs.isEmpty) return null;
+  return MihonBackupSourcePreferences(sourceKey: sourceKey, prefs: prefs);
+}
+
+Object? _decodePreferenceValue(String type, List<int> innerBytes) {
+  final fields = _ProtoReader(innerBytes).readAll();
+  final shortType = type.split('.').last;
+  switch (shortType) {
+    case 'StringPreferenceValue':
+      return _singleString(fields, 1) ?? '';
+    case 'BooleanPreferenceValue':
+      return (_singleInt(fields, 1) ?? 0) != 0;
+    case 'IntPreferenceValue':
+    case 'LongPreferenceValue':
+      return _singleInt(fields, 1) ?? 0;
+    case 'FloatPreferenceValue':
+      return _singleFloat(fields, 1) ?? 0.0;
+    case 'StringSetPreferenceValue':
+      return <String>[
+        for (final f in fields)
+          if (f.number == 1 && f.wireType == 2)
+            utf8.decode(f.bytes, allowMalformed: true),
+      ];
+    default:
+      // Preserve compatibility by skipping unknown preference value types.
+      return null;
+  }
 }
 
 MihonBackupManga _decodeManga(List<int> bytes) {

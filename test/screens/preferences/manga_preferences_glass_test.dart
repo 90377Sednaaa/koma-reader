@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:koma/screens/preferences/manga_preferences_screen.dart';
 import 'package:koma/services/manga_preferences.dart';

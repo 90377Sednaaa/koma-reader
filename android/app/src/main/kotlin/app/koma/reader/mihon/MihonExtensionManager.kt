@@ -669,7 +669,7 @@ class MihonExtensionManager(private val context: Context) {
         if (apk.canWrite()) {
             apk.setReadOnly()
         }
-        val loader = PathClassLoader(apk.absolutePath, context.classLoader)
+        val loader = ChildFirstPathClassLoader(apk.absolutePath, context.classLoader)
         val loadedClass = loader.loadClass(className)
         val instance = loadedClass.getDeclaredConstructor().newInstance()
         val producesSources = instance is Source ||
@@ -953,7 +953,7 @@ class MihonExtensionManager(private val context: Context) {
                 apk.setReadOnly()
             }
             val classLoader = classLoaders.getOrPut(pkg) {
-                PathClassLoader(apk.absolutePath, context.classLoader)
+                ChildFirstPathClassLoader(apk.absolutePath, context.classLoader)
             }
             val loadedClass = classLoader.loadClass(className)
             val instance = loadedClass.getDeclaredConstructor().newInstance()
@@ -1261,6 +1261,64 @@ class MihonExtensionManager(private val context: Context) {
             stream.toByteArray()
         } finally {
             createdBitmap?.recycle()
+        }
+    }
+}
+
+/**
+ * Child-first [PathClassLoader] for Mihon extension APKs so extension-bundled
+ * libraries (e.g. newer Jsoup) do not collide with the host app's versions,
+ * while shared JDK/Android/host/Mihon ABI packages remain strictly parent-first
+ * to prevent `ClassCastException` across the source boundary.
+ */
+internal class ChildFirstPathClassLoader(
+    dexPath: String,
+    parent: ClassLoader,
+) : PathClassLoader(dexPath, parent) {
+    override fun loadClass(name: String, resolve: Boolean): Class<*> {
+        if (isParentFirstPackage(name)) {
+            return super.loadClass(name, resolve)
+        }
+        synchronized(this) {
+            var c = findLoadedClass(name)
+            if (c == null) {
+                c = try {
+                    findClass(name)
+                } catch (_: ClassNotFoundException) {
+                    super.loadClass(name, false)
+                }
+            }
+            if (resolve) {
+                resolveClass(c)
+            }
+            return c
+        }
+    }
+
+    companion object {
+        private val PARENT_FIRST_PREFIXES = arrayOf(
+            "java.",
+            "javax.",
+            "sun.",
+            "dalvik.",
+            "android.",
+            "androidx.",
+            "org.w3c.",
+            "org.xml.",
+            "org.json.",
+            "kotlin.",
+            "kotlinx.",
+            "eu.kanade.tachiyomi.",
+            "app.koma.reader.",
+            "okhttp3.",
+            "okio.",
+            "rx.",
+            "uy.kohesive.injekt.",
+        )
+
+        internal fun isParentFirstPackage(name: String): Boolean {
+            if (name.startsWith("eu.kanade.tachiyomi.extension.")) return false
+            return PARENT_FIRST_PREFIXES.any { name.startsWith(it) }
         }
     }
 }

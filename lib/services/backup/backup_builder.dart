@@ -189,7 +189,7 @@ MihonBackup toMihonBackup(
       if (syncId == null || t.remoteId <= 0) continue;
       tracking.add(MihonBackupTracking(
         syncId: syncId,
-        libraryId: t.remoteId,
+        libraryId: int.tryParse(t.remoteEntryId) ?? 0,
         mediaId: t.remoteId,
         title: b.title,
       ));
@@ -224,7 +224,53 @@ MihonBackup toMihonBackup(
             name: sourceDisplayName(entry.value)),
     ],
     extensionRepos: backup.extensionRepos,
+    sourcePreferences: _toMihonSourcePreferences(backup.sourcePreferences),
   );
+}
+
+List<MihonBackupSourcePreferences> _toMihonSourcePreferences(
+  Map<String, Map<String, Object?>> sourcePreferences,
+) {
+  final out = <MihonBackupSourcePreferences>[];
+  for (final entry in sourcePreferences.entries) {
+    final sourceKey = entry.key.startsWith('mihon_')
+        ? 'source_${entry.key.substring('mihon_'.length)}'
+        : entry.key;
+    final prefs = <MihonBackupPreference>[];
+    for (final pref in entry.value.entries) {
+      final value = pref.value;
+      if (value == null) continue;
+      final String? type;
+      final Object encodedValue;
+      if (value is bool) {
+        type = 'eu.kanade.tachiyomi.data.backup.models.BooleanPreferenceValue';
+        encodedValue = value;
+      } else if (value is int) {
+        type = 'eu.kanade.tachiyomi.data.backup.models.LongPreferenceValue';
+        encodedValue = value;
+      } else if (value is double) {
+        type = 'eu.kanade.tachiyomi.data.backup.models.FloatPreferenceValue';
+        encodedValue = value;
+      } else if (value is String) {
+        type = 'eu.kanade.tachiyomi.data.backup.models.StringPreferenceValue';
+        encodedValue = value;
+      } else if (value is List) {
+        type = 'eu.kanade.tachiyomi.data.backup.models.StringSetPreferenceValue';
+        encodedValue = [for (final item in value) item.toString()];
+      } else {
+        continue;
+      }
+      prefs.add(MihonBackupPreference(
+        key: pref.key,
+        type: type,
+        value: encodedValue,
+      ));
+    }
+    if (prefs.isNotEmpty) {
+      out.add(MihonBackupSourcePreferences(sourceKey: sourceKey, prefs: prefs));
+    }
+  }
+  return out;
 }
 
 List<int> encodeBackupFile(

@@ -1,5 +1,5 @@
 import 'dart:async';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// A text widget that renders static text when it fits within available width,
 /// and smoothly auto-scrolls back and forth horizontally when text overflows.

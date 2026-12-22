@@ -8,6 +8,7 @@ import 'dart:io';
 import 'package:http/http.dart' as http;
 
 import '../tracker_models.dart';
+import '../tracker_rate_limiter.dart';
 import '../tracker_service_id.dart';
 import '../tracker_status.dart';
 import 'mal_oauth.dart'
@@ -77,7 +78,18 @@ class MalTrackerApiClient {
     this.apiBaseUrl = 'https://api.myanimelist.net/v2',
     this.tokenEndpoint = malTokenEndpoint,
     this.requestTimeout = const Duration(seconds: 15),
-  }) : _clientOverride = client;
+    Duration? minRequestInterval,
+    Future<void> Function(Duration)? delay,
+    DateTime Function()? now,
+  })  : _clientOverride = client,
+        _rateLimiter = TrackerRateLimiter(
+          minInterval: minRequestInterval ??
+              (client != null
+                  ? Duration.zero
+                  : const Duration(milliseconds: 350)),
+          delay: delay,
+          now: now,
+        );
 
   static MalTrackerApiClient? _shared;
   static MalTrackerApiClient get shared => _shared ??= MalTrackerApiClient();
@@ -91,6 +103,7 @@ class MalTrackerApiClient {
   final String apiBaseUrl;
   final String tokenEndpoint;
   final Duration requestTimeout;
+  final TrackerRateLimiter _rateLimiter;
   http.Client? _ownedClient;
 
   http.Client get _client =>
@@ -127,21 +140,23 @@ class MalTrackerApiClient {
   Future<MalTokenBundle> _tokenRequest(Map<String, String> fields) async {
     final http.Response response;
     try {
-      response = await _client
-          .post(
-            Uri.parse(tokenEndpoint),
-            headers: const {
-              'Content-Type': 'application/x-www-form-urlencoded',
-              'Accept': 'application/json',
-            },
-            body: fields.entries
-                .map(
-                  (e) =>
-                      '${Uri.encodeQueryComponent(e.key)}=${Uri.encodeQueryComponent(e.value)}',
-                )
-                .join('&'),
-          )
-          .timeout(requestTimeout);
+      response = await _rateLimiter.run(
+        () => _client
+            .post(
+              Uri.parse(tokenEndpoint),
+              headers: const {
+                'Content-Type': 'application/x-www-form-urlencoded',
+                'Accept': 'application/json',
+              },
+              body: fields.entries
+                  .map(
+                    (e) =>
+                        '${Uri.encodeQueryComponent(e.key)}=${Uri.encodeQueryComponent(e.value)}',
+                  )
+                  .join('&'),
+            )
+            .timeout(requestTimeout),
+      );
     } on TimeoutException {
       throw MalTrackerApiException('MyAnimeList token request timed out');
     } on http.ClientException catch (e) {
@@ -277,32 +292,47 @@ class MalTrackerApiClient {
     TrackerStatus? status,
     int? numChaptersRead,
     int? score100,
+    bool? isRereading,
+    DateTime? startDate,
+    DateTime? finishDate,
   }) async {
+    final effectiveRereading = isRereading ??
+        (status == TrackerStatus.repeating
+            ? true
+            : (status != null ? false : null));
+    String fmtDate(DateTime d) =>
+        '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
     final fields = <String, String>{
       if (status != null) 'status': malStatusFor(status),
+      if (effectiveRereading != null)
+        'is_rereading': effectiveRereading ? 'true' : 'false',
       if (numChaptersRead != null) 'num_chapters_read': '$numChaptersRead',
       if (score100 != null) 'score': '${(score100 / 10).round().clamp(0, 10)}',
+      if (startDate != null) 'start_date': fmtDate(startDate),
+      if (finishDate != null) 'finish_date': fmtDate(finishDate),
     };
     if (fields.isEmpty) return;
 
     final http.Response response;
     try {
-      response = await _client
-          .patch(
-            Uri.parse('$apiBaseUrl/manga/$mangaId/my_list_status'),
-            headers: {
-              'Authorization': 'Bearer $accessToken',
-              'Content-Type': 'application/x-www-form-urlencoded',
-              'Accept': 'application/json',
-            },
-            body: fields.entries
-                .map(
-                  (e) =>
-                      '${Uri.encodeQueryComponent(e.key)}=${Uri.encodeQueryComponent(e.value)}',
-                )
-                .join('&'),
-          )
-          .timeout(requestTimeout);
+      response = await _rateLimiter.run(
+        () => _client
+            .patch(
+              Uri.parse('$apiBaseUrl/manga/$mangaId/my_list_status'),
+              headers: {
+                'Authorization': 'Bearer $accessToken',
+                'Content-Type': 'application/x-www-form-urlencoded',
+                'Accept': 'application/json',
+              },
+              body: fields.entries
+                  .map(
+                    (e) =>
+                        '${Uri.encodeQueryComponent(e.key)}=${Uri.encodeQueryComponent(e.value)}',
+                  )
+                  .join('&'),
+            )
+            .timeout(requestTimeout),
+      );
     } on TimeoutException {
       throw MalTrackerApiException('MyAnimeList update timed out');
     } on http.ClientException catch (e) {
@@ -330,15 +360,17 @@ class MalTrackerApiClient {
   }) async {
     final http.Response response;
     try {
-      response = await _client
-          .delete(
-            Uri.parse('$apiBaseUrl/manga/$mangaId/my_list_status'),
-            headers: {
-              'Authorization': 'Bearer $accessToken',
-              'Accept': 'application/json',
-            },
-          )
-          .timeout(requestTimeout);
+      response = await _rateLimiter.run(
+        () => _client
+            .delete(
+              Uri.parse('$apiBaseUrl/manga/$mangaId/my_list_status'),
+              headers: {
+                'Authorization': 'Bearer $accessToken',
+                'Accept': 'application/json',
+              },
+            )
+            .timeout(requestTimeout),
+      );
     } on TimeoutException {
       throw MalTrackerApiException('MyAnimeList delete timed out');
     } on http.ClientException catch (e) {
@@ -369,15 +401,17 @@ class MalTrackerApiClient {
   }) async {
     final http.Response response;
     try {
-      response = await _client
-          .get(
-            uri,
-            headers: {
-              'Authorization': 'Bearer $accessToken',
-              'Accept': 'application/json',
-            },
-          )
-          .timeout(requestTimeout);
+      response = await _rateLimiter.run(
+        () => _client
+            .get(
+              uri,
+              headers: {
+                'Authorization': 'Bearer $accessToken',
+                'Accept': 'application/json',
+              },
+            )
+            .timeout(requestTimeout),
+      );
     } on TimeoutException {
       throw MalTrackerApiException('MyAnimeList request timed out');
     } on http.ClientException catch (e) {

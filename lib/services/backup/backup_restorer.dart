@@ -606,9 +606,31 @@ RestorePlan planRestore(RestoreInput input) {
       for (final k in payload?.mutedUpdates ?? const <String>[]) rekey(k),
     ],
     libraryDisplayPrefs: payload?.libraryDisplayPrefs ?? const {},
-    sourcePreferences: payload?.sourcePreferences ?? const {},
+    sourcePreferences: (payload?.sourcePreferences.isNotEmpty ?? false)
+        ? payload!.sourcePreferences
+        : _sourcePreferencesFromMihon(input.mihon.sourcePreferences),
     obsoleteKeys: obsoleteKeys,
   );
+}
+
+Map<String, Map<String, Object?>> _sourcePreferencesFromMihon(
+  List<MihonBackupSourcePreferences> list,
+) {
+  if (list.isEmpty) return const {};
+  final out = <String, Map<String, Object?>>{};
+  for (final sp in list) {
+    final sourceId = sp.sourceKey.startsWith('source_')
+        ? 'mihon_${sp.sourceKey.substring('source_'.length)}'
+        : sp.sourceKey;
+    final map = <String, Object?>{};
+    for (final pref in sp.prefs) {
+      map[pref.key] = pref.value;
+    }
+    if (map.isNotEmpty) {
+      out[sourceId] = map;
+    }
+  }
+  return out;
 }
 
 /// One missing extension and how many titles in a [RestorePlan] depend on it.

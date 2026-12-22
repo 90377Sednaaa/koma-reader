@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
@@ -178,6 +178,15 @@ void main() {
       expect(appliedFlags.last, isTrue);
 
       await ext.setGlobalIncognito(false);
+      await Future<void>.microtask(() {});
+      expect(appliedFlags.last, isFalse);
+
+      // Per-extension incognito must also trigger FLAG_SECURE under incognitoOnly.
+      await ext.setExtensionIncognito('eu.kanade.tachiyomi.extension.en.demo', true);
+      await Future<void>.microtask(() {});
+      expect(appliedFlags.last, isTrue);
+
+      await ext.setExtensionIncognito('eu.kanade.tachiyomi.extension.en.demo', false);
       await Future<void>.microtask(() {});
       expect(appliedFlags.last, isFalse);
     });

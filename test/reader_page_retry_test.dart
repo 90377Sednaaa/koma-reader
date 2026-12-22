@@ -3,7 +3,7 @@ import 'dart:typed_data';
 
 import 'package:file/file.dart' as fs;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
@@ -174,7 +174,7 @@ Future<void> _pump(WidgetTester tester, {bool vertical = false}) async {
   // Let the chapter list + page batch land, then the image loads fail
   // through the failing cache manager. Explicit pumps, NOT pumpAndSettle:
   // looping loaders never settle in this screen.
-  for (var i = 0; i < 8; i++) {
+  for (var i = 0; i < 20; i++) {
     await tester.pump(const Duration(milliseconds: 100));
   }
 }
@@ -237,7 +237,9 @@ void main() {
 
     // Scroll down so page 1 is visible on screen
     await tester.drag(find.byType(ListView), const Offset(0, -350));
-    await tester.pump(const Duration(milliseconds: 100));
+    for (var i = 0; i < 15; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
 
     expect(_retryButton(1, 0), findsOneWidget);
 
@@ -275,7 +277,7 @@ void main() {
       ),
     ));
 
-    for (var i = 0; i < 8; i++) {
+    for (var i = 0; i < 20; i++) {
       await tester.pump(const Duration(milliseconds: 100));
     }
 

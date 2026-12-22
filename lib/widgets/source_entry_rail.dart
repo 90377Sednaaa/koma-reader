@@ -1,7 +1,10 @@
-import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:provider/provider.dart';
 
+import '../models/bookmark.dart';
 import '../models/detail_args.dart';
+import '../providers/bookmark_provider.dart';
+import '../providers/catalog_provider.dart';
 import '../services/chapter_source.dart';
 import 'cover_hero.dart';
 import 'source_entry_card.dart';
@@ -41,6 +44,14 @@ class SourceEntryRail extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (entries.isEmpty) return const SizedBox(height: 0);
+    BookmarkProvider? bookmarks;
+    CatalogProvider? catalog;
+    try {
+      bookmarks = context.watch<BookmarkProvider?>();
+    } catch (_) {}
+    try {
+      catalog = context.read<CatalogProvider?>();
+    } catch (_) {}
     return SizedBox(
       height: height,
       child: ListView.separated(
@@ -52,6 +63,12 @@ class SourceEntryRail extends StatelessWidget {
         separatorBuilder: (_, _) => const SizedBox(width: 14),
         itemBuilder: (context, i) {
           final entry = entries[i];
+          final src = catalog?.sourceFor(entry.sourceId);
+          final inLibrary = bookmarks != null &&
+              src != null &&
+              bookmarks.isBookmarkedKey(
+                Bookmark.keyFor(prefix: src.keyPrefix, key: entry.key),
+              );
           String heroTag = '';
           if (enableHero) {
             heroTag = coverHeroTag(
@@ -63,6 +80,7 @@ class SourceEntryRail extends StatelessWidget {
           final card = SourceEntryCard(
             entry: entry,
             width: cardWidth,
+            inLibrary: inLibrary,
             heroTag: heroTag,
             onTap: () => Navigator.of(context).pushNamed(
               '/detail',

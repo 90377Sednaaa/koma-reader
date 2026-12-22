@@ -1,5 +1,81 @@
 part of 'search_screen.dart';
 
+class _SearchModePill extends StatelessWidget {
+  const _SearchModePill({
+    required this.showFeed,
+    required this.onSelect,
+  });
+
+  final bool showFeed;
+  final ValueChanged<bool> onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.komaColors;
+    return Container(
+      height: 36,
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: colors.surface,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(
+          color: context.komaHairline(Colors.white.withValues(alpha: 0.08)),
+        ),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _segment(
+            context,
+            key: const ValueKey('search_mode_discover'),
+            label: 'Discover',
+            active: !showFeed,
+            onTap: () => onSelect(false),
+          ),
+          _segment(
+            context,
+            key: const ValueKey('search_mode_feed'),
+            label: 'Feed',
+            active: showFeed,
+            onTap: () => onSelect(true),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _segment(
+    BuildContext context, {
+    required Key key,
+    required String label,
+    required bool active,
+    required VoidCallback onTap,
+  }) {
+    final colors = context.komaColors;
+    return Material(
+      color: active ? colors.primary : Colors.transparent,
+      borderRadius: BorderRadius.circular(15),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        key: key,
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          child: Center(
+            child: Text(
+              label,
+              style: context.komaText.label.copyWith(
+                fontWeight: FontWeight.w700,
+                color: active ? colors.onPrimary : colors.textMuted,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _Trending extends StatelessWidget {
   const _Trending({required this.items});
 
@@ -8,6 +84,14 @@ class _Trending extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (items.isEmpty) return const SizedBox.shrink();
+    BookmarkProvider? bookmarks;
+    CatalogProvider? catalog;
+    try {
+      bookmarks = context.watch<BookmarkProvider?>();
+    } catch (_) {}
+    try {
+      catalog = context.read<CatalogProvider?>();
+    } catch (_) {}
     return GridView.builder(
       physics: const BouncingScrollPhysics(),
       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
@@ -26,6 +110,12 @@ class _Trending extends StatelessWidget {
       itemCount: items.length,
       itemBuilder: (context, i) {
         final entry = items[i];
+        final src = catalog?.sourceFor(entry.sourceId);
+        final inLibrary = bookmarks != null &&
+            src != null &&
+            bookmarks.isBookmarkedKey(
+              Bookmark.keyFor(prefix: src.keyPrefix, key: entry.key),
+            );
         final tag = coverHeroTag(
           sourceId: entry.sourceId,
           key: entry.key,
@@ -35,6 +125,7 @@ class _Trending extends StatelessWidget {
           index: i % 8,
           child: SourceEntryCard(
             entry: entry,
+            inLibrary: inLibrary,
             heroTag: tag,
             onTap: () => Navigator.of(context).pushNamed(
               '/detail',

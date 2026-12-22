@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Staggered upward rise-and-fade entrance transition matching prototype anim/anim2/anim3.
 class UnfoldSlideEntrance extends StatefulWidget {

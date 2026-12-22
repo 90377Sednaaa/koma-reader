@@ -228,6 +228,7 @@ class TrackerProvider extends ChangeNotifier {
     _onlineSub = monitor.onOnline.listen((online) {
       if (!online || _disposed || !isConnected) return;
       unawaited(_sync.flushOutbox(uid: uid).catchError((_) {}));
+      unawaited(flushSecondaryOutbox().catchError((_) {}));
     });
   }
 
@@ -345,6 +346,7 @@ class TrackerProvider extends ChangeNotifier {
       notifyListeners();
       if (isConnected) {
         unawaited(_sync.flushOutbox(uid: uid).catchError((_) {}));
+        unawaited(flushSecondaryOutbox().catchError((_) {}));
       }
     } catch (_) {/* offline: watchers will fill in */}
   }
@@ -885,26 +887,70 @@ class TrackerProvider extends ChangeNotifier {
   }
 
   /// Removes only [service]'s link for [bookmarkKey] without affecting other
-  /// trackers linked to the same manga.
+  /// trackers linked to the same manga. When [deleteRemote] is true and the
+  /// tracker is connected, attempts to delete the entry from the remote list
+  /// first.
   Future<void> unlinkTrackerFromBookmark({
     required TrackerServiceId service,
     required String bookmarkKey,
+    bool deleteRemote = false,
   }) async {
     final existing = _mappingsByTracker[service]?.remove(bookmarkKey);
     if (existing == null) return;
     notifyListeners();
+    if (deleteRemote && isConnectedTo(service)) {
+      try {
+        switch (service) {
+          case TrackerServiceId.anilist:
+            final entryId = int.tryParse(existing.remoteEntryId) ?? 0;
+            if (entryId > 0) {
+              final token = await _tokens.readAniListToken();
+              if (token != null && token.isNotEmpty) {
+                await _api.deleteEntry(accessToken: token, entryId: entryId);
+              }
+            }
+          case TrackerServiceId.mal:
+            await _withMalToken(
+              (token) => _malApi.deleteMangaListStatus(
+                accessToken: token,
+                mangaId: existing.trackerMangaId,
+              ),
+            );
+          case TrackerServiceId.kitsu:
+            if (existing.remoteEntryId.isNotEmpty) {
+              await _withKitsuToken(
+                (token) => _kitsuApi.deleteLibraryEntry(
+                  accessToken: token,
+                  entryId: existing.remoteEntryId,
+                ),
+              );
+            }
+          case TrackerServiceId.mangaupdates:
+            await _withMuToken(
+              (token) => _muApi.deleteSeriesListEntry(
+                sessionToken: token,
+                seriesId: existing.trackerMangaId,
+              ),
+            );
+        }
+      } catch (_) {}
+    }
     try {
       await _repository.deleteMapping(uid, service.id, existing.trackerMangaId);
     } catch (_) {}
   }
 
-  /// Updates a single linked tracker entry's status, progress, or score.
+  /// Updates a single linked tracker entry's status, progress, score, dates,
+  /// or privacy flag.
   Future<bool> updateTrackerEntry({
     required TrackerServiceId service,
     required String bookmarkKey,
     TrackerStatus? status,
     int? progress,
     int? score100,
+    DateTime? startedAt,
+    DateTime? completedAt,
+    bool? isPrivate,
   }) async {
     final mapping = _mappingsByTracker[service]?[bookmarkKey];
     if (mapping == null) return false;
@@ -912,7 +958,10 @@ class TrackerProvider extends ChangeNotifier {
       if (!isConnected) return false;
       var next = mapping;
       try {
-        if (progress != null) {
+        if (progress != null ||
+            startedAt != null ||
+            completedAt != null ||
+            isPrivate != null) {
           final token = await _tokens.readAniListToken();
           if (token == null || token.isEmpty) {
             await _markReconnectNeeded(
@@ -928,12 +977,18 @@ class TrackerProvider extends ChangeNotifier {
             progress: progress,
             status: status,
             scoreRaw: clampedScore,
+            startedAt: startedAt,
+            completedAt: completedAt,
+            isPrivate: isPrivate,
           );
           next = next.copyWith(
             statusRaw: status != null ? anilistStatusFor(status) : next.statusRaw,
             score100: clampedScore != null ? clampedScore.toDouble() : next.score100,
-            progress: progress,
-            lastPushedProgress: progress,
+            progress: progress ?? next.progress,
+            lastPushedProgress: progress ?? next.lastPushedProgress,
+            startedAt: startedAt ?? next.startedAt,
+            completedAt: completedAt ?? next.completedAt,
+            isPrivate: isPrivate ?? next.isPrivate,
             lastSyncedAt: DateTime.now(),
           );
         } else {
@@ -974,7 +1029,57 @@ class TrackerProvider extends ChangeNotifier {
       status: status,
       progress: progress,
       score100: score100,
+      startedAt: startedAt,
+      completedAt: completedAt,
+      isPrivate: isPrivate,
     );
+  }
+
+  bool _isTransientStatus(int? statusCode) =>
+      statusCode == null || statusCode == 429 || statusCode >= 500;
+
+  bool _flushingSecondaryOutbox = false;
+
+  /// Drains durable pending mutations for secondary trackers (MAL, Kitsu,
+  /// MangaUpdates). Safe to call on startup and connectivity reconnect.
+  Future<void> flushSecondaryOutbox() async {
+    if (_disposed || _flushingSecondaryOutbox) return;
+    _flushingSecondaryOutbox = true;
+    try {
+      final pending = await _sync.pendingExternalPushes();
+      if (pending.isEmpty) return;
+      final blockedServices = <TrackerServiceId>{};
+      for (final item in pending) {
+        if (_disposed) return;
+        final service = TrackerServiceId.tryParse(item.trackerId);
+        if (service == null || service == TrackerServiceId.anilist) {
+          await _sync.removeExternalPush(item.outboxKey, item.updatedAtMs);
+          continue;
+        }
+        if (blockedServices.contains(service)) continue;
+        if (!isConnectedTo(service)) continue;
+        final mapping = _mappingsByTracker[service]?[item.bookmarkKey];
+        if (mapping == null) {
+          await _sync.removeExternalPush(item.outboxKey, item.updatedAtMs);
+          continue;
+        }
+        final ok = await _pushSecondaryUpdate(
+          service: service,
+          mapping: mapping,
+          status: item.status,
+          progress: item.progress,
+          score100: item.scoreRaw,
+          fromOutbox: true,
+        );
+        if (ok) {
+          await _sync.removeExternalPush(item.outboxKey, item.updatedAtMs);
+        } else {
+          blockedServices.add(service);
+        }
+      }
+    } finally {
+      _flushingSecondaryOutbox = false;
+    }
   }
 
   Future<bool> _pushSecondaryUpdate({
@@ -983,12 +1088,32 @@ class TrackerProvider extends ChangeNotifier {
     TrackerStatus? status,
     int? progress,
     int? score100,
+    DateTime? startedAt,
+    DateTime? completedAt,
+    bool? isPrivate,
+    bool fromOutbox = false,
   }) async {
     if (!isConnectedTo(service)) return false;
     final kitsuUserId = _accounts[TrackerServiceId.kitsu]?.trackerUserId ?? 0;
     if (service == TrackerServiceId.kitsu && kitsuUserId <= 0) {
       return false;
     }
+    Future<void> enqueueIfTransient(int? statusCode) async {
+      if (fromOutbox || !_isTransientStatus(statusCode)) return;
+      await _sync.enqueueExternalPush(
+        PendingTrackerPush(
+          trackerId: service.id,
+          uid: uid,
+          bookmarkKey: mapping.bookmarkKey,
+          mediaId: mapping.trackerMangaId,
+          progress: progress,
+          status: status,
+          scoreRaw: score100,
+          updatedAtMs: DateTime.now().millisecondsSinceEpoch,
+        ),
+      );
+    }
+
     var remoteEntryId = mapping.remoteEntryId;
     final bool ok;
     try {
@@ -1000,6 +1125,8 @@ class TrackerProvider extends ChangeNotifier {
               status: status,
               numChaptersRead: progress,
               score100: score100,
+              startDate: startedAt,
+              finishDate: completedAt,
             );
             return true;
           }) ??
@@ -1013,6 +1140,9 @@ class TrackerProvider extends ChangeNotifier {
               status: status,
               progress: progress,
               score100: score100,
+              startedAt: startedAt,
+              finishedAt: completedAt,
+              isPrivate: isPrivate,
             );
             if (nextId.isNotEmpty) remoteEntryId = nextId;
             return true;
@@ -1034,14 +1164,17 @@ class TrackerProvider extends ChangeNotifier {
         TrackerServiceId.anilist => false,
       };
     } on MalTrackerApiException catch (e) {
+      await enqueueIfTransient(e.statusCode);
       lastError = e.message;
       notifyListeners();
       return false;
     } on KitsuTrackerApiException catch (e) {
+      await enqueueIfTransient(e.statusCode);
       lastError = e.message;
       notifyListeners();
       return false;
     } on MangaUpdatesTrackerApiException catch (e) {
+      await enqueueIfTransient(e.statusCode);
       lastError = e.message;
       notifyListeners();
       return false;
@@ -1053,6 +1186,9 @@ class TrackerProvider extends ChangeNotifier {
       progress: progress ?? mapping.progress,
       lastPushedProgress: progress ?? mapping.lastPushedProgress,
       score100: score100 != null ? score100.clamp(0, 100).toDouble() : mapping.score100,
+      startedAt: startedAt ?? mapping.startedAt,
+      completedAt: completedAt ?? mapping.completedAt,
+      isPrivate: isPrivate ?? mapping.isPrivate,
       remoteEntryId: remoteEntryId,
       lastSyncedAt: DateTime.now(),
     );
@@ -1565,6 +1701,53 @@ class TrackerProvider extends ChangeNotifier {
   Iterable<TrackerMangaMapping> get allMappings => [
         for (final map in _mappingsByTracker.values) ...map.values,
       ];
+
+  /// Moves all local tracker links from [oldBookmarkKey] to [newBookmarkKey]
+  /// (updating `sourceId`/`sourceKey` when provided) without triggering remote
+  /// tracker API calls. Returns the number of mappings moved.
+  Future<int> rekeyMappings({
+    required String oldBookmarkKey,
+    required String newBookmarkKey,
+    String? newSourceId,
+    String? newSourceKey,
+  }) async {
+    if (oldBookmarkKey.isEmpty ||
+        newBookmarkKey.isEmpty ||
+        oldBookmarkKey == newBookmarkKey) {
+      return 0;
+    }
+    final moved = <TrackerMangaMapping>[];
+    for (final service in TrackerServiceId.values) {
+      final map = _mappingsByTracker[service];
+      final existing = map?.remove(oldBookmarkKey);
+      if (existing == null || map == null) continue;
+      final updated = existing.copyWith(
+        bookmarkKey: newBookmarkKey,
+        sourceId: newSourceId,
+        sourceKey: newSourceKey,
+      );
+      map[newBookmarkKey] = updated;
+      moved.add(updated);
+    }
+    if (moved.isEmpty) return 0;
+    _unmappedKeys.remove(newBookmarkKey);
+    notifyListeners();
+    if (uid.isNotEmpty) {
+      final repo = _repository;
+      if (repo is LocalTrackerRepository) {
+        try {
+          await repo.saveMappingsBatch(uid, moved);
+        } catch (_) {}
+      } else {
+        for (final m in moved) {
+          try {
+            await repo.saveMapping(uid, m);
+          } catch (_) {}
+        }
+      }
+    }
+    return moved.length;
+  }
 
   Future<void> restoreMappings(List<TrackerMangaMapping> mappings) async {
     if (mappings.isEmpty) return;

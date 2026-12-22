@@ -1,7 +1,8 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:koma/models/appearance_settings.dart';
 import 'package:koma/theme/app_theme.dart';
+import 'package:koma/theme/cover_theme_service.dart';
 
 /// Legacy enum kept for backwards compatibility with tests and callers.
 enum AppThemeOption { system, pureDark, light, mattBlack }
@@ -30,6 +31,8 @@ class ThemeProvider extends ChangeNotifier {
   static const pureBlackKey = 'pure_black_dark_mode';
   static const dateFormatKey = 'date_format';
   static const komaExpressionsKey = 'koma_expressions_enabled';
+  static const dynamicCoverThemeKey = 'dynamic_cover_theme';
+  static const coverPaletteStyleKey = 'cover_palette_style';
 
   late final Future<void> _ready;
 
@@ -39,6 +42,8 @@ class ThemeProvider extends ChangeNotifier {
   bool _pureBlack = false;
   AppDateFormat _dateFormat = AppDateFormat.relative;
   bool _komaExpressions = true;
+  bool _dynamicCoverTheme = false;
+  CoverPaletteStyle _coverPaletteStyle = CoverPaletteStyle.tonalSpot;
 
   /// Current theme mode (system, light, or dark).
   ThemeModeOption get mode => _mode;
@@ -61,6 +66,12 @@ class ThemeProvider extends ChangeNotifier {
 
   /// Whether Koma's expression artwork is shown in the reader and Updates.
   bool get komaExpressionsEnabled => _komaExpressions;
+
+  /// Whether Detail and Reader screens tint themselves from the manga cover.
+  bool get dynamicCoverTheme => _dynamicCoverTheme;
+
+  /// Palette variant used when [dynamicCoverTheme] is enabled.
+  CoverPaletteStyle get coverPaletteStyle => _coverPaletteStyle;
 
   /// Legacy option getter mapping current mode and amoled state.
   AppThemeOption get option {
@@ -135,6 +146,26 @@ class ThemeProvider extends ChangeNotifier {
     await prefs.setBool(komaExpressionsKey, enabled);
   }
 
+  /// Updates and persists whether Detail & Reader derive colors from cover art.
+  Future<void> setDynamicCoverTheme(bool enabled) async {
+    await _ready;
+    if (enabled == _dynamicCoverTheme) return;
+    _dynamicCoverTheme = enabled;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(dynamicCoverThemeKey, enabled);
+  }
+
+  /// Updates and persists the [CoverPaletteStyle] for dynamic cover themes.
+  Future<void> setCoverPaletteStyle(CoverPaletteStyle style) async {
+    await _ready;
+    if (style == _coverPaletteStyle) return;
+    _coverPaletteStyle = style;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(coverPaletteStyleKey, style.name);
+  }
+
   /// Updates and persists the [AppDateFormat].
   Future<void> setDateFormat(AppDateFormat dateFormat) async {
     await _ready;
@@ -179,6 +210,8 @@ class ThemeProvider extends ChangeNotifier {
     final storedPureBlack = prefs.getBool(pureBlackKey);
     final storedDateFormat = prefs.getString(dateFormatKey);
     final storedKomaExpressions = prefs.getBool(komaExpressionsKey);
+    final storedDynamicCover = prefs.getBool(dynamicCoverThemeKey);
+    final storedPaletteStyle = prefs.getString(coverPaletteStyleKey);
 
     // Read new keys if available
     if (storedMode != null) {
@@ -236,6 +269,14 @@ class ThemeProvider extends ChangeNotifier {
 
     if (storedKomaExpressions != null) {
       _komaExpressions = storedKomaExpressions;
+    }
+
+    if (storedDynamicCover != null) {
+      _dynamicCoverTheme = storedDynamicCover;
+    }
+
+    if (storedPaletteStyle != null) {
+      _coverPaletteStyle = CoverPaletteStyle.fromName(storedPaletteStyle);
     }
 
     notifyListeners();

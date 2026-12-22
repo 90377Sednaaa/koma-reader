@@ -1,19 +1,24 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:math';
 
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/chapter.dart';
 import '../providers/bookmark_provider.dart';
 import 'chapter_source.dart';
+import 'comic_info_xml.dart';
 import 'crash_log_service.dart';
 import 'download_cleanup_prefs.dart';
 import 'download_notification_manager.dart';
 import 'download_store.dart';
+import 'koma_database.dart';
 
 /// Lifecycle of one chapter download, as the UI reads it.
 enum DownloadTaskStatus { none, queued, active, failed, downloaded }
@@ -180,10 +185,18 @@ class DownloadService extends ChangeNotifier {
     DateTime Function()? now,
     AvailableSpaceProvider? availableSpaceProvider,
     int Function()? maxConcurrentPagesPerHostProvider,
+    // ignore: prefer_initializing_formals
+    KomaDatabase? database,
+    // ignore: prefer_initializing_formals
+    Future<bool> Function()? canDownloadNow,
   })  : assert(root != null || rootResolver != null,
             'Provide either an eager root or a deferred rootResolver'),
         _root = root,
         _rootResolver = rootResolver,
+        // ignore: prefer_initializing_formals
+        _database = database,
+        // ignore: prefer_initializing_formals
+        _canDownloadNow = canDownloadNow,
         notificationManager =
             notificationManager ?? NoOpDownloadNotificationManager(),
         _fetcher = cancellableFetcher ??
@@ -201,8 +214,13 @@ class DownloadService extends ChangeNotifier {
   }
 
   final DownloadStore store;
+  final KomaDatabase? _database;
+  final Future<bool> Function()? _canDownloadNow;
   Directory? _root;
   final Future<Directory> Function()? _rootResolver;
+
+  static const String wifiOnlyPrefKey = 'koma_downloads_wifi_only';
+  static const String persistedQueueKey = 'download_queue_v1';
 
   /// Resolved download directory, falling back to `./downloads` only if a
   /// caller reads it synchronously before [initialize] completes.
@@ -227,6 +245,9 @@ class DownloadService extends ChangeNotifier {
           _root ??= Directory('./downloads');
         }),
       store.load().catchError((Object _) {}),
+      SharedPreferences.getInstance().then<void>((prefs) {
+        _wifiOnly = prefs.getBool(wifiOnlyPrefKey) ?? false;
+      }).catchError((Object _) {}),
     ]);
     _root ??= Directory('./downloads');
     await sweepOrphans();
@@ -294,6 +315,34 @@ class DownloadService extends ChangeNotifier {
   Completer<void>? _idleCompleter;
   bool _disposed = false;
   bool _paused = false;
+  bool _wifiOnly = false;
+  bool _checkingNetwork = false;
+  String? _pausedReason;
+
+  bool get wifiOnly => _wifiOnly;
+  String? get pausedReason => _pausedReason;
+
+  Future<void> setWifiOnly(bool value) async {
+    if (_wifiOnly == value) return;
+    _wifiOnly = value;
+    if (!value) {
+      _pausedReason = null;
+    }
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(wifiOnlyPrefKey, value);
+    } catch (_) {}
+    _notify();
+    if (!_disposed && !_paused && _queue.isNotEmpty) {
+      _pump();
+    }
+  }
+
+  /// Re-evaluates the queue when device connectivity returns or changes.
+  void onConnectivityChanged() {
+    if (_disposed || _paused || _queue.isEmpty) return;
+    _pump();
+  }
 
   /// Most recent human-readable failure reason (e.g. insufficient storage),
   /// or null if no failure has occurred.
@@ -422,6 +471,43 @@ class DownloadService extends ChangeNotifier {
     newIndex = newIndex.clamp(0, _queue.length - 1);
     final task = _queue.removeAt(oldIndex);
     _queue.insert(newIndex, task);
+    unawaited(_persistQueue());
+    _notify();
+  }
+
+  void moveToTop(String key, String chapterId) {
+    final idx = _queue.indexWhere((t) => t.key == key && t.id == chapterId);
+    if (idx <= 0) return;
+    final task = _queue.removeAt(idx);
+    _queue.insert(0, task);
+    unawaited(_persistQueue());
+    _notify();
+  }
+
+  void moveToBottom(String key, String chapterId) {
+    final idx = _queue.indexWhere((t) => t.key == key && t.id == chapterId);
+    if (idx < 0 || idx >= _queue.length - 1) return;
+    final task = _queue.removeAt(idx);
+    _queue.add(task);
+    unawaited(_persistQueue());
+    _notify();
+  }
+
+  Future<void> cancelSeries(String key) async {
+    final cancelledIds = <String>[
+      for (final t in _queue)
+        if (t.key == key) t.id,
+      for (final t in _activeBySource.values)
+        if (t.key == key) t.id,
+    ];
+    _queue.removeWhere((t) => t.key == key);
+    await _cancelActiveMatching((t) => t.key == key, 'series cancelled');
+    for (final chId in cancelledIds) {
+      await _deleteDir(
+        Directory('${root.path}/${_sanitize(key)}/${_sanitize(chId)}_tmp'),
+      );
+    }
+    unawaited(_persistQueue());
     _notify();
   }
 
@@ -442,6 +528,8 @@ class DownloadService extends ChangeNotifier {
     _totalBatchCount = 0;
     _completedBatchCount = 0;
     _failedBatchCount = 0;
+    _pausedReason = null;
+    unawaited(_persistQueue());
     _notify();
   }
 
@@ -559,6 +647,7 @@ class DownloadService extends ChangeNotifier {
           sourceKey: entry.key,
           title: entry.title,
           coverUrl: entry.coverUrl);
+      unawaited(_persistQueue());
       _notify();
       _pump();
     }
@@ -590,6 +679,10 @@ class DownloadService extends ChangeNotifier {
       (t) => t.key == key && t.id == chapterId,
       'chapter cancelled',
     );
+    await _deleteDir(
+      Directory('${root.path}/${_sanitize(key)}/${_sanitize(chapterId)}_tmp'),
+    );
+    unawaited(_persistQueue());
     _notify();
   }
 
@@ -607,12 +700,16 @@ class DownloadService extends ChangeNotifier {
     await _deleteDir(
       Directory('${root.path}/${_sanitize(key)}/${_sanitize(chapterId)}'),
     );
+    await _deleteDir(
+      Directory('${root.path}/${_sanitize(key)}/${_sanitize(chapterId)}_tmp'),
+    );
     if (store.chapterCount(key) == 0 &&
         !_queue.any((t) => t.key == key) &&
         !_activeBySource.values.any((t) => t.key == key)) {
       await store.removeTitle(key);
       await _deleteDir(Directory('${root.path}/${_sanitize(key)}'));
     }
+    unawaited(_persistQueue());
     _notify();
   }
 
@@ -743,11 +840,21 @@ class DownloadService extends ChangeNotifier {
       }
       expected[_sanitize(entry.key)] = chaptersMap;
     }
+    final preserveTmpDirs = <String>{
+      for (final t in _queue) '${_sanitize(t.key)}/${_sanitize(t.id)}_tmp',
+      for (final t in _activeBySource.values)
+        '${_sanitize(t.key)}/${_sanitize(t.id)}_tmp',
+      for (final failedKey in _failed)
+        if (failedKey.contains('\x00'))
+          '${_sanitize(failedKey.split('\x00').first)}/${_sanitize(failedKey.split('\x00').last)}_tmp',
+    };
     try {
       if (Platform.environment.containsKey('FLUTTER_TEST')) {
-        _sweepOrphansOnWorker(rootPath, expected);
+        _sweepOrphansOnWorker(rootPath, expected, preserveTmpDirs);
       } else {
-        await Isolate.run(() => _sweepOrphansOnWorker(rootPath, expected));
+        await Isolate.run(
+          () => _sweepOrphansOnWorker(rootPath, expected, preserveTmpDirs),
+        );
       }
     } catch (e, st) {
       CrashLogService.instance.recordSoftError(
@@ -821,7 +928,196 @@ class DownloadService extends ChangeNotifier {
     }
   }
 
+  // --------------------------------------------------- queue persistence
+
+  Future<void> _persistQueue() async {
+    final db = _database ?? KomaDatabase.instance;
+    final tasks = <_Task>[
+      ..._activeBySource.values,
+      ..._queue,
+    ].where((t) => !t.cancelled).toList();
+    if (tasks.isEmpty) {
+      try {
+        await db.remove(persistedQueueKey);
+      } catch (_) {}
+      return;
+    }
+    final payload = [
+      for (final t in tasks)
+        {
+          'key': t.key,
+          'sourceId': t.source.id,
+          'entry': {
+            'sourceId': t.entry.sourceId,
+            'key': t.entry.key,
+            'title': t.entry.title,
+            'coverUrl': t.entry.coverUrl,
+            if (t.entry.memo != null) 'memo': t.entry.memo,
+          },
+          'chapter': {
+            'id': t.chapter.id,
+            'number': t.chapter.number,
+            if (t.chapter.title != null) 'title': t.chapter.title,
+            'pageCount': t.chapter.pageCount,
+            if (t.chapter.publishedAt != null)
+              'publishedAtMs': t.chapter.publishedAt!.millisecondsSinceEpoch,
+            if (t.chapter.official != null) 'official': t.chapter.official,
+            if (t.chapter.scanlator != null) 'scanlator': t.chapter.scanlator,
+            if (t.chapter.memo != null) 'memo': t.chapter.memo,
+          },
+        },
+    ];
+    try {
+      await db.writeString(persistedQueueKey, jsonEncode(payload));
+    } catch (_) {}
+  }
+
+  /// Rehydrates pending/interrupted download tasks saved across process death.
+  /// Entries whose source cannot be resolved are skipped. Returns the count
+  /// of tasks restored into the queue.
+  Future<int> restorePersistedQueue({
+    ChapterSource? Function(String sourceId)? resolver,
+  }) async {
+    if (_disposed) return 0;
+    await initialize();
+    if (_disposed) return 0;
+    final db = _database ?? KomaDatabase.instance;
+    final raw = await db.readString(persistedQueueKey);
+    if (raw == null || raw.isEmpty) return 0;
+
+    List<dynamic> decoded;
+    try {
+      final parsed = jsonDecode(raw);
+      if (parsed is! List) return 0;
+      decoded = parsed;
+    } catch (_) {
+      return 0;
+    }
+
+    final lookup = resolver ?? sourceFor;
+    var restored = 0;
+    for (final item in decoded) {
+      if (item is! Map) continue;
+      final key = item['key']?.toString() ?? '';
+      final sourceId = item['sourceId']?.toString() ?? '';
+      final rawEntry = item['entry'];
+      final rawChapter = item['chapter'];
+      if (key.isEmpty ||
+          sourceId.isEmpty ||
+          rawEntry is! Map ||
+          rawChapter is! Map) {
+        continue;
+      }
+      final source = lookup(sourceId);
+      if (source == null) continue;
+      final entryKey = rawEntry['key']?.toString() ?? '';
+      final chapterId = rawChapter['id']?.toString() ?? '';
+      if (entryKey.isEmpty || chapterId.isEmpty) continue;
+      final status = statusFor(key, chapterId);
+      if (status == DownloadTaskStatus.downloaded ||
+          status == DownloadTaskStatus.queued ||
+          status == DownloadTaskStatus.active) {
+        continue;
+      }
+      final entry = SourceEntry(
+        sourceId: rawEntry['sourceId']?.toString() ?? sourceId,
+        key: entryKey,
+        title: rawEntry['title']?.toString() ?? '',
+        coverUrl: rawEntry['coverUrl']?.toString() ?? '',
+        memo: rawEntry['memo']?.toString(),
+      );
+      final publishedMs = rawChapter['publishedAtMs'];
+      final chapter = Chapter(
+        id: chapterId,
+        number: (rawChapter['number'] as num?)?.toDouble() ?? 0,
+        title: rawChapter['title']?.toString(),
+        pageCount: (rawChapter['pageCount'] as num?)?.toInt() ?? 0,
+        publishedAt: publishedMs is num
+            ? DateTime.fromMillisecondsSinceEpoch(publishedMs.toInt())
+            : null,
+        official: rawChapter['official'] is bool
+            ? rawChapter['official'] as bool
+            : null,
+        scanlator: rawChapter['scanlator']?.toString(),
+        memo: rawChapter['memo']?.toString(),
+      );
+      _queue.add(
+        _Task(key: key, source: source, entry: entry, chapter: chapter),
+      );
+      restored++;
+    }
+    if (restored > 0) {
+      _totalBatchCount += restored;
+      await _persistQueue();
+      _notify();
+      _pump();
+    } else if (_queue.isEmpty && _activeBySource.isEmpty) {
+      await _persistQueue();
+    }
+    return restored;
+  }
+
   void _pump() {
+    if (_disposed || _paused) return;
+    _queue.removeWhere((t) => t.cancelled);
+    if (_queue.isEmpty) {
+      _pausedReason = null;
+      _checkIdle();
+      return;
+    }
+    if (_wifiOnly || _canDownloadNow != null) {
+      unawaited(_checkNetworkAndPump());
+      return;
+    }
+    if (_pausedReason != null) {
+      _pausedReason = null;
+      _notify();
+    }
+    _launchAvailableTasks();
+  }
+
+  Future<void> _checkNetworkAndPump() async {
+    if (_checkingNetwork || _disposed || _paused) return;
+    _checkingNetwork = true;
+    try {
+      String? blockReason;
+      if (_canDownloadNow != null) {
+        final allowed = await _canDownloadNow();
+        if (!allowed) {
+          blockReason = _wifiOnly ? 'Waiting for Wi-Fi' : 'Offline';
+        }
+      } else if (_wifiOnly) {
+        try {
+          final results = await Connectivity().checkConnectivity();
+          if (results.contains(ConnectivityResult.none) || results.isEmpty) {
+            blockReason = 'Offline';
+          } else if (!results.contains(ConnectivityResult.wifi) &&
+              !results.contains(ConnectivityResult.ethernet)) {
+            blockReason = 'Waiting for Wi-Fi';
+          }
+        } catch (_) {
+          // If platform connectivity check is unavailable, fail open.
+        }
+      }
+      if (_disposed || _paused) return;
+      if (blockReason != null) {
+        if (_pausedReason != blockReason) {
+          _pausedReason = blockReason;
+          _notify();
+        }
+        return;
+      }
+      if (_pausedReason != null) {
+        _pausedReason = null;
+        _notify();
+      }
+      _launchAvailableTasks();
+    } finally {
+      _checkingNetwork = false;
+    }
+  }
+
+  void _launchAvailableTasks() {
     if (_disposed || _paused) return;
     _queue.removeWhere((t) => t.cancelled);
 
@@ -841,6 +1137,7 @@ class DownloadService extends ChangeNotifier {
           _activeBySource.remove(sourceId);
           _activeFutures.remove(sourceId);
         }
+        unawaited(_persistQueue());
         _notify();
         if (!_disposed && !_paused) {
           _pump();
@@ -879,11 +1176,58 @@ class DownloadService extends ChangeNotifier {
     }
   }
 
+  static const List<Duration> _pageRetryDelays = [
+    Duration(seconds: 2),
+    Duration(seconds: 4),
+    Duration(seconds: 8),
+  ];
+
+  static bool _isNonRetryableError(Object error) {
+    if (error is DioException) {
+      final code = error.response?.statusCode;
+      if (code == 401 || code == 403 || code == 404) return true;
+    }
+    return false;
+  }
+
+  Future<Uint8List> _fetchPageWithRetry({
+    required String url,
+    required _Task task,
+    required CancelToken cancelToken,
+    required int window,
+  }) async {
+    for (var attempt = 0; ; attempt++) {
+      if (task.cancelled || cancelToken.isCancelled || _disposed) {
+        throw const _CancelledException();
+      }
+      try {
+        return await _fetchPageWithHostWindow(
+          url: url,
+          task: task,
+          cancelToken: cancelToken,
+          window: window,
+        );
+      } on _CancelledException {
+        rethrow;
+      } catch (e) {
+        if (task.cancelled ||
+            cancelToken.isCancelled ||
+            _disposed ||
+            _isNonRetryableError(e) ||
+            attempt >= _pageRetryDelays.length) {
+          rethrow;
+        }
+        await _delay(_pageRetryDelays[attempt]);
+      }
+    }
+  }
+
   Future<void> _process(_Task task) async {
     final key = task.key;
     final chapter = task.chapter;
     final dir = Directory(
         '${root.path}/${_sanitize(key)}/${_sanitize(chapter.id)}');
+    final tmpDir = Directory('${dir.path}_tmp');
     try {
       await store.recordTitle(key,
           sourceId: task.source.id,
@@ -909,7 +1253,7 @@ class DownloadService extends ChangeNotifier {
       }
 
       _failureMessages.remove('$key\x00${chapter.id}');
-      await dir.create(recursive: true);
+      await tmpDir.create(recursive: true);
       task.total = urls.length;
       task.done = 0;
 
@@ -919,13 +1263,19 @@ class DownloadService extends ChangeNotifier {
       final window = maxConcurrentPagesPerHost;
       if (window <= 1 || urls.length <= 1) {
         for (var i = 0; i < urls.length; i++) {
-          final bytes = await _fetchPageWithHostWindow(
+          final file = File('${tmpDir.path}/$i${_extOf(urls[i])}');
+          if (file.existsSync() && file.lengthSync() > 0) {
+            total += file.lengthSync();
+            task.done = i + 1;
+            _notify();
+            continue;
+          }
+          final bytes = await _fetchPageWithRetry(
             url: urls[i],
             task: task,
             cancelToken: task.cancelToken,
             window: window,
           );
-          final file = File('${dir.path}/$i${_extOf(urls[i])}');
           await file.writeAsBytes(bytes, flush: true);
           total += bytes.length;
           task.done = i + 1;
@@ -957,14 +1307,20 @@ class DownloadService extends ChangeNotifier {
             final i = nextIndex++;
             if (i >= urls.length) return;
             try {
-              final bytes = await _fetchPageWithHostWindow(
+              final file = File('${tmpDir.path}/$i${_extOf(urls[i])}');
+              if (file.existsSync() && file.lengthSync() > 0) {
+                total += file.lengthSync();
+                task.done++;
+                _notify();
+                continue;
+              }
+              final bytes = await _fetchPageWithRetry(
                 url: urls[i],
                 task: task,
                 cancelToken: batchCancel,
                 window: window,
               );
               if (task.cancelled || _disposed || firstError != null) return;
-              final file = File('${dir.path}/$i${_extOf(urls[i])}');
               await file.writeAsBytes(bytes, flush: true);
               total += bytes.length;
               task.done++;
@@ -997,6 +1353,30 @@ class DownloadService extends ChangeNotifier {
           Error.throwWithStackTrace(firstError!, firstStack!);
         }
       }
+
+      // Emit ComicInfo.xml sidecar before atomically promoting _tmp -> dir.
+      try {
+        final comicInfo = buildComicInfoXml(
+          series: task.entry.title,
+          title: chapter.title,
+          number: chapter.number,
+          writers: task.entry.authors,
+          pencillers: task.entry.artists,
+          genres: task.entry.genres,
+          summary: task.entry.description,
+          scanlator: chapter.scanlator,
+          publishedAt: chapter.publishedAt,
+          pageCount: urls.length,
+        );
+        await File('${tmpDir.path}/ComicInfo.xml')
+            .writeAsString(comicInfo, flush: true);
+      } catch (_) {}
+
+      if (await dir.exists()) {
+        await dir.delete(recursive: true);
+      }
+      await tmpDir.rename(dir.path);
+
       await store.recordChapter(key, chapter.id,
           label: chapter.label,
           number: chapter.number,
@@ -1018,21 +1398,26 @@ class DownloadService extends ChangeNotifier {
       await _pruneTitleIfUnused(key, task);
       _notify();
     } on _CancelledException {
+      await _deleteDir(tmpDir);
       await _deleteDir(dir);
       await _pruneTitleIfUnused(key, task);
     } on DioException catch (e) {
       if (e.type == DioExceptionType.cancel || task.cancelled) {
+        await _deleteDir(tmpDir);
         await _deleteDir(dir);
         await _pruneTitleIfUnused(key, task);
       } else {
-        await _deleteDir(dir);
+        // Keep tmpDir on transient failure so re-enqueue resumes downloaded pages.
         _failedBatchCount++;
         _failed.add('$key\x00${chapter.id}');
         await _pruneTitleIfUnused(key, task);
       }
     } catch (_) {
-      await _deleteDir(dir);
-      if (!task.cancelled) {
+      if (task.cancelled) {
+        await _deleteDir(tmpDir);
+        await _deleteDir(dir);
+      } else {
+        // Keep tmpDir on transient failure so re-enqueue resumes downloaded pages.
         _failedBatchCount++;
         _failed.add('$key\x00${chapter.id}');
       }
@@ -1214,6 +1599,7 @@ class DownloadService extends ChangeNotifier {
 void _sweepOrphansOnWorker(
   String rootPath,
   Map<String, Map<String, int>> expected,
+  Set<String> preserveTmpDirs,
 ) {
   final rootDir = Directory(rootPath);
   if (!rootDir.existsSync()) return;
@@ -1223,6 +1609,12 @@ void _sweepOrphansOnWorker(
     final dirName = entity.path.split(Platform.pathSeparator).last;
     final chapters = expected[dirName];
     if (chapters == null) {
+      final hasPreservedTmp = entity.listSync().any((sub) {
+        if (sub is! Directory) return false;
+        final subName = sub.path.split(Platform.pathSeparator).last;
+        return preserveTmpDirs.contains('$dirName/$subName');
+      });
+      if (hasPreservedTmp) continue;
       try {
         entity.deleteSync(recursive: true);
       } catch (_) {}
@@ -1233,11 +1625,16 @@ void _sweepOrphansOnWorker(
       if (chapterDir is! Directory) continue;
       final chapterDirName =
           chapterDir.path.split(Platform.pathSeparator).last;
+      if (chapterDirName.endsWith('_tmp') &&
+          preserveTmpDirs.contains('$dirName/$chapterDirName')) {
+        continue;
+      }
       final pageCount = chapters[chapterDirName] ?? 0;
 
       for (final file in chapterDir.listSync()) {
         if (file is! File) continue;
         final name = file.path.split(Platform.pathSeparator).last;
+        if (name == 'ComicInfo.xml' && pageCount > 0) continue;
         final dot = name.indexOf('.');
         final idx = dot <= 0 ? null : int.tryParse(name.substring(0, dot));
         if (idx == null || idx < 0 || idx >= pageCount) {

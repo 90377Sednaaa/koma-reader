@@ -17,6 +17,7 @@ class MihonPreferencesSnapshot {
     required this.repoSourcesByPkg,
     required this.signaturesByPkg,
     this.repoMetadataByUrl = const {},
+    this.repoNamesByPkg = const {},
   });
 
   final List<String>? repos;
@@ -29,6 +30,7 @@ class MihonPreferencesSnapshot {
   final Map<String, List<MihonSourceInfo>> repoSourcesByPkg;
   final Map<String, String> signaturesByPkg;
   final Map<String, MihonRepoMetadata> repoMetadataByUrl;
+  final Map<String, String> repoNamesByPkg;
 }
 
 /// Encapsulates all SharedPreferences persistence for [MihonExtensionService].
@@ -48,9 +50,11 @@ class MihonPreferences {
   static const String pkgSourcesCachePrefKey = 'mihon_pkg_sources_cache';
   static const String pkgSignaturesCachePrefKey = 'mihon_pkg_signatures';
   static const String repoMetadataCachePrefKey = 'mihon_repo_metadata_v1';
+  static const String pkgRepoNamesCachePrefKey = 'mihon_pkg_repo_names_v1';
 
   String? _lastPersistedSourcesCache;
   String? _lastPersistedSignatures;
+  String? _lastPersistedRepoNames;
 
   /// Reads all persisted Mihon settings and caches in one `SharedPreferences`
   /// lookup.
@@ -121,6 +125,22 @@ class MihonPreferences {
       } catch (_) {}
     }
 
+    final repoNamesByPkg = <String, String>{};
+    final cachedRepoNamesJson = prefs.getString(pkgRepoNamesCachePrefKey);
+    if (cachedRepoNamesJson != null && cachedRepoNamesJson.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(cachedRepoNamesJson);
+        if (decoded is Map) {
+          for (final entry in decoded.entries) {
+            final value = entry.value;
+            if (value is String && value.trim().isNotEmpty) {
+              repoNamesByPkg[entry.key.toString()] = value.trim();
+            }
+          }
+        }
+      } catch (_) {}
+    }
+
     return MihonPreferencesSnapshot(
       repos: (savedRepos != null && savedRepos.isNotEmpty) ? savedRepos : null,
       excludedFromGlobalSearch: savedExcluded?.toSet() ?? <String>{},
@@ -136,6 +156,7 @@ class MihonPreferences {
       repoSourcesByPkg: repoSourcesByPkg,
       signaturesByPkg: signaturesByPkg,
       repoMetadataByUrl: repoMetadataByUrl,
+      repoNamesByPkg: repoNamesByPkg,
     );
   }
 
@@ -196,6 +217,7 @@ class MihonPreferences {
     required Set<String> installedPkgs,
     required Map<String, List<MihonSourceInfo>> repoSourcesByPkg,
     required Map<String, String> signaturesByPkg,
+    Map<String, String>? repoNamesByPkg,
   }) async {
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -220,11 +242,24 @@ class MihonPreferences {
         _lastPersistedSignatures = signatureEncoded;
         await prefs.setString(pkgSignaturesCachePrefKey, signatureEncoded);
       }
+      if (repoNamesByPkg != null) {
+        final repoNameMap = <String, String>{
+          for (final entry in repoNamesByPkg.entries)
+            if (installedPkgs.contains(entry.key) && entry.value.trim().isNotEmpty)
+              entry.key: entry.value.trim(),
+        };
+        final repoNamesEncoded = jsonEncode(repoNameMap);
+        if (repoNamesEncoded != _lastPersistedRepoNames) {
+          _lastPersistedRepoNames = repoNamesEncoded;
+          await prefs.setString(pkgRepoNamesCachePrefKey, repoNamesEncoded);
+        }
+      }
     } catch (_) {}
   }
 
   void resetDedupeCache() {
     _lastPersistedSourcesCache = null;
     _lastPersistedSignatures = null;
+    _lastPersistedRepoNames = null;
   }
 }

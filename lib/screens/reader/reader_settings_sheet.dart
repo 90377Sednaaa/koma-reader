@@ -1,11 +1,13 @@
 import 'dart:math' as math;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
 import '../../models/reader_background_color.dart';
 import '../../models/reader_color_filter.dart';
+import '../../models/reader_double_tap_zoom_speed.dart';
 import '../../models/reader_mode.dart';
+import '../../models/reader_page_turn_feel.dart';
 import '../../models/reader_scale_type.dart';
 import '../../models/reader_spread_mode.dart';
 import '../../models/reader_tap_zone_layout.dart';
@@ -43,6 +45,9 @@ class ReaderSettingsSheet extends StatefulWidget {
     this.colorFilter = ReaderColorFilter.none,
     this.pageTransitions = true,
     this.alwaysShowChapterTransition = true,
+    this.controlsTapSensitivity = kDefaultControlsTapSensitivity,
+    this.doubleTapZoomSpeed = ReaderDoubleTapZoomSpeed.fast,
+    this.pageTurnFeel = ReaderPageTurnFeel.smooth,
     required this.onModeChanged,
     required this.onResetMode,
     required this.onScaleTypeChanged,
@@ -67,6 +72,9 @@ class ReaderSettingsSheet extends StatefulWidget {
     this.onColorFilterChanged,
     this.onPageTransitionsChanged,
     this.onAlwaysShowChapterTransitionChanged,
+    this.onControlsTapSensitivityChanged,
+    this.onDoubleTapZoomSpeedChanged,
+    this.onPageTurnFeelChanged,
   });
 
   final ReaderMode currentMode;
@@ -93,6 +101,9 @@ class ReaderSettingsSheet extends StatefulWidget {
   final ReaderColorFilter colorFilter;
   final bool pageTransitions;
   final bool alwaysShowChapterTransition;
+  final double controlsTapSensitivity;
+  final ReaderDoubleTapZoomSpeed doubleTapZoomSpeed;
+  final ReaderPageTurnFeel pageTurnFeel;
 
   final ValueChanged<ReaderMode> onModeChanged;
   final VoidCallback onResetMode;
@@ -118,6 +129,9 @@ class ReaderSettingsSheet extends StatefulWidget {
   final ValueChanged<ReaderColorFilter>? onColorFilterChanged;
   final ValueChanged<bool>? onPageTransitionsChanged;
   final ValueChanged<bool>? onAlwaysShowChapterTransitionChanged;
+  final ValueChanged<double>? onControlsTapSensitivityChanged;
+  final ValueChanged<ReaderDoubleTapZoomSpeed>? onDoubleTapZoomSpeedChanged;
+  final ValueChanged<ReaderPageTurnFeel>? onPageTurnFeelChanged;
 
   @override
   State<ReaderSettingsSheet> createState() => _ReaderSettingsSheetState();
@@ -158,6 +172,9 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet>
   late ReaderColorFilter _colorFilter;
   late bool _pageTransitions;
   late bool _alwaysShowChapterTransition;
+  late double _controlsTapSensitivity;
+  late ReaderDoubleTapZoomSpeed _doubleTapZoomSpeed;
+  late ReaderPageTurnFeel _pageTurnFeel;
 
   @override
   void initState() {
@@ -192,6 +209,12 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet>
     _colorFilter = widget.colorFilter;
     _pageTransitions = widget.pageTransitions;
     _alwaysShowChapterTransition = widget.alwaysShowChapterTransition;
+    _controlsTapSensitivity = widget.controlsTapSensitivity.clamp(
+      kMinControlsTapSensitivity,
+      kMaxControlsTapSensitivity,
+    );
+    _doubleTapZoomSpeed = widget.doubleTapZoomSpeed;
+    _pageTurnFeel = widget.pageTurnFeel;
   }
 
   @override
@@ -286,6 +309,18 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet>
     if (widget.alwaysShowChapterTransition !=
         oldWidget.alwaysShowChapterTransition) {
       _alwaysShowChapterTransition = widget.alwaysShowChapterTransition;
+    }
+    if (widget.controlsTapSensitivity != oldWidget.controlsTapSensitivity) {
+      _controlsTapSensitivity = widget.controlsTapSensitivity.clamp(
+        kMinControlsTapSensitivity,
+        kMaxControlsTapSensitivity,
+      );
+    }
+    if (widget.doubleTapZoomSpeed != oldWidget.doubleTapZoomSpeed) {
+      _doubleTapZoomSpeed = widget.doubleTapZoomSpeed;
+    }
+    if (widget.pageTurnFeel != oldWidget.pageTurnFeel) {
+      _pageTurnFeel = widget.pageTurnFeel;
     }
   }
 
@@ -1028,6 +1063,82 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet>
                   widget.onAlwaysShowChapterTransitionChanged?.call(v);
                 },
               ),
+              _buildDivider(),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Page turn feel',
+                      style: KomaText.body.copyWith(
+                        color: colors.textPrimary,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        for (final feel in ReaderPageTurnFeel.values)
+                          _buildChoiceChip(
+                            key: ValueKey('reader_page_turn_feel_${feel.name}'),
+                            label: feel.label,
+                            selected: _pageTurnFeel == feel,
+                            colors: colors,
+                            onTap: () {
+                              setState(() => _pageTurnFeel = feel);
+                              widget.onPageTurnFeelChanged?.call(feel);
+                            },
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 14),
+                    Text(
+                      'Double-tap zoom speed',
+                      style: KomaText.body.copyWith(
+                        color: colors.textPrimary,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        for (final speed in ReaderDoubleTapZoomSpeed.values)
+                          _buildChoiceChip(
+                            key: ValueKey('reader_zoom_speed_${speed.name}'),
+                            label: speed.label,
+                            selected: _doubleTapZoomSpeed == speed,
+                            colors: colors,
+                            onTap: () {
+                              setState(() => _doubleTapZoomSpeed = speed);
+                              widget.onDoubleTapZoomSpeedChanged?.call(speed);
+                            },
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+              _buildDivider(),
+              _buildSliderRow(
+                sliderKey: const ValueKey('reader_controls_tap_sensitivity_slider'),
+                icon: Icons.touch_app_outlined,
+                label: 'Controls zone',
+                value: _controlsTapSensitivity,
+                min: kMinControlsTapSensitivity,
+                max: kMaxControlsTapSensitivity,
+                divisions: 8,
+                valueLabel: '${(_controlsTapSensitivity * 100).round()}%',
+                colors: colors,
+                onChanged: (v) {
+                  setState(() => _controlsTapSensitivity = v);
+                  widget.onControlsTapSensitivityChanged?.call(v);
+                },
+              ),
             ],
           ),
         ),
@@ -1151,6 +1262,9 @@ Future<void> showReaderSettingsSheet({
   ReaderColorFilter colorFilter = ReaderColorFilter.none,
   bool pageTransitions = true,
   bool alwaysShowChapterTransition = true,
+  double controlsTapSensitivity = kDefaultControlsTapSensitivity,
+  ReaderDoubleTapZoomSpeed doubleTapZoomSpeed = ReaderDoubleTapZoomSpeed.fast,
+  ReaderPageTurnFeel pageTurnFeel = ReaderPageTurnFeel.smooth,
   required ValueChanged<ReaderMode> onModeSelected,
   required VoidCallback onResetMode,
   required ValueChanged<ReaderScaleType> onScaleSelected,
@@ -1175,6 +1289,9 @@ Future<void> showReaderSettingsSheet({
   ValueChanged<ReaderColorFilter>? onColorFilterChanged,
   ValueChanged<bool>? onPageTransitionsChanged,
   ValueChanged<bool>? onAlwaysShowChapterTransitionChanged,
+  ValueChanged<double>? onControlsTapSensitivityChanged,
+  ValueChanged<ReaderDoubleTapZoomSpeed>? onDoubleTapZoomSpeedChanged,
+  ValueChanged<ReaderPageTurnFeel>? onPageTurnFeelChanged,
 }) {
   return showKomaSheetModal<void>(
     context: context,
@@ -1204,6 +1321,9 @@ Future<void> showReaderSettingsSheet({
       colorFilter: colorFilter,
       pageTransitions: pageTransitions,
       alwaysShowChapterTransition: alwaysShowChapterTransition,
+      controlsTapSensitivity: controlsTapSensitivity,
+      doubleTapZoomSpeed: doubleTapZoomSpeed,
+      pageTurnFeel: pageTurnFeel,
       onModeChanged: onModeSelected,
       onResetMode: onResetMode,
       onScaleTypeChanged: onScaleSelected,
@@ -1229,6 +1349,9 @@ Future<void> showReaderSettingsSheet({
       onPageTransitionsChanged: onPageTransitionsChanged,
       onAlwaysShowChapterTransitionChanged:
           onAlwaysShowChapterTransitionChanged,
+      onControlsTapSensitivityChanged: onControlsTapSensitivityChanged,
+      onDoubleTapZoomSpeedChanged: onDoubleTapZoomSpeedChanged,
+      onPageTurnFeelChanged: onPageTurnFeelChanged,
     ),
   );
 }

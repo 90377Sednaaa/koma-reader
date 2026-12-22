@@ -22,7 +22,7 @@ void main() {
     });
 
     test('REPEATING means the reader is reading again', () {
-      expect(trackerStatusFor('REPEATING'), TrackerStatus.reading);
+      expect(trackerStatusFor('REPEATING'), TrackerStatus.repeating);
     });
 
     test('null and unknown degrade to reading', () {

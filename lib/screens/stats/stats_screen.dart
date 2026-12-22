@@ -1,10 +1,11 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../../providers/bookmark_provider.dart';
 import '../../providers/catalog_provider.dart';
 import '../../services/mihon/mihon_extension_service.dart';
 import '../../services/read_event_store.dart';
+import '../../services/reading_history_store.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/koma_typography.dart';
 import '../../widgets/glass/glass.dart';
@@ -105,6 +106,22 @@ class _StatsScreenState extends State<StatsScreen> {
       final name = MihonExtensionService.instance.sourceNameForId(key);
       if (name != null) sourceNames[key] = name;
     }
+    final historyStore = ReadingHistoryStore.instance;
+    final recordedMs = selectedYear == null
+        ? historyStore.totalDurationMs
+        : historyStore.durationMsForRange(
+            DateTime(selectedYear, 1, 1),
+            DateTime(selectedYear + 1, 1, 1),
+          );
+    final readingDuration = resolveReadingDuration(
+      chaptersRead: stats.chaptersRead,
+      recordedDurationMs: recordedMs,
+    );
+    final durationHours = readingDuration.inHours;
+    final durationMinutes = readingDuration.inMinutes.remainder(60);
+    final durationLabel = durationHours > 0
+        ? '${durationHours}h ${durationMinutes}m'
+        : '${readingDuration.inMinutes}m';
     final displayYear = selectedYear ?? now.year;
     final weeks = activityWeeksForYear(events, year: displayYear, now: now);
     final colors = context.komaColors;
@@ -144,6 +161,40 @@ class _StatsScreenState extends State<StatsScreen> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             _BentoGrid(stats: stats, currentYear: now.year),
+            const SizedBox(height: 12),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              decoration: BoxDecoration(
+                color: colors.surface,
+                borderRadius: BorderRadius.circular(16),
+              ),
+              child: Row(
+                children: [
+                  Icon(Icons.schedule_rounded, size: 18, color: colors.textMuted),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      recordedMs > 0
+                          ? 'Recorded reading time'
+                          : 'Estimated reading time',
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: colors.textMuted,
+                      ),
+                    ),
+                  ),
+                  Text(
+                    durationLabel,
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w800,
+                      color: colors.textPrimary,
+                    ),
+                  ),
+                ],
+              ),
+            ),
             const SizedBox(height: 16),
             _StreakCard(
               current: stats.currentStreak,

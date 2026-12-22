@@ -54,7 +54,14 @@ class KomaDatabase {
   /// v6 promotes `updates` and `manga_metadata` out of `kv_store` JSON blobs
   /// into indexed per-key tables so update sweeps and metadata prefetching execute
   /// O(1) row writes with bounded SQL LRU eviction instead of rewriting full blobs.
-  static const int _dbVersion = 6;
+  /// v7 adds `update_errors` so library update failures persist with real
+  /// error types/messages across restarts and surface in `UpdateErrorsScreen`.
+  /// v8 adds `reading_history` for dedicated day-grouped reading history with
+  /// real session duration, enables `PRAGMA foreign_keys = ON`, adds FK cascade
+  /// on `downloads -> download_titles`, partial unread index on `chapters`,
+  /// and hot columns (`title`, `status`, `source_id`, `date_added_ms`) on
+  /// `bookmarks`.
+  static const int _dbVersion = 8;
 
   static const String _tableKv = 'kv_store';
 
@@ -80,6 +87,13 @@ class KomaDatabase {
   /// recency-indexed LRU eviction.
   static const String tableMangaMetadata = 'manga_metadata';
 
+  /// Persisted library update check errors, keyed by `bookmark_key`.
+  static const String tableUpdateErrors = 'update_errors';
+
+  /// Dedicated reading history rows with cumulative foreground read duration,
+  /// keyed by `(bookmark_key, chapter_id)`.
+  static const String tableReadingHistory = 'reading_history';
+
   /// Column list for [tableChapters], in `ChapterRecord` order.
   static const List<String> chapterColumns = [
     'bookmark_key',
@@ -103,6 +117,37 @@ class KomaDatabase {
   Database? _db;
   Future<Database?>? _opening;
   bool _unavailable = false;
+
+  static final Object _txnZoneKey = Object();
+
+  /// Active transaction executor scoped to the current [Zone] by
+  /// [runInTransaction], or null outside a transaction.
+  DatabaseExecutor? get activeTransaction =>
+      Zone.current[_txnZoneKey] as DatabaseExecutor?;
+
+  /// Returns the current Zone-scoped transaction executor when inside
+  /// [runInTransaction], otherwise opens the SQLite database (or returns null
+  /// in headless tests).
+  Future<DatabaseExecutor?> get executor async =>
+      activeTransaction ?? await _ensureOpen();
+
+  /// Runs [action] inside a single SQLite transaction propagated via [Zone] so
+  /// nested store helpers (`BookmarkStore`, `ChapterStore`, `ReadEventStore`,
+  /// `KomaDatabase.readString/writeString/remove`) share the same transaction
+  /// without deadlocking. Falls back to calling [action] directly when SQLite
+  /// is unavailable in headless tests.
+  Future<T> runInTransaction<T>(Future<T> Function() action) async {
+    if (activeTransaction != null) {
+      return action();
+    }
+    final db = await _ensureOpen();
+    if (db == null) {
+      return action();
+    }
+    return db.transaction<T>(
+      (txn) => runZoned(action, zoneValues: {_txnZoneKey: txn}),
+    );
+  }
 
   /// True once SQLite has been opened successfully in this process.
   bool get isOpen => _db != null && _db!.isOpen;
@@ -128,6 +173,10 @@ class KomaDatabase {
         options: OpenDatabaseOptions(
           version: _dbVersion,
           onConfigure: (db) async {
+            // Enable SQLite FK enforcement so cascading deletes work reliably.
+            try {
+              await db.execute('PRAGMA foreign_keys = ON');
+            } catch (_) {}
             // WAL allows concurrent reads while writing and reduces fsync stalls.
             // NORMAL synchronous + busy_timeout + MEMORY temp_store keep
             // concurrent download/update writes fast and lock-safe under WAL.
@@ -152,6 +201,8 @@ class KomaDatabase {
             await _createDownloadsTables(db);
             await _createUpdatesTable(db);
             await _createMangaMetadataTable(db);
+            await _createUpdateErrorsTable(db);
+            await _createReadingHistoryTable(db);
           },
           onUpgrade: (db, oldVersion, newVersion) async {
             if (oldVersion < 2) {
@@ -177,6 +228,15 @@ class KomaDatabase {
               await _createMangaMetadataTable(db);
               await _backfillMangaMetadata(db);
             }
+            if (oldVersion < 7) {
+              await _createUpdateErrorsTable(db);
+            }
+            if (oldVersion < 8) {
+              await _createReadingHistoryTable(db);
+              await _createUnreadChaptersIndex(db);
+              await _upgradeBookmarksHotColumns(db);
+              await _upgradeDownloadsForeignKey(db);
+            }
           },
         ),
       );
@@ -195,6 +255,168 @@ class KomaDatabase {
       }
       return null;
     }
+  }
+
+  static Future<void> _createUpdateErrorsTable(DatabaseExecutor db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS $tableUpdateErrors (
+        bookmark_key TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        cover_url TEXT NOT NULL,
+        source_id TEXT NOT NULL,
+        source_key TEXT NOT NULL,
+        error_type TEXT NOT NULL,
+        error_message TEXT NOT NULL,
+        occurred_at_ms INTEGER NOT NULL
+      )
+    ''');
+  }
+
+  static Future<void> _createReadingHistoryTable(DatabaseExecutor db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS $tableReadingHistory (
+        bookmark_key TEXT NOT NULL,
+        chapter_id TEXT NOT NULL,
+        title TEXT NOT NULL DEFAULT '',
+        cover_url TEXT NOT NULL DEFAULT '',
+        source_id TEXT NOT NULL DEFAULT '',
+        source_key TEXT NOT NULL DEFAULT '',
+        chapter_label TEXT NOT NULL DEFAULT '',
+        chapter_number REAL NOT NULL DEFAULT 0,
+        last_read_ms INTEGER NOT NULL,
+        read_duration_ms INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (bookmark_key, chapter_id)
+      )
+    ''');
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_reading_history_last_read '
+      'ON $tableReadingHistory (last_read_ms DESC)',
+    );
+  }
+
+  static Future<void> _createUnreadChaptersIndex(DatabaseExecutor db) async {
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_chapters_unread '
+      'ON $tableChapters (bookmark_key, source_order) WHERE read = 0',
+    );
+  }
+
+  static Future<void> _upgradeBookmarksHotColumns(DatabaseExecutor db) async {
+    final existing = await db.rawQuery(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?",
+      [tableBookmarks],
+    );
+    if (existing.isEmpty) {
+      await _createBookmarksTable(db);
+      return;
+    }
+    final cols = await db.rawQuery('PRAGMA table_info($tableBookmarks)');
+    final names = {for (final r in cols) '${r['name']}'};
+    if (!names.contains('title')) {
+      await db.execute(
+        "ALTER TABLE $tableBookmarks ADD COLUMN title TEXT NOT NULL DEFAULT ''",
+      );
+    }
+    if (!names.contains('status')) {
+      await db.execute(
+        "ALTER TABLE $tableBookmarks ADD COLUMN status TEXT NOT NULL DEFAULT ''",
+      );
+    }
+    if (!names.contains('source_id')) {
+      await db.execute(
+        "ALTER TABLE $tableBookmarks ADD COLUMN source_id TEXT NOT NULL DEFAULT ''",
+      );
+    }
+    if (!names.contains('date_added_ms')) {
+      await db.execute(
+        'ALTER TABLE $tableBookmarks ADD COLUMN date_added_ms INTEGER NOT NULL DEFAULT 0',
+      );
+    }
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_bookmarks_status_source '
+      'ON $tableBookmarks (status, source_id)',
+    );
+    // Backfill hot columns from existing JSON payloads.
+    final rows = await db.query(
+      tableBookmarks,
+      columns: ['key', 'payload', 'updated_at_ms'],
+    );
+    if (rows.isEmpty) return;
+    final batch = db.batch();
+    for (final row in rows) {
+      final key = row['key'] as String?;
+      final raw = row['payload'] as String?;
+      if (key == null || raw == null || raw.isEmpty) continue;
+      try {
+        final decoded = jsonDecode(raw);
+        if (decoded is! Map) continue;
+        final updatedMs = (row['updated_at_ms'] as num?)?.toInt() ?? 0;
+        batch.update(
+          tableBookmarks,
+          {
+            'title': '${decoded['title'] ?? ''}',
+            'status': '${decoded['status'] ?? ''}',
+            'source_id': '${decoded['sourceId'] ?? ''}',
+            'date_added_ms':
+                (decoded['dateAddedMs'] as num?)?.toInt() ?? updatedMs,
+          },
+          where: 'key = ?',
+          whereArgs: [key],
+        );
+      } catch (_) {}
+    }
+    await batch.commit(noResult: true);
+  }
+
+  static Future<void> _upgradeDownloadsForeignKey(DatabaseExecutor db) async {
+    final existingTitles = await db.rawQuery(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?",
+      [tableDownloadTitles],
+    );
+    final existingDownloads = await db.rawQuery(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?",
+      [tableDownloads],
+    );
+    if (existingTitles.isEmpty || existingDownloads.isEmpty) {
+      await _createDownloadsTables(db);
+      return;
+    }
+    await db.execute(
+      'DELETE FROM $tableDownloads '
+      'WHERE bookmark_key NOT IN (SELECT bookmark_key FROM $tableDownloadTitles)',
+    );
+    await db.execute('DROP TABLE IF EXISTS ${tableDownloads}_v8_tmp');
+    await db.execute('''
+      CREATE TABLE ${tableDownloads}_v8_tmp (
+        bookmark_key TEXT NOT NULL,
+        chapter_id TEXT NOT NULL,
+        chapter_label TEXT NOT NULL DEFAULT '',
+        chapter_number REAL NOT NULL DEFAULT 0,
+        pages_json TEXT NOT NULL DEFAULT '[]',
+        groups_json TEXT,
+        bytes INTEGER NOT NULL DEFAULT 0,
+        downloaded_at_ms INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (bookmark_key, chapter_id),
+        FOREIGN KEY (bookmark_key) REFERENCES $tableDownloadTitles (bookmark_key) ON DELETE CASCADE
+      )
+    ''');
+    await db.execute('''
+      INSERT OR IGNORE INTO ${tableDownloads}_v8_tmp (
+        bookmark_key, chapter_id, chapter_label, chapter_number,
+        pages_json, groups_json, bytes, downloaded_at_ms
+      )
+      SELECT bookmark_key, chapter_id, chapter_label, chapter_number,
+             pages_json, groups_json, bytes, downloaded_at_ms
+      FROM $tableDownloads
+    ''');
+    await db.execute('DROP TABLE $tableDownloads');
+    await db.execute(
+      'ALTER TABLE ${tableDownloads}_v8_tmp RENAME TO $tableDownloads',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_downloads_bookmark '
+      'ON $tableDownloads (bookmark_key)',
+    );
   }
 
   /// The open database, or null when SQLite is unavailable.
@@ -236,6 +458,7 @@ class KomaDatabase {
       'CREATE INDEX idx_chapters_bookmark_order '
       'ON $tableChapters (bookmark_key, source_order)',
     );
+    await _createUnreadChaptersIndex(db);
   }
 
   static Future<void> _addChapterMemoColumnIfMissing(
@@ -253,9 +476,17 @@ class KomaDatabase {
       CREATE TABLE $tableBookmarks (
         key TEXT PRIMARY KEY,
         payload TEXT NOT NULL,
-        updated_at_ms INTEGER NOT NULL DEFAULT 0
+        updated_at_ms INTEGER NOT NULL DEFAULT 0,
+        title TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT '',
+        source_id TEXT NOT NULL DEFAULT '',
+        date_added_ms INTEGER NOT NULL DEFAULT 0
       )
     ''');
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_bookmarks_status_source '
+      'ON $tableBookmarks (status, source_id)',
+    );
   }
 
   static Future<void> _createReadingEventsTable(DatabaseExecutor db) async {
@@ -296,7 +527,8 @@ class KomaDatabase {
         groups_json TEXT,
         bytes INTEGER NOT NULL DEFAULT 0,
         downloaded_at_ms INTEGER NOT NULL DEFAULT 0,
-        PRIMARY KEY (bookmark_key, chapter_id)
+        PRIMARY KEY (bookmark_key, chapter_id),
+        FOREIGN KEY (bookmark_key) REFERENCES $tableDownloadTitles (bookmark_key) ON DELETE CASCADE
       )
     ''');
     await db.execute(
@@ -805,7 +1037,7 @@ class KomaDatabase {
     String? legacyKey,
   }) async {
     final effectiveLegacyKey = legacyKey ?? key;
-    final db = await _ensureOpen();
+    final db = await executor;
     if (db == null) {
       final prefs = legacyPrefs ?? await SharedPreferences.getInstance();
       return prefs.getString(effectiveLegacyKey);
@@ -857,7 +1089,7 @@ class KomaDatabase {
     SharedPreferences? fallbackPrefs,
     String? legacyKey,
   }) async {
-    final db = await _ensureOpen();
+    final db = await executor;
     if (db == null) {
       final prefs = fallbackPrefs ?? await SharedPreferences.getInstance();
       await prefs.setString(legacyKey ?? key, value);
@@ -880,7 +1112,7 @@ class KomaDatabase {
     SharedPreferences? fallbackPrefs,
     String? legacyKey,
   }) async {
-    final db = await _ensureOpen();
+    final db = await executor;
     if (db == null) {
       final prefs = fallbackPrefs ?? await SharedPreferences.getInstance();
       await prefs.remove(legacyKey ?? key);

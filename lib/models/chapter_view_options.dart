@@ -228,15 +228,17 @@ List<Chapter> filterChaptersForReading(
 /// Filters [chapters] for the Detail screen chapter list & bulk actions.
 ///
 /// Composes [ChapterViewOptions.unreadOnly], [ChapterViewOptions.downloadedOnly],
-/// and [ChapterViewOptions.hiddenOrigins].
+/// [ChapterViewOptions.bookmarkedOnly], and [ChapterViewOptions.hiddenOrigins].
 List<Chapter> filterChaptersForView(
   List<Chapter> chapters,
   ChapterViewOptions options, {
   bool Function(Chapter)? isRead,
   bool Function(Chapter)? isDownloaded,
+  bool Function(Chapter)? isBookmarked,
 }) {
   if (!options.unreadOnly &&
       !options.downloadedOnly &&
+      !options.bookmarkedOnly &&
       options.hiddenOrigins.isEmpty) {
     return chapters;
   }
@@ -244,6 +246,7 @@ List<Chapter> filterChaptersForView(
     for (final chapter in chapters)
       if ((!options.unreadOnly || !(isRead?.call(chapter) ?? false)) &&
           (!options.downloadedOnly || (isDownloaded?.call(chapter) ?? false)) &&
+          (!options.bookmarkedOnly || (isBookmarked?.call(chapter) ?? false)) &&
           chapterPassesOriginFilter(chapter, options.hiddenOrigins))
         chapter,
   ];
@@ -336,6 +339,7 @@ class ChapterViewOptions {
     this.ascending = false,
     this.unreadOnly = false,
     this.downloadedOnly = false,
+    this.bookmarkedOnly = false,
     this.displayMode = ChapterDisplayMode.sourceTitle,
     this.hiddenOrigins = const <String>{},
   });
@@ -349,6 +353,9 @@ class ChapterViewOptions {
   /// Hide chapters that are not downloaded yet.
   final bool downloadedOnly;
 
+  /// Hide chapters that are not bookmarked.
+  final bool bookmarkedOnly;
+
   /// How a row spells its label.
   final ChapterDisplayMode displayMode;
 
@@ -360,6 +367,7 @@ class ChapterViewOptions {
       ascending ||
       unreadOnly ||
       downloadedOnly ||
+      bookmarkedOnly ||
       hiddenOrigins.isNotEmpty ||
       displayMode != ChapterDisplayMode.sourceTitle;
 
@@ -367,6 +375,7 @@ class ChapterViewOptions {
     bool? ascending,
     bool? unreadOnly,
     bool? downloadedOnly,
+    bool? bookmarkedOnly,
     ChapterDisplayMode? displayMode,
     Set<String>? hiddenOrigins,
   }) {
@@ -374,6 +383,7 @@ class ChapterViewOptions {
       ascending: ascending ?? this.ascending,
       unreadOnly: unreadOnly ?? this.unreadOnly,
       downloadedOnly: downloadedOnly ?? this.downloadedOnly,
+      bookmarkedOnly: bookmarkedOnly ?? this.bookmarkedOnly,
       displayMode: displayMode ?? this.displayMode,
       hiddenOrigins: hiddenOrigins ?? this.hiddenOrigins,
     );
@@ -383,6 +393,7 @@ class ChapterViewOptions {
         'ascending': ascending,
         'unreadOnly': unreadOnly,
         'downloadedOnly': downloadedOnly,
+        'bookmarkedOnly': bookmarkedOnly,
         'displayMode': displayMode.name,
         'hiddenOrigins': hiddenOrigins.toList(),
       };
@@ -393,6 +404,7 @@ class ChapterViewOptions {
       ascending: json['ascending'] == true,
       unreadOnly: json['unreadOnly'] == true,
       downloadedOnly: json['downloadedOnly'] == true,
+      bookmarkedOnly: json['bookmarkedOnly'] == true,
       displayMode: ChapterDisplayMode.values.firstWhere(
         (mode) => mode.name == json['displayMode'],
         orElse: () => ChapterDisplayMode.sourceTitle,
@@ -410,6 +422,7 @@ class ChapterViewOptions {
       other.ascending == ascending &&
       other.unreadOnly == unreadOnly &&
       other.downloadedOnly == downloadedOnly &&
+      other.bookmarkedOnly == bookmarkedOnly &&
       other.displayMode == displayMode &&
       setEquals(other.hiddenOrigins, hiddenOrigins);
 
@@ -418,6 +431,7 @@ class ChapterViewOptions {
         ascending,
         unreadOnly,
         downloadedOnly,
+        bookmarkedOnly,
         displayMode,
         Object.hashAllUnordered(hiddenOrigins),
       );

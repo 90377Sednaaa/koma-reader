@@ -5,6 +5,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Call
+import okhttp3.CacheControl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
@@ -175,7 +176,10 @@ class NativeImageCache(
         val parent = target.parentFile
         if (parent != null && !parent.exists()) parent.mkdirs()
 
-        val call = client.newCall(request)
+        val noStoreRequest = request.newBuilder()
+            .cacheControl(NO_STORE_CACHE_CONTROL)
+            .build()
+        val call = client.newCall(noStoreRequest)
         entry.callRef.set(call)
         val shouldCancel = synchronized(tagLock) { entry.tagCounts.isEmpty() }
         if (shouldCancel) {
@@ -194,7 +198,20 @@ class NativeImageCache(
                 if (!response.isSuccessful) {
                     throw IOException("HTTP ${response.code} fetching image")
                 }
+                val contentType = response.header("Content-Type")
+                    ?.substringBefore(';')
+                    ?.trim()
+                    ?.lowercase()
+                    .orEmpty()
+                if (contentType.startsWith("text/") ||
+                    contentType == "application/json" ||
+                    contentType == "application/xml"
+                ) {
+                    throw IOException("Invalid image Content-Type: $contentType")
+                }
                 val body = response.body
+                val header = ByteArray(16)
+                var headerLen = 0
                 var written = 0L
                 body.byteStream().use { input ->
                     FileOutputStream(tmp).use { output ->
@@ -202,6 +219,11 @@ class NativeImageCache(
                         while (true) {
                             val read = input.read(buffer)
                             if (read <= 0) break
+                            if (headerLen < header.size) {
+                                val toCopy = minOf(read, header.size - headerLen)
+                                System.arraycopy(buffer, 0, header, headerLen, toCopy)
+                                headerLen += toCopy
+                            }
                             output.write(buffer, 0, read)
                             written += read
                         }
@@ -210,6 +232,9 @@ class NativeImageCache(
                 }
                 if (written <= 0L) {
                     throw IOException("Empty image response")
+                }
+                if (!isSupportedImageHeader(header, headerLen)) {
+                    throw IOException("Invalid image data (non-image payload)")
                 }
             }
             // Atomic replace on POSIX/Android without deleting target first.
@@ -307,6 +332,48 @@ class NativeImageCache(
 
     companion object {
         private const val DEFAULT_TAG = "__default__"
+        internal val NO_STORE_CACHE_CONTROL: CacheControl =
+            CacheControl.Builder().noStore().build()
+
+        internal fun isSupportedImageHeader(header: ByteArray, length: Int): Boolean {
+            if (length < 2) return false
+            fun u(i: Int): Int = header[i].toInt() and 0xFF
+            // JPEG: FF D8 FF
+            if (length >= 3 && u(0) == 0xFF && u(1) == 0xD8 && u(2) == 0xFF) return true
+            // PNG: 89 50 4E 47
+            if (length >= 4 && u(0) == 0x89 && u(1) == 0x50 && u(2) == 0x4E && u(3) == 0x47) return true
+            // GIF: GIF8 (47 49 46 38)
+            if (length >= 4 && u(0) == 0x47 && u(1) == 0x49 && u(2) == 0x46 && u(3) == 0x38) return true
+            // WebP: RIFF....WEBP
+            if (length >= 12 &&
+                u(0) == 0x52 && u(1) == 0x49 && u(2) == 0x46 && u(3) == 0x46 &&
+                u(8) == 0x57 && u(9) == 0x45 && u(10) == 0x42 && u(11) == 0x50
+            ) {
+                return true
+            }
+            // BMP: BM (42 4D)
+            if (u(0) == 0x42 && u(1) == 0x4D) return true
+            // AVIF / HEIF: ....ftyp<brand>
+            if (length >= 12 &&
+                u(4) == 0x66 && u(5) == 0x74 && u(6) == 0x79 && u(7) == 0x70
+            ) {
+                val brand = String(header, 8, 4, Charsets.US_ASCII)
+                if (brand in setOf("avif", "avis", "heic", "heix", "hevc", "mif1", "msf1")) {
+                    return true
+                }
+            }
+            // JXL codestream: FF 0A
+            if (u(0) == 0xFF && u(1) == 0x0A) return true
+            // JXL container: 00 00 00 0C 4A 58 4C 20 0D 0A 87 0A
+            if (length >= 12 &&
+                u(0) == 0x00 && u(1) == 0x00 && u(2) == 0x00 && u(3) == 0x0C &&
+                u(4) == 0x4A && u(5) == 0x58 && u(6) == 0x4C && u(7) == 0x20 &&
+                u(8) == 0x0D && u(9) == 0x0A && u(10) == 0x87 && u(11) == 0x0A
+            ) {
+                return true
+            }
+            return false
+        }
 
         internal fun sha256Hex(input: String): String {
             val digest = MessageDigest.getInstance("SHA-256")

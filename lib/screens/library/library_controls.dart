@@ -7,7 +7,17 @@ String _sortLabel(LibrarySort sort) => switch (sort) {
       LibrarySort.totalChapters => 'Total chapters',
       LibrarySort.unreadCount => 'Unread count',
       LibrarySort.progress => 'Progress',
+      LibrarySort.dateAdded => 'Date added',
+      LibrarySort.trackerMean => 'Tracker score',
       LibrarySort.random => 'Random',
+    };
+
+String _groupByLabel(LibraryGroupBy group) => switch (group) {
+      LibraryGroupBy.defaultCategories => 'Categories',
+      LibraryGroupBy.status => 'Status',
+      LibraryGroupBy.source => 'Source',
+      LibraryGroupBy.tracker => 'Tracker',
+      LibraryGroupBy.ungrouped => 'Ungrouped',
     };
 
 String _displayModeLabel(LibraryDisplayMode mode) => switch (mode) {
@@ -459,30 +469,30 @@ class _FilterTab extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          _SheetCheckboxRow(
+          _TriStateFilterRow(
             label: downloadedLabel,
-            value: query.downloadedOnly,
-            onChanged: (v) => onChanged(query.copyWith(downloadedOnly: v)),
+            state: query.downloadedFilter,
+            onChanged: (s) => onChanged(query.copyWith(downloadedFilter: s)),
           ),
-          _SheetCheckboxRow(
+          _TriStateFilterRow(
             label: 'Unread',
-            value: query.unreadOnly,
-            onChanged: (v) => onChanged(query.copyWith(unreadOnly: v)),
+            state: query.unreadFilter,
+            onChanged: (s) => onChanged(query.copyWith(unreadFilter: s)),
           ),
-          _SheetCheckboxRow(
+          _TriStateFilterRow(
             label: 'Started',
-            value: query.startedOnly,
-            onChanged: (v) => onChanged(query.copyWith(startedOnly: v)),
+            state: query.startedFilter,
+            onChanged: (s) => onChanged(query.copyWith(startedFilter: s)),
           ),
-          _SheetCheckboxRow(
+          _TriStateFilterRow(
             label: 'Tracked',
-            value: query.trackedOnly,
-            onChanged: (v) => onChanged(query.copyWith(trackedOnly: v)),
+            state: query.trackedFilter,
+            onChanged: (s) => onChanged(query.copyWith(trackedFilter: s)),
           ),
-          _SheetCheckboxRow(
+          _TriStateFilterRow(
             label: 'New chapters',
-            value: query.newChaptersOnly,
-            onChanged: (v) => onChanged(query.copyWith(newChaptersOnly: v)),
+            state: query.newChaptersFilter,
+            onChanged: (s) => onChanged(query.copyWith(newChaptersFilter: s)),
           ),
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 10),
@@ -508,6 +518,33 @@ class _FilterTab extends StatelessWidget {
                   label: option.$1,
                   selected: query.statusFilters.contains(option.$2),
                   onTap: () => _toggleStatus(option.$2),
+                ),
+            ],
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 10),
+            child: Divider(
+              height: 1,
+              color: context.komaHairline(Colors.white.withValues(alpha: 0.08)),
+            ),
+          ),
+          Text(
+            'Group by',
+            style: context.komaText.label.copyWith(
+              fontWeight: FontWeight.w700,
+              color: colors.textMuted,
+            ),
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final group in LibraryGroupBy.values)
+                _StatusPill(
+                  label: _groupByLabel(group),
+                  selected: query.groupBy == group,
+                  onTap: () => onChanged(query.copyWith(groupBy: group)),
                 ),
             ],
           ),
@@ -756,6 +793,12 @@ class _DisplayTab extends StatelessWidget {
             onChanged: (v) =>
                 onChanged(prefs.copyWith(showNewChaptersBadge: v)),
           ),
+          _SheetCheckboxRow(
+            label: 'Continue play button',
+            value: prefs.showContinueButton,
+            onChanged: (v) =>
+                onChanged(prefs.copyWith(showContinueButton: v)),
+          ),
           const SizedBox(height: 10),
           Text(
             'Tabs',
@@ -776,6 +819,82 @@ class _DisplayTab extends StatelessWidget {
             onChanged: (v) => onChanged(prefs.copyWith(showItemCount: v)),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _TriStateFilterRow extends StatelessWidget {
+  const _TriStateFilterRow({
+    required this.label,
+    required this.state,
+    required this.onChanged,
+  });
+
+  final String label;
+  final LibraryFilterState state;
+  final ValueChanged<LibraryFilterState> onChanged;
+
+  LibraryFilterState get _next => switch (state) {
+        LibraryFilterState.off => LibraryFilterState.include,
+        LibraryFilterState.include => LibraryFilterState.exclude,
+        LibraryFilterState.exclude => LibraryFilterState.off,
+      };
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.komaColors;
+    final bool? checkboxValue = switch (state) {
+      LibraryFilterState.off => false,
+      LibraryFilterState.include => true,
+      LibraryFilterState.exclude => null,
+    };
+    return InkWell(
+      onTap: () => onChanged(_next),
+      borderRadius: BorderRadius.circular(10),
+      child: SizedBox(
+        height: 42,
+        child: Row(
+          children: [
+            SizedBox(
+              width: 24,
+              height: 24,
+              child: Checkbox(
+                tristate: true,
+                value: checkboxValue,
+                onChanged: (_) => onChanged(_next),
+                activeColor: state == LibraryFilterState.exclude
+                    ? AppColors.danger
+                    : colors.primary,
+                side: BorderSide(
+                  color: colors.textMuted.withValues(alpha: 0.65),
+                  width: 1.6,
+                ),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(4),
+                ),
+              ),
+            ),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Text(
+                label,
+                style: context.komaText.body.copyWith(
+                  fontWeight: FontWeight.w500,
+                  color: colors.textPrimary,
+                ),
+              ),
+            ),
+            if (state == LibraryFilterState.exclude)
+              Text(
+                'Excluded',
+                style: context.komaText.meta.copyWith(
+                  color: AppColors.danger,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }
@@ -836,26 +955,35 @@ class _SheetCheckboxRow extends StatelessWidget {
 }
 
 
-/// Category assignment sheet content: known-category checkboxes plus a
-/// free-text Add row. Owns its TextEditingController - the sheet stays
+/// Category assignment sheet content: tri-state checkboxes for bulk edits
+/// (`true` = all selected, `null` = mixed/preserve, `false` = none/remove)
+/// plus a free-text Add row. Owns its TextEditingController - the sheet stays
 /// mounted through its exit animation, so the controller must too.
 class _CategorySheet extends StatefulWidget {
   const _CategorySheet({
     required this.selectedCount,
-    required this.initialChecked,
+    required this.initialAll,
+    required this.initialPartial,
     required this.onApply,
   });
 
   final int selectedCount;
-  final Set<String> initialChecked;
-  final ValueChanged<Set<String>> onApply;
+  final Set<String> initialAll;
+  final Set<String> initialPartial;
+  final void Function(Set<String> toAdd, Set<String> toRemove) onApply;
 
   @override
   State<_CategorySheet> createState() => _CategorySheetState();
 }
 
 class _CategorySheetState extends State<_CategorySheet> {
-  late final Set<String> _checked = {...widget.initialChecked};
+  late final Map<String, bool?> _state = {
+    for (final name in widget.initialAll) name: true,
+    for (final name in widget.initialPartial) name: null,
+  };
+  late final Set<String> _initiallyPartial = {
+    for (final name in widget.initialPartial) name.toLowerCase(),
+  };
   final TextEditingController _newController = TextEditingController();
 
   @override
@@ -864,13 +992,13 @@ class _CategorySheetState extends State<_CategorySheet> {
     super.dispose();
   }
 
-  /// Known rows = provider-ordered names plus anything just added here.
+  /// Known rows = provider-ordered names plus anything tracked here.
   List<String> get _known {
     final provider = context.read<BookmarkProvider>();
     final ordered = List<String>.from(provider.categoryNames);
     final seenLower = ordered.map((c) => c.toLowerCase()).toSet();
     final extras = <String>[
-      for (final name in _checked)
+      for (final name in _state.keys)
         if (seenLower.add(name.toLowerCase())) name,
     ]..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
     return [...ordered, ...extras];
@@ -885,9 +1013,41 @@ class _CategorySheetState extends State<_CategorySheet> {
       orElse: () => input,
     );
     setState(() {
-      _checked.add(match);
+      _state[match] = true;
       _newController.clear();
     });
+  }
+
+  void _toggleCategory(String name) {
+    final current = _state[name];
+    final wasPartial = _initiallyPartial.contains(name.toLowerCase());
+    setState(() {
+      if (wasPartial) {
+        // Mixed -> add to all -> remove from all -> preserve mixed.
+        if (current == null) {
+          _state[name] = true;
+        } else if (current == true) {
+          _state[name] = false;
+        } else {
+          _state[name] = null;
+        }
+      } else {
+        _state[name] = current == true ? false : true;
+      }
+    });
+  }
+
+  void _apply() {
+    final toAdd = <String>{};
+    final toRemove = <String>{};
+    _state.forEach((name, val) {
+      if (val == true) {
+        toAdd.add(name);
+      } else if (val == false) {
+        toRemove.add(name);
+      }
+    });
+    widget.onApply(toAdd, toRemove);
   }
 
   Future<void> _showRenameDialog(String oldName) async {
@@ -933,8 +1093,12 @@ class _CategorySheetState extends State<_CategorySheet> {
         await provider.renameCategory(oldName, newName);
         if (mounted) {
           setState(() {
-            if (_checked.remove(oldName)) {
-              _checked.add(newName);
+            if (_state.containsKey(oldName)) {
+              final existing = _state.remove(oldName);
+              _state[newName] = existing;
+            }
+            if (_initiallyPartial.remove(oldName.toLowerCase())) {
+              _initiallyPartial.add(newName.toLowerCase());
             }
           });
         }
@@ -973,7 +1137,8 @@ class _CategorySheetState extends State<_CategorySheet> {
       await provider.deleteCategory(name);
       if (mounted) {
         setState(() {
-          _checked.remove(name);
+          _state.removeWhere((k, _) => k.toLowerCase() == name.toLowerCase());
+          _initiallyPartial.remove(name.toLowerCase());
         });
       }
     }
@@ -1021,7 +1186,8 @@ class _CategorySheetState extends State<_CategorySheet> {
                       controlAffinity: ListTileControlAffinity.leading,
                       activeColor: colors.primary,
                       dense: true,
-                      value: _checked.contains(name),
+                      tristate: true,
+                      value: _state.containsKey(name) ? _state[name] : false,
                       title: Text(
                         name,
                         maxLines: 1,
@@ -1050,8 +1216,7 @@ class _CategorySheetState extends State<_CategorySheet> {
                           ),
                         ],
                       ),
-                      onChanged: (v) => setState(() =>
-                          v == true ? _checked.add(name) : _checked.remove(name)),
+                      onChanged: (_) => _toggleCategory(name),
                     );
                   },
                 ),
@@ -1109,7 +1274,7 @@ class _CategorySheetState extends State<_CategorySheet> {
                 child: FilledButton(
                   style:
                       FilledButton.styleFrom(backgroundColor: colors.primary),
-                  onPressed: () => widget.onApply(Set<String>.of(_checked)),
+                  onPressed: _apply,
                   child: const Text('Apply'),
                 ),
               ),

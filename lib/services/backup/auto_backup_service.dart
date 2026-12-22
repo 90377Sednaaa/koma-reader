@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -62,6 +63,7 @@ class AutoBackupService {
   static const String keyLastRunMs = 'auto_backup_last_run_ms';
   static const String keyFormat = 'auto_backup_format';
   static const String keyCustomDirectory = 'auto_backup_custom_dir';
+  static const MethodChannel _jobChannel = MethodChannel('koma/auto_backup');
 
   static const int defaultIntervalHours = 24;
   static const int defaultMaxCopies = 5;
@@ -135,6 +137,7 @@ class AutoBackupService {
   Future<void> setEnabled(bool enabled) async {
     final prefs = await _ensurePrefs();
     await prefs.setBool(keyEnabled, enabled);
+    await _syncNativeSchedule(enabled: enabled, hours: await intervalHours());
   }
 
   Future<int> intervalHours() async {
@@ -145,7 +148,35 @@ class AutoBackupService {
 
   Future<void> setIntervalHours(int hours) async {
     final prefs = await _ensurePrefs();
-    await prefs.setInt(keyIntervalHours, hours.clamp(6, 24 * 30));
+    final clamped = hours.clamp(6, 24 * 30);
+    await prefs.setInt(keyIntervalHours, clamped);
+    if (await isEnabled()) {
+      await _syncNativeSchedule(enabled: true, hours: clamped);
+    }
+  }
+
+  Future<int?> consumePendingNativeTrigger() async {
+    try {
+      return await _jobChannel.invokeMethod<int>('consumePendingTrigger');
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _syncNativeSchedule({
+    required bool enabled,
+    required int hours,
+  }) async {
+    try {
+      if (!enabled) {
+        await _jobChannel.invokeMethod<bool>('cancel');
+      } else {
+        await _jobChannel.invokeMethod<bool>(
+          'schedule',
+          <String, Object>{'intervalHours': hours},
+        );
+      }
+    } catch (_) {}
   }
 
   Future<int> maxCopies() async {
@@ -324,6 +355,14 @@ class AutoBackupService {
         ? await encodeBackupFileAsync(backup, chaptersByKey: chaptersByKey)
         : await encodeJsonBackupBytesAsync(backup);
     await tmp.writeAsBytes(bytes, flush: true);
+    try {
+      await verifyWrittenBackupFile(tmp, format: activeFormat);
+    } catch (_) {
+      if (await tmp.exists()) {
+        await tmp.delete();
+      }
+      rethrow;
+    }
     if (await target.exists()) {
       await target.delete();
     }
@@ -334,6 +373,26 @@ class AutoBackupService {
       modifiedAt: stamp,
       bytes: bytes.length,
     );
+  }
+
+  /// Verifies that a written backup artifact exists, is non-empty, and decodes
+  /// cleanly under the expected container format.
+  static Future<void> verifyWrittenBackupFile(
+    File file, {
+    required AutoBackupFormat format,
+  }) async {
+    if (!await file.exists()) {
+      throw const BackupFormatException('Backup file missing after write');
+    }
+    final bytes = await file.readAsBytes();
+    if (bytes.isEmpty) {
+      throw const BackupFormatException('Backup file is empty after write');
+    }
+    if (format == AutoBackupFormat.tachibk) {
+      decodeBackupBytes(bytes);
+    } else {
+      decodeBackupBytes(bytes);
+    }
   }
 
   /// Lists all local `.json` and `.tachibk` snapshots in the backup folder,

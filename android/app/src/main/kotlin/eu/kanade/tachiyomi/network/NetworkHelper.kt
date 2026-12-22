@@ -7,6 +7,7 @@ import eu.kanade.tachiyomi.network.interceptor.ClearanceUserAgentInterceptor
 import eu.kanade.tachiyomi.network.interceptor.ClearanceUserAgents
 import eu.kanade.tachiyomi.network.interceptor.CloudflareInterceptor
 import eu.kanade.tachiyomi.network.interceptor.CloudflareSolver
+import eu.kanade.tachiyomi.network.interceptor.MangaDexUserAgentInterceptor
 import eu.kanade.tachiyomi.network.interceptor.UncaughtExceptionInterceptor
 import eu.kanade.tachiyomi.network.interceptor.UserAgentInterceptor
 import okhttp3.Cache
@@ -107,6 +108,7 @@ class NetworkHelper {
             .callTimeout(60, TimeUnit.SECONDS)
             .addInterceptor(UncaughtExceptionInterceptor())
             .addInterceptor(UserAgentInterceptor(defaultUserAgent))
+            .addInterceptor(MangaDexUserAgentInterceptor())
             // Must run before CloudflareInterceptor: the solver reads the UA
             // from the request it is handed, and a clearance is only valid for
             // the UA that minted it.
@@ -177,17 +179,21 @@ class AndroidCookieJar(private val manager: CookieManager) : CookieJar {
 private class RateLimitInterceptor : Interceptor {
     private val lock = Any()
     private val lastRequest = ConcurrentHashMap<String, Long>()
-    private val minIntervalMs = 150L
 
     override fun intercept(chain: Interceptor.Chain): Response {
         if (chain.call().isCanceled()) {
             throw InterruptedIOException("Canceled before rate-limit wait")
         }
-        val host = chain.request().url.host
+        val request = chain.request()
+        if (request.header("Cache-Control")?.contains("only-if-cached") == true) {
+            return chain.proceed(request)
+        }
+        val host = request.url.host
+        val intervalMs = rateLimitIntervalMs(request.url.encodedPath, request.header("Accept"))
         val waitMs = synchronized(lock) {
             val now = SystemClock.elapsedRealtime()
             val last = lastRequest[host] ?: 0L
-            val wait = (minIntervalMs - (now - last)).coerceAtLeast(0L)
+            val wait = (intervalMs - (now - last)).coerceAtLeast(0L)
             // Reserve the next allowed slot so concurrent calls don't bunch up.
             lastRequest[host] = now + wait
             if (lastRequest.size > 128) lastRequest.clear()

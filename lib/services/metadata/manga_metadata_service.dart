@@ -140,15 +140,32 @@ class MangaMetadataService extends ChangeNotifier {
   /// True when constructed with an explicit test/custom [AniListApiClient].
   bool get hasCustomApiClient => _apiOverride != null;
 
-  /// Seeds L1 in-memory cache for a pre-fetched AniList [metadata] entry so
-  /// opening a suggested title renders on Frame 0 without another lookup.
+  static bool _isInvalidCacheKey(String key) =>
+      key == 'mal:0' || key == 'al:0' || key.endsWith(':');
+
+  /// Seeds L1 in-memory cache for a pre-fetched [metadata] entry so opening a
+  /// suggested title renders on Frame 0 without another lookup.
   void seedMetadata(UnifiedMangaMetadata metadata) {
-    if (metadata.id <= 0) return;
-    _remember(
-      'al:${metadata.id}',
-      metadata,
-      lookupTitle: metadata.displayTitle(),
-    );
+    if (metadata.id > 0) {
+      _remember(
+        'al:${metadata.id}',
+        metadata,
+        lookupTitle: metadata.displayTitle(),
+      );
+      return;
+    }
+    if (metadata.coverUrl.isNotEmpty ||
+        metadata.description.isNotEmpty ||
+        metadata.synonyms.isNotEmpty) {
+      final display = metadata.displayTitle();
+      if (display.isNotEmpty) _indexTitle(display, metadata);
+      _indexTitle(metadata.titleEnglish, metadata);
+      _indexTitle(metadata.titleRomaji, metadata);
+      _indexTitle(metadata.titleUserPreferred, metadata);
+      for (final syn in metadata.synonyms) {
+        _indexTitle(syn, metadata);
+      }
+    }
   }
 
   /// Insertion-ordered L1 cache. Browsing for an hour used to grow this
@@ -192,6 +209,7 @@ class MangaMetadataService extends ChangeNotifier {
     UnifiedMangaMetadata metadata, {
     String? lookupTitle,
   }) {
+    if (_isInvalidCacheKey(key)) return;
     _memoryCache.remove(key);
     _memoryCache[key] = metadata;
     while (_memoryCache.length > _maxMemoryEntries) {
@@ -214,6 +232,7 @@ class MangaMetadataService extends ChangeNotifier {
   /// Synchronous L1 memory cache lookup for instant Frame-0 rendering.
   UnifiedMangaMetadata? getCached(String sourceId, String key) {
     final fullKey = '$sourceId:$key';
+    if (_isInvalidCacheKey(fullKey)) return null;
     final cached = _memoryCache[fullKey];
     if (cached == null || _isNovelMetadata(cached)) return null;
     if (!_useAniListMetadata && cached.id > 0) return null;
@@ -419,6 +438,7 @@ class MangaMetadataService extends ChangeNotifier {
               if (key is! String || payload is! String || payload.isEmpty) {
                 continue;
               }
+              if (_isInvalidCacheKey(key)) continue;
               if (_memoryCache.containsKey(key)) continue;
               try {
                 final decoded = jsonDecode(payload);
@@ -443,6 +463,7 @@ class MangaMetadataService extends ChangeNotifier {
                 for (final entry in decoded.entries) {
                   if (entry.key is String && entry.value is Map) {
                     final key = entry.key as String;
+                    if (_isInvalidCacheKey(key)) continue;
                     final meta = UnifiedMangaMetadata.fromJson(
                       Map<String, dynamic>.from(entry.value as Map),
                     );
@@ -474,6 +495,7 @@ class MangaMetadataService extends ChangeNotifier {
       if (raw != null && raw.isNotEmpty) {
         final Map<String, dynamic> store = jsonDecode(raw);
         for (final entry in store.entries) {
+          if (_isInvalidCacheKey(entry.key)) continue;
           if (entry.value is Map && !_memoryCache.containsKey(entry.key)) {
             final meta = UnifiedMangaMetadata.fromJson(
               Map<String, dynamic>.from(entry.value as Map),

@@ -12,6 +12,7 @@ import 'dart:io';
 import 'package:http/http.dart' as http;
 
 import '../tracker_models.dart';
+import '../tracker_rate_limiter.dart';
 import '../tracker_service_id.dart';
 import '../tracker_status.dart';
 
@@ -74,7 +75,18 @@ class KitsuTrackerApiClient {
     http.Client? client,
     this.hostBaseUrl = 'https://kitsu.app',
     this.requestTimeout = const Duration(seconds: 15),
-  }) : _clientOverride = client;
+    Duration? minRequestInterval,
+    Future<void> Function(Duration)? delay,
+    DateTime Function()? now,
+  })  : _clientOverride = client,
+        _rateLimiter = TrackerRateLimiter(
+          minInterval: minRequestInterval ??
+              (client != null
+                  ? Duration.zero
+                  : const Duration(milliseconds: 350)),
+          delay: delay,
+          now: now,
+        );
 
   static KitsuTrackerApiClient? _shared;
   static KitsuTrackerApiClient get shared =>
@@ -88,6 +100,7 @@ class KitsuTrackerApiClient {
   final http.Client? _clientOverride;
   final String hostBaseUrl;
   final Duration requestTimeout;
+  final TrackerRateLimiter _rateLimiter;
   http.Client? _ownedClient;
 
   String get _oauthUrl => '$hostBaseUrl/api/oauth/token';
@@ -120,16 +133,18 @@ class KitsuTrackerApiClient {
   Future<KitsuTokenBundle> _tokenRequest(Map<String, dynamic> body) async {
     final http.Response response;
     try {
-      response = await _client
-          .post(
-            Uri.parse(_oauthUrl),
-            headers: const {
-              'Content-Type': 'application/json',
-              'Accept': 'application/json',
-            },
-            body: jsonEncode(body),
-          )
-          .timeout(requestTimeout);
+      response = await _rateLimiter.run(
+        () => _client
+            .post(
+              Uri.parse(_oauthUrl),
+              headers: const {
+                'Content-Type': 'application/json',
+                'Accept': 'application/json',
+              },
+              body: jsonEncode(body),
+            )
+            .timeout(requestTimeout),
+      );
     } on TimeoutException {
       throw KitsuTrackerApiException('Kitsu login request timed out');
     } on http.ClientException catch (e) {
@@ -284,13 +299,23 @@ class KitsuTrackerApiClient {
     TrackerStatus? status,
     int? progress,
     int? score100,
+    DateTime? startedAt,
+    DateTime? finishedAt,
+    bool? isPrivate,
   }) async {
     final attrs = <String, dynamic>{
       if (status != null) 'status': kitsuStatusFor(status),
+      if (status == TrackerStatus.repeating) 'reconsuming': true,
+      if (status != null && status != TrackerStatus.repeating)
+        'reconsuming': false,
       'progress': ?progress,
       if (score100 != null)
         'ratingTwenty':
             score100 > 0 ? (score100 / 5).round().clamp(2, 20) : null,
+      if (startedAt != null) 'startedAt': startedAt.toUtc().toIso8601String(),
+      if (finishedAt != null)
+        'finishedAt': finishedAt.toUtc().toIso8601String(),
+      'private': ?isPrivate,
     };
 
     final hasExisting = entryId != null && entryId.isNotEmpty;
@@ -355,13 +380,17 @@ class KitsuTrackerApiClient {
     };
     final http.Response response;
     try {
-      response = await switch (method) {
-        'POST' => _client.post(uri, headers: headers, body: jsonEncode(body)),
-        'PATCH' => _client.patch(uri, headers: headers, body: jsonEncode(body)),
-        'DELETE' => _client.delete(uri, headers: headers),
-        _ => _client.get(uri, headers: headers),
-      }
-          .timeout(requestTimeout);
+      response = await _rateLimiter.run(
+        () => (switch (method) {
+          'POST' =>
+            _client.post(uri, headers: headers, body: jsonEncode(body)),
+          'PATCH' =>
+            _client.patch(uri, headers: headers, body: jsonEncode(body)),
+          'DELETE' => _client.delete(uri, headers: headers),
+          _ => _client.get(uri, headers: headers),
+        })
+            .timeout(requestTimeout),
+      );
     } on TimeoutException {
       throw KitsuTrackerApiException('Kitsu request timed out');
     } on http.ClientException catch (e) {

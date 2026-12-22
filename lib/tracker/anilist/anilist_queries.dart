@@ -29,6 +29,7 @@ query (\$userId: Int) {
         notes
         startedAt { year month day }
         completedAt { year month day }
+        private
         updatedAt
         media {
           id
@@ -50,18 +51,38 @@ query (\$userId: Int) {
 ''';
 
 const String anilistSaveEntryMutation = '''
-mutation (\$mediaId: Int, \$status: MediaListStatus, \$progress: Int, \$scoreRaw: Int) {
+mutation (
+  \$mediaId: Int
+  \$status: MediaListStatus
+  \$progress: Int
+  \$scoreRaw: Int
+  \$startedAt: FuzzyDateInput
+  \$completedAt: FuzzyDateInput
+  \$private: Boolean
+) {
   SaveMediaListEntry(
     mediaId: \$mediaId
     status: \$status
     progress: \$progress
     scoreRaw: \$scoreRaw
+    startedAt: \$startedAt
+    completedAt: \$completedAt
+    private: \$private
   ) {
     id
     mediaId
     status
     progress
     score(format: POINT_100)
+    private
+  }
+}
+''';
+
+const String anilistDeleteEntryMutation = '''
+mutation (\$id: Int) {
+  DeleteMediaListEntry(id: \$id) {
+    deleted
   }
 }
 ''';

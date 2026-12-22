@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'package:cached_network_image/cached_network_image.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
@@ -44,6 +44,9 @@ class _ExtensionInfoScreenState extends State<ExtensionInfoScreen> {
     _service = widget.service ?? MihonExtensionService.instance;
     _ext = widget.extension;
     _service.addListener(_onServiceChanged);
+    if (_ext.repoName == null || _ext.repoName!.trim().isEmpty) {
+      unawaited(_service.refreshMissingRepoMetadata());
+    }
   }
 
   @override
@@ -328,7 +331,7 @@ class _ExtensionInfoScreenState extends State<ExtensionInfoScreen> {
 
                     // Repository Attribution
                     Text(
-                      _ext.repoLabel,
+                      _service.repoLabelForExtension(_ext),
                       style: TextStyle(
                         fontSize: 13,
                         fontWeight: FontWeight.w700,

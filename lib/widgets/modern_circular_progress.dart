@@ -1,5 +1,5 @@
 import 'dart:math' as math;
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:koma/theme/app_theme.dart';
 
 /// A sleek, modern custom circular progress loader with a subtle background track,

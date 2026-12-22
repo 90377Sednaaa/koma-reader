@@ -34,7 +34,7 @@ import java.util.concurrent.ConcurrentHashMap
  *    the same 60-second cache entry so a subsequent `getChapters` call never
  *    evicts freshly cached details (and vice versa).
  */
-internal class MangaUpdateCoordinator(
+class MangaUpdateCoordinator(
     private val scope: CoroutineScope,
     private val cacheEpochProvider: () -> Long,
     private val readMemo: (String) -> JsonObject?,
@@ -43,7 +43,7 @@ internal class MangaUpdateCoordinator(
     private val clockMs: () -> Long = System::currentTimeMillis,
     private val cacheTtlMs: Long = 60_000L,
 ) {
-    internal data class MangaUpdateOutcome(
+    data class MangaUpdateOutcome(
         val manga: SManga,
         val chapters: List<SChapter>,
         val detailsError: Throwable? = null,

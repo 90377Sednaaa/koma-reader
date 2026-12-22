@@ -6,13 +6,14 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:koma/models/bookmark.dart';
 import 'package:koma/models/chapter.dart';
+import 'package:koma/models/manga.dart';
 import 'package:koma/providers/bookmark_provider.dart';
 import 'package:koma/screens/reader/reader_screen.dart';
 import 'package:koma/services/bookmark_store.dart';
@@ -133,15 +134,18 @@ void main() {
     int? initialChapterIndex,
     int resumePage = 0,
     bool vertical = true,
+    BookmarkProvider? existingBookmarks,
+    Map<String, Object>? prefs,
   }) async {
     tester.view.physicalSize = const Size(800, 1600);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     SharedPreferences.setMockInitialValues(
-        vertical ? {'reader_mode': 'vertical'} : {});
-    final bookmarks = BookmarkProvider(
-        uid: 'u', store: _FakeStore(), localProgress: LocalProgressStore());
-    addTearDown(bookmarks.dispose);
+        prefs ?? (vertical ? {'reader_mode': 'vertical'} : {}));
+    final bookmarks = existingBookmarks ??
+        BookmarkProvider(
+            uid: 'u', store: _FakeStore(), localProgress: LocalProgressStore());
+    if (existingBookmarks == null) addTearDown(bookmarks.dispose);
     await tester.pumpWidget(MultiProvider(
       providers: [
         ChangeNotifierProvider<BookmarkProvider>.value(value: bookmarks),
@@ -213,5 +217,83 @@ void main() {
         initialChapters: _catalog(3), initialChapterIndex: 2, vertical: false);
     expect(state.debugChapterIndex, 2);
     expect(state.debugPageIndex, 0);
+  });
+
+  testWidgets(
+      'offline vertical open with 30-page previous downloaded chapter lands on page 1',
+      (tester) async {
+    await store.recordTitle('mdS1',
+        sourceId: 'source_beta', title: 'Soloist', coverUrl: '');
+    await store.recordChapter('mdS1', 'c1',
+        label: 'Chapter 1', number: 1, pages: _pagesFor('c1', 30), bytes: 30);
+    await store.recordChapter('mdS1', 'c2',
+        label: 'Chapter 2', number: 2, pages: _pagesFor('c2', 10), bytes: 10);
+    DownloadAwareCacheManager.instance =
+        DownloadAwareCacheManager(store: store, root: root);
+
+    final state = await pumpReader(
+      tester,
+      initialChapters: _catalog(2),
+      initialChapterIndex: 1,
+      vertical: true,
+    );
+    expect(state.debugChapterIndex, 1);
+    expect(state.debugPageIndex, 0);
+    expectOnARealPage();
+  });
+
+  testWidgets('offline open of a completed chapter resets to page 1',
+      (tester) async {
+    await seed(downloaded: 2, pages: 5);
+    final bookmarks = BookmarkProvider(
+      uid: 'u',
+      store: _FakeStore(),
+      localProgress: LocalProgressStore(),
+    );
+    addTearDown(bookmarks.dispose);
+    await bookmarks.ensureLocalProgressLoaded();
+    await bookmarks.saveProgress(
+      manga: const Manga(id: 0, title: 'Soloist', coverUrl: ''),
+      keyOverride: 'mdS1',
+      sourceId: 'source_beta',
+      sourceKey: 'S1',
+      chapterId: 'c2',
+      chapterLabel: 'Chapter 2',
+      chapterIndex: 1,
+      totalChapters: 2,
+      page: 4,
+      totalPages: 5,
+      chapterCompleted: true,
+    );
+
+    final state = await pumpReader(
+      tester,
+      initialChapters: _catalog(2),
+      initialChapterIndex: 1,
+      resumePage: 0,
+      existingBookmarks: bookmarks,
+      vertical: true,
+    );
+    expect(state.debugChapterIndex, 1);
+    expect(state.debugPageIndex, 0,
+        reason: 're-opening a completed chapter must start at page 1');
+    expectOnARealPage();
+  });
+
+  testWidgets('offline open switching from LTR default to saved vertical lands on page 1',
+      (tester) async {
+    await seed(downloaded: 3, pages: 8);
+    // `reader_mode` resolves asynchronously inside initState from SharedPreferences,
+    // so starting with a different default before prefs resolve exercises the
+    // LTR -> vertical switch path mid-open.
+    final state = await pumpReader(
+      tester,
+      initialChapters: _catalog(3),
+      initialChapterIndex: 2,
+      prefs: const {'reader_mode': 'vertical'},
+    );
+    expect(state.debugChapterIndex, 2);
+    expect(state.debugPageIndex, 0);
+    expectOnARealPage();
   });
 }

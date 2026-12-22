@@ -239,69 +239,67 @@ class MihonRepoClient {
         parsed.signingFingerprint!.trim().isEmpty;
     final needsName =
         parsed.repoName == null || parsed.repoName!.trim().isEmpty;
-    if (!needsFingerprint && !needsName) {
-      return MihonRepoIndex(
-        parsed.extensions,
-        signingFingerprint: parsed.signingFingerprint,
-        repoName: parsed.repoName,
-        metadata: parsed.metadata ??
-            (parsed.repoName != null && parsed.repoName!.trim().isNotEmpty
-                ? MihonRepoMetadata(name: parsed.repoName!.trim())
-                : null),
-      );
-    }
-
-    final dir = MihonRepoParser.repoDirectoryUrl(indexUrl);
-    if (dir == null) return parsed;
+    final needsMetadata = parsed.metadata == null;
 
     String? metaName = parsed.repoName;
     String? metaFingerprint = parsed.signingFingerprint;
     MihonRepoMetadata? repoMetadata = parsed.metadata;
-    try {
-      final response = await dio.get<List<int>>(
-        '$dir/repo.json',
-        cancelToken: cancelToken,
-        options: Options(responseType: ResponseType.bytes),
-      );
-      final bytes = response.data;
-      if (bytes != null && bytes.isNotEmpty) {
-        final decoded = jsonDecode(utf8.decode(bytes, allowMalformed: true));
-        if (decoded is Map) {
-          final meta = decoded['meta'] is Map
-              ? Map<String, dynamic>.from(decoded['meta'] as Map)
-              : Map<String, dynamic>.from(decoded);
-          final parsedMeta = MihonRepoMetadata.fromJson(meta);
-          if (!parsedMeta.isEmpty) {
-            repoMetadata = repoMetadata?.mergeWith(parsedMeta) ?? parsedMeta;
+
+    if (needsMetadata || needsFingerprint || needsName) {
+      final dir = MihonRepoParser.repoDirectoryUrl(indexUrl);
+      if (dir != null) {
+        try {
+          final response = await dio.get<List<int>>(
+            '$dir/repo.json',
+            cancelToken: cancelToken,
+            options: Options(responseType: ResponseType.bytes),
+          );
+          final bytes = response.data;
+          if (bytes != null && bytes.isNotEmpty) {
+            final decoded = jsonDecode(utf8.decode(bytes, allowMalformed: true));
+            if (decoded is Map) {
+              final meta = decoded['meta'] is Map
+                  ? Map<String, dynamic>.from(decoded['meta'] as Map)
+                  : Map<String, dynamic>.from(decoded);
+              final parsedMeta = MihonRepoMetadata.fromJson(meta);
+              if (!parsedMeta.isEmpty) {
+                repoMetadata = repoMetadata?.mergeWith(parsedMeta) ?? parsedMeta;
+              }
+              if (needsName) {
+                final name = parsedMeta.displayName;
+                if (name != null && name.isNotEmpty) metaName = name;
+              }
+              if (needsFingerprint) {
+                final fp = (meta['signingKeyFingerprint'] ?? meta['signingKey'])
+                    ?.toString()
+                    .trim();
+                if (fp != null && fp.isNotEmpty) metaFingerprint = fp;
+              }
+            }
           }
-          if (needsName) {
-            final name = parsedMeta.displayName;
-            if (name != null && name.isNotEmpty) metaName = name;
-          }
-          if (needsFingerprint) {
-            final fp = (meta['signingKeyFingerprint'] ?? meta['signingKey'])
-                ?.toString()
-                .trim();
-            if (fp != null && fp.isNotEmpty) metaFingerprint = fp;
-          }
+        } catch (_) {
+          // Optional metadata file: absence or network errors never fail the index.
         }
       }
-    } catch (_) {
-      // Optional metadata file: absence or network errors never fail the index.
     }
 
-    if (metaName == parsed.repoName &&
-        metaFingerprint == parsed.signingFingerprint &&
-        repoMetadata == parsed.metadata) {
-      return parsed;
-    }
+    final providerName = repoMetadata?.providerName ??
+        metaName ??
+        MihonRepoMetadata.deriveProviderNameFromUrl(indexUrl);
+    final shortName = repoMetadata?.shortName?.trim();
+    final hasPreferredShortName = shortName != null && shortName.isNotEmpty;
 
-    final stampedExtensions = metaName != null && metaName.isNotEmpty
+    final stampedExtensions = providerName != null && providerName.isNotEmpty
         ? [
             for (final ext in parsed.extensions)
-              (ext.repoName == null || ext.repoName!.trim().isEmpty)
-                  ? ext.copyWith(repoName: metaName)
-                  : ext,
+              if (ext.repoName == null || ext.repoName!.trim().isEmpty)
+                ext.copyWith(repoName: providerName)
+              else if (hasPreferredShortName &&
+                  ext.repoName!.trim() != shortName &&
+                  ext.repoName!.contains('.'))
+                ext.copyWith(repoName: shortName)
+              else
+                ext,
           ]
         : parsed.extensions;
 

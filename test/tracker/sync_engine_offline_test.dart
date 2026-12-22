@@ -45,6 +45,9 @@ class _FakeAniListApi extends AniListApiClient {
     int? progress,
     TrackerStatus? status,
     int? scoreRaw,
+    DateTime? startedAt,
+    DateTime? completedAt,
+    bool? isPrivate,
   }) async {
     if (offline) {
       throw const SocketException('offline');

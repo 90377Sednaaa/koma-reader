@@ -1,6 +1,7 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../services/chapter_source.dart';
+import '../theme/app_theme.dart';
 import '../theme/koma_typography.dart';
 import 'cover_hero.dart';
 import 'cover_image.dart';
@@ -15,6 +16,7 @@ class SourceEntryCard extends StatelessWidget {
     this.onTap,
     this.onLongPress,
     this.showSourceBadge = false,
+    this.inLibrary = false,
     this.heroTag,
   });
 
@@ -25,6 +27,7 @@ class SourceEntryCard extends StatelessWidget {
   /// Long-press affordance: a quick peek that does not navigate away.
   final VoidCallback? onLongPress;
   final bool showSourceBadge;
+  final bool inLibrary;
   final String? heroTag;
 
   @override
@@ -57,13 +60,46 @@ class SourceEntryCard extends StatelessWidget {
                             coverHeroTag(
                                 sourceId: entry.sourceId, key: entry.key),
                         borderRadius: 16,
-                        child: CoverImage(
-                          url: entry.coverUrl,
-                          width: cardWidth,
-                          height: coverHeight,
-                          borderRadius: 16,
+                        child: Stack(
+                          children: [
+                            CoverImage(
+                              url: entry.coverUrl,
+                              width: cardWidth,
+                              height: coverHeight,
+                              borderRadius: 16,
+                            ),
+                            if (inLibrary)
+                              Positioned.fill(
+                                child: ColoredBox(
+                                  color: Colors.black.withValues(alpha: 0.40),
+                                ),
+                              ),
+                          ],
                         ),
                       ),
+                      if (inLibrary)
+                        Positioned(
+                          key: const ValueKey('source_entry_in_library_badge'),
+                          bottom: 8,
+                          left: 8,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 7,
+                              vertical: 3,
+                            ),
+                            decoration: BoxDecoration(
+                              color: context.komaColors.primary,
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Text(
+                              'In library',
+                              style: context.komaText.eyebrow.copyWith(
+                                letterSpacing: 0.2,
+                                color: Colors.white,
+                              ),
+                            ),
+                          ),
+                        ),
                       if (showSourceBadge)
                         Positioned(
                           top: 8,

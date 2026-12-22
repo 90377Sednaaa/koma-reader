@@ -13,6 +13,7 @@ class _FilterSheet extends StatefulWidget {
     required this.mihonFilters,
     required this.mihonCounts,
     required this.onApply,
+    this.onSaveSearch,
   });
 
   final String scope;
@@ -24,6 +25,10 @@ class _FilterSheet extends StatefulWidget {
     Map<String, List<Map<String, dynamic>>> mihonFilters,
     Map<String, int> mihonActiveCounts,
   ) onApply;
+  final void Function(
+    String sourceId,
+    List<Map<String, dynamic>> filters,
+  )? onSaveSearch;
 
   @override
   State<_FilterSheet> createState() => _FilterSheetState();
@@ -410,32 +415,61 @@ class _FilterSheetState extends State<_FilterSheet> {
           ? null
           : Padding(
               padding: const EdgeInsets.fromLTRB(20, 10, 20, 14),
-              child: SizedBox(
-                width: double.infinity,
-                child: PressableScale(
-                  onTap: () {
-                    widget.onApply(
-                      source.id,
-                      Map<String, List<Map<String, dynamic>>>.from(_mihonDraft),
-                      Map<String, int>.from(_mihonActiveCounts),
-                    );
-                    Navigator.of(context).pop();
-                  },
-                  child: Container(
-                    height: 48,
-                    alignment: Alignment.center,
-                    decoration: BoxDecoration(
-                      color: colors.primary,
-                      borderRadius: BorderRadius.circular(14),
+              child: Row(
+                children: [
+                  if (widget.onSaveSearch != null) ...[
+                    OutlinedButton.icon(
+                      onPressed: () {
+                        final draft = List<Map<String, dynamic>>.from(
+                          _mihonDraft[source.id] ?? const [],
+                        );
+                        Navigator.of(context).pop();
+                        widget.onSaveSearch!(source.id, draft);
+                      },
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size(84, 48),
+                        foregroundColor: colors.textPrimary,
+                        side: BorderSide(
+                          color: context.komaHairline(
+                            Colors.white.withValues(alpha: 0.14),
+                          ),
+                        ),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                      ),
+                      icon: const Icon(Icons.bookmark_add_outlined, size: 18),
+                      label: const Text('Save'),
                     ),
-                    child: Text(
-                      'Apply',
-                      style: context.komaText.button.copyWith(
-                        color: colors.onPrimary,
+                    const SizedBox(width: 10),
+                  ],
+                  Expanded(
+                    child: PressableScale(
+                      onTap: () {
+                        widget.onApply(
+                          source.id,
+                          Map<String, List<Map<String, dynamic>>>.from(_mihonDraft),
+                          Map<String, int>.from(_mihonActiveCounts),
+                        );
+                        Navigator.of(context).pop();
+                      },
+                      child: Container(
+                        height: 48,
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: colors.primary,
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        child: Text(
+                          'Apply',
+                          style: context.komaText.button.copyWith(
+                            color: colors.onPrimary,
+                          ),
+                        ),
                       ),
                     ),
                   ),
-                ),
+                ],
               ),
             ),
       child: showChooser

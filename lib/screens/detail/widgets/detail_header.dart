@@ -1,7 +1,10 @@
 part of '../detail_screen.dart';
 
 /// Cover, headline, score and genre chips.
-class _TitleBlock extends StatelessWidget {
+///
+/// Automatically switches to a full-width 16:9 panorama banner when the cover
+/// image has a landscape aspect ratio (`w/h > 1.15`).
+class _TitleBlock extends StatefulWidget {
   const _TitleBlock({
     required this.manga,
     this.heroTag,
@@ -13,8 +16,197 @@ class _TitleBlock extends StatelessWidget {
   final String activeSourceName;
 
   @override
-  Widget build(BuildContext context) {
+  State<_TitleBlock> createState() => _TitleBlockState();
+}
+
+class _TitleBlockState extends State<_TitleBlock> {
+  bool _isPanorama = false;
+  ImageStream? _imageStream;
+  ImageStreamListener? _imageListener;
+  String? _probedUrl;
+
+  Manga get manga => widget.manga;
+  String? get heroTag => widget.heroTag;
+  String get activeSourceName => widget.activeSourceName;
+
+  @override
+  void initState() {
+    super.initState();
+    _probeCoverAspect();
+  }
+
+  @override
+  void didUpdateWidget(_TitleBlock oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.manga.coverUrl != widget.manga.coverUrl) {
+      _probeCoverAspect();
+    }
+  }
+
+  @override
+  void dispose() {
+    _detachImageListener();
+    super.dispose();
+  }
+
+  void _detachImageListener() {
+    if (_imageStream != null && _imageListener != null) {
+      _imageStream!.removeListener(_imageListener!);
+    }
+    _imageStream = null;
+    _imageListener = null;
+  }
+
+  void _probeCoverAspect() {
+    final url = manga.coverUrl.trim();
+    if (url.isEmpty || url == _probedUrl) return;
+    _detachImageListener();
+    _probedUrl = url;
+    _isPanorama = false;
+    try {
+      final stream = NetworkImage(url).resolve(ImageConfiguration.empty);
+      final listener = ImageStreamListener(
+        (info, _) {
+          final wide = isPanoramaAspectRatio(
+            info.image.width.toDouble(),
+            info.image.height.toDouble(),
+          );
+          if (mounted && wide != _isPanorama) {
+            setState(() => _isPanorama = wide);
+          }
+          _detachImageListener();
+        },
+        onError: (_, _) => _detachImageListener(),
+      );
+      _imageStream = stream;
+      _imageListener = listener;
+      stream.addListener(listener);
+    } catch (_) {
+      // Ignore in headless tests without image codecs/network.
+    }
+  }
+
+  Widget _buildTitleMeta(BuildContext context) {
     final colors = context.komaColors;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final title = manga.displayTitle;
+            double fontSize = 23;
+            if (title.length > 70) {
+              fontSize = 16;
+            } else if (title.length > 50) {
+              fontSize = 18;
+            } else if (title.length > 35) {
+              fontSize = 20;
+            } else if (title.length > 25) {
+              fontSize = 21;
+            }
+            return GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onLongPress: () {
+                Clipboard.setData(ClipboardData(text: title));
+                unawaited(HapticFeedback.mediumImpact());
+                showKomaToast(
+                  context,
+                  message: 'Copied "$title" to clipboard',
+                  icon: Icons.copy_rounded,
+                );
+              },
+              child: Text(
+                title,
+                style: TextStyle(
+                  fontSize: fontSize,
+                  fontWeight: FontWeight.w800,
+                  height: 1.15,
+                  letterSpacing: -0.4,
+                  color: Colors.white,
+                ),
+              ),
+            );
+          },
+        ),
+        const SizedBox(height: 10),
+        if (manga.score > 0)
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+            decoration: BoxDecoration(
+              color: colors.primary.withValues(alpha: 0.16),
+              borderRadius: BorderRadius.circular(20),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(
+                  Icons.star_rounded,
+                  size: 14,
+                  color: Color(0xFFFFC94D),
+                ),
+                const SizedBox(width: 4),
+                Text(
+                  manga.score.toStringAsFixed(2),
+                  style: context.komaText.label.copyWith(
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        const SizedBox(height: 12),
+        Text(
+          [
+            if (manga.status != null && manga.status!.trim().isNotEmpty)
+              manga.status!.trim(),
+            if (activeSourceName.isNotEmpty) activeSourceName,
+            if (manga.volumes != null && manga.volumes! > 0)
+              '${manga.volumes} vol.',
+          ].join('  •  '),
+          style: context.komaText.meta.copyWith(color: Colors.white),
+        ),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final coverTap = manga.coverUrl.trim().isEmpty
+        ? null
+        : () => showCoverViewer(
+              context,
+              coverUrl: manga.coverUrl,
+              title: manga.displayTitle,
+            );
+    if (_isPanorama) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(20, 18, 20, 0),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            GestureDetector(
+              key: const ValueKey('detail_cover_tap'),
+              onTap: coverTap,
+              child: AspectRatio(
+                aspectRatio: 16 / 9,
+                child: CoverHero(
+                  tag: heroTag ?? '',
+                  borderRadius: 18,
+                  child: CoverImage(
+                    url: manga.coverUrl,
+                    width: double.infinity,
+                    height: double.infinity,
+                    borderRadius: 18,
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 16),
+            _buildTitleMeta(context),
+          ],
+        ),
+      );
+    }
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 18, 20, 0),
       child: Row(
@@ -22,13 +214,7 @@ class _TitleBlock extends StatelessWidget {
         children: [
           GestureDetector(
             key: const ValueKey('detail_cover_tap'),
-            onTap: manga.coverUrl.trim().isEmpty
-                ? null
-                : () => showCoverViewer(
-                      context,
-                      coverUrl: manga.coverUrl,
-                      title: manga.displayTitle,
-                    ),
+            onTap: coverTap,
             child: CoverHero(
               tag: heroTag ?? '',
               borderRadius: 18,
@@ -41,91 +227,7 @@ class _TitleBlock extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 18),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                // Full title, never truncated with "...": long titles
-                // shrink via LayoutBuilder so they still fit the row's
-                // height and remain readable without overflow. This is a FIT
-                // ladder, not a role: the rungs are chosen by character count
-                // (23/21/20/18/16px), which is why it does not read from
-                // [KomaText] - a shorter title simply keeps a larger size.
-                LayoutBuilder(
-                  builder: (context, constraints) {
-                    final title = manga.displayTitle;
-                    double fontSize = 23;
-                    if (title.length > 70) {
-                      fontSize = 16;
-                    } else if (title.length > 50) {
-                      fontSize = 18;
-                    } else if (title.length > 35) {
-                      fontSize = 20;
-                    } else if (title.length > 25) {
-                      fontSize = 21;
-                    }
-                    return GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onLongPress: () {
-                        Clipboard.setData(ClipboardData(text: title));
-                        unawaited(HapticFeedback.mediumImpact());
-                        showKomaToast(
-                          context,
-                          message: 'Copied "$title" to clipboard',
-                          icon: Icons.copy_rounded,
-                        );
-                      },
-                      child: Text(
-                        title,
-                        style: TextStyle(
-                          fontSize: fontSize,
-                          fontWeight: FontWeight.w800,
-                          height: 1.15,
-                          letterSpacing: -0.4,
-                          color: Colors.white,
-                        ),
-                      ),
-                    );
-                  },
-                ),
-                const SizedBox(height: 10),
-                if (manga.score > 0)
-                  Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
-                    decoration: BoxDecoration(
-                      color: colors.primary.withValues(alpha: 0.16),
-                      borderRadius: BorderRadius.circular(20),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Icon(Icons.star_rounded,
-                            size: 14, color: Color(0xFFFFC94D)),
-                        const SizedBox(width: 4),
-                        Text(
-                          manga.score.toStringAsFixed(2),
-                          style: context.komaText.label.copyWith(
-                            fontWeight: FontWeight.w800,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                const SizedBox(height: 12),
-                Text(
-                  [
-                    if (manga.status != null && manga.status!.trim().isNotEmpty)
-                      manga.status!.trim(),
-                    if (activeSourceName.isNotEmpty) activeSourceName,
-                    if (manga.volumes != null && manga.volumes! > 0)
-                      '${manga.volumes} vol.',
-                  ].join('  •  '),
-                  style: context.komaText.meta.copyWith(color: Colors.white),
-                ),
-              ],
-            ),
-          ),
+          Expanded(child: _buildTitleMeta(context)),
         ],
       ),
     );
@@ -214,6 +316,85 @@ class _BookmarkButton extends StatelessWidget {
       onTap: () async {
         unawaited(HapticFeedback.mediumImpact());
         final bookmarks = context.read<BookmarkProvider>();
+        if (!saved) {
+          final currentKey = bookmarkKey ?? 'mal${manga!.id}';
+          final currentTitle = entryTitle ?? manga!.title;
+          final duplicates = findDuplicateLibraryTitles(
+            bookmarks.all,
+            title: currentTitle,
+            excludeKey: currentKey,
+          );
+          if (duplicates.isNotEmpty) {
+            final existing = duplicates.first;
+            final action = await showKomaGlassDialog<String>(
+              context: context,
+              title: 'Already in your library?',
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '"${existing.title}" is already saved from ${existing.sourceId.isEmpty ? 'another source' : existing.sourceId}.',
+                    style: context.komaText.body,
+                  ),
+                  if (existing.completedChapterIds.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      '${existing.completedChapterIds.length} chapters read',
+                      style: context.komaText.bodySmall,
+                    ),
+                  ],
+                ],
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(context, 'open'),
+                  child: const Text('Open existing'),
+                ),
+                TextButton(
+                  onPressed: () => Navigator.pop(context, 'migrate'),
+                  child: const Text('Migrate'),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.pop(context, 'add'),
+                  child: const Text('Add anyway'),
+                ),
+              ],
+            );
+            if (!context.mounted || action == null) return;
+            if (action == 'open') {
+              await Navigator.of(context).pushNamed(
+                '/detail',
+                arguments: DetailArgs(
+                  entry: SourceEntry(
+                    sourceId: existing.sourceId,
+                    key: existing.sourceKey,
+                    title: existing.title,
+                    coverUrl: existing.coverUrl,
+                  ),
+                ),
+              );
+              return;
+            }
+            if (action == 'migrate') {
+              await showMigrationSheet(
+                context: context,
+                items: [
+                  MigrationTargetItem(
+                    originEntry: SourceEntry(
+                      sourceId: existing.sourceId,
+                      key: existing.sourceKey,
+                      title: existing.title,
+                      coverUrl: existing.coverUrl,
+                    ),
+                    originBookmark: existing,
+                  ),
+                ],
+              );
+              return;
+            }
+          }
+        }
         try {
           if (manga != null) {
             await bookmarks.toggle(manga!);

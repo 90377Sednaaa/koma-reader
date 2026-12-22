@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -34,6 +35,12 @@ void main() {
     expect(TrackerServiceId.mangaupdates.supportsSync, isTrue);
 
     for (final status in TrackerStatus.values) {
+      if (status == TrackerStatus.repeating) {
+        expect(malStatusFor(status), 'reading');
+        expect(kitsuStatusFor(status), 'current');
+        expect(mangaUpdatesListIdFor(status), 0);
+        continue;
+      }
       expect(trackerStatusFromMal(malStatusFor(status)), status);
       expect(trackerStatusFromKitsu(kitsuStatusFor(status)), status);
       expect(
@@ -452,5 +459,98 @@ void main() {
     final failed = await allFailService.loadSuggestions(title: 'Test', anilistId: 1);
     expect(failed.hasError, isTrue);
     expect(failed.isEmpty, isTrue);
+  });
+
+  test('loadSuggestions emits onPartial after AniList before slow secondary provider finishes',
+      () async {
+    final malGate = Completer<void>();
+
+    final aniListOk = MockClient((_) async {
+      return http.Response(
+        jsonEncode({
+          'data': {
+            'Media': {
+              'id': 1,
+              'idMal': 10,
+              'recommendations': {
+                'nodes': [
+                  {
+                    'rating': 15,
+                    'mediaRecommendation': {
+                      'id': 2,
+                      'type': 'MANGA',
+                      'format': 'MANGA',
+                      'title': {'english': 'Fast AniList Rec'},
+                    },
+                  },
+                ],
+              },
+              'relations': {'edges': []},
+            },
+          },
+        }),
+        200,
+      );
+    });
+
+    final slowMal = MockClient((request) async {
+      await malGate.future;
+      if (request.url.path.endsWith('/recommendations')) {
+        return http.Response(
+          jsonEncode({
+            'data': [
+              {
+                'votes': 5,
+                'entry': {
+                  'mal_id': 99,
+                  'title': 'Slow MAL Rec',
+                  'images': {
+                    'jpg': {'large_image_url': 'https://mal.test/99.jpg'},
+                  },
+                },
+              },
+            ],
+          }),
+          200,
+        );
+      }
+      return http.Response('{"data":[]}', 200);
+    });
+
+    final emptyKitsu = MockClient((_) async => http.Response('{"data":[]}', 200));
+
+    final prefs = SuggestionsPreferences();
+    await prefs.load();
+    await prefs.setEnabled(TrackerServiceId.kitsu, false);
+    await prefs.setEnabled(TrackerServiceId.mangaupdates, false);
+
+    final service = SuggestionsService(
+      metadataService: MangaMetadataService(
+        apiClient: AniListApiClient(client: aniListOk, minInterval: Duration.zero),
+      ),
+      apiClient: AniListApiClient(client: aniListOk, minInterval: Duration.zero),
+      malClient: MalJikanClient(client: slowMal, minInterval: Duration.zero),
+      kitsuClient: KitsuApiClient(client: emptyKitsu, minInterval: Duration.zero),
+      preferences: prefs,
+    );
+
+    final partials = <MangaSuggestionsBundle>[];
+    final future = service.loadSuggestions(
+      title: 'Test',
+      anilistId: 1,
+      onPartial: (bundle) => partials.add(bundle),
+    );
+
+    // Wait briefly without releasing malGate: AniList partial must already be emitted.
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(partials, isNotEmpty);
+    expect(partials.first.recommended.map((e) => e.title), ['Fast AniList Rec']);
+
+    malGate.complete();
+    final finalBundle = await future;
+    expect(
+      finalBundle.recommended.map((e) => e.title),
+      containsAll(['Fast AniList Rec', 'Slow MAL Rec']),
+    );
   });
 }

@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -1186,11 +1186,12 @@ void main() {
     expect(find.descendant(of: filterStrip, matching: find.text('MAL')), findsOneWidget);
     expect(find.descendant(of: filterStrip, matching: find.text('Kitsu')), findsOneWidget);
     expect(find.descendant(of: filterStrip, matching: find.text('MU')), findsOneWidget);
-    // Cover attribution pills render alongside the filter chips in All view.
-    expect(find.text('AniList · MAL'), findsOneWidget);
-    expect(find.text('MAL'), findsNWidgets(2));
-    expect(find.text('Kitsu'), findsNWidgets(2));
-    expect(find.text('MU'), findsNWidgets(2));
+    // Cover attribution pills are removed; provider labels appear only once
+    // inside the top filter strip.
+    expect(find.text('AniList · MAL'), findsNothing);
+    expect(find.text('MAL'), findsOneWidget);
+    expect(find.text('Kitsu'), findsOneWidget);
+    expect(find.text('MU'), findsOneWidget);
     expect(find.text('Omniscient Reader'), findsOneWidget);
     expect(find.text('MAL Pick'), findsOneWidget);
     expect(find.text('Kitsu Pick'), findsOneWidget);

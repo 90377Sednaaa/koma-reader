@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../../models/bookmark.dart';
@@ -167,6 +167,8 @@ class SuggestionsScreen extends StatefulWidget {
 class _SuggestionsScreenState extends State<SuggestionsScreen> {
   late MangaSuggestionsBundle _bundle;
   bool _loading = false;
+  bool _loadingMore = false;
+  int _visibleLimit = 18;
   SuggestionKind _activeKind = SuggestionKind.recommended;
   TrackerServiceId? _activeProvider;
   late String _loadedProviderSig;
@@ -247,13 +249,25 @@ class _SuggestionsScreenState extends State<SuggestionsScreen> {
 
   Future<void> _load({bool forceRefresh = false, bool showSpinner = true}) async {
     if (showSpinner && mounted) {
-      setState(() => _loading = true);
+      setState(() {
+        _loading = true;
+        _loadingMore = false;
+        _visibleLimit = 18;
+      });
     }
     final result = await _service.loadSuggestions(
       title: widget.baseTitle,
       anilistId: widget.anilistId,
       entry: widget.sourceEntry,
       forceRefresh: forceRefresh,
+      onPartial: (partial) {
+        if (!mounted || partial.isEmpty) return;
+        setState(() {
+          _bundle = partial;
+          _loading = false;
+          _loadingMore = true;
+        });
+      },
     );
     if (!mounted) return;
     final nextActive =
@@ -269,6 +283,7 @@ class _SuggestionsScreenState extends State<SuggestionsScreen> {
       _bundle = result;
       _activeProvider = nextActive;
       _loading = false;
+      _loadingMore = false;
       if (shouldSwitchToRelated) {
         _activeKind = SuggestionKind.related;
       }
@@ -344,7 +359,6 @@ class _SuggestionsScreenState extends State<SuggestionsScreen> {
             : null;
     final recommendedItems = _bundle.recommendedFor(activeProvider);
     final relatedItems = _bundle.relatedFor(activeProvider);
-    final showSourceBadge = activeProvider == null && showProviderFilter;
 
     return Scaffold(
       backgroundColor: colors.background,
@@ -412,8 +426,20 @@ class _SuggestionsScreenState extends State<SuggestionsScreen> {
                 selected: activeProvider,
                 onSelected: (next) {
                   if (_activeProvider == next) return;
-                  setState(() => _activeProvider = next);
+                  setState(() {
+                    _activeProvider = next;
+                    _visibleLimit = 18;
+                  });
                 },
+              ),
+            if (_loadingMore)
+              SizedBox(
+                height: 2,
+                child: LinearProgressIndicator(
+                  key: const Key('suggestions_loading_more_bar'),
+                  backgroundColor: colors.surfaceHigh.withValues(alpha: 0.3),
+                  color: colors.primary,
+                ),
               ),
             Expanded(
               child: KomaFadeThroughSwitcher(
@@ -445,7 +471,6 @@ class _SuggestionsScreenState extends State<SuggestionsScreen> {
                           items: recommendedItems,
                           savedByTitle: savedByTitle,
                           activeProvider: activeProvider,
-                          showSourceBadge: showSourceBadge,
                         ),
                         _buildSuggestionTab(
                           context,
@@ -453,7 +478,6 @@ class _SuggestionsScreenState extends State<SuggestionsScreen> {
                           items: relatedItems,
                           savedByTitle: savedByTitle,
                           activeProvider: activeProvider,
-                          showSourceBadge: showSourceBadge,
                         ),
                       ],
                     ),
@@ -471,7 +495,6 @@ class _SuggestionsScreenState extends State<SuggestionsScreen> {
     required List<MangaSuggestion> items,
     required Map<String, Bookmark> savedByTitle,
     required TrackerServiceId? activeProvider,
-    required bool showSourceBadge,
   }) {
     final colors = context.komaColors;
     if (items.isEmpty) {
@@ -483,6 +506,9 @@ class _SuggestionsScreenState extends State<SuggestionsScreen> {
         onSearch: _openGlobalSearch,
       );
     }
+
+    final displayCount =
+        items.length < _visibleLimit ? items.length : _visibleLimit;
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -502,28 +528,42 @@ class _SuggestionsScreenState extends State<SuggestionsScreen> {
             forceRefresh: true,
             showSpinner: false,
           ),
-          child: GridView.builder(
-            physics: const AlwaysScrollableScrollPhysics(
-              parent: BouncingScrollPhysics(),
-            ),
-            padding: const EdgeInsets.fromLTRB(20, 4, 20, 28),
-            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-              crossAxisCount: cols,
-              mainAxisSpacing: 16,
-              crossAxisSpacing: spacing,
-              mainAxisExtent: mainAxisExtent,
-            ),
-            itemCount: items.length,
-            itemBuilder: (context, index) {
-              final item = items[index];
-              final savedBookmark = findBookmarkedSuggestion(item, savedByTitle);
-              return _SuggestionGridCard(
-                suggestion: item,
-                inLibrary: savedBookmark != null,
-                showSourceBadge: showSourceBadge,
-                onTap: () => _openSuggestion(item, savedBookmark),
-              );
+          child: NotificationListener<ScrollNotification>(
+            onNotification: (notification) {
+              if (displayCount < items.length &&
+                  notification.metrics.pixels >=
+                      notification.metrics.maxScrollExtent - 400) {
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  if (mounted && _visibleLimit < items.length) {
+                    setState(() => _visibleLimit += 18);
+                  }
+                });
+              }
+              return false;
             },
+            child: GridView.builder(
+              physics: const AlwaysScrollableScrollPhysics(
+                parent: BouncingScrollPhysics(),
+              ),
+              padding: const EdgeInsets.fromLTRB(20, 4, 20, 28),
+              gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: cols,
+                mainAxisSpacing: 16,
+                crossAxisSpacing: spacing,
+                mainAxisExtent: mainAxisExtent,
+              ),
+              itemCount: displayCount,
+              itemBuilder: (context, index) {
+                final item = items[index];
+                final savedBookmark =
+                    findBookmarkedSuggestion(item, savedByTitle);
+                return _SuggestionGridCard(
+                  suggestion: item,
+                  inLibrary: savedBookmark != null,
+                  onTap: () => _openSuggestion(item, savedBookmark),
+                );
+              },
+            ),
           ),
         );
       },
@@ -628,13 +668,11 @@ class _SuggestionGridCard extends StatelessWidget {
   const _SuggestionGridCard({
     required this.suggestion,
     required this.inLibrary,
-    required this.showSourceBadge,
     required this.onTap,
   });
 
   final MangaSuggestion suggestion;
   final bool inLibrary;
-  final bool showSourceBadge;
   final VoidCallback onTap;
 
   @override
@@ -644,10 +682,6 @@ class _SuggestionGridCard extends StatelessWidget {
             suggestion.relationLabel!.isNotEmpty)
         ? suggestion.relationLabel
         : null;
-    final sourceLabel =
-        (showSourceBadge && suggestion.sourceAttributionLabel.isNotEmpty)
-            ? suggestion.sourceAttributionLabel
-            : null;
 
     return PressableScale(
       onTap: onTap,
@@ -669,27 +703,16 @@ class _SuggestionGridCard extends StatelessWidget {
                     top: 6,
                     child: SuggestionInLibraryBadge(),
                   ),
-                if (badge != null || sourceLabel != null)
+                if (badge != null)
                   Positioned(
                     left: 6,
                     right: 6,
                     bottom: 6,
                     child: Row(
                       children: [
-                        if (badge != null)
-                          Flexible(
-                            child: _CoverPill(label: badge),
-                          ),
-                        if (badge != null && sourceLabel != null)
-                          const SizedBox(width: 4),
-                        const Spacer(),
-                        if (sourceLabel != null)
-                          Flexible(
-                            child: _CoverPill(
-                              label: sourceLabel,
-                              subtle: true,
-                            ),
-                          ),
+                        Flexible(
+                          child: _CoverPill(label: badge),
+                        ),
                       ],
                     ),
                   ),
@@ -714,18 +737,16 @@ class _SuggestionGridCard extends StatelessWidget {
 class _CoverPill extends StatelessWidget {
   const _CoverPill({
     required this.label,
-    this.subtle = false,
   });
 
   final String label;
-  final bool subtle;
 
   @override
   Widget build(BuildContext context) {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
       decoration: BoxDecoration(
-        color: Colors.black.withValues(alpha: subtle ? 0.68 : 0.74),
+        color: Colors.black.withValues(alpha: 0.74),
         borderRadius: BorderRadius.circular(8),
         border: Border.all(
           color: Colors.white.withValues(alpha: 0.14),
@@ -738,7 +759,6 @@ class _CoverPill extends StatelessWidget {
         overflow: TextOverflow.ellipsis,
         style: context.komaText.meta.copyWith(
           color: Colors.white,
-          fontSize: subtle ? 9.5 : null,
           fontWeight: FontWeight.w700,
         ),
       ),

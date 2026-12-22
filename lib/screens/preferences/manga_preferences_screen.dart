@@ -8,7 +8,7 @@
 /// `catalog.mangaPreferences`) - a private copy would filter nothing.
 library;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../providers/catalog_provider.dart';
 import '../../services/manga_preferences.dart';

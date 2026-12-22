@@ -24,9 +24,22 @@ class ChapterStore {
 
   static const String _table = KomaDatabase.tableChapters;
 
+  Future<void> _withTxn(
+    Future<void> Function(DatabaseExecutor txn) body,
+  ) async {
+    final active = _database.activeTransaction;
+    if (active != null) {
+      await body(active);
+      return;
+    }
+    final db = await _database.open();
+    if (db == null) return;
+    await db.transaction((txn) => body(txn));
+  }
+
   /// Every stored chapter of [bookmarkKey], in source order.
   Future<List<ChapterRecord>> forBookmark(String bookmarkKey) async {
-    final db = await _database.open();
+    final db = await _database.executor;
     if (db == null) return const [];
     final rows = await db.query(
       _table,
@@ -54,10 +67,7 @@ class ChapterStore {
     List<Chapter> chapters,
   ) async {
     if (bookmarkKey.isEmpty || chapters.isEmpty) return;
-    final db = await _database.open();
-    if (db == null) return;
-
-    await db.transaction((txn) async {
+    await _withTxn((txn) async {
       final rows = await txn.query(
         _table,
         where: 'bookmark_key = ?',
@@ -200,7 +210,7 @@ class ChapterStore {
     }
     if (grouped.isEmpty) return;
 
-    await db.transaction((txn) async {
+    await _withTxn((txn) async {
       // Read existing rows in chunks of 500 bookmark keys instead of one
       // SELECT per title (cuts hundreds of platform-channel round trips to ~1).
       final keys = grouped.keys.toList(growable: false);
@@ -353,13 +363,13 @@ class ChapterStore {
 
   /// Drops every chapter of [bookmarkKey] (unsave / replace-mode wipe).
   Future<void> clearFor(String bookmarkKey) async {
-    final db = await _database.open();
+    final db = await _database.executor;
     if (db == null) return;
     await db.delete(_table, where: 'bookmark_key = ?', whereArgs: [bookmarkKey]);
   }
 
   Future<void> deleteAll() async {
-    final db = await _database.open();
+    final db = await _database.executor;
     if (db == null) return;
     await db.delete(_table);
   }
@@ -383,7 +393,7 @@ class ChapterStore {
   }
 
   Future<ChapterRecord?> _single(String bookmarkKey, String chapterId) async {
-    final db = await _database.open();
+    final db = await _database.executor;
     if (db == null) return null;
     final rows = await db.query(
       _table,
@@ -396,7 +406,7 @@ class ChapterStore {
   }
 
   Future<void> _write(ChapterRecord record) async {
-    final db = await _database.open();
+    final db = await _database.executor;
     if (db == null) return;
     await db.insert(
       _table,

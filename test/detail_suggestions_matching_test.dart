@@ -3,6 +3,8 @@ import 'package:koma/models/manga.dart';
 import 'package:koma/models/unified_manga_metadata.dart';
 import 'package:koma/screens/detail/detail_screen.dart';
 import 'package:koma/services/chapter_source.dart';
+import 'package:koma/services/metadata/manga_metadata_service.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 SourceEntry _hit(String title, {String key = 'k1'}) => SourceEntry(
       sourceId: 'mihon_1',
@@ -77,6 +79,96 @@ void main() {
           manga: hero,
         ),
         isNull,
+      );
+
+      expect(
+        matchSuggestionSearchHit(
+          [_hit('Solo Leveling: Arise', key: 'arise')],
+          manga: soloLeveling,
+        ),
+        isNull,
+      );
+
+      expect(
+        matchSuggestionSearchHit(
+          [_hit('Solo Leveling Max', key: 'max')],
+          manga: soloLeveling,
+        ),
+        isNull,
+      );
+
+      const ragnarok = Manga(
+        id: 13,
+        title: 'Solo Leveling: Ragnarok',
+        coverUrl: '',
+      );
+      expect(
+        matchSuggestionSearchHit(
+          [_hit('Solo Leveling', key: 'base')],
+          manga: ragnarok,
+        ),
+        isNull,
+      );
+
+      const fgo = Manga(id: 14, title: 'Fate: Grand Order', coverUrl: '');
+      expect(
+        matchSuggestionSearchHit(
+          [_hit('Fate: Stay Night', key: 'fsn')],
+          manga: fgo,
+        ),
+        isNull,
+      );
+    });
+
+    test('MangaMetadataService does not collide two id <= 0 suggestions on mal:0',
+        () {
+      SharedPreferences.setMockInitialValues({});
+      final service = MangaMetadataService();
+      service.seedMetadata(
+        const UnifiedMangaMetadata(
+          id: 0,
+          titleEnglish: 'Series Alpha',
+          titleUserPreferred: 'Series Alpha',
+          coverUrl: 'https://img/a.jpg',
+          description: 'Alpha description',
+        ),
+      );
+      service.seedMetadata(
+        const UnifiedMangaMetadata(
+          id: 0,
+          titleEnglish: 'Series Beta',
+          titleUserPreferred: 'Series Beta',
+          coverUrl: 'https://img/b.jpg',
+          description: 'Beta description',
+        ),
+      );
+      expect(service.getCached('mal', '0'), isNull);
+      expect(service.getCached('al', '0'), isNull);
+      expect(
+        service
+            .getCachedForEntry(
+              const SourceEntry(
+                sourceId: 's',
+                key: 'k1',
+                title: 'Series Alpha',
+                coverUrl: '',
+              ),
+            )
+            ?.description,
+        'Alpha description',
+      );
+      expect(
+        service
+            .getCachedForEntry(
+              const SourceEntry(
+                sourceId: 's',
+                key: 'k2',
+                title: 'Series Beta',
+                coverUrl: '',
+              ),
+            )
+            ?.description,
+        'Beta description',
       );
     });
 

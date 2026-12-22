@@ -80,7 +80,9 @@ class MangaSuggestion {
         : (preferred.isNotEmpty ? preferred : english);
 
     return Manga(
-      id: metadata.id > 0 ? metadata.id : 0,
+      id: metadata.id > 0
+          ? metadata.id
+          : (malId != null && malId! > 0 ? malId! : 0),
       title: primaryTitle,
       titleEnglish: english.isNotEmpty ? english : null,
       coverUrl: metadata.coverUrl,
@@ -263,6 +265,8 @@ class SuggestionsService {
   static const int _maxCacheEntries = 64;
   final Map<String, MangaSuggestionsBundle> _cache = {};
   final Map<String, Future<MangaSuggestionsBundle>> _inFlight = {};
+  final Map<String, List<void Function(MangaSuggestionsBundle)>>
+      _inFlightPartials = {};
 
   bool get _allowAdult =>
       (allowAdultProvider ?? () => MihonExtensionService.instance.showNsfw)();
@@ -300,10 +304,15 @@ class SuggestionsService {
   void clearCache() {
     _cache.clear();
     _inFlight.clear();
+    _inFlightPartials.clear();
   }
 
   /// Resolves recommendations and related manga across all enabled providers
   /// for [entry] / [title].
+  ///
+  /// When [onPartial] is provided, it is invoked as each provider finishes so
+  /// callers can paint results progressively instead of blocking until the
+  /// slowest provider responds.
   Future<MangaSuggestionsBundle> loadSuggestions({
     required String title,
     int? anilistId,
@@ -311,6 +320,7 @@ class SuggestionsService {
     int? mangaUpdatesId,
     SourceEntry? entry,
     bool forceRefresh = false,
+    void Function(MangaSuggestionsBundle partial)? onPartial,
   }) async {
     if (!_canQueryAniList &&
         !_canQueryMal &&
@@ -370,12 +380,17 @@ class SuggestionsService {
       }
     }
 
+    if (onPartial != null) {
+      (_inFlightPartials[initialCacheKey] ??= []).add(onPartial);
+    }
+
     final pending = _inFlight[initialCacheKey];
     if (pending != null) return pending;
 
     final future = _loadAcrossProviders(
       activeProviders: activeProviders,
       providerSig: providerSig,
+      cacheKey: initialCacheKey,
       title: cleanTitle,
       entry: entry,
       initialAniListId: resolvedAniListId,
@@ -393,6 +408,7 @@ class SuggestionsService {
     } finally {
       if (identical(_inFlight[initialCacheKey], future)) {
         unawaited(_inFlight.remove(initialCacheKey));
+        _inFlightPartials.remove(initialCacheKey);
       }
     }
   }
@@ -400,6 +416,7 @@ class SuggestionsService {
   Future<MangaSuggestionsBundle> _loadAcrossProviders({
     required List<TrackerServiceId> activeProviders,
     required String providerSig,
+    required String cacheKey,
     required String title,
     required SourceEntry? entry,
     required int initialAniListId,
@@ -415,8 +432,55 @@ class SuggestionsService {
     int? resolvedMuId = initialMuId;
 
     final failedProviders = <TrackerServiceId>{};
+    final completedProviders = <TrackerServiceId>{};
     final recByProvider = <TrackerServiceId, List<MangaSuggestion>>{};
     final relByProvider = <TrackerServiceId, List<MangaSuggestion>>{};
+
+    void emitPartial() {
+      final listeners = _inFlightPartials[cacheKey];
+      if (listeners == null || listeners.isEmpty) return;
+      final partialRecommended = mergeSuggestionLists(
+        [
+          for (final p in activeProviders)
+            if (completedProviders.contains(p))
+              recByProvider[p] ?? const <MangaSuggestion>[],
+        ],
+        kind: SuggestionKind.recommended,
+      );
+      final partialRelated = mergeSuggestionLists(
+        [
+          for (final p in activeProviders)
+            if (completedProviders.contains(p))
+              relByProvider[p] ?? const <MangaSuggestion>[],
+        ],
+        kind: SuggestionKind.related,
+      );
+      if (partialRecommended.isEmpty && partialRelated.isEmpty) return;
+      final partialBundle = MangaSuggestionsBundle(
+        anilistId: resolvedAniListId,
+        malId: resolvedMalId,
+        kitsuId: resolvedKitsuId,
+        mangaUpdatesId: resolvedMuId,
+        recommended: partialRecommended,
+        related: partialRelated,
+        hasError: false,
+        queriedProviders: Set<TrackerServiceId>.unmodifiable(completedProviders),
+        failedProviders: Set<TrackerServiceId>.unmodifiable(failedProviders),
+        recommendedByProvider:
+            Map<TrackerServiceId, List<MangaSuggestion>>.unmodifiable(
+          Map<TrackerServiceId, List<MangaSuggestion>>.of(recByProvider),
+        ),
+        relatedByProvider:
+            Map<TrackerServiceId, List<MangaSuggestion>>.unmodifiable(
+          Map<TrackerServiceId, List<MangaSuggestion>>.of(relByProvider),
+        ),
+      );
+      for (final cb in List.of(listeners)) {
+        try {
+          cb(partialBundle);
+        } catch (_) {}
+      }
+    }
 
     // 1. Fetch AniList first when enabled so we can hand off exact `id` and
     //    `idMal` directly to Kitsu and MAL without extra title searches.
@@ -428,6 +492,7 @@ class SuggestionsService {
         allowAdult: allowAdult,
         forceRefresh: forceRefresh,
       );
+      completedProviders.add(TrackerServiceId.anilist);
       if (alResult.failed) {
         failedProviders.add(TrackerServiceId.anilist);
       }
@@ -441,16 +506,41 @@ class SuggestionsService {
       }
       recByProvider[TrackerServiceId.anilist] = alResult.recommended;
       relByProvider[TrackerServiceId.anilist] = alResult.related;
+      if (activeSet.length > 1) {
+        emitPartial();
+      }
     }
 
-    // 2. Fetch MAL (Jikan v4), Kitsu, and MangaUpdates in parallel.
+    // 2. Fetch MAL (Jikan v4), Kitsu, and MangaUpdates in parallel, emitting
+    //    progressively as each provider finishes.
     final lookupTitle = title.isNotEmpty ? title : (entry?.title ?? '');
     final altTitles = <String>[
       if (entry != null && entry.title.trim().isNotEmpty) entry.title.trim(),
       ...?entry?.altTitles,
     ].where((t) => normalizeTitleForMatch(t) != normalizeTitleForMatch(lookupTitle)).toList();
 
-    final secondaryFutures = <Future<_ProviderResult>>[];
+    void recordSecondary(_ProviderResult res) {
+      completedProviders.add(res.provider);
+      if (res.failed) {
+        failedProviders.add(res.provider);
+      }
+      if (res.malId != null && res.malId! > 0) {
+        resolvedMalId ??= res.malId;
+      }
+      if (res.kitsuId != null && res.kitsuId!.isNotEmpty) {
+        resolvedKitsuId ??= res.kitsuId;
+      }
+      if (res.mangaUpdatesId != null && res.mangaUpdatesId! > 0) {
+        resolvedMuId ??= res.mangaUpdatesId;
+      }
+      recByProvider[res.provider] = res.recommended;
+      relByProvider[res.provider] = res.related;
+      if (completedProviders.length < activeSet.length) {
+        emitPartial();
+      }
+    }
+
+    final secondaryFutures = <Future<void>>[];
     if (activeSet.contains(TrackerServiceId.mal)) {
       secondaryFutures.add(
         _fetchMal(
@@ -458,7 +548,7 @@ class SuggestionsService {
           altTitles: altTitles,
           malId: resolvedMalId,
           allowAdult: allowAdult,
-        ),
+        ).then(recordSecondary),
       );
     }
     if (activeSet.contains(TrackerServiceId.kitsu)) {
@@ -468,7 +558,7 @@ class SuggestionsService {
           altTitles: altTitles,
           anilistId: resolvedAniListId > 0 ? resolvedAniListId : null,
           malId: resolvedMalId,
-        ),
+        ).then(recordSecondary),
       );
     }
     if (activeSet.contains(TrackerServiceId.mangaupdates)) {
@@ -478,28 +568,12 @@ class SuggestionsService {
           altTitles: altTitles,
           seriesId: resolvedMuId,
           allowAdult: allowAdult,
-        ),
+        ).then(recordSecondary),
       );
     }
 
     if (secondaryFutures.isNotEmpty) {
-      final results = await Future.wait(secondaryFutures);
-      for (final res in results) {
-        if (res.failed) {
-          failedProviders.add(res.provider);
-        }
-        if (res.malId != null && res.malId! > 0) {
-          resolvedMalId ??= res.malId;
-        }
-        if (res.kitsuId != null && res.kitsuId!.isNotEmpty) {
-          resolvedKitsuId ??= res.kitsuId;
-        }
-        if (res.mangaUpdatesId != null && res.mangaUpdatesId! > 0) {
-          resolvedMuId ??= res.mangaUpdatesId;
-        }
-        recByProvider[res.provider] = res.recommended;
-        relByProvider[res.provider] = res.related;
-      }
+      await Future.wait(secondaryFutures);
     }
 
     final mergedRecommended = mergeSuggestionLists(
@@ -547,15 +621,17 @@ class SuggestionsService {
           bundle,
         );
       }
-      if (resolvedMalId != null && resolvedMalId > 0) {
+      final cacheMalId = resolvedMalId;
+      if (cacheMalId != null && cacheMalId > 0) {
         _remember(
-          '$providerSig:mal:$resolvedMalId:${allowAdult ? 1 : 0}',
+          '$providerSig:mal:$cacheMalId:${allowAdult ? 1 : 0}',
           bundle,
         );
       }
-      if (resolvedMuId != null && resolvedMuId > 0) {
+      final cacheMuId = resolvedMuId;
+      if (cacheMuId != null && cacheMuId > 0) {
         _remember(
-          '$providerSig:mu:$resolvedMuId:${allowAdult ? 1 : 0}',
+          '$providerSig:mu:$cacheMuId:${allowAdult ? 1 : 0}',
           bundle,
         );
       }

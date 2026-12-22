@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:koma/theme/app_theme.dart';
 
 /// Interactive vector phone preview mockup showcasing a theme preset.

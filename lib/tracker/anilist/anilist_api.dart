@@ -198,12 +198,19 @@ class AniListApiClient {
       parseLibrary(await _run(
           anilistLibraryQuery, {'userId': userId}, accessToken));
 
+  Map<String, int>? _fuzzyDate(DateTime? d) => d == null
+      ? null
+      : {'year': d.year, 'month': d.month, 'day': d.day};
+
   Future<void> saveEntry({
     required String accessToken,
     required int mediaId,
     int? progress,
     TrackerStatus? status,
     int? scoreRaw,
+    DateTime? startedAt,
+    DateTime? completedAt,
+    bool? isPrivate,
   }) async {
     await _run(
       anilistSaveEntryMutation,
@@ -212,9 +219,27 @@ class AniListApiClient {
         'progress': ?progress,
         if (status != null) 'status': anilistStatusFor(status),
         if (scoreRaw != null) 'scoreRaw': scoreRaw.clamp(0, 100),
+        if (startedAt != null) 'startedAt': _fuzzyDate(startedAt),
+        if (completedAt != null) 'completedAt': _fuzzyDate(completedAt),
+        'private': ?isPrivate,
       },
       accessToken,
     );
+  }
+
+  /// Removes a list entry from AniList by its remote `MediaList.id`.
+  Future<bool> deleteEntry({
+    required String accessToken,
+    required int entryId,
+  }) async {
+    final envelope = await _run(
+      anilistDeleteEntryMutation,
+      {'id': entryId},
+      accessToken,
+    );
+    final data = (envelope['data'] as Map<String, dynamic>?) ?? envelope;
+    final res = data['DeleteMediaListEntry'];
+    return res is Map && res['deleted'] == true;
   }
 
   /// Ranked manga search for auto-identifying untracked bookmarks.

@@ -173,6 +173,8 @@ class TrackerMangaMapping {
     this.remoteEntryId = '',
     this.startedAt,
     this.completedAt,
+    this.isPrivate = false,
+    this.scoreFormat = 'POINT_100',
     this.remoteUpdatedAt,
     this.lastPushedProgress = 0,
     this.lastSyncedAt,
@@ -206,6 +208,8 @@ class TrackerMangaMapping {
   final String remoteEntryId;
   final DateTime? startedAt;
   final DateTime? completedAt;
+  final bool isPrivate;
+  final String scoreFormat;
   final DateTime? remoteUpdatedAt;
   final int lastPushedProgress;
   final DateTime? lastSyncedAt;
@@ -234,6 +238,8 @@ class TrackerMangaMapping {
     String? remoteEntryId,
     DateTime? startedAt,
     DateTime? completedAt,
+    bool? isPrivate,
+    String? scoreFormat,
     DateTime? remoteUpdatedAt,
     int? lastPushedProgress,
     DateTime? lastSyncedAt,
@@ -258,6 +264,8 @@ class TrackerMangaMapping {
         remoteEntryId: remoteEntryId ?? this.remoteEntryId,
         startedAt: startedAt ?? this.startedAt,
         completedAt: completedAt ?? this.completedAt,
+        isPrivate: isPrivate ?? this.isPrivate,
+        scoreFormat: scoreFormat ?? this.scoreFormat,
         remoteUpdatedAt: remoteUpdatedAt ?? this.remoteUpdatedAt,
         lastPushedProgress: lastPushedProgress ?? this.lastPushedProgress,
         lastSyncedAt: lastSyncedAt ?? this.lastSyncedAt,
@@ -282,6 +290,8 @@ class TrackerMangaMapping {
         if (remoteEntryId.isNotEmpty) 'remoteEntryId': remoteEntryId,
         'startedAt': startedAt,
         'completedAt': completedAt,
+        if (isPrivate) 'isPrivate': isPrivate,
+        if (scoreFormat != 'POINT_100') 'scoreFormat': scoreFormat,
         'remoteUpdatedAt': remoteUpdatedAt,
         'lastPushedProgress': lastPushedProgress,
         'lastSyncedAt': lastSyncedAt,
@@ -312,6 +322,10 @@ class TrackerMangaMapping {
         remoteEntryId: map['remoteEntryId']?.toString() ?? '',
         startedAt: _timestamp(map['startedAt']),
         completedAt: _timestamp(map['completedAt']),
+        isPrivate: map['isPrivate'] == true,
+        scoreFormat: (map['scoreFormat']?.toString().isNotEmpty ?? false)
+            ? map['scoreFormat'].toString()
+            : 'POINT_100',
         remoteUpdatedAt: _timestamp(map['remoteUpdatedAt']),
         lastPushedProgress: (map['lastPushedProgress'] as num?)?.toInt() ?? 0,
         lastSyncedAt: _timestamp(map['lastSyncedAt']),

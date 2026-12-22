@@ -1,7 +1,7 @@
 import 'dart:async';
 
 import '../../widgets/glass/glass.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../../models/appearance_settings.dart';
@@ -22,6 +22,8 @@ import '../../widgets/cover_image.dart';
 import '../../widgets/koma_expressive_progress.dart';
 import '../../widgets/koma_snackbar.dart';
 import '../profile/update_settings_screen.dart';
+import 'upcoming_calendar_screen.dart';
+import 'update_errors_screen.dart';
 
 /// Chapter updates for every followed title - opened from the app-bar bell.
 class UpdatesScreen extends StatefulWidget {
@@ -161,6 +163,25 @@ class _UpdatesScreenState extends State<UpdatesScreen> {
               plainBack: true,
               actions: [
                 IconButton(
+                  key: const ValueKey('updates_upcoming_button'),
+                  icon: Icon(
+                    Icons.calendar_month_rounded,
+                    size: 21,
+                    color: context.komaColors.textPrimary,
+                  ),
+                  tooltip: 'Upcoming releases',
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints.tightFor(
+                    width: 38,
+                    height: 38,
+                  ),
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => const UpcomingCalendarScreen(),
+                    ),
+                  ),
+                ),
+                IconButton(
                   icon: Icon(
                     Icons.tune_rounded,
                     size: 21,
@@ -216,6 +237,57 @@ class _UpdatesScreenState extends State<UpdatesScreen> {
               _CheckingBanner(
                 checked: updates.checkedCount,
                 total: updates.totalBatchCount,
+              ),
+            if (updates.persistentErrors.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+                child: Material(
+                  color: context.komaColors.surface,
+                  borderRadius: BorderRadius.circular(12),
+                  clipBehavior: Clip.antiAlias,
+                  child: InkWell(
+                    key: const ValueKey('updates_errors_banner'),
+                    onTap: () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => const UpdateErrorsScreen(),
+                      ),
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 10,
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.error_outline_rounded,
+                            size: 18,
+                            color: AppColors.danger,
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              '${updates.persistentErrors.length} update ${updates.persistentErrors.length == 1 ? 'error' : 'errors'}',
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                                color: context.komaColors.textPrimary,
+                              ),
+                            ),
+                          ),
+                          Text(
+                            'View',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w700,
+                              color: context.komaColors.primary,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
               ),
             Expanded(
               child: RefreshIndicator(

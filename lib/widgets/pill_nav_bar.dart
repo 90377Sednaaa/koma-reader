@@ -1,7 +1,8 @@
 import 'dart:ui';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
+import '../services/mihon/mihon_extension_service.dart';
 import '../theme/app_theme.dart';
 import '../theme/koma_motion.dart';
 import '../theme/koma_typography.dart';
@@ -153,6 +154,7 @@ class _PillNavBarState extends State<PillNavBar>
                                   child: _NavItem(
                                     item: PillNavBar._items[i],
                                     selected: widget.index == i,
+                                    showUpdateDot: i == 3,
                                     onTap: () => widget.onSelect(i),
                                   ),
                                 ),
@@ -178,16 +180,30 @@ class _NavItem extends StatelessWidget {
     required this.item,
     required this.selected,
     required this.onTap,
+    this.showUpdateDot = false,
   });
 
   final (IconData, IconData, String) item;
   final bool selected;
   final VoidCallback onTap;
+  final bool showUpdateDot;
 
   @override
   Widget build(BuildContext context) {
     final (idleIcon, activeIcon, label) = item;
     final colors = context.komaColors;
+
+    final iconWidget = AnimatedSwitcher(
+      duration: KomaDurations.short3,
+      switchInCurve: Curves.easeOut,
+      switchOutCurve: Curves.easeIn,
+      child: Icon(
+        selected ? activeIcon : idleIcon,
+        key: ValueKey(selected),
+        size: 22,
+        color: selected ? colors.primary : colors.textMuted,
+      ),
+    );
 
     return InkWell(
       onTap: onTap,
@@ -196,17 +212,40 @@ class _NavItem extends StatelessWidget {
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          AnimatedSwitcher(
-            duration: KomaDurations.short3,
-            switchInCurve: Curves.easeOut,
-            switchOutCurve: Curves.easeIn,
-            child: Icon(
-              selected ? activeIcon : idleIcon,
-              key: ValueKey(selected),
-              size: 22,
-              color: selected ? colors.primary : colors.textMuted,
-            ),
-          ),
+          if (showUpdateDot)
+            ListenableBuilder(
+              listenable: MihonExtensionService.instance,
+              builder: (context, _) {
+                final hasUpdates =
+                    MihonExtensionService.instance.pendingUpdateCount > 0;
+                return Stack(
+                  clipBehavior: Clip.none,
+                  children: [
+                    iconWidget,
+                    if (hasUpdates)
+                      Positioned(
+                        right: -3,
+                        top: -2,
+                        child: Container(
+                          key: const Key('pill_nav_profile_update_dot'),
+                          width: 8,
+                          height: 8,
+                          decoration: BoxDecoration(
+                            color: colors.primary,
+                            shape: BoxShape.circle,
+                            border: Border.all(
+                              color: colors.surface,
+                              width: 1.5,
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                );
+              },
+            )
+          else
+            iconWidget,
           const SizedBox(height: 3),
           AnimatedDefaultTextStyle(
             duration: KomaDurations.short3,

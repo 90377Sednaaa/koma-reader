@@ -243,10 +243,9 @@ void main() {
 
   test('fetch failure cleans the chapter dir and lands on failed',
       () async {
-    var attempts = 0;
+    var shouldFail = true;
     final (service, _) = makeService(onFetch: (url) async {
-      attempts++;
-      if (url.endsWith('p1.jpg') && attempts <= 3) {
+      if (url.endsWith('p1.jpg') && shouldFail) {
         throw Exception('boom');
       }
       return Uint8List.fromList(List.filled(100, 7));
@@ -258,7 +257,8 @@ void main() {
     expect(store.isDownloaded('fsS1', 'ch1'), isFalse);
     expect(Directory('${root.path}/fsS1/ch1').existsSync(), isFalse);
 
-    // The fetcher now succeeds (attempts > 3): a re-enqueue retries.
+    // The fetcher now succeeds: a re-enqueue retries and completes.
+    shouldFail = false;
     await service.enqueue('fsS1', source, _entry, [chapter('ch1')]);
     await service.onIdle;
     expect(service.statusFor('fsS1', 'ch1'), DownloadTaskStatus.downloaded);

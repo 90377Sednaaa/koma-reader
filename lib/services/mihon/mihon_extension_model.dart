@@ -53,6 +53,36 @@ class MihonRepoMetadata {
     return null;
   }
 
+  /// Concise provider name for extension attribution (`shortName` -> `name`),
+  /// e.g. `'Keiyoushi'`.
+  String? get providerName {
+    final s = shortName?.trim();
+    if (s != null && s.isNotEmpty) return s;
+    final n = name?.trim();
+    if (n != null && n.isNotEmpty) return n;
+    return null;
+  }
+
+  /// Derives a readable extension provider name from a repository, APK, or
+  /// icon URL (e.g. `raw.githubusercontent.com/keiyoushi/...` -> `'Keiyoushi'`).
+  static String? deriveProviderNameFromUrl(String? rawUrl) {
+    if (rawUrl == null || rawUrl.trim().isEmpty) return null;
+    final trimmed = rawUrl.trim();
+    final owner = _extractGithubOwner(trimmed);
+    if (owner != null && owner.isNotEmpty) {
+      if (owner == owner.toLowerCase()) {
+        return owner[0].toUpperCase() + owner.substring(1);
+      }
+      return owner;
+    }
+    final uri = Uri.tryParse(trimmed);
+    final host = uri?.host ?? '';
+    if (host.isNotEmpty) {
+      return host.replaceFirst(RegExp(r'^www\.', caseSensitive: false), '');
+    }
+    return null;
+  }
+
   bool get isEmpty =>
       displayName == null &&
       (website == null || website!.trim().isEmpty) &&
@@ -304,16 +334,10 @@ class MihonExtension {
     final named = repoName?.trim();
     if (named != null && named.isNotEmpty) return named;
 
-    final url = apk ?? iconUrl ?? '';
-    final uri = Uri.tryParse(url);
-    final host = uri?.host ?? '';
-    if (host.isNotEmpty) {
-      if (host.contains('githubusercontent.com') && uri!.pathSegments.isNotEmpty) {
-        return uri.pathSegments.first;
-      }
-      return host;
-    }
-    return 'Community Extension';
+    final derived = MihonRepoMetadata.deriveProviderNameFromUrl(apk ?? iconUrl);
+    if (derived != null && derived.isNotEmpty) return derived;
+
+    return 'Local extension';
   }
 
   MihonExtension copyWith({

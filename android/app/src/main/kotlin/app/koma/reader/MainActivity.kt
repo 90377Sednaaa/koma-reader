@@ -1,13 +1,19 @@
 package app.koma.reader
 
 import android.app.ActivityManager
+import android.app.KeyguardManager
+import android.appwidget.AppWidgetManager
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.hardware.biometrics.BiometricManager
+import android.hardware.biometrics.BiometricPrompt
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.CancellationSignal
 import android.os.StatFs
 import android.provider.Settings
 import android.util.Log
@@ -16,11 +22,16 @@ import android.view.WindowManager
 import androidx.core.content.FileProvider
 import app.koma.reader.mihon.MihonExtensionManager
 import app.koma.reader.mihon.MihonMethodChannelHandler
+import app.koma.reader.widget.ContinueReadingWidgetProvider
+import app.koma.reader.widget.UpdatesWidgetProvider
+import app.koma.reader.widget.WidgetEntry
+import app.koma.reader.widget.WidgetPayloadCodec
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugin.common.StandardMethodCodec
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : FlutterActivity() {
     private val clipboardTag = "KomaClipboard"
@@ -35,11 +46,14 @@ class MainActivity : FlutterActivity() {
     private var imageRegionHandler: NativeImageRegionChannel? = null
     private var storageChannel: MethodChannel? = null
     private var backgroundUpdatesChannel: MethodChannel? = null
+    private var autoBackupChannel: MethodChannel? = null
+    private var widgetsChannel: MethodChannel? = null
     private var updateNotificationsChannel: MethodChannel? = null
 
     /// True when the user tapped a new-chapter OS notification before Dart
     /// registered its navigation listener. Drained by `consumePendingOpenUpdates`.
     private var pendingOpenUpdates: Boolean = false
+    private var pendingOpenExtensions: Boolean = false
     private var updateNotificationsReady: Boolean = false
 
     /// A `tachiyomi://add-repo` link that arrived before Dart was ready to
@@ -61,6 +75,8 @@ class MainActivity : FlutterActivity() {
             pendingRepoUrl = extractAddRepoUrl(intent)
             if (isOpenUpdatesIntent(intent)) {
                 pendingOpenUpdates = true
+            } else if (isOpenExtensionsIntent(intent)) {
+                pendingOpenExtensions = true
             }
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -72,6 +88,90 @@ class MainActivity : FlutterActivity() {
                 splashScreenView.remove()
             }
         }
+    }
+
+    private fun canAuthenticateDevice(): Boolean {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val bm = getSystemService(Context.BIOMETRIC_SERVICE) as? BiometricManager
+                val auth = bm?.canAuthenticate(
+                    BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                        BiometricManager.Authenticators.DEVICE_CREDENTIAL,
+                )
+                auth == BiometricManager.BIOMETRIC_SUCCESS
+            } else {
+                val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+                km?.isDeviceSecure == true
+            }
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun authenticateDevice(reason: String, result: MethodChannel.Result) {
+        val replied = AtomicBoolean(false)
+        fun reply(ok: Boolean) {
+            if (replied.compareAndSet(false, true)) {
+                runOnUiThread { result.success(ok) }
+            }
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+            reply(false)
+            return
+        }
+        runOnUiThread {
+            try {
+                val builder = BiometricPrompt.Builder(this)
+                    .setTitle(reason)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    builder.setAllowedAuthenticators(
+                        BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                            BiometricManager.Authenticators.DEVICE_CREDENTIAL,
+                    )
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    @Suppress("DEPRECATION")
+                    builder.setDeviceCredentialAllowed(true)
+                } else {
+                    builder.setNegativeButton("Cancel", mainExecutor) { _, _ -> reply(false) }
+                }
+                val prompt = builder.build()
+                prompt.authenticate(
+                    CancellationSignal(),
+                    mainExecutor,
+                    object : BiometricPrompt.AuthenticationCallback() {
+                        override fun onAuthenticationSucceeded(
+                            authResult: BiometricPrompt.AuthenticationResult?,
+                        ) {
+                            reply(true)
+                        }
+
+                        override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
+                            reply(false)
+                        }
+                    },
+                )
+            } catch (_: Throwable) {
+                reply(false)
+            }
+        }
+    }
+
+    private fun refreshAllWidgets() {
+        try {
+            val manager = AppWidgetManager.getInstance(applicationContext)
+            val contIds = manager.getAppWidgetIds(
+                ComponentName(applicationContext, ContinueReadingWidgetProvider::class.java),
+            )
+            if (contIds.isNotEmpty()) {
+                ContinueReadingWidgetProvider().onUpdate(applicationContext, manager, contIds)
+            }
+            val updIds = manager.getAppWidgetIds(
+                ComponentName(applicationContext, UpdatesWidgetProvider::class.java),
+            )
+            if (updIds.isNotEmpty()) {
+                UpdatesWidgetProvider().onUpdate(applicationContext, manager, updIds)
+            }
+        } catch (_: Throwable) {}
     }
 
     private fun enableHighRefreshRate() {
@@ -213,6 +313,24 @@ class MainActivity : FlutterActivity() {
                         }
                         result.success(true)
                     }
+                    "setAppLockEnabled" -> {
+                        val enabled = call.argument<Boolean>("enabled") ?: false
+                        getSharedPreferences(
+                            ContinueReadingWidgetProvider.APP_LOCK_PREFS,
+                            Context.MODE_PRIVATE,
+                        ).edit()
+                            .putBoolean(ContinueReadingWidgetProvider.KEY_APP_LOCK_ENABLED, enabled)
+                            .apply()
+                        refreshAllWidgets()
+                        result.success(true)
+                    }
+                    "canAuthenticate" -> {
+                        result.success(canAuthenticateDevice())
+                    }
+                    "authenticate" -> {
+                        val reason = call.argument<String>("reason") ?: "Unlock Koma"
+                        authenticateDevice(reason, result)
+                    }
                     else -> result.notImplemented()
                 }
             }
@@ -281,6 +399,82 @@ class MainActivity : FlutterActivity() {
         }
         BackgroundUpdateScheduler.activeChannel = backgroundUpdatesChannel
 
+        autoBackupChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "koma/auto_backup",
+        ).apply {
+            setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "schedule" -> {
+                        val hours = call.argument<Int>("intervalHours") ?: 24
+                        result.success(AutoBackupScheduler.schedule(applicationContext, hours))
+                    }
+                    "cancel" -> {
+                        AutoBackupScheduler.cancel(applicationContext)
+                        result.success(true)
+                    }
+                    "consumePendingTrigger" -> {
+                        result.success(AutoBackupScheduler.consumePendingTrigger(applicationContext))
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+        }
+        AutoBackupScheduler.activeChannel = autoBackupChannel
+
+        widgetsChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "koma/widgets",
+        ).apply {
+            setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "updateWidgets" -> {
+                        fun parseEntries(raw: Any?): List<WidgetEntry> {
+                            val list = raw as? List<*> ?: return emptyList()
+                            return list.mapNotNull { item ->
+                                val map = item as? Map<*, *> ?: return@mapNotNull null
+                                WidgetEntry(
+                                    key = map["key"]?.toString() ?: "",
+                                    title = map["title"]?.toString() ?: "",
+                                    subtitle = map["subtitle"]?.toString() ?: "",
+                                )
+                            }
+                        }
+                        val cont = parseEntries(call.argument<Any>("continueItems"))
+                        val upd = parseEntries(call.argument<Any>("updateItems"))
+                        val locked = call.argument<Boolean>("appLocked")
+                        getSharedPreferences(
+                            ContinueReadingWidgetProvider.WIDGET_PREFS,
+                            Context.MODE_PRIVATE,
+                        ).edit()
+                            .putString(
+                                ContinueReadingWidgetProvider.KEY_CONTINUE_ITEMS,
+                                WidgetPayloadCodec.encode(cont),
+                            )
+                            .putString(
+                                ContinueReadingWidgetProvider.KEY_UPDATE_ITEMS,
+                                WidgetPayloadCodec.encode(upd),
+                            )
+                            .apply()
+                        if (locked != null) {
+                            getSharedPreferences(
+                                ContinueReadingWidgetProvider.APP_LOCK_PREFS,
+                                Context.MODE_PRIVATE,
+                            ).edit()
+                                .putBoolean(
+                                    ContinueReadingWidgetProvider.KEY_APP_LOCK_ENABLED,
+                                    locked,
+                                )
+                                .apply()
+                        }
+                        refreshAllWidgets()
+                        result.success(true)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+        }
+
         updateNotificationsReady = false
         updateNotificationsChannel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
@@ -293,13 +487,48 @@ class MainActivity : FlutterActivity() {
                         val titles = rawTitles?.mapNotNull { it?.toString() } ?: emptyList()
                         val totalNew = call.argument<Int>("totalNewChapters") ?: 0
                         val hideContent = call.argument<Boolean>("hideContent") ?: false
-                        val shown = LibraryUpdateNotifier.showNewChapters(
-                            context = applicationContext,
-                            titles = titles,
-                            totalNewChapters = totalNew,
-                            hideContent = hideContent,
-                        )
+                        val rawItems = call.argument<List<*>>("items")
+                        val shown = if (!rawItems.isNullOrEmpty()) {
+                            val parsed = rawItems.mapNotNull { entry ->
+                                val map = entry as? Map<*, *> ?: return@mapNotNull null
+                                UpdateNotifItem(
+                                    bookmarkKey = map["bookmarkKey"]?.toString() ?: "",
+                                    title = map["title"]?.toString() ?: "",
+                                    latestLabel = map["latestLabel"]?.toString() ?: "",
+                                    newCount = (map["newCount"] as? Number)?.toInt() ?: 0,
+                                    coverPath = map["coverPath"]?.toString(),
+                                )
+                            }
+                            if (parsed.isNotEmpty()) {
+                                LibraryUpdateNotifier.showNewChaptersDetailed(
+                                    context = applicationContext,
+                                    items = parsed,
+                                    totalNewChapters = totalNew,
+                                    hideContent = hideContent,
+                                )
+                            } else {
+                                LibraryUpdateNotifier.showNewChapters(
+                                    context = applicationContext,
+                                    titles = titles,
+                                    totalNewChapters = totalNew,
+                                    hideContent = hideContent,
+                                )
+                            }
+                        } else {
+                            LibraryUpdateNotifier.showNewChapters(
+                                context = applicationContext,
+                                titles = titles,
+                                totalNewChapters = totalNew,
+                                hideContent = hideContent,
+                            )
+                        }
                         result.success(shown)
+                    }
+                    "showUpdateErrors" -> {
+                        val count = call.argument<Int>("count") ?: 0
+                        result.success(
+                            LibraryUpdateNotifier.showUpdateErrors(applicationContext, count),
+                        )
                     }
                     "cancel" -> {
                         LibraryUpdateNotifier.cancel(applicationContext)
@@ -309,6 +538,25 @@ class MainActivity : FlutterActivity() {
                         updateNotificationsReady = true
                         val open = pendingOpenUpdates
                         pendingOpenUpdates = false
+                        result.success(open)
+                    }
+                    "showExtensionUpdates" -> {
+                        val rawNames = call.argument<List<*>>("names")
+                        val names = rawNames?.mapNotNull { it?.toString() } ?: emptyList()
+                        val shown = LibraryUpdateNotifier.showExtensionUpdates(
+                            context = applicationContext,
+                            names = names,
+                        )
+                        result.success(shown)
+                    }
+                    "cancelExtensionUpdates" -> {
+                        LibraryUpdateNotifier.cancelExtensionUpdates(applicationContext)
+                        result.success(true)
+                    }
+                    "consumePendingOpenExtensions" -> {
+                        updateNotificationsReady = true
+                        val open = pendingOpenExtensions
+                        pendingOpenExtensions = false
                         result.success(open)
                     }
                     else -> result.notImplemented()
@@ -345,6 +593,15 @@ class MainActivity : FlutterActivity() {
             }
             return
         }
+        if (isOpenExtensionsIntent(intent)) {
+            val notifChannel = updateNotificationsChannel
+            if (notifChannel != null && updateNotificationsReady) {
+                notifChannel.invokeMethod("onOpenExtensions", null)
+            } else {
+                pendingOpenExtensions = true
+            }
+            return
+        }
         val url = extractAddRepoUrl(intent) ?: return
         val channel = deepLinkChannel
         if (channel != null && deepLinkReady) {
@@ -363,6 +620,15 @@ class MainActivity : FlutterActivity() {
         }
         return intent.getStringExtra(LibraryUpdateNotifier.EXTRA_OPEN_ROUTE) ==
             LibraryUpdateNotifier.ROUTE_UPDATES
+    }
+
+    private fun isOpenExtensionsIntent(intent: Intent?): Boolean {
+        if (intent == null) return false
+        if ((intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) {
+            return false
+        }
+        return intent.getStringExtra(LibraryUpdateNotifier.EXTRA_OPEN_ROUTE) ==
+            LibraryUpdateNotifier.ROUTE_EXTENSIONS
     }
 
     /// The `url` query parameter of a `tachiyomi://add-repo` /

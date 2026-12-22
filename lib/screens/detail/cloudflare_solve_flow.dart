@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../services/mihon/cloudflare_clearance.dart';
 import '../../services/mihon/mihon_extension_service.dart';

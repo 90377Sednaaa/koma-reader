@@ -1,9 +1,10 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../../models/detail_args.dart';
 import '../../providers/bookmark_provider.dart';
+import '../../services/download_cleanup_prefs.dart';
 import '../../services/download_service.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/cover_image.dart';
@@ -127,9 +128,11 @@ class DownloadQueueScreen extends StatelessWidget {
       ),
       body: TabBarView(
         children: [
-          downloads == null || pendingCount == 0
-              ? _buildEmptyState(context)
-              : _buildQueueContent(context, downloads),
+          downloads == null
+              ? _buildEmptyState(context, null)
+              : pendingCount == 0
+                  ? _buildEmptyState(context, downloads)
+                  : _buildQueueContent(context, downloads),
           _DownloadStorageTab(downloads: downloads),
         ],
       ),
@@ -167,42 +170,67 @@ class DownloadQueueScreen extends StatelessWidget {
     }
   }
 
-  Widget _buildEmptyState(BuildContext context) {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 32),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
+  Widget _buildWifiOnlyRow(BuildContext context, DownloadService downloads) {
+    final colors = context.komaColors;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 8, 20, 4),
+      child: Material(
+        color: colors.surface,
+        borderRadius: BorderRadius.circular(14),
+        clipBehavior: Clip.antiAlias,
+        child: SwitchListTile(
+          key: const ValueKey('download_wifi_only_toggle'),
+          dense: true,
+          contentPadding: const EdgeInsets.symmetric(horizontal: 14),
+          secondary: Icon(
+            Icons.wifi_rounded,
+            size: 20,
+            color: colors.textMuted,
+          ),
+          title: Text(
+            'Wi-Fi only',
+            style: TextStyle(
+              fontSize: 13.5,
+              fontWeight: FontWeight.w600,
+              color: colors.textPrimary,
+            ),
+          ),
+          value: downloads.wifiOnly,
+          onChanged: (v) => downloads.setWifiOnly(v),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPausedBanner(BuildContext context, String reason) {
+    final colors = context.komaColors;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 6, 20, 4),
+      child: Container(
+        key: const ValueKey('download_paused_reason_banner'),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        decoration: BoxDecoration(
+          color: colors.surfaceHigh,
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Row(
           children: [
-            Container(
-              padding: const EdgeInsets.all(20),
-              decoration: BoxDecoration(
-                color: context.komaColors.surface,
-                shape: BoxShape.circle,
-              ),
-              child: Icon(
-                Icons.download_done_rounded,
-                size: 48,
-                color: context.komaColors.textMuted.withValues(alpha: 0.7),
-              ),
+            Icon(
+              reason == 'Offline'
+                  ? Icons.cloud_off_rounded
+                  : Icons.wifi_off_rounded,
+              size: 18,
+              color: colors.textMuted,
             ),
-            const SizedBox(height: 20),
-            Text(
-              'No downloads in queue',
-              style: TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.w700,
-                color: context.komaColors.textPrimary,
-              ),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              'Chapters queued for offline reading will appear here.',
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                fontSize: 13,
-                color: context.komaColors.textMuted,
-                height: 1.4,
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                reason,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                  color: colors.textPrimary,
+                ),
               ),
             ),
           ],
@@ -211,15 +239,70 @@ class DownloadQueueScreen extends StatelessWidget {
     );
   }
 
+  Widget _buildEmptyState(BuildContext context, DownloadService? downloads) {
+    return Column(
+      children: [
+        if (downloads != null) _buildWifiOnlyRow(context, downloads),
+        Expanded(
+          child: Center(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 32),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(20),
+                    decoration: BoxDecoration(
+                      color: context.komaColors.surface,
+                      shape: BoxShape.circle,
+                    ),
+                    child: Icon(
+                      Icons.download_done_rounded,
+                      size: 48,
+                      color: context.komaColors.textMuted.withValues(alpha: 0.7),
+                    ),
+                  ),
+                  const SizedBox(height: 20),
+                  Text(
+                    'No downloads in queue',
+                    style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w700,
+                      color: context.komaColors.textPrimary,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    'Chapters queued for offline reading will appear here.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 13,
+                      color: context.komaColors.textMuted,
+                      height: 1.4,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
   Widget _buildQueueContent(BuildContext context, DownloadService downloads) {
-    final active = downloads.currentItem;
+    final activeItems = downloads.activeItems;
     final queue = downloads.queueItems;
     final isPaused = downloads.isPaused;
+    final pausedReason = downloads.pausedReason;
 
     return CustomScrollView(
       slivers: [
-        const SliverPadding(padding: EdgeInsets.only(top: 8)),
-        if (active != null)
+        SliverToBoxAdapter(child: _buildWifiOnlyRow(context, downloads)),
+        if (pausedReason != null)
+          SliverToBoxAdapter(child: _buildPausedBanner(context, pausedReason)),
+        const SliverPadding(padding: EdgeInsets.only(top: 4)),
+        if (activeItems.isNotEmpty)
           SliverToBoxAdapter(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -227,7 +310,9 @@ class DownloadQueueScreen extends StatelessWidget {
                 Padding(
                   padding: const EdgeInsets.fromLTRB(20, 8, 20, 8),
                   child: Text(
-                    'Now Downloading',
+                    activeItems.length > 1
+                        ? 'Now Downloading (${activeItems.length})'
+                        : 'Now Downloading',
                     style: TextStyle(
                       fontSize: 12.5,
                       fontWeight: FontWeight.w700,
@@ -236,12 +321,16 @@ class DownloadQueueScreen extends StatelessWidget {
                     ),
                   ),
                 ),
-                _ActiveDownloadCard(
-                  item: active,
-                  isPaused: isPaused,
-                  onCancel: () =>
-                      downloads.cancel(active.key, active.chapterId),
-                ),
+                for (final active in activeItems) ...[
+                  _ActiveDownloadCard(
+                    key: ValueKey('active_${active.key}_${active.chapterId}'),
+                    item: active,
+                    isPaused: isPaused,
+                    onCancel: () =>
+                        downloads.cancel(active.key, active.chapterId),
+                  ),
+                  const SizedBox(height: 8),
+                ],
               ],
             ),
           ),
@@ -285,6 +374,11 @@ class DownloadQueueScreen extends StatelessWidget {
                 item: item,
                 index: index,
                 onCancel: () => downloads.cancel(item.key, item.chapterId),
+                onMoveToTop: () =>
+                    downloads.moveToTop(item.key, item.chapterId),
+                onMoveToBottom: () =>
+                    downloads.moveToBottom(item.key, item.chapterId),
+                onCancelSeries: () => downloads.cancelSeries(item.key),
               );
             },
           ),
@@ -297,6 +391,7 @@ class DownloadQueueScreen extends StatelessWidget {
 
 class _ActiveDownloadCard extends StatelessWidget {
   const _ActiveDownloadCard({
+    super.key,
     required this.item,
     required this.isPaused,
     required this.onCancel,
@@ -430,11 +525,17 @@ class _QueuedChapterTile extends StatelessWidget {
     required this.item,
     required this.index,
     required this.onCancel,
+    required this.onMoveToTop,
+    required this.onMoveToBottom,
+    required this.onCancelSeries,
   });
 
   final DownloadQueueItem item;
   final int index;
   final VoidCallback onCancel;
+  final VoidCallback onMoveToTop;
+  final VoidCallback onMoveToBottom;
+  final VoidCallback onCancelSeries;
 
   @override
   Widget build(BuildContext context) {
@@ -495,13 +596,45 @@ class _QueuedChapterTile extends StatelessWidget {
             ),
           ),
           IconButton(
+            tooltip: 'Cancel download',
             icon: Icon(
               Icons.close_rounded,
               size: 19,
               color: context.komaColors.textMuted,
             ),
-            tooltip: 'Cancel',
             onPressed: onCancel,
+          ),
+          PopupMenuButton<String>(
+            tooltip: 'Queue actions',
+            icon: Icon(
+              Icons.more_vert_rounded,
+              size: 19,
+              color: context.komaColors.textMuted,
+            ),
+            onSelected: (value) {
+              switch (value) {
+                case 'top':
+                  onMoveToTop();
+                case 'bottom':
+                  onMoveToBottom();
+                case 'series':
+                  onCancelSeries();
+                case 'cancel':
+                  onCancel();
+              }
+            },
+            itemBuilder: (_) => const [
+              PopupMenuItem(value: 'top', child: Text('Move to top')),
+              PopupMenuItem(value: 'bottom', child: Text('Move to bottom')),
+              PopupMenuItem(value: 'series', child: Text('Cancel all for series')),
+              PopupMenuItem(
+                value: 'cancel',
+                child: Text(
+                  'Cancel chapter',
+                  style: TextStyle(color: AppColors.danger),
+                ),
+              ),
+            ],
           ),
           const SizedBox(width: 4),
         ],
@@ -510,6 +643,100 @@ class _QueuedChapterTile extends StatelessWidget {
   }
 }
 
+
+class _DownloadCleanupPrefsCard extends StatelessWidget {
+  const _DownloadCleanupPrefsCard();
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.komaColors;
+    return ListenableBuilder(
+      listenable: DownloadCleanupPrefs.instance,
+      builder: (context, _) {
+        final prefs = DownloadCleanupPrefs.instance;
+        return Container(
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
+          decoration: BoxDecoration(
+            color: colors.surface,
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(
+              color: colors.textMuted.withValues(alpha: 0.12),
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Auto-download ahead',
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w600,
+                        color: colors.textPrimary,
+                      ),
+                    ),
+                  ),
+                  Text(
+                    '${prefs.autoDownloadAheadCount} ch',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                      color: colors.primary,
+                    ),
+                  ),
+                ],
+              ),
+              Slider(
+                key: const ValueKey('download_auto_ahead_slider'),
+                min: DownloadCleanupPrefs.minAutoDownloadAhead.toDouble(),
+                max: DownloadCleanupPrefs.maxAutoDownloadAhead.toDouble(),
+                divisions: DownloadCleanupPrefs.maxAutoDownloadAhead -
+                    DownloadCleanupPrefs.minAutoDownloadAhead,
+                value: prefs.autoDownloadAheadCount.toDouble(),
+                onChanged: (v) => prefs.setAutoDownloadAheadCount(v.round()),
+              ),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Keep last read chapters',
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w600,
+                        color: colors.textPrimary,
+                      ),
+                    ),
+                  ),
+                  Text(
+                    prefs.removeAfterReadSlots == 0
+                        ? 'Immediate'
+                        : '${prefs.removeAfterReadSlots} ch',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                      color: colors.primary,
+                    ),
+                  ),
+                ],
+              ),
+              Slider(
+                key: const ValueKey('download_grace_slots_slider'),
+                min: DownloadCleanupPrefs.minRemoveAfterReadSlots.toDouble(),
+                max: DownloadCleanupPrefs.maxRemoveAfterReadSlots.toDouble(),
+                divisions: DownloadCleanupPrefs.maxRemoveAfterReadSlots -
+                    DownloadCleanupPrefs.minRemoveAfterReadSlots,
+                value: prefs.removeAfterReadSlots.toDouble(),
+                onChanged: (v) => prefs.setRemoveAfterReadSlots(v.round()),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
 
 class _DownloadStorageTab extends StatelessWidget {
   const _DownloadStorageTab({required this.downloads});
@@ -542,52 +769,61 @@ class _DownloadStorageTab extends StatelessWidget {
         : ReadDownloadsSummary.empty;
 
     if (entries.isEmpty) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 32),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                padding: const EdgeInsets.all(20),
-                decoration: BoxDecoration(
-                  color: colors.surface,
-                  shape: BoxShape.circle,
-                ),
-                child: Icon(
-                  Icons.storage_rounded,
-                  size: 44,
-                  color: colors.textMuted.withValues(alpha: 0.7),
-                ),
+      return ListView(
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
+        children: [
+          const _DownloadCleanupPrefsCard(),
+          const SizedBox(height: 48),
+          Center(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(20),
+                    decoration: BoxDecoration(
+                      color: colors.surface,
+                      shape: BoxShape.circle,
+                    ),
+                    child: Icon(
+                      Icons.storage_rounded,
+                      size: 44,
+                      color: colors.textMuted.withValues(alpha: 0.7),
+                    ),
+                  ),
+                  const SizedBox(height: 18),
+                  Text(
+                    'No downloaded chapters',
+                    style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w600,
+                      color: colors.textPrimary,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    'Downloaded series and per-title storage sizes will appear here.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 13,
+                      color: colors.textMuted,
+                      height: 1.4,
+                    ),
+                  ),
+                ],
               ),
-              const SizedBox(height: 18),
-              Text(
-                'No downloaded chapters',
-                style: TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.w600,
-                  color: colors.textPrimary,
-                ),
-              ),
-              const SizedBox(height: 8),
-              Text(
-                'Downloaded series and per-title storage sizes will appear here.',
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  fontSize: 13,
-                  color: colors.textMuted,
-                  height: 1.4,
-                ),
-              ),
-            ],
+            ),
           ),
-        ),
+        ],
       );
     }
 
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
       children: [
+        const _DownloadCleanupPrefsCard(),
+        const SizedBox(height: 12),
         Container(
           padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(

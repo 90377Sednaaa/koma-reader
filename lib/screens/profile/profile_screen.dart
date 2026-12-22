@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../../providers/bookmark_provider.dart';
@@ -13,7 +13,9 @@ import '../../widgets/app_top_bar.dart';
 import '../../widgets/koma_vector_logo.dart';
 import '../../widgets/shell_metrics.dart';
 import '../extensions/extensions_screen.dart';
+import '../history/reading_history_screen.dart';
 import '../integrations/integrations_screen.dart';
+import '../migration/migration_hub_screen.dart';
 import '../stats/stats_screen.dart';
 import '../unfold/unfold_ambient_glow.dart';
 import '../unfold/unfold_archive_screen.dart';
@@ -39,10 +41,13 @@ class ProfileScreen extends StatelessWidget {
   final bool embedded;
 
   String _extensionsSummary() {
-    final installed = MihonExtensionService.instance.installed;
+    final service = MihonExtensionService.instance;
+    final installed = service.installed;
     if (installed.isEmpty) return 'Browse community sources';
-    final hasUpdates = installed.any((e) => e.hasUpdate);
-    if (hasUpdates) return '${installed.length} installed • Update available';
+    final pendingCount = service.pendingUpdateCount;
+    if (pendingCount > 0) {
+      return '${installed.length} installed • $pendingCount update${pendingCount == 1 ? '' : 's'} available';
+    }
     return '${installed.length} installed';
   }
 
@@ -226,17 +231,42 @@ class ProfileScreen extends StatelessWidget {
               children: [
                 ListenableBuilder(
                   listenable: MihonExtensionService.instance,
-                  builder: (context, _) => ProfileListTile(
-                    dense: true,
-                    icon: Icons.extension_rounded,
-                    title: 'Extensions',
-                    subtitle: _extensionsSummary(),
-                    onTap: () => Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => const ExtensionsScreen(),
+                  builder: (context, _) {
+                    final pendingCount =
+                        MihonExtensionService.instance.pendingUpdateCount;
+                    return ProfileListTile(
+                      dense: true,
+                      icon: Icons.extension_rounded,
+                      title: 'Extensions',
+                      subtitle: _extensionsSummary(),
+                      trailing: pendingCount > 0
+                          ? Container(
+                              key: const Key('profile_extensions_update_badge'),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 3,
+                              ),
+                              decoration: BoxDecoration(
+                                color: context.komaColors.primary
+                                    .withValues(alpha: 0.15),
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: Text(
+                                '$pendingCount',
+                                style: context.komaText.meta.copyWith(
+                                  fontWeight: FontWeight.w700,
+                                  color: context.komaColors.primary,
+                                ),
+                              ),
+                            )
+                          : null,
+                      onTap: () => Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => const ExtensionsScreen(),
+                        ),
                       ),
-                    ),
-                  ),
+                    );
+                  },
                 ),
                 if (hasDownloads) ...[
                   const ProfileListDivider(),
@@ -283,6 +313,18 @@ class ProfileScreen extends StatelessWidget {
                 const ProfileListDivider(),
                 ProfileListTile(
                   dense: true,
+                  icon: Icons.swap_horiz_rounded,
+                  title: 'Migrate library',
+                  subtitle: 'Move titles between sources',
+                  onTap: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => const MigrationHubScreen(),
+                    ),
+                  ),
+                ),
+                const ProfileListDivider(),
+                ProfileListTile(
+                  dense: true,
                   icon: Icons.label_outline_rounded,
                   title: 'Categories',
                   subtitle: categoryCount == 0
@@ -306,6 +348,18 @@ class ProfileScreen extends StatelessWidget {
                         readEvents:
                             context.read<BookmarkProvider>().readEvents,
                       ),
+                    ),
+                  ),
+                ),
+                const ProfileListDivider(),
+                ProfileListTile(
+                  dense: true,
+                  icon: Icons.history_rounded,
+                  title: 'Reading history',
+                  subtitle: 'Recent chapters and session time',
+                  onTap: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => const ReadingHistoryScreen(),
                     ),
                   ),
                 ),

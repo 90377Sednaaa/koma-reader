@@ -2,7 +2,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/bookmark.dart';
@@ -809,15 +809,86 @@ class BookmarkProvider extends ChangeNotifier {
     await restoreBookmarks(updated);
   }
 
+  /// Applies a 3-state bulk category update across [keys]: adds [toAdd] and
+  /// removes [toRemove] (case-insensitively) while preserving any untouched
+  /// categories already on each title.
+  Future<void> applyBulkCategoryDelta({
+    required Iterable<String> keys,
+    required Set<String> toAdd,
+    required Set<String> toRemove,
+  }) async {
+    final cleanedAdd = <String>[];
+    final addLower = <String>{};
+    for (final raw in toAdd) {
+      final name = raw.trim();
+      if (name.isEmpty) continue;
+      if (addLower.add(name.toLowerCase())) {
+        cleanedAdd.add(name);
+      }
+    }
+    final removeLower = {
+      for (final raw in toRemove)
+        if (raw.trim().isNotEmpty) raw.trim().toLowerCase(),
+    };
+
+    if (cleanedAdd.isEmpty && removeLower.isEmpty) return;
+
+    var orderChanged = false;
+    if (_customCategories.isNotEmpty && cleanedAdd.isNotEmpty) {
+      final existingLower =
+          _customCategories.map((c) => c.toLowerCase()).toSet();
+      for (final name in cleanedAdd) {
+        if (existingLower.add(name.toLowerCase())) {
+          _customCategories.add(name);
+          orderChanged = true;
+        }
+      }
+    }
+
+    final updated = <Bookmark>[];
+    for (final key in keys) {
+      final existing = _items[key];
+      if (existing == null) continue;
+      final next = <String>[];
+      final seenLower = <String>{};
+      for (final cat in existing.categories) {
+        final lower = cat.toLowerCase();
+        if (removeLower.contains(lower)) continue;
+        if (seenLower.add(lower)) {
+          next.add(cat);
+        }
+      }
+      for (final cat in cleanedAdd) {
+        if (seenLower.add(cat.toLowerCase())) {
+          next.add(cat);
+        }
+      }
+      next.sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+      final changed = next.length != existing.categories.length ||
+          !List.generate(
+            next.length,
+            (i) => next[i] == existing.categories[i],
+          ).every((eq) => eq);
+      if (changed) {
+        updated.add(existing.copyWith(categories: next));
+      }
+    }
+
+    if (orderChanged) {
+      await _persistCategories();
+    }
+    if (updated.isEmpty) return;
+    await restoreBookmarks(updated);
+  }
+
   /// Renames [oldName] to [newName] in the ordered category list and across
   /// every saved bookmark in one batch.
   Future<void> renameCategory(String oldName, String newName) async {
     final trimmed = newName.trim();
     if (trimmed.isEmpty || oldName == trimmed) return;
+    final oldLower = oldName.toLowerCase();
     final current = List<String>.from(categoryNames);
-    final idx = current.indexWhere(
-      (c) => c.toLowerCase() == oldName.toLowerCase(),
-    );
+    final idx = current.indexWhere((c) => c.toLowerCase() == oldLower);
     if (idx != -1) {
       final dupIdx = current.indexWhere(
         (c) => c.toLowerCase() == trimmed.toLowerCase(),
@@ -832,16 +903,19 @@ class BookmarkProvider extends ChangeNotifier {
         ..addAll(current);
       await _persistCategories();
     }
-    final updated = <Bookmark>[
-      for (final b in _items.values)
-        if (b.categories.contains(oldName))
-          b.copyWith(
-            categories: b.categories
-                .map((c) => c == oldName ? trimmed : c)
-                .toSet()
-                .toList(),
-          ),
-    ];
+    final updated = <Bookmark>[];
+    for (final b in _items.values) {
+      if (!b.categories.any((c) => c.toLowerCase() == oldLower)) continue;
+      final next = <String>[];
+      final seenLower = <String>{};
+      for (final c in b.categories) {
+        final mapped = c.toLowerCase() == oldLower ? trimmed : c;
+        if (seenLower.add(mapped.toLowerCase())) {
+          next.add(mapped);
+        }
+      }
+      updated.add(b.copyWith(categories: next));
+    }
     if (updated.isEmpty) {
       notifyListeners();
       return;
@@ -852,20 +926,23 @@ class BookmarkProvider extends ChangeNotifier {
   /// Removes [name] from the ordered category list and from every saved
   /// bookmark's categories list in one batch.
   Future<void> deleteCategory(String name) async {
+    final targetLower = name.toLowerCase();
     final removedFromCustom = _customCategories.any(
-      (c) => c.toLowerCase() == name.toLowerCase(),
+      (c) => c.toLowerCase() == targetLower,
     );
     if (removedFromCustom) {
       _customCategories.removeWhere(
-        (c) => c.toLowerCase() == name.toLowerCase(),
+        (c) => c.toLowerCase() == targetLower,
       );
       await _persistCategories();
     }
     final updated = <Bookmark>[
       for (final b in _items.values)
-        if (b.categories.contains(name))
+        if (b.categories.any((c) => c.toLowerCase() == targetLower))
           b.copyWith(
-            categories: b.categories.where((c) => c != name).toList(),
+            categories: b.categories
+                .where((c) => c.toLowerCase() != targetLower)
+                .toList(),
           ),
     ];
     if (updated.isEmpty) {

@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Mihon-style "Mark previous as read" icon featuring a checkmark with a
 /// downward arrow in the lower-right quadrant.

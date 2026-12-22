@@ -255,7 +255,7 @@ void main() {
       applyStatus: (key, s) async => applied.add((key, s)),
       autoImportEntry: (_, _) async {},
     );
-    expect(applied, contains(('mdBerserk', TrackerStatus.reading)));
+    expect(applied, contains(('mdBerserk', TrackerStatus.repeating)));
   });
 
   test('pull skips applyStatus when syncStatus is off', () async {

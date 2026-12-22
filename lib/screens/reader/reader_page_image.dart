@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:cached_network_image/cached_network_image.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 
 import '../../models/reader_scale_type.dart';
@@ -10,6 +12,7 @@ import '../../services/download_cache_manager.dart';
 import '../../services/mihon/mihon_native_image_provider.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/koma_expressive_progress.dart';
+import 'reader_border_crop.dart';
 import 'reader_image_decode.dart';
 import 'stacked_page_provider.dart';
 import 'tall_strip_splitter.dart';
@@ -96,7 +99,7 @@ class ReaderPageLoading extends StatelessWidget {
 /// changes the provider's cache identity (`cacheKey ?? url` is what the
 /// image cache and photo_view compare) so the load is re-attempted even
 /// though the url itself is unchanged.
-class ReaderPageImage extends StatelessWidget {
+class ReaderPageImage extends StatefulWidget {
   const ReaderPageImage({
     super.key,
     required this.urls,
@@ -108,14 +111,23 @@ class ReaderPageImage extends StatelessWidget {
     this.fit = BoxFit.contain,
     this.scaleType = ReaderScaleType.fitScreen,
     this.splitTallStrips = false,
+    this.cropBorders = false,
     this.backgroundColor,
     this.colorFilter,
     this.onPageError,
     this.onPageSettled,
+    this.onEvictUrl,
     this.suppressError = false,
+    this.autoRetry = true,
+    this.retryDelays = defaultRetryDelays,
     required this.retryButtonKey,
     this.retryContainerKey,
   });
+
+  static const List<Duration> defaultRetryDelays = [
+    Duration(milliseconds: 150),
+    Duration(milliseconds: 350),
+  ];
 
   /// The image chunks of the page, stacked top to bottom.
   ///
@@ -139,6 +151,7 @@ class ReaderPageImage extends StatelessWidget {
   final BoxFit fit;
   final ReaderScaleType scaleType;
   final bool splitTallStrips;
+  final bool cropBorders;
   final Color? backgroundColor;
 
   /// Optional per-page color filter applied directly to this page's image
@@ -154,6 +167,10 @@ class ReaderPageImage extends StatelessWidget {
   /// Chunk-1 prefetch priority to release background slots.
   final VoidCallback? onPageSettled;
 
+  /// Optional callback invoked when auto-retry evicts a failed page URL so
+  /// hosts can drop expired signed CDN links.
+  final ValueChanged<String>? onEvictUrl;
+
   /// While true the failure body is replaced by the loading placeholder.
   ///
   /// `Image` keeps its last error until a new frame decodes, so a retried page
@@ -162,8 +179,84 @@ class ReaderPageImage extends StatelessWidget {
   /// whose retry is in flight.
   final bool suppressError;
 
+  /// Whether transient load errors trigger automatic jittered retries before
+  /// exposing the manual Retry affordance. Disabled automatically for manual
+  /// retries ([generation] > 0) or tests passing `autoRetry: false`.
+  final bool autoRetry;
+  final List<Duration> retryDelays;
+
   final Key retryButtonKey;
   final GlobalKey? retryContainerKey;
+
+  @override
+  State<ReaderPageImage> createState() => _ReaderPageImageState();
+}
+
+class _ReaderPageImageState extends State<ReaderPageImage> {
+  static final math.Random _rng = math.Random();
+  int _autoRetryAttempt = 0;
+  Timer? _retryTimer;
+  String? _lastScheduledKey;
+
+  List<String> get urls => widget.urls;
+  Map<String, String>? get headers => widget.headers;
+  BaseCacheManager? get cacheManager => widget.cacheManager;
+  String? get nativeSourceId => widget.nativeSourceId;
+  String? get fetchTag => widget.fetchTag;
+  int get generation => widget.generation;
+  BoxFit get fit => widget.fit;
+  ReaderScaleType get scaleType => widget.scaleType;
+  bool get splitTallStrips => widget.splitTallStrips;
+  Color? get backgroundColor => widget.backgroundColor;
+  ColorFilter? get colorFilter => widget.colorFilter;
+  VoidCallback? get onPageError => widget.onPageError;
+  VoidCallback? get onPageSettled => widget.onPageSettled;
+  bool get suppressError => widget.suppressError;
+  Key get retryButtonKey => widget.retryButtonKey;
+  GlobalKey? get retryContainerKey => widget.retryContainerKey;
+
+  int get _effectiveGeneration => generation + _autoRetryAttempt;
+
+  @override
+  void didUpdateWidget(ReaderPageImage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final oldUrl = oldWidget.urls.isNotEmpty ? oldWidget.urls.first : '';
+    final newUrl = widget.urls.isNotEmpty ? widget.urls.first : '';
+    if (oldUrl != newUrl || oldWidget.generation != widget.generation) {
+      _retryTimer?.cancel();
+      _retryTimer = null;
+      _autoRetryAttempt = 0;
+      _lastScheduledKey = null;
+    }
+  }
+
+  @override
+  void dispose() {
+    _retryTimer?.cancel();
+    super.dispose();
+  }
+
+  bool _scheduleAutoRetryIfEligible(String url, ImageProvider? provider) {
+    if (!widget.autoRetry || generation > 0) return false;
+    if (_autoRetryAttempt >= widget.retryDelays.length) return false;
+    final attemptKey = '$url#$_autoRetryAttempt';
+    if (_lastScheduledKey == attemptKey) return true;
+    _lastScheduledKey = attemptKey;
+    final baseDelay = widget.retryDelays[_autoRetryAttempt];
+    final jitter = Duration(milliseconds: _rng.nextInt(51));
+    _retryTimer?.cancel();
+    _retryTimer = Timer(baseDelay + jitter, () {
+      if (!mounted) return;
+      if (provider != null) {
+        unawaited(provider.evict().catchError((Object _) => false));
+      }
+      widget.onEvictUrl?.call(url);
+      setState(() {
+        _autoRetryAttempt++;
+      });
+    });
+    return true;
+  }
 
   Widget _applyColorFilter(Widget child) {
     final filter = colorFilter;
@@ -200,7 +293,10 @@ class ReaderPageImage extends StatelessWidget {
       return _PagePlaceholder(backgroundColor: backgroundColor);
     }
     final primaryUrl = urls.first;
-    final knownAspectRatio = ReaderPageAspectRatioCache.peek(primaryUrl);
+    final knownAspectRatio = ReaderPageAspectRatioCache.peek(
+      primaryUrl,
+      cropped: widget.cropBorders,
+    );
     final memCacheWidth = readerDecodeWidth(context, scaleType: scaleType);
     if (urls.length > 1) {
       return _applyColorFilter(Image(
@@ -208,7 +304,7 @@ class ReaderPageImage extends StatelessWidget {
           urls: urls,
           headers: headers,
           cacheManager: cacheManager,
-          generation: generation,
+          generation: _effectiveGeneration,
           maxWidth: memCacheWidth,
         ),
         fit: fit,
@@ -243,7 +339,7 @@ class ReaderPageImage extends StatelessWidget {
         maxWidth: memCacheWidth,
       );
       imageWidget = Image(
-        key: ValueKey('$url#$generation'),
+        key: ValueKey('$url#$_effectiveGeneration'),
         image: provider,
         fit: fit,
         gaplessPlayback: true,
@@ -269,13 +365,13 @@ class ReaderPageImage extends StatelessWidget {
         sourceId: nativeSourceId!,
         url: url,
         pool: 'reader',
-        generation: generation,
+        generation: _effectiveGeneration,
         maxWidth: memCacheWidth,
         fetchTag: fetchTag,
         cacheManager: cacheManager,
       );
       imageWidget = Image(
-        key: ValueKey('$url#$generation'),
+        key: ValueKey('$url#$_effectiveGeneration'),
         image: provider,
         fit: fit,
         gaplessPlayback: true,
@@ -305,58 +401,89 @@ class ReaderPageImage extends StatelessWidget {
       final provider = wrapReaderImageProvider(
         CachedNetworkImageProvider(
           url,
-          cacheKey: generation == 0 ? null : '$url#retry$generation',
+          cacheKey: _effectiveGeneration == 0
+              ? null
+              : '$url#retry$_effectiveGeneration',
           headers: headers,
           cacheManager: cacheManager,
         ),
         maxWidth: memCacheWidth,
       );
-      imageWidget = Image(
-        key: ValueKey('$url#$generation'),
-        image: provider,
-        fit: fit,
-        gaplessPlayback: true,
-        filterQuality: FilterQuality.medium,
-        frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
-          if (wasSynchronouslyLoaded || frame != null) {
+      imageWidget = KeyedSubtree(
+        key: ValueKey('auto_retry_$_autoRetryAttempt'),
+        child: Image(
+          key: ValueKey('$url#$generation'),
+          image: provider,
+          fit: fit,
+          gaplessPlayback: true,
+          filterQuality: FilterQuality.medium,
+          frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
+            if (wasSynchronouslyLoaded || frame != null) {
+              onPageSettled?.call();
+              return child;
+            }
+            return _PagePlaceholder(
+              aspectRatio: knownAspectRatio,
+              backgroundColor: backgroundColor,
+            );
+          },
+          loadingBuilder: (context, child, loadingProgress) {
+            if (loadingProgress == null) return child;
+            final expected = loadingProgress.expectedTotalBytes;
+            final progress = expected != null && expected > 0
+                ? loadingProgress.cumulativeBytesLoaded / expected
+                : null;
+            return _PagePlaceholder(
+              progress: progress,
+              aspectRatio: knownAspectRatio,
+              backgroundColor: backgroundColor,
+            );
+          },
+          errorBuilder: (_, _, _) {
+            if (_scheduleAutoRetryIfEligible(url, provider)) {
+              return _PagePlaceholder(
+                aspectRatio: knownAspectRatio,
+                backgroundColor: backgroundColor,
+              );
+            }
+            onPageError?.call();
             onPageSettled?.call();
-            return child;
-          }
-          return _PagePlaceholder(
-            aspectRatio: knownAspectRatio,
-            backgroundColor: backgroundColor,
-          );
-        },
-        loadingBuilder: (context, child, loadingProgress) {
-          if (loadingProgress == null) return child;
-          final expected = loadingProgress.expectedTotalBytes;
-          final progress = expected != null && expected > 0
-              ? loadingProgress.cumulativeBytesLoaded / expected
-              : null;
-          return _PagePlaceholder(
-            progress: progress,
-            aspectRatio: knownAspectRatio,
-            backgroundColor: backgroundColor,
-          );
-        },
-        errorBuilder: (_, _, _) {
-          onPageError?.call();
-          onPageSettled?.call();
-          return _failureBody(knownAspectRatio);
-        },
+            return _failureBody(knownAspectRatio);
+          },
+        ),
       );
     }
-    if (!splitTallStrips || url.isEmpty) {
-      return _applyColorFilter(imageWidget);
+    Widget wrapCrop(Widget child) {
+      if (!widget.cropBorders || url.isEmpty) return child;
+      final insets = ReaderBorderCropCache.peek(url);
+      if (insets == null || insets.isZero) return child;
+      final rect = insets.toNormalizedRect();
+      final wFactor = (rect.right - rect.left).clamp(0.5, 1.0);
+      final hFactor = (rect.bottom - rect.top).clamp(0.5, 1.0);
+      return ClipRect(
+        child: Align(
+          alignment: Alignment(
+            (rect.left + rect.right - 1.0),
+            (rect.top + rect.bottom - 1.0),
+          ),
+          widthFactor: wFactor,
+          heightFactor: hFactor,
+          child: child,
+        ),
+      );
     }
-    return _applyColorFilter(TallStripAwareImage(
+
+    if (!splitTallStrips || url.isEmpty) {
+      return _applyColorFilter(wrapCrop(imageWidget));
+    }
+    return _applyColorFilter(wrapCrop(TallStripAwareImage(
       url: url,
       cacheManager: cacheManager,
       headers: headers,
       nativeSourceId: nativeSourceId,
       fetchTag: fetchTag,
       fallback: imageWidget,
-    ));
+    )));
   }
 }
 

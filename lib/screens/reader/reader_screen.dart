@@ -4,7 +4,7 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
@@ -29,6 +29,7 @@ import '../../models/reader_spread_mode.dart';
 import '../../models/reader_background_color.dart';
 import '../../models/reader_tap_zone_layout.dart';
 import '../../providers/bookmark_provider.dart';
+import '../../providers/theme_provider.dart';
 import '../../services/chapter_prewarm_service.dart';
 import '../../services/chapter_source.dart';
 import '../../services/chapter_store.dart';
@@ -43,8 +44,10 @@ import '../../services/koma_image_caches.dart';
 import '../../services/local_source.dart';
 import '../../services/reader_prefetch.dart';
 import '../../services/reader_prefs_store.dart';
+import '../../services/reading_history_store.dart';
 import '../../services/volume_key_channel.dart';
 import '../../theme/app_theme.dart';
+import '../../theme/cover_theme_service.dart';
 import '../../theme/koma_motion.dart';
 import '../../theme/koma_typography.dart';
 import '../../widgets/koma_expressive_progress.dart';
@@ -745,13 +748,6 @@ class ReaderScreenState extends State<ReaderScreen>
   // ------------------------------------------------------------- display
   // Ambient-light comfort prefs: global (like the theme), not per-series.
 
-  static const _dimPrefKey = 'reader_dim'; // int 0..100
-  static const _warmthPrefKey = 'reader_warmth'; // int 0..100
-  static const _volumePagingPrefKey = 'reader_volume_paging'; // bool
-  static const _tapPagingPrefKey = 'reader_tap_paging'; // bool
-  static const _doubleTapZoomPrefKey = 'reader_double_tap_zoom'; // double 1.25..3.0
-  static const _verticalPageGapPrefKey = 'reader_vertical_page_gap'; // double 0..32
-
   /// Translucent black overlay strength over the pages (0..1).
   double _dim = 0;
 
@@ -778,6 +774,7 @@ class ReaderScreenState extends State<ReaderScreen>
   bool _cropBorders = false;
   ReaderSpreadMode _spreadMode = ReaderSpreadMode.smartPan;
   bool _autoDownloadNext = false;
+  int _prefetchAhead = ReaderPrefsStore.defaultPrefetchAhead;
   bool _autoDownloadWifiOnly = true;
   bool _preloadNextWifiOnly = false;
   ReaderTapZoneLayout _tapZoneLayout = ReaderTapZoneLayout.rightAndLeft;
@@ -787,6 +784,13 @@ class ReaderScreenState extends State<ReaderScreen>
   bool _pageTransitions = true;
   ReaderPageTurnFeel _pageTurnFeel = ReaderPageTurnFeel.smooth;
   bool _alwaysShowChapterTransition = true;
+  ReaderOrientationLock _orientationLock = ReaderOrientationLock.free;
+  bool _keepScreenOn = true;
+  bool _displayCutout = true;
+  double _autoScrollSpeed = ReaderPrefsStore.defaultAutoScrollSpeed;
+  bool _autoScrollEnabled = false;
+  Timer? _autoScrollTimer;
+  int _pagedAutoScrollTicks = 0;
   bool _previousResamplingEnabled = false;
   bool _resamplingManaged = false;
 
@@ -848,11 +852,15 @@ class ReaderScreenState extends State<ReaderScreen>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       if (!_leaving) _readStopwatch.start();
+      if (_autoScrollEnabled && !_overlayVisibleNotifier.value) {
+        _startAutoScrollTimer();
+      }
     } else if (state == AppLifecycleState.inactive ||
         state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden ||
         state == AppLifecycleState.detached) {
       _readStopwatch.stop();
+      _stopAutoScrollTimer();
       if (!_leaving) {
         unawaited(_saveProgress(force: true));
       }
@@ -944,14 +952,78 @@ class ReaderScreenState extends State<ReaderScreen>
       c.dispose();
     }
     _pagedControllers.clear();
+    _stopAutoScrollTimer();
     _setWakelock(false);
     ReaderPageAspectRatioCache.flushPendingPersist();
     if (_resamplingManaged) {
       GestureBinding.instance.resamplingEnabled = _previousResamplingEnabled;
       _resamplingManaged = false;
     }
+    unawaited(SystemChrome.setPreferredOrientations(DeviceOrientation.values));
     unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
     super.dispose();
+  }
+
+  void _applyOrientationLock(ReaderOrientationLock lock) {
+    final orientations = switch (lock) {
+      ReaderOrientationLock.free => DeviceOrientation.values,
+      ReaderOrientationLock.portrait => const [
+          DeviceOrientation.portraitUp,
+          DeviceOrientation.portraitDown,
+        ],
+      ReaderOrientationLock.landscape => const [
+          DeviceOrientation.landscapeLeft,
+          DeviceOrientation.landscapeRight,
+        ],
+    };
+    unawaited(SystemChrome.setPreferredOrientations(orientations));
+  }
+
+  // ignore: unused_element
+  void _toggleAutoScroll() {
+    setState(() {
+      _autoScrollEnabled = !_autoScrollEnabled;
+    });
+    if (_autoScrollEnabled) {
+      _startAutoScrollTimer();
+    } else {
+      _stopAutoScrollTimer();
+    }
+  }
+
+  void _stopAutoScrollTimer() {
+    _autoScrollTimer?.cancel();
+    _autoScrollTimer = null;
+  }
+
+  void _startAutoScrollTimer() {
+    _stopAutoScrollTimer();
+    if (!_autoScrollEnabled || !mounted || _leaving) return;
+    _pagedAutoScrollTicks = 0;
+    _autoScrollTimer = Timer.periodic(const Duration(milliseconds: 16), (_) {
+      if (!mounted || _leaving || !_autoScrollEnabled) {
+        _stopAutoScrollTimer();
+        return;
+      }
+      if (_overlayVisibleNotifier.value) return;
+      if (_mode == ReaderMode.vertical) {
+        if (!_verticalController.hasClients) return;
+        final maxExtent = _verticalController.position.maxScrollExtent;
+        final next = _verticalController.offset + (_autoScrollSpeed * 1.4);
+        if (next >= maxExtent) {
+          _verticalController.jumpTo(maxExtent);
+          return;
+        }
+        _verticalController.jumpTo(next);
+      } else {
+        _pagedAutoScrollTicks++;
+        final ticksPerPage = (180 / _autoScrollSpeed).round().clamp(45, 360);
+        if (_pagedAutoScrollTicks >= ticksPerPage) {
+          _pagedAutoScrollTicks = 0;
+          _stepPagedSlot(1);
+        }
+      }
+    });
   }
 
   void _setWakelock(bool on) {
@@ -1099,13 +1171,21 @@ class ReaderScreenState extends State<ReaderScreen>
     // mode measured it on the outgoing chain (with split slots) while the
     // incoming list is built from the new one (without them), which is how a
     // mode switch could land on the trailing FINISHED tile.
-    setState(() => _mode = mode);
+    setState(() {
+      _mode = mode;
+      if (mode == ReaderMode.vertical) {
+        _verticalLandingPending = true;
+        _verticalLandingAttempts = 0;
+        _verticalUserScrolledSinceMount = false;
+      }
+    });
     if (_pages.isNotEmpty) {
       final targetRaw =
           _chainLayout.rawIndexForPage(_chapterIndex, logicalBefore) ??
               ((_chainLayout.startRawIndexForChapter(_chapterIndex) ?? 1) +
                   logicalBefore);
       if (mode == ReaderMode.vertical) {
+        _verticalLandingRaw = targetRaw;
         _replaceVerticalController(_verticalLayout.itemTop(targetRaw));
       } else {
         _replacePageController(targetRaw);
@@ -1115,6 +1195,8 @@ class ReaderScreenState extends State<ReaderScreen>
 
     if (_pages.isEmpty) {
       _switchingMode = false;
+      _verticalLandingPending = false;
+      _verticalLandingRaw = null;
       return;
     }
     if (mode == ReaderMode.vertical) {
@@ -1158,7 +1240,6 @@ class ReaderScreenState extends State<ReaderScreen>
 
   Future<void> _loadDisplayPrefs() async {
     try {
-      final prefs = await SharedPreferences.getInstance();
       await _readerPrefs.load();
       final scaleType = _readerPrefs.scaleType;
       final backgroundColor = _readerPrefs.backgroundColor;
@@ -1170,6 +1251,7 @@ class ReaderScreenState extends State<ReaderScreen>
       final cropBorders = _readerPrefs.cropBorders;
       final spreadMode = _readerPrefs.spreadMode;
       final autoDownloadNext = _readerPrefs.autoDownloadNext;
+      final prefetchAhead = _readerPrefs.prefetchAhead;
       final autoDownloadWifiOnly = _readerPrefs.autoDownloadWifiOnly;
       final preloadNextWifiOnly = _readerPrefs.preloadNextWifiOnly;
       final tapZoneLayout = _readerPrefs.tapZoneLayout;
@@ -1180,17 +1262,19 @@ class ReaderScreenState extends State<ReaderScreen>
       final pageTurnFeel = _readerPrefs.pageTurnFeel;
       final alwaysShowChapterTransition =
           _readerPrefs.alwaysShowChapterTransition;
+      final orientationLock = _readerPrefs.orientationLock;
+      final keepScreenOn = _readerPrefs.keepScreenOn;
+      final displayCutout = _readerPrefs.displayCutout;
+      final autoScrollSpeed = _readerPrefs.autoScrollSpeed;
       if (!mounted) return;
       setState(() {
-        _dim = ((prefs.getInt(_dimPrefKey) ?? 0).clamp(0, 75)) / 100;
-        _warmth = ((prefs.getInt(_warmthPrefKey) ?? 0).clamp(0, 100)) / 100;
-        _volumePaging = prefs.getBool(_volumePagingPrefKey) ?? false;
-        _tapPaging = prefs.getBool(_tapPagingPrefKey) ?? false;
-        _doubleTapZoomFactor =
-            (prefs.getDouble(_doubleTapZoomPrefKey) ?? _defaultDoubleTapZoom)
-                .clamp(_minDoubleTapZoom, _maxDoubleTapZoom);
-        _verticalPageGap =
-            (prefs.getDouble(_verticalPageGapPrefKey) ?? 0.0).clamp(0.0, 32.0);
+        _dim = _readerPrefs.dim;
+        _warmth = _readerPrefs.warmth;
+        _volumePaging = _readerPrefs.volumePaging;
+        _tapPaging = _readerPrefs.tapPaging;
+        _doubleTapZoomFactor = _readerPrefs.doubleTapZoom
+            .clamp(_minDoubleTapZoom, _maxDoubleTapZoom);
+        _verticalPageGap = _readerPrefs.verticalPageGap;
         _scaleType = scaleType;
         _backgroundColor = backgroundColor;
         _showPageNumber = showPageNumber;
@@ -1201,6 +1285,7 @@ class ReaderScreenState extends State<ReaderScreen>
         _cropBorders = cropBorders;
         _spreadMode = spreadMode;
         _autoDownloadNext = autoDownloadNext;
+        _prefetchAhead = prefetchAhead;
         _autoDownloadWifiOnly = autoDownloadWifiOnly;
         _preloadNextWifiOnly = preloadNextWifiOnly;
         _tapZoneLayout = tapZoneLayout;
@@ -1210,7 +1295,13 @@ class ReaderScreenState extends State<ReaderScreen>
         _pageTransitions = pageTransitions;
         _pageTurnFeel = pageTurnFeel;
         _alwaysShowChapterTransition = alwaysShowChapterTransition;
+        _orientationLock = orientationLock;
+        _keepScreenOn = keepScreenOn;
+        _displayCutout = displayCutout;
+        _autoScrollSpeed = autoScrollSpeed;
       });
+      _setWakelock(_keepScreenOn);
+      _applyOrientationLock(_orientationLock);
       unawaited(VolumeKeyChannel.instance.setInterceptEnabled(_volumePaging));
       if (_autoDownloadNext && _chapters != null) {
         unawaited(_maybeAutoDownloadNextChapter(_chapterIndex));
@@ -1220,13 +1311,14 @@ class ReaderScreenState extends State<ReaderScreen>
 
   Future<void> _persistDisplayPrefs() async {
     try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setInt(_dimPrefKey, (_dim * 100).round());
-      await prefs.setInt(_warmthPrefKey, (_warmth * 100).round());
-      await prefs.setBool(_volumePagingPrefKey, _volumePaging);
-      await prefs.setBool(_tapPagingPrefKey, _tapPaging);
-      await prefs.setDouble(_doubleTapZoomPrefKey, _doubleTapZoomFactor);
-      await prefs.setDouble(_verticalPageGapPrefKey, _verticalPageGap);
+      await Future.wait([
+        _readerPrefs.setDim(_dim),
+        _readerPrefs.setWarmth(_warmth),
+        _readerPrefs.setVolumePaging(_volumePaging),
+        _readerPrefs.setTapPaging(_tapPaging),
+        _readerPrefs.setDoubleTapZoom(_doubleTapZoomFactor),
+        _readerPrefs.setVerticalPageGap(_verticalPageGap),
+      ]);
     } catch (_) {}
   }
 
@@ -1493,6 +1585,21 @@ class ReaderScreenState extends State<ReaderScreen>
             }
           }
         },
+        controlsTapSensitivity: _controlsTapSensitivity,
+        doubleTapZoomSpeed: _doubleTapZoomSpeed,
+        pageTurnFeel: _pageTurnFeel,
+        onControlsTapSensitivityChanged: (v) async {
+          setState(() => _controlsTapSensitivity = v);
+          await _readerPrefs.setControlsTapSensitivity(v);
+        },
+        onDoubleTapZoomSpeedChanged: (v) async {
+          setState(() => _doubleTapZoomSpeed = v);
+          await _readerPrefs.setDoubleTapZoomSpeed(v);
+        },
+        onPageTurnFeelChanged: (v) async {
+          setState(() => _pageTurnFeel = v);
+          await _readerPrefs.setPageTurnFeel(v);
+        },
       );
     } finally {
       _isSettingsSheetOpen = false;
@@ -1576,6 +1683,13 @@ class ReaderScreenState extends State<ReaderScreen>
   void _anchorVerticalLanding() {
     final target = _verticalLandingRaw;
     if (target == null) return;
+    if (_userDragging) {
+      _verticalLandingRaw = null;
+      _verticalLandingPending = false;
+      _verticalLandingAttempts = 0;
+      _switchingMode = false;
+      return;
+    }
     if (_mode != ReaderMode.vertical) {
       _verticalLandingRaw = null;
       _verticalLandingPending = false;
@@ -1589,7 +1703,49 @@ class ReaderScreenState extends State<ReaderScreen>
     }
     final position = controller.position;
     final measured = _measuredVerticalTileOffset(target);
-    final desired = measured ?? _verticalLayout.itemTop(target);
+    double desired;
+    if (measured != null) {
+      desired = measured;
+    } else if (target == 1 && _backwardSlotCount == 1) {
+      desired = _verticalSlotExtent;
+    } else {
+      int? minMounted;
+      int? maxMounted;
+      double totalMountedHeight = 0;
+      int mountedCount = 0;
+      for (final entry in _verticalTileContexts.entries) {
+        final ctx = entry.value;
+        if (!ctx.mounted) continue;
+        final box = ctx.findRenderObject() as RenderBox?;
+        if (box == null || !box.attached || !box.hasSize) continue;
+        final raw = entry.key;
+        if (minMounted == null || raw < minMounted) minMounted = raw;
+        if (maxMounted == null || raw > maxMounted) maxMounted = raw;
+        totalMountedHeight += box.size.height;
+        mountedCount++;
+      }
+      final avgMountedHeight = mountedCount > 0
+          ? (totalMountedHeight / mountedCount)
+          : _verticalSlotExtent;
+      final stepBase = avgMountedHeight > 1.0
+          ? avgMountedHeight
+          : _verticalSlotExtent;
+      final maxStep = position.viewportDimension > 0
+          ? position.viewportDimension * 0.85
+          : _verticalSlotExtent * 0.85;
+      final minStep = maxStep * 0.5;
+      if (minMounted != null && minMounted > target) {
+        final distance = (minMounted - target).clamp(1, 20);
+        final step = (stepBase * distance).clamp(minStep, maxStep);
+        desired = position.pixels - step;
+      } else if (maxMounted != null && maxMounted < target) {
+        final distance = (target - maxMounted).clamp(1, 20);
+        final step = (stepBase * distance).clamp(minStep, maxStep);
+        desired = position.pixels + step;
+      } else {
+        desired = _verticalLayout.itemTop(target);
+      }
+    }
     final clamped =
         desired.clamp(position.minScrollExtent, position.maxScrollExtent);
     if ((position.pixels - clamped).abs() > 1.0) {
@@ -2586,7 +2742,11 @@ class ReaderScreenState extends State<ReaderScreen>
         _chainShiftPending = false;
         return;
       }
-      if (_switchingChapter || _switchingMode || _userDragging || !_pagerIdle) {
+      if (_switchingChapter ||
+          _switchingMode ||
+          _verticalLandingPending ||
+          _userDragging ||
+          !_pagerIdle) {
         _whenPagerIdle(applyShift, coalesce: false);
         return;
       }
@@ -2606,6 +2766,11 @@ class ReaderScreenState extends State<ReaderScreen>
           oldLayout.rawIndexForPage(_chapterIndex, _pageIndex) ??
           0;
       final item = oldLayout.resolve(displayedRaw);
+      if (_mode == ReaderMode.vertical) {
+        _suppressVerticalEvalAfterChainJump = true;
+        _verticalLandingPending = true;
+        _verticalLandingAttempts = 0;
+      }
       setState(() {
         _committedPrevChapterIndex = targetPrev;
       });
@@ -2633,13 +2798,32 @@ class ReaderScreenState extends State<ReaderScreen>
         } else {
           newRaw = layout.rawIndexForSlotKind(item.slotKind, item.chapterIndex);
         }
-        if (newRaw == null) return;
+        if (newRaw == null) {
+          if (_mode == ReaderMode.vertical) {
+            _suppressVerticalEvalAfterChainJump = false;
+            _verticalLandingPending = false;
+          }
+          return;
+        }
         if (_mode == ReaderMode.vertical) {
           if (_verticalController.hasClients) {
+            final pos = _verticalController.position;
             _suppressVerticalEvalAfterChainJump = true;
-            _verticalController.jumpTo(_verticalLayout.itemTop(newRaw));
-            WidgetsBinding.instance.addPostFrameCallback(
-                (_) => _suppressVerticalEvalAfterChainJump = false);
+            _verticalLandingRaw = newRaw;
+            _verticalLandingPending = true;
+            _verticalLandingAttempts = 0;
+            final targetOffset = _verticalLayout.itemTop(newRaw).clamp(
+                  pos.minScrollExtent,
+                  pos.maxScrollExtent,
+                );
+            _verticalController.jumpTo(targetOffset);
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              _suppressVerticalEvalAfterChainJump = false;
+              if (mounted) _anchorVerticalLanding();
+            });
+          } else {
+            _suppressVerticalEvalAfterChainJump = false;
+            _verticalLandingPending = false;
           }
         } else if (_pageController.hasClients) {
           _pageController.jumpToPage(newRaw);
@@ -2650,7 +2834,11 @@ class ReaderScreenState extends State<ReaderScreen>
       });
     }
 
-    if (_pagerIdle && !_userDragging && !_switchingChapter && !_switchingMode) {
+    if (_pagerIdle &&
+        !_userDragging &&
+        !_switchingChapter &&
+        !_switchingMode &&
+        !_verticalLandingPending) {
       applyShift();
     } else {
       _whenPagerIdle(applyShift, coalesce: false);
@@ -3507,7 +3695,15 @@ class ReaderScreenState extends State<ReaderScreen>
         if (bookmark != null &&
             bookmark.lastChapterId.isNotEmpty &&
             bookmark.lastChapterId == currentId) {
-          target = bookmark.page;
+          final isCompleted = bookmark.isChapterCompleted(currentId);
+          final ignoreCompletedPage =
+              (isCompleted && bookmark.page >= pageCount - 1) ||
+              (opensTheResumeChapter &&
+                  widget.initialChapterIndex != null &&
+                  isCompleted);
+          if (!ignoreCompletedPage) {
+            target = bookmark.page;
+          }
         }
       }
       if (target > 0 && target < pageCount) {
@@ -3783,6 +3979,7 @@ class ReaderScreenState extends State<ReaderScreen>
     final targets = forwardPrefetchIndices(
       currentIndex: _mode == ReaderMode.vertical ? current : current + 1,
       length: _pages.length,
+      count: _prefetchAhead,
     );
     final window = <int>[
       ...targets,
@@ -4009,7 +4206,18 @@ class ReaderScreenState extends State<ReaderScreen>
       if (!unmetered || !mounted) return;
     }
 
-    final nextChapter = chapters[currentIndex + 1];
+    final aheadCount = DownloadCleanupPrefs.instance.autoDownloadAheadCount;
+    final chaptersToQueue = <Chapter>[];
+    for (var i = currentIndex + 1;
+        i < chapters.length && chaptersToQueue.length < aheadCount;
+        i++) {
+      final candidate = chapters[i];
+      if (downloads.statusFor(_bookmarkKey, candidate.id) ==
+          DownloadTaskStatus.none) {
+        chaptersToQueue.add(candidate);
+      }
+    }
+    if (chaptersToQueue.isEmpty) return;
     final entry = widget.entry ??
         SourceEntry(
           sourceId: _source.id,
@@ -4017,7 +4225,7 @@ class ReaderScreenState extends State<ReaderScreen>
           title: _title,
           coverUrl: widget.manga?.coverUrl ?? '',
         );
-    await downloads.enqueue(_bookmarkKey, _source, entry, [nextChapter]);
+    await downloads.enqueue(_bookmarkKey, _source, entry, chaptersToQueue);
   }
 
   // ------------------------------------------------------------- interactions
@@ -4571,6 +4779,9 @@ class ReaderScreenState extends State<ReaderScreen>
         _userDragging = true;
         if (_mode == ReaderMode.vertical) {
           _verticalUserScrolledSinceMount = true;
+          _verticalLandingPending = false;
+          _verticalLandingRaw = null;
+          _verticalLandingAttempts = 0;
         }
       }
       _idleDebounceTimer?.cancel();
@@ -4584,6 +4795,9 @@ class ReaderScreenState extends State<ReaderScreen>
         _userDragging = true;
         if (_mode == ReaderMode.vertical) {
           _verticalUserScrolledSinceMount = true;
+          _verticalLandingPending = false;
+          _verticalLandingRaw = null;
+          _verticalLandingAttempts = 0;
         }
         _idleDebounceTimer?.cancel();
         // A manual finger drag supersedes any in-flight tap/volume page turn.
@@ -4959,7 +5173,22 @@ class ReaderScreenState extends State<ReaderScreen>
   }
 
   void _panVertical(Offset delta) {
-    _applyVerticalOffset(_verticalOffset + delta);
+    final desired = _verticalOffset + delta;
+    final clamped = _clampVerticalOffset(desired);
+    final overflowY = desired.dy - clamped.dy;
+    _applyVerticalOffset(clamped);
+    // Forward vertical pan overflow directly into the ListView scroll offset
+    // so zoomed webtoon readers can scroll continuously through the chapter.
+    if (overflowY.abs() > 0.01 &&
+        _verticalZoom > 1.05 &&
+        _verticalController.hasClients) {
+      final pos = _verticalController.position;
+      final nextScroll = (pos.pixels - (overflowY / _verticalZoom))
+          .clamp(pos.minScrollExtent, pos.maxScrollExtent);
+      if ((nextScroll - pos.pixels).abs() > 0.01) {
+        _verticalController.jumpTo(nextScroll);
+      }
+    }
   }
 
   void _snapVerticalZoomBounds() {
@@ -5120,7 +5349,14 @@ class ReaderScreenState extends State<ReaderScreen>
     }
 
     final liveRaw = _visibleVerticalRawIndex();
-    _handleDisplayIndex(liveRaw ?? _verticalLayout.itemAt(controller.offset));
+    final mappedRaw = liveRaw ?? _verticalLayout.itemAt(controller.offset);
+    if (!_verticalUserScrolledSinceMount) {
+      final mappedItem = _chainLayout.resolve(mappedRaw);
+      if (mappedItem.isFinishedInfo || mappedItem.isDeadEnd) {
+        return;
+      }
+    }
+    _handleDisplayIndex(mappedRaw);
   }
 
   Future<void> _saveProgress({
@@ -5185,6 +5421,24 @@ class ReaderScreenState extends State<ReaderScreen>
     // Bookmarks track every title. Entry-mode titles have no Jikan record,
     // so the stable source-scoped key is passed through explicitly.
     final durationDelta = _consumeReadDurationMs();
+    final isIncognito = MihonExtensionService.instance
+        .isIncognitoActive(sourceId: _source.id);
+    if (!isIncognito && _bookmarkKey.isNotEmpty) {
+      unawaited(
+        ReadingHistoryStore.instance.recordRead(
+          bookmarkKey: _bookmarkKey,
+          chapterId: chapter.id,
+          title: _title,
+          coverUrl: widget.entry?.coverUrl ?? widget.manga?.coverUrl ?? '',
+          sourceId: _source.id,
+          sourceKey: widget.entry?.key ?? '',
+          chapterLabel: chapter.label,
+          chapterNumber: chapter.number,
+          addedDurationMs: durationDelta,
+          incognito: isIncognito,
+        ),
+      );
+    }
     await context.read<BookmarkProvider>().saveProgress(
       manga: widget.manga ??
           Manga(
@@ -5219,6 +5473,8 @@ class ReaderScreenState extends State<ReaderScreen>
   Future<void> _handlePop() async {
     if (_leaving) return;
     _leaving = true;
+    _stopAutoScrollTimer();
+    unawaited(SystemChrome.setPreferredOrientations(DeviceOrientation.values));
     unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
     try {
       await _saveProgress(force: true)
@@ -5576,9 +5832,19 @@ class ReaderScreenState extends State<ReaderScreen>
   @override
   Widget build(BuildContext context) {
     _cachedViewportSize = MediaQuery.sizeOf(context);
+    ThemeProvider? themeProvider;
+    try {
+      themeProvider = context.watch<ThemeProvider?>();
+    } catch (_) {}
     // canPop:false funnels every exit (top-bar button + system gesture)
     // through [_handlePop], which flushes progress before popping.
-    return PopScope(
+    return CoverThemeScope(
+      coverUrl: widget.entry?.coverUrl ?? widget.manga?.coverUrl ?? '',
+      cacheKey: _bookmarkKey,
+      enabled: themeProvider?.dynamicCoverTheme ?? false,
+      style: themeProvider?.coverPaletteStyle ?? CoverPaletteStyle.tonalSpot,
+      pureBlack: themeProvider?.pureBlack ?? false,
+      child: PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
@@ -5592,7 +5858,9 @@ class ReaderScreenState extends State<ReaderScreen>
           child: Stack(
             children: [
               Positioned.fill(
-                child: _buildBody(),
+                child: _displayCutout
+                    ? _buildBody()
+                    : SafeArea(top: true, bottom: false, child: _buildBody()),
               ),
               // Ambient display filter (dim + warmth): covers the pages
               // ONLY - it sits below the tap catcher, chrome and counter
@@ -5746,6 +6014,7 @@ class ReaderScreenState extends State<ReaderScreen>
           ),
         ),
       ),
+    ),
     );
   }
 
@@ -6134,6 +6403,7 @@ class ReaderScreenState extends State<ReaderScreen>
                             fetchTag: _fetchTagForChapter(item.chapterIndex),
                             scaleType: _scaleType,
                             splitTallStrips: true,
+                            cropBorders: _cropBorders,
                             backgroundColor: _backgroundColor.color,
                             colorFilter: _colorFilter.colorFilter,
                             fit: switch (_scaleType) {

@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:koma/models/bookmark.dart';
 import 'package:koma/models/chapter.dart';
 import 'package:koma/models/manga.dart';
@@ -345,7 +345,7 @@ void main() {
     // from the stale snapshot captured when the sheet opened, silently
     // reverting the first.
     final switches = find.byType(Switch);
-    expect(switches, findsNWidgets(2));
+    expect(switches, findsNWidgets(3));
     await tester.tap(switches.at(0));
     await settleFrames(tester);
     await tester.tap(switches.at(1));
@@ -353,7 +353,7 @@ void main() {
 
     expect(
       tester.widgetList<Switch>(switches).map((s) => s.value).toList(),
-      [true, true],
+      [true, true, false],
     );
 
     // The change reaches the chapter list immediately, while the sheet is

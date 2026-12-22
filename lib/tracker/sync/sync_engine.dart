@@ -91,6 +91,7 @@ class _PendingPush {
 /// [SyncEngine.outboxStorageKey] and drained automatically on reconnect.
 class PendingTrackerPush {
   const PendingTrackerPush({
+    this.trackerId = 'anilist',
     required this.uid,
     required this.bookmarkKey,
     required this.mediaId,
@@ -100,6 +101,7 @@ class PendingTrackerPush {
     required this.updatedAtMs,
   });
 
+  final String trackerId;
   final String uid;
   final String bookmarkKey;
   final int mediaId;
@@ -107,6 +109,8 @@ class PendingTrackerPush {
   final TrackerStatus? status;
   final int? scoreRaw;
   final int updatedAtMs;
+
+  String get outboxKey => '$trackerId:$bookmarkKey';
 
   PendingTrackerPush mergeWith(PendingTrackerPush incoming) {
     final mergedProgress = switch ((progress, incoming.progress)) {
@@ -116,6 +120,7 @@ class PendingTrackerPush {
       (null, null) => null,
     };
     return PendingTrackerPush(
+      trackerId: trackerId,
       uid: incoming.uid.isNotEmpty ? incoming.uid : uid,
       bookmarkKey: bookmarkKey,
       mediaId: incoming.mediaId > 0 ? incoming.mediaId : mediaId,
@@ -128,6 +133,7 @@ class PendingTrackerPush {
   }
 
   Map<String, dynamic> toJson() => {
+        if (trackerId != 'anilist') 'trackerId': trackerId,
         'uid': uid,
         'bookmarkKey': bookmarkKey,
         'mediaId': mediaId,
@@ -140,6 +146,7 @@ class PendingTrackerPush {
   static PendingTrackerPush? fromJson(Map<String, dynamic> map) {
     final bookmarkKey = map['bookmarkKey'] as String? ?? '';
     if (bookmarkKey.isEmpty) return null;
+    final rawTrackerId = (map['trackerId'] as String? ?? '').trim();
     final statusName = map['status'] as String?;
     TrackerStatus? parsedStatus;
     if (statusName != null) {
@@ -151,6 +158,7 @@ class PendingTrackerPush {
       }
     }
     return PendingTrackerPush(
+      trackerId: rawTrackerId.isEmpty ? 'anilist' : rawTrackerId,
       uid: map['uid'] as String? ?? '',
       bookmarkKey: bookmarkKey,
       mediaId: (map['mediaId'] as num?)?.toInt() ?? 0,
@@ -224,9 +232,9 @@ class SyncEngine {
         final parsed =
             PendingTrackerPush.fromJson(Map<String, dynamic>.from(item));
         if (parsed == null) continue;
-        final existing = _outbox[parsed.bookmarkKey];
-        _outbox[parsed.bookmarkKey] =
-            existing == null ? parsed : existing.mergeWith(parsed);
+        final key = parsed.outboxKey;
+        final existing = _outbox[key];
+        _outbox[key] = existing == null ? parsed : existing.mergeWith(parsed);
       }
     } catch (_) {
       // Corrupt or unavailable outbox degrades cleanly to empty.
@@ -250,21 +258,41 @@ class SyncEngine {
 
   Future<void> _enqueueOutbox(PendingTrackerPush entry) async {
     await _ensureOutboxLoaded();
-    final existing = _outbox[entry.bookmarkKey];
-    _outbox[entry.bookmarkKey] =
-        existing == null ? entry : existing.mergeWith(entry);
+    final key = entry.outboxKey;
+    final existing = _outbox[key];
+    _outbox[key] = existing == null ? entry : existing.mergeWith(entry);
     await _persistOutbox();
   }
 
-  Future<void> _removeFromOutbox(String bookmarkKey, int pushedAtMs) async {
+  Future<void> _removeFromOutbox(String outboxKey, int pushedAtMs) async {
     await _ensureOutboxLoaded();
-    final current = _outbox[bookmarkKey];
+    final current = _outbox[outboxKey];
     if (current == null) return;
     // Keep the entry if a newer local mutation arrived while the push was in flight.
     if (current.updatedAtMs > pushedAtMs) return;
-    _outbox.remove(bookmarkKey);
+    _outbox.remove(outboxKey);
     await _persistOutbox();
   }
+
+  /// Persists a transient failure for a non-AniList tracker (MAL, Kitsu,
+  /// MangaUpdates) in the shared durable outbox.
+  Future<void> enqueueExternalPush(PendingTrackerPush entry) =>
+      _enqueueOutbox(entry);
+
+  /// Snapshot of pending non-AniList tracker mutations ordered FIFO by time.
+  Future<List<PendingTrackerPush>> pendingExternalPushes() async {
+    await _ensureOutboxLoaded();
+    final entries = [
+      for (final item in _outbox.values)
+        if (item.trackerId != trackerId) item,
+    ]..sort((a, b) => a.updatedAtMs.compareTo(b.updatedAtMs));
+    return entries;
+  }
+
+  /// Removes a drained or stale non-AniList outbox entry if no newer edit
+  /// superseded [pushedAtMs].
+  Future<void> removeExternalPush(String outboxKey, int pushedAtMs) =>
+      _removeFromOutbox(outboxKey, pushedAtMs);
 
   /// Drops every queued offline push (e.g. on AniList sign-out or Replace
   /// library restore).
@@ -286,7 +314,9 @@ class SyncEngine {
       await _ensureOutboxLoaded();
       if (_outbox.isEmpty) return;
 
-      final snapshot = _outbox.values.toList()
+      final snapshot = _outbox.values
+          .where((item) => item.trackerId == trackerId)
+          .toList()
         ..sort((a, b) => a.updatedAtMs.compareTo(b.updatedAtMs));
 
       for (final item in snapshot) {
@@ -297,7 +327,7 @@ class SyncEngine {
         final mapping = await _mappingFor(effectiveUid, item.bookmarkKey);
         if (mapping == null) {
           // Mapping was removed locally; discard the stale outbox entry.
-          await _removeFromOutbox(item.bookmarkKey, item.updatedAtMs);
+          await _removeFromOutbox(item.outboxKey, item.updatedAtMs);
           continue;
         }
 
@@ -308,7 +338,7 @@ class SyncEngine {
         if (effectiveProgress == null &&
             item.status == null &&
             item.scoreRaw == null) {
-          await _removeFromOutbox(item.bookmarkKey, item.updatedAtMs);
+          await _removeFromOutbox(item.outboxKey, item.updatedAtMs);
           continue;
         }
 
@@ -479,7 +509,10 @@ class SyncEngine {
               state: TrackerMappingState.ok,
               errorMessage: '',
             ));
-        await _removeFromOutbox(mapping.bookmarkKey, pushTimestampMs);
+        await _removeFromOutbox(
+          '$trackerId:${mapping.bookmarkKey}',
+          pushTimestampMs,
+        );
         return true;
       } on AniListRateLimitException catch (e) {
         lastError = e;

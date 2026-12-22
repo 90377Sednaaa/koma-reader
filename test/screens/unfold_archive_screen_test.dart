@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:koma/models/bookmark.dart';
 import 'package:koma/models/detail_args.dart';
 import 'package:koma/providers/bookmark_provider.dart';

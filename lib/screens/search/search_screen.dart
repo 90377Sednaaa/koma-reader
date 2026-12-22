@@ -1,16 +1,20 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
+import '../../models/bookmark.dart';
 import '../../models/detail_args.dart';
+import '../../providers/bookmark_provider.dart';
 import '../../providers/catalog_provider.dart';
 import '../../services/chapter_source.dart';
+import '../../services/feed_config_store.dart';
 import '../../services/mihon/mihon_extension_model.dart';
 import '../../services/mihon/mihon_extension_service.dart';
 import '../../services/mihon/mihon_source_adapter.dart';
 import '../../services/recent_search_store.dart';
+import '../../services/saved_search_store.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/koma_typography.dart';
 import '../../widgets/app_top_bar.dart';
@@ -27,6 +31,8 @@ import 'global_search_controller.dart';
 import 'global_source_rail.dart';
 import 'mihon_filter_list.dart';
 import 'recent_search_bar.dart';
+import 'unified_feed_controller.dart';
+import 'unified_feed_view.dart';
 
 part 'search_widgets.dart';
 part 'search_filter_sheet.dart';
@@ -81,6 +87,9 @@ class _SearchScreenState extends State<SearchScreen> {
   final RecentSearchStore _recents = RecentSearchStore();
   List<String> _recentQueries = const [];
   final GlobalSearchController _globalSearch = GlobalSearchController();
+  final UnifiedFeedController _feedController = UnifiedFeedController();
+  final SavedSearchStore _savedSearches = SavedSearchStore.instance;
+  bool _showFeed = false;
   bool _didInitialGlobalSync = false;
   String _lastGlobalSearchSignature = '';
 
@@ -88,6 +97,8 @@ class _SearchScreenState extends State<SearchScreen> {
   void initState() {
     super.initState();
     unawaited(_globalSearch.loadPreferences());
+    unawaited(_savedSearches.load());
+    unawaited(_feedController.feedConfig.load());
     final initial = widget.initialQuery?.trim();
     if (initial != null && initial.isNotEmpty) {
       _controller.text = initial;
@@ -165,7 +176,164 @@ class _SearchScreenState extends State<SearchScreen> {
     _focus.dispose();
     _mihonCounts.dispose();
     _globalSearch.dispose();
+    _feedController.dispose();
     super.dispose();
+  }
+
+  Future<void> _promptSaveSearch({
+    required String sourceId,
+    required List<Map<String, dynamic>> filters,
+  }) async {
+    final nameCtrl = TextEditingController(
+      text: _controller.text.trim(),
+    );
+    final name = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Save search'),
+        content: TextField(
+          controller: nameCtrl,
+          autofocus: true,
+          textCapitalization: TextCapitalization.sentences,
+          decoration: const InputDecoration(
+            hintText: 'Name this search',
+          ),
+          onSubmitted: (v) => Navigator.of(ctx).pop(v.trim()),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(nameCtrl.text.trim()),
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+    nameCtrl.dispose();
+    if (name == null || name.isEmpty || !mounted) return;
+    final saved = SavedSearch(
+      id: 'ss_${DateTime.now().microsecondsSinceEpoch}',
+      sourceId: sourceId,
+      name: name,
+      query: _controller.text.trim(),
+      filters: filters,
+      createdAtMs: DateTime.now().millisecondsSinceEpoch,
+    );
+    await _savedSearches.save(saved);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('Saved "$name"')),
+    );
+  }
+
+  void _applySavedSearch(SavedSearch saved) {
+    final activeCount =
+        saved.filters.isNotEmpty ? mihonActiveFilterCount(saved.filters) : 0;
+    setState(() {
+      _showFeed = false;
+      _scope = saved.sourceId;
+      _controller.text = saved.query;
+      _debouncedQuery = saved.query.trim();
+      if (saved.filters.isNotEmpty) {
+        _mihonFilters[saved.sourceId] = List<Map<String, dynamic>>.from(
+          saved.filters,
+        );
+      } else {
+        _mihonFilters.remove(saved.sourceId);
+      }
+      final counts = Map<String, int>.from(_mihonCounts.value);
+      if (activeCount > 0) {
+        counts[saved.sourceId] = activeCount;
+      } else {
+        counts.remove(saved.sourceId);
+      }
+      _mihonCounts.value = Map.unmodifiable(counts);
+      _searchVersion++;
+    });
+    _focus.unfocus();
+  }
+
+  Future<void> _showSavedSearchActions(SavedSearch saved) async {
+    final colors = context.komaColors;
+    await showKomaSheetModal<void>(
+      context: context,
+      builder: (ctx) => KomaGlassSheet(
+        title: saved.name,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Material(
+              color: Colors.transparent,
+              child: ListTile(
+                leading: Icon(Icons.dynamic_feed_rounded, color: colors.textMuted),
+                title: const Text('Pin to Feed'),
+                onTap: () async {
+                  Navigator.of(ctx).pop();
+                  final added = await _feedController.feedConfig.add(
+                    FeedEntryConfig(
+                      id: '${saved.sourceId}:savedSearch:${saved.id}',
+                      sourceId: saved.sourceId,
+                      kind: FeedKind.savedSearch,
+                      savedSearchId: saved.id,
+                      label: saved.name,
+                    ),
+                  );
+                  if (!mounted) return;
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(
+                        added
+                            ? 'Pinned "${saved.name}" to Feed'
+                            : (_feedController.feedConfig.canAdd
+                                ? 'Already pinned to Feed'
+                                : 'Feed limit reached (${FeedConfigStore.maxFeeds} max)'),
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+            Material(
+              color: Colors.transparent,
+              child: ListTile(
+                leading: const Icon(
+                  Icons.delete_outline_rounded,
+                  color: AppColors.danger,
+                ),
+                title: const Text(
+                  'Delete saved search',
+                  style: TextStyle(color: AppColors.danger),
+                ),
+                onTap: () async {
+                  Navigator.of(ctx).pop();
+                  await _savedSearches.delete(saved.id);
+                  await _feedController.feedConfig.removeBySavedSearchId(saved.id);
+                },
+              ),
+            ),
+            const SizedBox(height: 12),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _openFeedRail(FeedEntryConfig cfg) {
+    if (cfg.kind == FeedKind.savedSearch && cfg.savedSearchId != null) {
+      final saved = _savedSearches.byId(cfg.savedSearchId!);
+      if (saved != null) {
+        _applySavedSearch(saved);
+        return;
+      }
+    }
+    setState(() {
+      _showFeed = false;
+      _scope = cfg.sourceId;
+      _searchVersion++;
+    });
   }
 
   void _onChanged(String value) {
@@ -216,48 +384,68 @@ class _SearchScreenState extends State<SearchScreen> {
                       ),
                       const SizedBox(width: 12),
                     ],
-                    Text('Search',
+                    Text(_showFeed ? 'Feed' : 'Search',
                         style: Theme.of(context).textTheme.headlineMedium),
                     const Spacer(),
-                    if (_hasActiveFilters)
-                      PressableScale(
-                        onTap: () {
-                          setState(() {
-                            _mihonFilters.clear();
-                            _mihonCounts.value = const {};
-                            _searchVersion++;
-                          });
-                        },
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 10, vertical: 6),
-                          decoration: BoxDecoration(
-                            color: colors.primary.withValues(alpha: 0.12),
-                            borderRadius: BorderRadius.circular(20),
-                            border: Border.all(
-                                color: colors.primary.withValues(alpha: 0.2)),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(Icons.clear_all_rounded,
-                                  size: 14, color: colors.primary),
-                              const SizedBox(width: 4),
-                              Text(
-                                'Clear',
-                                style: context.komaText.label.copyWith(
-                                  fontWeight: FontWeight.w700,
-                                  color: colors.primary,
+                    if (!_showFeed && _hasActiveFilters)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 8),
+                        child: PressableScale(
+                          onTap: () {
+                            setState(() {
+                              _mihonFilters.clear();
+                              _mihonCounts.value = const {};
+                              _searchVersion++;
+                            });
+                          },
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 10, vertical: 6),
+                            decoration: BoxDecoration(
+                              color: colors.primary.withValues(alpha: 0.12),
+                              borderRadius: BorderRadius.circular(20),
+                              border: Border.all(
+                                  color: colors.primary.withValues(alpha: 0.2)),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(Icons.clear_all_rounded,
+                                    size: 14, color: colors.primary),
+                                const SizedBox(width: 4),
+                                Text(
+                                  'Clear',
+                                  style: context.komaText.label.copyWith(
+                                    fontWeight: FontWeight.w700,
+                                    color: colors.primary,
+                                  ),
                                 ),
-                              ),
-                            ],
+                              ],
+                            ),
                           ),
                         ),
                       ),
+                    _SearchModePill(
+                      showFeed: _showFeed,
+                      onSelect: (feed) {
+                        if (_showFeed == feed) return;
+                        _focus.unfocus();
+                        setState(() => _showFeed = feed);
+                      },
+                    ),
                   ],
                 ),
               ),
-              const SizedBox(height: 16),
+              const SizedBox(height: 14),
+              if (_showFeed)
+                Expanded(
+                  child: UnifiedFeedView(
+                    controller: _feedController,
+                    sources: catalog.sources,
+                    onOpenRail: _openFeedRail,
+                  ),
+                )
+              else ...[
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 20),
                 child: Row(
@@ -486,6 +674,67 @@ class _SearchScreenState extends State<SearchScreen> {
                 ),
               ),
               const SizedBox(height: 12),
+              if (_scope.startsWith('mihon_'))
+                ListenableBuilder(
+                  listenable: _savedSearches,
+                  builder: (context, _) {
+                    final saved = _savedSearches.forSource(_scope);
+                    final canSave =
+                        _debouncedQuery.isNotEmpty || _activeFilterCount > 0;
+                    if (saved.isEmpty && !canSave) {
+                      return const SizedBox.shrink();
+                    }
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 10),
+                      child: SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        padding: const EdgeInsets.symmetric(horizontal: 20),
+                        child: Row(
+                          children: [
+                            if (canSave)
+                              Padding(
+                                padding: const EdgeInsets.only(right: 8),
+                                child: ActionChip(
+                                  key: const ValueKey('search_save_chip'),
+                                  avatar: Icon(
+                                    Icons.bookmark_add_outlined,
+                                    size: 16,
+                                    color: colors.textPrimary,
+                                  ),
+                                  label: const Text('Save search'),
+                                  onPressed: () => unawaited(
+                                    _promptSaveSearch(
+                                      sourceId: _scope,
+                                      filters: List<Map<String, dynamic>>.from(
+                                        _mihonFilters[_scope] ?? const [],
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            for (final item in saved)
+                              Padding(
+                                padding: const EdgeInsets.only(right: 8),
+                                child: GestureDetector(
+                                  onLongPress: () =>
+                                      unawaited(_showSavedSearchActions(item)),
+                                  child: ActionChip(
+                                    avatar: Icon(
+                                      Icons.bookmark_rounded,
+                                      size: 15,
+                                      color: colors.textMuted,
+                                    ),
+                                    label: Text(item.name),
+                                    onPressed: () => _applySavedSearch(item),
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
               Expanded(
                 child: showSearch
                     ? (_scope == 'all'
@@ -503,6 +752,7 @@ class _SearchScreenState extends State<SearchScreen> {
                             : const _EmptySearch(query: ''))
                         : _Trending(items: browsingItems),
               ),
+              ],
             ],
           ),
         ),
@@ -538,6 +788,9 @@ class _SearchScreenState extends State<SearchScreen> {
         mihonSources: catalog.visibleExtensionSources,
         mihonFilters: _mihonFilters,
         mihonCounts: _mihonCounts,
+        onSaveSearch: (sourceId, filters) {
+          unawaited(_promptSaveSearch(sourceId: sourceId, filters: filters));
+        },
         onApply: (scope, mihonFilters, mihonActiveCounts) {
           setState(() {
             _scope = scope;
@@ -607,22 +860,58 @@ class _SearchScreenState extends State<SearchScreen> {
           return _EmptySearch(query: _debouncedQuery);
         }
 
-        return ListView.builder(
-          key: ValueKey('global-search-$_searchVersion'),
-          padding: EdgeInsets.only(bottom: bottomInset),
-          physics: const BouncingScrollPhysics(),
-          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-          itemCount: ordered.length,
-          itemBuilder: (context, index) {
-            final source = ordered[index];
-            return GlobalSourceRail(
-              key: ValueKey('rail-${source.id}'),
-              source: source,
-              query: _debouncedQuery,
-              result: _globalSearch.resultFor(source.id),
-              isPinned: _globalSearch.isPinned(source.id),
-              onTogglePin: () =>
-                  unawaited(_globalSearch.togglePinSource(source.id)),
+        return Column(
+          children: [
+            if (_globalSearch.isSearching)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 10),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Text(
+                          'Searching ${_globalSearch.completedCount} / ${_globalSearch.totalCount} sources',
+                          style: context.komaText.label.copyWith(
+                            color: colors.textMuted,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(4),
+                      child: LinearProgressIndicator(
+                        value: _globalSearch.totalCount > 0
+                            ? _globalSearch.completedCount /
+                                _globalSearch.totalCount
+                            : null,
+                        minHeight: 3,
+                        backgroundColor: colors.surfaceHigh,
+                        valueColor: AlwaysStoppedAnimation(colors.primary),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            Expanded(
+              child: ListView.builder(
+                key: ValueKey('global-search-$_searchVersion'),
+                padding: EdgeInsets.only(bottom: bottomInset),
+                physics: const BouncingScrollPhysics(),
+                keyboardDismissBehavior:
+                    ScrollViewKeyboardDismissBehavior.onDrag,
+                itemCount: ordered.length,
+                itemBuilder: (context, index) {
+                  final source = ordered[index];
+                  return GlobalSourceRail(
+                    key: ValueKey('rail-${source.id}'),
+                    source: source,
+                    query: _debouncedQuery,
+                    result: _globalSearch.resultFor(source.id),
+                    isPinned: _globalSearch.isPinned(source.id),
+                    onTogglePin: () =>
+                        unawaited(_globalSearch.togglePinSource(source.id)),
               onRetry: () => unawaited(_globalSearch.retrySource(source)),
               onOpenSource: () {
                 setState(() {
@@ -633,7 +922,10 @@ class _SearchScreenState extends State<SearchScreen> {
               },
             );
           },
-        );
+        ),
+      ),
+    ],
+  );
       },
     );
   }

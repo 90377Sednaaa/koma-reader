@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../screens/extensions/extensions_screen.dart';
 import '../screens/profile/local_manga_screen.dart';

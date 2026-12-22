@@ -1,6 +1,6 @@
 import 'dart:async';
 import '../../widgets/glass/glass.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
@@ -19,6 +19,7 @@ import '../../tracker/matching/match_engine.dart';
 import '../../widgets/cover_image.dart';
 import '../../widgets/glow_button.dart';
 import '../../widgets/koma_morphing_loader.dart';
+import 'migration_config_screen.dart';
 
 /// One item in a sequential migration queue.
 class MigrationTargetItem {
@@ -410,9 +411,33 @@ class _MigrationSheetState extends State<MigrationSheet> {
     return KomaGlassSheet(
       title: 'Migrate source',
       trailingAction: widget.items.length > 1
-          ? TextButton(
-              onPressed: _skipCurrent,
-              child: const Text('Skip'),
+          ? Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (widget.items.where((i) => i.originBookmark != null).length >= 2)
+                  TextButton(
+                    onPressed: () {
+                      final bookmarks = <Bookmark>[
+                        for (final item in widget.items)
+                          if (item.originBookmark != null) item.originBookmark!,
+                      ];
+                      final nav = Navigator.of(context);
+                      nav.pop();
+                      nav.push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => MigrationConfigScreen(
+                            selectedBookmarks: bookmarks,
+                          ),
+                        ),
+                      );
+                    },
+                    child: const Text('Mass migrate'),
+                  ),
+                TextButton(
+                  onPressed: _skipCurrent,
+                  child: const Text('Skip'),
+                ),
+              ],
             )
           : null,
       maxHeight: MediaQuery.sizeOf(context).height * 0.90,

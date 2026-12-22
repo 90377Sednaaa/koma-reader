@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 import 'package:koma/models/appearance_settings.dart';
 import 'package:koma/providers/theme_provider.dart';
@@ -6,6 +6,7 @@ import 'package:koma/screens/appearance/widgets/custom_color_picker_sheet.dart';
 import 'package:koma/screens/appearance/widgets/theme_mockup_card.dart';
 import 'package:koma/screens/appearance/widgets/theme_mode_selector.dart';
 import 'package:koma/theme/app_theme.dart';
+import 'package:koma/theme/cover_theme_service.dart';
 import 'package:koma/theme/koma_typography.dart';
 import 'package:koma/widgets/app_top_bar.dart';
 import 'package:koma/widgets/glass/koma_glass_card.dart';
@@ -140,6 +141,58 @@ class AppearanceScreen extends StatelessWidget {
                         onChanged: (val) => theme.setPureBlack(val),
                       ),
                     ),
+                    const SizedBox(height: 12),
+                    KomaGlassCard(
+                      child: Column(
+                        children: [
+                          SwitchListTile(
+                            key: const ValueKey('appearance_dynamic_cover_switch'),
+                            contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 16,
+                              vertical: 2,
+                            ),
+                            title: Text(
+                              'Dynamic cover theme',
+                              style: context.komaText.bodyStrong,
+                            ),
+                            subtitle: Text(
+                              'Tint manga details & reader from cover art',
+                              style: context.komaText.bodySmall,
+                            ),
+                            value: theme.dynamicCoverTheme,
+                            onChanged: (val) => theme.setDynamicCoverTheme(val),
+                          ),
+                          if (theme.dynamicCoverTheme) ...[
+                            Divider(
+                              height: 1,
+                              color: context.komaHairline(
+                                Colors.white.withValues(alpha: 0.08),
+                              ),
+                            ),
+                            ListTile(
+                              key: const ValueKey('appearance_palette_style_tile'),
+                              contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 16,
+                                vertical: 4,
+                              ),
+                              title: Text(
+                                'Cover palette style',
+                                style: context.komaText.bodyStrong,
+                              ),
+                              subtitle: Text(
+                                theme.coverPaletteStyle.label,
+                                style: context.komaText.bodySmall,
+                              ),
+                              trailing: Icon(
+                                Icons.chevron_right_rounded,
+                                color: colors.textMuted,
+                              ),
+                              onTap: () => _showPaletteStyleSheet(context, theme),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
                     const SizedBox(height: 26),
                     // Display Section Header
                     _SectionHeader(title: 'Display', color: colors.primary),
@@ -211,6 +264,34 @@ class AppearanceScreen extends StatelessWidget {
     if (picked != null) {
       await theme.setCustomPrimary(picked);
     }
+  }
+
+  void _showPaletteStyleSheet(BuildContext context, ThemeProvider theme) {
+    showKomaGlassSheet<void>(
+      context: context,
+      title: 'Cover palette style',
+      builder: (sheetContext) => Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final style in CoverPaletteStyle.values)
+            ListTile(
+              title: Text(
+                style.label,
+                style: sheetContext.komaText.bodyStrong,
+              ),
+              trailing: theme.coverPaletteStyle == style
+                  ? Icon(Icons.check_rounded, color: theme.activePrimary)
+                  : null,
+              onTap: () async {
+                final nav = Navigator.of(sheetContext);
+                await theme.setCoverPaletteStyle(style);
+                if (nav.mounted) nav.pop();
+              },
+            ),
+          const SizedBox(height: 12),
+        ],
+      ),
+    );
   }
 
   void _showDateFormatSheet(BuildContext context, ThemeProvider theme) {

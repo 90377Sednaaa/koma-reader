@@ -11,6 +11,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../chapter_prewarm_service.dart';
 import '../crash_log_service.dart';
+import '../update_notification_service.dart';
 import 'mihon_native_image_provider.dart';
 import 'mihon_extension_model.dart';
 import 'mihon_memo_store.dart';
@@ -120,6 +121,7 @@ class MihonExtensionService extends ChangeNotifier {
     Dio? dio,
     Map<String, Duration>? channelTimeouts,
     MihonMemoStore? memoStore,
+    UpdateNotificationService? notificationService,
   })  : _channel = channel ?? const MethodChannel('koma/mihon_extension'),
         _dio = dio ??
             Dio(
@@ -130,6 +132,8 @@ class MihonExtensionService extends ChangeNotifier {
             ),
         _channelTimeouts = channelTimeouts ?? _defaultChannelTimeouts,
         _memoStore = memoStore ?? MihonMemoStore(),
+        _notificationService =
+            notificationService ?? UpdateNotificationService.instance,
         _hasCustomDio = dio != null {
     // The cold memo layer loads best-effort at construction so the proxies'
     // store fallbacks are warm by the time a detail screen opens.
@@ -163,6 +167,7 @@ class MihonExtensionService extends ChangeNotifier {
     'getPages': Duration(seconds: 30),
     'resolvePageUrl': Duration(seconds: 25),
     'resolvePageUrls': Duration(seconds: 30),
+    'evictPageUrl': Duration(seconds: 10),
     'fetchImageToFile': Duration(seconds: 40),
     'cancelImageFetches': Duration(seconds: 10),
     'getFilters': Duration(seconds: 30),
@@ -204,6 +209,7 @@ class MihonExtensionService extends ChangeNotifier {
   final MethodChannel _channel;
   final Dio _dio;
   final bool _hasCustomDio;
+  final UpdateNotificationService _notificationService;
 
   /// Per-instance backstop durations; tests override with short values.
   final Map<String, Duration> _channelTimeouts;
@@ -401,6 +407,7 @@ class MihonExtensionService extends ChangeNotifier {
       _disabledSources = snap.disabledSources;
       _enabledLanguages = snap.enabledLanguages;
       _repoSourcesByPkg.addAll(snap.repoSourcesByPkg);
+      _repoNamesByPkg.addAll(snap.repoNamesByPkg);
       for (final sources in _repoSourcesByPkg.values) {
         _rememberSourceNames(sources);
       }
@@ -716,6 +723,34 @@ class MihonExtensionService extends ChangeNotifier {
 
   // -------------------------------------------------- Installed Management
 
+  /// Human-readable provider attribution for [ext] (e.g. `'Keiyoushi'`).
+  String repoLabelForExtension(MihonExtension ext) {
+    final direct = ext.repoName?.trim();
+    if (direct != null && direct.isNotEmpty) return direct;
+    final cached = _repoNamesByPkg[ext.pkg]?.trim();
+    if (cached != null && cached.isNotEmpty) return cached;
+    final pinned = _repoNameForPinnedOrigin(ext.pkg);
+    if (pinned != null && pinned.isNotEmpty) return pinned;
+    return ext.repoLabel;
+  }
+
+  String? _repoNameForPinnedOrigin(String pkg) {
+    final pinned = _pinnedReposByPkg[pkg];
+    if (pinned == null || pinned.isEmpty) return null;
+    return _repoNameForOrigin(pinned) ??
+        MihonRepoMetadata.deriveProviderNameFromUrl(pinned);
+  }
+
+  String? _repoNameForOrigin(String origin) {
+    for (final entry in _repoMetadataByUrl.entries) {
+      if (normalizeRepoOrigin(entry.key) == origin) {
+        final name = entry.value.providerName;
+        if (name != null && name.isNotEmpty) return name;
+      }
+    }
+    return null;
+  }
+
   Future<List<MihonExtension>> loadInstalled({bool includeIcons = true}) async {
     if (!kIsWeb && !Platform.isAndroid && !debugMockAndroid) {
       return _installed; // Mock/noop on non-Android dev environments
@@ -740,13 +775,27 @@ class MihonExtensionService extends ChangeNotifier {
             if (e.repoName != null && e.repoName!.trim().isNotEmpty)
               e.pkg: e.repoName!,
         };
+        final existingUpdates = <String, ({int versionCode, String apk})>{
+          for (final e in _installed)
+            if (e.hasUpdate && e.apk != null)
+              e.pkg: (versionCode: e.versionCode, apk: e.apk!),
+        };
         final merged = mergeInstalledExtensions(result, _repoSourcesByPkg);
         _installed = [
           for (final ext in merged.extensions)
-            ext.copyWith(
-              iconBytes: ext.iconBytes ?? existingIcons[ext.pkg],
-              repoName: ext.repoName ?? existingRepoNames[ext.pkg],
-            ),
+            () {
+              final pending = existingUpdates[ext.pkg];
+              final keepUpdate =
+                  pending != null && pending.versionCode == ext.versionCode;
+              return ext.copyWith(
+                iconBytes: ext.iconBytes ?? existingIcons[ext.pkg],
+                repoName: ext.repoName ??
+                    existingRepoNames[ext.pkg] ??
+                    _repoNameForPinnedOrigin(ext.pkg),
+                hasUpdate: keepUpdate ? true : ext.hasUpdate,
+                apk: keepUpdate ? pending.apk : ext.apk,
+              );
+            }(),
         ];
         for (final ext in _installed) {
           _rememberSourceNames(ext.sources);
@@ -907,6 +956,24 @@ class MihonExtensionService extends ChangeNotifier {
         if (origin != null) {
           _pinnedReposByPkg[pkgName] = origin;
           unawaited(_persistPinnedRepos());
+          final providerName = _repoNameForOrigin(origin) ??
+              MihonRepoMetadata.deriveProviderNameFromUrl(
+                baseUrl ?? downloadUrl,
+              );
+          if (providerName != null && providerName.isNotEmpty) {
+            _repoNamesByPkg[pkgName] = providerName;
+            final idx = _installed.indexWhere((e) => e.pkg == pkgName);
+            if (idx >= 0 &&
+                (_installed[idx].repoName == null ||
+                    _installed[idx].repoName!.trim().isEmpty)) {
+              _installed[idx] = _installed[idx].copyWith(repoName: providerName);
+              notifyListeners();
+            }
+            _persistSourcesCache();
+          }
+        }
+        if (pendingUpdateCount == 0) {
+          unawaited(_notificationService.cancelExtensionUpdates());
         }
       }
       return installed;
@@ -976,6 +1043,7 @@ class MihonExtensionService extends ChangeNotifier {
       if (ext.pkg == pkgName) _rememberSourceNames(ext.sources);
     }
     _signaturesByPkg.remove(pkgName);
+    _repoNamesByPkg.remove(pkgName);
     _filtersCache.clear();
     // Drop it before the listing so the card disappears even if the follow-up
     // listing fails; [loadInstalled] then reconciles with the host.
@@ -983,6 +1051,9 @@ class MihonExtensionService extends ChangeNotifier {
     await loadInstalled();
     _installed.removeWhere((e) => e.pkg == pkgName);
     _persistSourcesCache();
+    if (pendingUpdateCount == 0) {
+      unawaited(_notificationService.cancelExtensionUpdates());
+    }
     notifyListeners();
     return true;
   }
@@ -1200,16 +1271,22 @@ class MihonExtensionService extends ChangeNotifier {
     final errors = fetched.errors;
 
     bool hasNewSources = false;
+    bool hasNewRepoNames = false;
     for (final ext in parsed) {
       if (ext.sources.isNotEmpty) {
         _repoSourcesByPkg[ext.pkg] = ext.sources;
         hasNewSources = true;
       }
-      if (ext.repoName != null && ext.repoName!.trim().isNotEmpty) {
-        _repoNamesByPkg[ext.pkg] = ext.repoName!.trim();
+      final directName = ext.repoName?.trim() ?? '';
+      final resolvedName = directName.isNotEmpty ? directName : ext.repoLabel;
+      if (resolvedName.isNotEmpty &&
+          resolvedName != 'Local extension' &&
+          _repoNamesByPkg[ext.pkg] != resolvedName) {
+        _repoNamesByPkg[ext.pkg] = resolvedName;
+        hasNewRepoNames = true;
       }
     }
-    if (hasNewSources) {
+    if (hasNewSources || hasNewRepoNames) {
       _persistSourcesCache();
     }
 
@@ -1231,6 +1308,7 @@ class MihonExtensionService extends ChangeNotifier {
     // Annotate installed extensions if repo has a newer version available
     // and backfill any missing sources or repository metadata
     var installedChanged = false;
+    var installedRepoNameChanged = false;
     for (int i = 0; i < _installed.length; i++) {
       final repoMatch = list.firstOrNullWhere((r) => r.pkg == _installed[i].pkg);
       if (repoMatch != null) {
@@ -1242,10 +1320,16 @@ class MihonExtensionService extends ChangeNotifier {
             apk: repoMatch.apk,
           );
         }
-        if ((updated.repoName == null || updated.repoName!.trim().isEmpty) &&
-            repoMatch.repoName != null &&
-            repoMatch.repoName!.trim().isNotEmpty) {
-          updated = updated.copyWith(repoName: repoMatch.repoName);
+        final incomingRepoName = repoMatch.repoName?.trim() ?? '';
+        final currentRepoName = updated.repoName?.trim() ?? '';
+        final shouldAdoptRepoName = incomingRepoName.isNotEmpty &&
+            (currentRepoName.isEmpty ||
+                (currentRepoName.contains('.') &&
+                    !incomingRepoName.contains('.')));
+        if (shouldAdoptRepoName) {
+          updated = updated.copyWith(repoName: incomingRepoName);
+          _repoNamesByPkg[updated.pkg] = incomingRepoName;
+          installedRepoNameChanged = true;
         }
         if (updated.sources.isEmpty && repoMatch.sources.isNotEmpty) {
           updated = updated.copyWith(sources: repoMatch.sources);
@@ -1255,6 +1339,9 @@ class MihonExtensionService extends ChangeNotifier {
           installedChanged = true;
         }
       }
+    }
+    if (installedRepoNameChanged) {
+      _persistSourcesCache();
     }
     if (installedChanged) {
       notifyListeners();
@@ -1291,6 +1378,7 @@ class MihonExtensionService extends ChangeNotifier {
         installedPkgs: _installed.map((e) => e.pkg).toSet(),
         repoSourcesByPkg: _repoSourcesByPkg,
         signaturesByPkg: _signaturesByPkg,
+        repoNamesByPkg: _repoNamesByPkg,
       ),
     );
   }
@@ -1300,9 +1388,20 @@ class MihonExtensionService extends ChangeNotifier {
   static const String lastUpdateCheckPrefKey =
       'mihon_ext_last_update_check_ms';
 
+  /// SharedPreferences key tracking the last notified extension update
+  /// signature (`pkg:versionCode,...`) so unchanged pending updates never spam
+  /// the OS notification shade.
+  static const String lastNotifiedUpdateSigPrefKey =
+      'mihon_ext_last_notified_update_sig';
+
   /// Minimum interval between automatic startup extension update checks
   /// (mirrors `AppUpdateService.checkForUpdatesIfDue`'s 12-hour cadence).
   static const Duration extensionUpdateCheckInterval = Duration(hours: 12);
+
+  /// Installed extensions that currently have a verified pinned-repo update ready.
+  List<MihonExtension> get pendingUpdates => _installed
+      .where((e) => e.hasUpdate && e.apk != null)
+      .toList(growable: false);
 
   /// Number of installed extensions with a verified pinned-repo update ready.
   int get pendingUpdateCount =>
@@ -1336,7 +1435,32 @@ class MihonExtensionService extends ChangeNotifier {
       // Best-effort throttle persistence; still proceed on prefs error.
     }
     await _backgroundBackfillFromRepo();
+    await _notifyPendingUpdatesIfNeeded();
     return true;
+  }
+
+  Future<void> _notifyPendingUpdatesIfNeeded() async {
+    final pending = pendingUpdates;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (pending.isEmpty) {
+        await prefs.remove(lastNotifiedUpdateSigPrefKey);
+        await _notificationService.cancelExtensionUpdates();
+        return;
+      }
+      final sigParts = [for (final e in pending) '${e.pkg}:${e.versionCode}']
+        ..sort();
+      final sig = sigParts.join(',');
+      if (prefs.getString(lastNotifiedUpdateSigPrefKey) == sig) return;
+      final shown = await _notificationService.showExtensionUpdates(
+        [for (final e in pending) e.displayName],
+      );
+      if (shown) {
+        await prefs.setString(lastNotifiedUpdateSigPrefKey, sig);
+      }
+    } catch (_) {
+      // Best-effort notification dispatch.
+    }
   }
 
   Future<void> _backgroundBackfillFromRepo() async {
@@ -1561,6 +1685,7 @@ class MihonExtensionService extends ChangeNotifier {
     required int index,
     required String url,
     String? imageUrl,
+    bool forceRefresh = false,
   }) async {
     if (!kIsWeb && !Platform.isAndroid && !debugMockAndroid) return imageUrl;
     try {
@@ -1570,6 +1695,7 @@ class MihonExtensionService extends ChangeNotifier {
         'index': index,
         'url': url,
         'imageUrl': ?imageUrl,
+        if (forceRefresh) 'forceRefresh': true,
       }).timeout(_timeoutFor('resolvePageUrl'));
       final trimmed = resolved?.trim();
       return (trimmed != null && trimmed.isNotEmpty) ? trimmed : null;
@@ -1595,9 +1721,29 @@ class MihonExtensionService extends ChangeNotifier {
   /// Returns a map of `pageIndex -> resolvedImageUrl` for pages that succeeded.
   /// Falls back to single-page [resolvePageUrl] calls if the host does not
   /// implement `resolvePageUrls` (e.g. legacy mock channel handlers in tests).
+  /// Explicitly evicts a cached resolved image URL (e.g. after a 403/404 or
+  /// expired signed CDN URL on retry).
+  Future<void> evictPageUrl({
+    required String sourceId,
+    required String url,
+  }) async {
+    if (url.isEmpty || (!kIsWeb && !Platform.isAndroid && !debugMockAndroid)) {
+      return;
+    }
+    try {
+      await _channel.invokeMethod<bool>('evictPageUrl', {
+        'sourceId': sourceId,
+        'url': url,
+      });
+    } catch (_) {
+      // Best-effort cache eviction.
+    }
+  }
+
   Future<Map<int, String>> resolvePageUrls({
     required String sourceId,
     required List<Map<String, dynamic>> pages,
+    bool forceRefresh = false,
   }) async {
     if (pages.isEmpty) return const <int, String>{};
     if (!kIsWeb && !Platform.isAndroid && !debugMockAndroid) {
@@ -1614,6 +1760,7 @@ class MihonExtensionService extends ChangeNotifier {
           .invokeMethod<Map<Object?, Object?>>('resolvePageUrls', {
         'sourceId': sourceId,
         'pages': pages,
+        if (forceRefresh) 'forceRefresh': true,
       }).timeout(_timeoutFor('resolvePageUrls'));
       if (raw == null || raw.isEmpty) return const <int, String>{};
       final out = <int, String>{};

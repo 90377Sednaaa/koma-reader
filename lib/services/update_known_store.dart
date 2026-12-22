@@ -119,9 +119,16 @@ class UpdateKnownStore {
   }
 }
 
-/// Replace-mode wipe helper kept as a same-library extension so test fakes
-/// that `implements UpdateKnownStore` do not need to implement it.
+/// Replace-mode wipe & reload helpers kept as a same-library extension so
+/// test fakes that `implements UpdateKnownStore` do not need to implement them.
 extension UpdateKnownStoreClear on UpdateKnownStore {
+  /// Forces a fresh read from persistence so baselines written by Android's
+  /// headless background update runner are visible immediately on resume.
+  Future<void> reload() async {
+    _loaded = false;
+    await load();
+  }
+
   Future<void> clearAll() async {
     if (!_loaded) await load();
     _known.clear();

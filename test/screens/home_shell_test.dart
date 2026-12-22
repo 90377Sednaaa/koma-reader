@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -99,7 +99,7 @@ void main() {
   testWidgets(
       'HomeShell replaces PillNavBar with selection bar when Library card is long-pressed',
       (tester) async {
-    tester.view.physicalSize = const Size(800, 1400);
+    tester.view.physicalSize = const Size(599, 1000);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
 
@@ -185,7 +185,7 @@ void main() {
 
   testWidgets('HomeShell mounts secondary tabs lazily on first visit and keeps them alive',
       (tester) async {
-    tester.view.physicalSize = const Size(800, 1400);
+    tester.view.physicalSize = const Size(599, 1000);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
 

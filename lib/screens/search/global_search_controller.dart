@@ -124,6 +124,24 @@ class GlobalSearchController extends ChangeNotifier {
   GlobalSourceResult resultFor(String sourceId) =>
       _resultsBySourceId[sourceId] ?? const GlobalSourceResult.loading();
 
+  /// Total number of sources queried in the current global search.
+  int get totalCount => _sources.length;
+
+  /// Number of sources that have finished (non-loading) for the current query.
+  int get completedCount {
+    var done = 0;
+    for (final source in _sources) {
+      if (resultFor(source.id).status != GlobalRailStatus.loading) {
+        done++;
+      }
+    }
+    return done;
+  }
+
+  /// True while at least one source in the active global search is still loading.
+  bool get isSearching =>
+      _query.trim().isNotEmpty && totalCount > 0 && completedCount < totalCount;
+
   /// Total number of sources currently hidden by [hideEmpty].
   int get hiddenEmptyCount {
     if (!_hideEmpty) return 0;

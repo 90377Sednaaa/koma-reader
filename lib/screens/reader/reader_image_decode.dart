@@ -213,12 +213,18 @@ class ReaderPageAspectRatioCache {
     }
   }
 
+  static String _cacheKey(String url, {bool cropped = false}) =>
+      cropped ? '$url|1' : url;
+
   /// Returns cached `height / width` ratio for [url], or `null` when unknown.
-  static double? peek(String url) {
+  /// Cropped and uncropped ratios are stored under distinct keys so toggling
+  /// vertical border cropping never jumps list heights.
+  static double? peek(String url, {bool cropped = false}) {
     if (url.isEmpty) return null;
-    final ratio = _ratios.remove(url);
+    final key = _cacheKey(url, cropped: cropped);
+    final ratio = _ratios.remove(key);
     if (ratio != null) {
-      _ratios[url] = ratio;
+      _ratios[key] = ratio;
     }
     return ratio;
   }
@@ -229,15 +235,17 @@ class ReaderPageAspectRatioCache {
     String url, {
     required double width,
     required double height,
+    bool cropped = false,
   }) {
     if (url.isEmpty || width <= 0 || height <= 0) return;
     final ratio = height / width;
     if (!ratio.isFinite || ratio < _minRatio || ratio > _maxRatio) return;
     final rounded = (ratio * 1000).round() / 1000.0;
-    final existing = _ratios[url];
+    final key = _cacheKey(url, cropped: cropped);
+    final existing = _ratios[key];
     if (existing != null && (existing - rounded).abs() < 0.01) return;
-    _ratios.remove(url);
-    _ratios[url] = rounded;
+    _ratios.remove(key);
+    _ratios[key] = rounded;
     while (_ratios.length > _maxEntries) {
       _ratios.remove(_ratios.keys.first);
     }

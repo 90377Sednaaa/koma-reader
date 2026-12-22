@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:koma/models/appearance_settings.dart';
 import 'package:koma/widgets/glass/koma_segmented_control.dart';
 

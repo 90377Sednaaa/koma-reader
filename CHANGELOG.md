@@ -4,6 +4,21 @@ All notable user-facing changes to Koma are documented in this file.
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-12-22
+
+### Added
+- **Headless background library updates:** `BackgroundUpdateJobService` and `HeadlessLibraryUpdateRunner` execute real native chapter sweeps in Kotlin against `koma_store_v1.db` (WAL-safe) with progress notifications, grouped per-title alerts (**Open**, **Mark read**, **Download** actions), and a persistent **Update Errors** screen.
+- **Unified Feed tab & Saved Searches:** Added a `Discover | Feed` toggle inside Search supporting up to 20 reorderable Popular, Latest, and Saved Search rails with instant SWR snapshot hydration, plus per-source saved searches with long-press **Pin to Feed** and **Delete**.
+- **Mass Migration Engine & Migrate-by-Source Hub:** Added **Profile → Migrate library** (and a multi-select **Mass migrate** shortcut inside `MigrationSheet`) featuring missing/uninstalled source badges, drag-reorderable target priority, selective transfer flags, `<= maxChapterRead` progress backfill, and local tracker link rekeying.
+- **Reading & library tools:** Added day-grouped **Reading History** with session duration, **Upcoming Release Calendar**, **Settings Search**, **App Lock** (biometric/PIN with blur-on-switch), **Android Home-Screen Widgets** (Continue Reading & Updates), **Adaptive Cover Theming**, **Periodic Auto-Backup Scheduler**, **CBZ `ComicInfo.xml` metadata**, **Library Group By** (Source / Status / Tracker), and a responsive **Tablet Navigation Rail**.
+
+### Improved
+- **Toolchain & dependencies:** Upgraded to Flutter `3.50.4`, Dart `3.14.4`, `material_ui`, AGP `9.3.1`, Gradle `9.5.0`, and Kotlin `2.4.20`.
+- **Extensions, Suggestions & database:** Added extension update notifications with **Update all**, actual extension repository provider names in Extension Info, progressive loading in Similar Series, SQLite schema v8 (`PRAGMA foreign_keys = ON`, cascade-safe download UPSERTs, hot bookmark columns, partial unread chapter index), per-host rate limiting, and timed image URL caching.
+
+### Fixed
+- **Offline downloads, Similar Series & reader hardening:** Fixed offline downloaded chapters jumping to the final page on open, Similar Series mismatched click navigation, reader auto-retry/backoff and chapter/page cache races, Cloudflare challenge URL handling, MangaDex User-Agent compliance, and multi-tracker score-format & rate-limit handling.
+
 ## [1.1.0] - 2026-12-19
 
 ### Added

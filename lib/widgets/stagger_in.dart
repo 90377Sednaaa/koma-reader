@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Entrance animation: children fade in with a per-item delay. Wrap
 /// list/grid items to get a staggered cascade.

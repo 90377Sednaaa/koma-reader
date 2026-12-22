@@ -19,7 +19,7 @@ if (keystorePropertiesFile.exists()) {
 android {
     namespace = "app.koma.reader"
     // flutter_secure_storage ships AAR metadata that requires compiling against SDK 37;
-    // flutter.compileSdkVersion is still 36 on Flutter 3.47.
+    // flutter.compileSdkVersion is still 36 on Flutter 3.50.4.
     compileSdk = 37
     ndkVersion = flutter.ndkVersion
 
@@ -76,19 +76,19 @@ kotlin {
 
 dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
-    implementation("com.squareup.okhttp3:okhttp:5.1.0")
-    implementation("com.squareup.okhttp3:okhttp-brotli:5.1.0")
-    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.11.0")
-    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json-okio:1.11.0")
-    implementation("org.jetbrains.kotlinx:kotlinx-serialization-protobuf:1.11.0")
-    implementation("org.jsoup:jsoup:1.23.1")
+    implementation("com.squareup.okhttp3:okhttp:5.5.1")
+    implementation("com.squareup.okhttp3:okhttp-brotli:5.5.1")
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json-okio:1.13.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-protobuf:1.13.0")
+    implementation("org.jsoup:jsoup:1.24.1")
     implementation("io.reactivex:rxjava:1.3.8")
     implementation("androidx.preference:preference-ktx:1.2.1")
     // WebSettingsCompat.setUserAgentMetadata: the hidden Cloudflare solver
     // rewrites Sec-CH-UA hints to match the spoofed User-Agent. Without it the
     // hints keep advertising "Android WebView" and a challenged site can tell
     // the UA string is a lie. Also brings WebViewCompat/ScriptHandler.
-    implementation("androidx.webkit:webkit:1.15.0")
+    implementation("androidx.webkit:webkit:1.18.0")
     implementation("uy.kohesive.injekt:injekt-core:1.16.1")
 
     // Pure-JVM unit tests for the Cloudflare solver's decision logic

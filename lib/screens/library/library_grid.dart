@@ -198,20 +198,41 @@ class _LibraryGridState extends State<_LibraryGrid> {
   void _showCategorySheet() {
     final provider = context.read<BookmarkProvider>();
     final selectedKeys = _selected.toList();
-    final initialChecked = <String>{
-      for (final name in provider.categoryNames)
-        if (selectedKeys.every(
-            (k) => provider.forKey(k)?.categories.contains(name) ?? false))
-          name,
-    };
+    final canonicalByLower = <String, String>{};
+    for (final name in provider.categoryNames) {
+      canonicalByLower.putIfAbsent(name.toLowerCase(), () => name);
+    }
+    for (final key in selectedKeys) {
+      final cats = provider.forKey(key)?.categories ?? const <String>[];
+      for (final name in cats) {
+        canonicalByLower.putIfAbsent(name.toLowerCase(), () => name);
+      }
+    }
+    final initialAll = <String>{};
+    final initialPartial = <String>{};
+    canonicalByLower.forEach((lower, canonical) {
+      var hits = 0;
+      for (final key in selectedKeys) {
+        final cats = provider.forKey(key)?.categories ?? const <String>[];
+        if (cats.any((c) => c.toLowerCase() == lower)) {
+          hits++;
+        }
+      }
+      if (hits == selectedKeys.length && selectedKeys.isNotEmpty) {
+        initialAll.add(canonical);
+      } else if (hits > 0) {
+        initialPartial.add(canonical);
+      }
+    });
     showKomaSheetModal<void>(
       context: context,
       builder: (sheetContext) => _CategorySheet(
         selectedCount: selectedKeys.length,
-        initialChecked: initialChecked,
-        onApply: (checked) {
+        initialAll: initialAll,
+        initialPartial: initialPartial,
+        onApply: (toAdd, toRemove) {
           Navigator.of(sheetContext).pop();
-          _applyCategories(selectedKeys, checked);
+          _applyCategories(selectedKeys, toAdd, toRemove);
         },
       ),
     );
@@ -249,11 +270,17 @@ class _LibraryGridState extends State<_LibraryGrid> {
     );
   }
 
-  void _applyCategories(List<String> keys, Set<String> checked) {
+  void _applyCategories(
+    List<String> keys,
+    Set<String> toAdd,
+    Set<String> toRemove,
+  ) {
     final provider = context.read<BookmarkProvider>();
-    final names = checked.toList()
-      ..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
-    unawaited(provider.setCategoriesForKeys(keys: keys, categories: names));
+    unawaited(provider.applyBulkCategoryDelta(
+      keys: keys,
+      toAdd: toAdd,
+      toRemove: toRemove,
+    ));
     setState(() => _selected.clear());
     _notifySelectionChanged();
   }
@@ -906,6 +933,30 @@ class _SavedGridCard extends StatelessWidget {
         // own edge to stay legible.
         if (sourceMissing)
           const Positioned(bottom: 6, left: 6, child: _SourceMissingChip()),
+        if (displayPrefs.showContinueButton &&
+            !selectionMode &&
+            (bookmark.unreadCount > 0 || bookmark.hasProgress))
+          Positioned(
+            bottom: 6,
+            right: 6,
+            child: GestureDetector(
+              key: ValueKey('lib_continue_play_${bookmark.key}'),
+              onTap: () => _openBookmarkDetail(context, bookmark),
+              child: Container(
+                width: 28,
+                height: 28,
+                decoration: BoxDecoration(
+                  color: Colors.black.withValues(alpha: 0.68),
+                  shape: BoxShape.circle,
+                ),
+                child: const Icon(
+                  Icons.play_arrow_rounded,
+                  size: 17,
+                  color: Colors.white,
+                ),
+              ),
+            ),
+          ),
         if (!selectionMode)
           Positioned(
             top: 6,

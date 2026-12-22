@@ -25,6 +25,22 @@ class SourceMatch {
   String get title => entry.title.isNotEmpty ? entry.title : entry.key;
 }
 
+/// Finds saved bookmarks in [saved] whose normalized title matches [title],
+/// excluding [excludeKey] (used for duplicate-title warnings before adding).
+List<Bookmark> findDuplicateLibraryTitles(
+  Iterable<Bookmark> saved, {
+  required String title,
+  required String excludeKey,
+}) {
+  final normTarget = SourceMatcher.normalize(title);
+  if (normTarget.isEmpty) return const [];
+  return [
+    for (final b in saved)
+      if (b.key != excludeKey && SourceMatcher.normalize(b.title) == normTarget)
+        b,
+  ];
+}
+
 class SourceMatcher {
   const SourceMatcher({
     required this.sources,
@@ -37,36 +53,61 @@ class SourceMatcher {
   /// The current library, so a migration can merge instead of clobbering.
   final Map<String, Bookmark> existingBookmarks;
 
-  /// Lowercase alphanumerics only - "One Piece!" and "one piece" compare equal.
+  /// Lowercase letters and digits across all Unicode scripts - "One Piece!"
+  /// and "one piece" compare equal, and CJK/Hangul/Cyrillic titles survive.
   static String normalize(String s) =>
-      s.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '');
+      s.toLowerCase().replaceAll(RegExp(r'[^\p{L}\p{N}]', unicode: true), '');
 
   /// Every source that appears to carry [title], exact matches first.
   ///
-  /// A source that throws (offline, dead host) is skipped rather than failing
-  /// the whole search: one broken extension must not hide the others.
+  /// Queries sources concurrently in bounded batches (preserving [sources]
+  /// ranking order). A source that throws (offline, dead host) is skipped
+  /// rather than failing the whole search.
   Future<List<SourceMatch>> searchAll(String title) async {
     final query = title.trim();
     final normQuery = normalize(query);
     if (normQuery.isEmpty) return const [];
 
+    const maxConcurrency = 5;
+    final perSource = <List<SourceMatch>>[];
+    for (var i = 0; i < sources.length; i += maxConcurrency) {
+      final end = (i + maxConcurrency) < sources.length
+          ? (i + maxConcurrency)
+          : sources.length;
+      final batch = sources.sublist(i, end);
+      final batchResults = await Future.wait([
+        for (final source in batch)
+          () async {
+            final matches = <SourceMatch>[];
+            try {
+              final results = await source.search(query);
+              for (final entry in results) {
+                final normResult = normalize(entry.title);
+                if (normResult.isEmpty) continue;
+                if (normResult == normQuery ||
+                    normResult.contains(normQuery) ||
+                    normQuery.contains(normResult)) {
+                  matches.add(SourceMatch(source: source, entry: entry));
+                }
+              }
+            } catch (_) {
+              return const <SourceMatch>[];
+            }
+            return matches;
+          }(),
+      ]);
+      perSource.addAll(batchResults);
+    }
+
     final exact = <SourceMatch>[];
     final partial = <SourceMatch>[];
-    for (final source in sources) {
-      try {
-        final results = await source.search(query);
-        for (final entry in results) {
-          final normResult = normalize(entry.title);
-          if (normResult.isEmpty) continue;
-          if (normResult == normQuery) {
-            exact.add(SourceMatch(source: source, entry: entry));
-          } else if (normResult.contains(normQuery) ||
-              normQuery.contains(normResult)) {
-            partial.add(SourceMatch(source: source, entry: entry));
-          }
+    for (final list in perSource) {
+      for (final m in list) {
+        if (normalize(m.entry.title) == normQuery) {
+          exact.add(m);
+        } else {
+          partial.add(m);
         }
-      } catch (_) {
-        continue;
       }
     }
     return [...exact, ...partial];

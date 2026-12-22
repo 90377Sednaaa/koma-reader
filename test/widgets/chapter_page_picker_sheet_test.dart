@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:koma/models/chapter.dart';
 import 'package:koma/widgets/chapter_page_picker_sheet.dart';

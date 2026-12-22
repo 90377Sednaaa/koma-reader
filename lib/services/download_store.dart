@@ -572,11 +572,7 @@ class DownloadStore {
     };
     final sqlDb = await _openSqlDb();
     if (sqlDb != null) {
-      await sqlDb.insert(
-        KomaDatabase.tableDownloadTitles,
-        _titleToSqlRow(key, _titles[key]!),
-        conflictAlgorithm: ConflictAlgorithm.replace,
-      );
+      await _upsertTitleSql(sqlDb, key, _titles[key]!);
       return;
     }
     await _persistLegacy();
@@ -633,15 +629,45 @@ class DownloadStore {
     if (changed) {
       final sqlDb = await _openSqlDb();
       if (sqlDb != null) {
-        await sqlDb.insert(
-          KomaDatabase.tableDownloadTitles,
-          _titleToSqlRow(key, record),
-          conflictAlgorithm: ConflictAlgorithm.replace,
-        );
+        await _upsertTitleSql(sqlDb, key, record);
         return;
       }
       await _persistLegacy();
     }
+  }
+
+  Future<void> _upsertTitleSql(
+    DatabaseExecutor db,
+    String key,
+    Map<String, dynamic> record,
+  ) async {
+    final row = _titleToSqlRow(key, record);
+    await db.rawInsert(
+      '''
+      INSERT INTO ${KomaDatabase.tableDownloadTitles} (
+        bookmark_key, source_id, source_key, title, cover_url,
+        metadata_json, entry_meta_json, all_chapters_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(bookmark_key) DO UPDATE SET
+        source_id = excluded.source_id,
+        source_key = excluded.source_key,
+        title = excluded.title,
+        cover_url = excluded.cover_url,
+        metadata_json = excluded.metadata_json,
+        entry_meta_json = excluded.entry_meta_json,
+        all_chapters_json = excluded.all_chapters_json
+      ''',
+      [
+        row['bookmark_key'],
+        row['source_id'],
+        row['source_key'],
+        row['title'],
+        row['cover_url'],
+        row['metadata_json'],
+        row['entry_meta_json'],
+        row['all_chapters_json'],
+      ],
+    );
   }
 
   /// Marks [chapterId] fully downloaded (replaces any previous record).

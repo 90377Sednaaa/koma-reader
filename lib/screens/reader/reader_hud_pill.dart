@@ -1,5 +1,5 @@
 import 'dart:async';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Floating ambient reading indicator displayed at the bottom of the reader
 /// when controls are hidden. Displays page progress, battery, and clock

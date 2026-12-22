@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../models/reader_background_color.dart';
@@ -34,12 +34,6 @@ class ReaderSettingsScreen extends StatefulWidget {
 
 class _ReaderSettingsScreenState extends State<ReaderSettingsScreen> {
   static const _modePrefKey = 'reader_mode';
-  static const _dimPrefKey = 'reader_dim';
-  static const _warmthPrefKey = 'reader_warmth';
-  static const _volumePagingPrefKey = 'reader_volume_paging';
-  static const _tapPagingPrefKey = 'reader_tap_paging';
-  static const _doubleTapZoomPrefKey = 'reader_double_tap_zoom';
-  static const _verticalPageGapPrefKey = 'reader_vertical_page_gap';
 
   late final ReaderPrefsStore _store =
       widget.readerPrefsStore ?? ReaderPrefsStore();
@@ -67,9 +61,14 @@ class _ReaderSettingsScreenState extends State<ReaderSettingsScreen> {
   bool _autoDownloadNext = false;
   bool _autoDownloadWifiOnly = true;
   bool _preloadNextWifiOnly = false;
+  int _prefetchAhead = ReaderPrefsStore.defaultPrefetchAhead;
   bool _pageTransitions = true;
   ReaderPageTurnFeel _pageTurnFeel = ReaderPageTurnFeel.smooth;
   bool _alwaysShowChapterTransition = true;
+  ReaderOrientationLock _orientationLock = ReaderOrientationLock.free;
+  bool _keepScreenOn = true;
+  bool _displayCutout = true;
+  double _autoScrollSpeed = ReaderPrefsStore.defaultAutoScrollSpeed;
 
   @override
   void initState() {
@@ -106,19 +105,22 @@ class _ReaderSettingsScreenState extends State<ReaderSettingsScreen> {
       _autoDownloadNext = _store.autoDownloadNext;
       _autoDownloadWifiOnly = _store.autoDownloadWifiOnly;
       _preloadNextWifiOnly = _store.preloadNextWifiOnly;
+      _prefetchAhead = _store.prefetchAhead;
       _pageTransitions = _store.pageTransitions;
       _pageTurnFeel = _store.pageTurnFeel;
       _alwaysShowChapterTransition = _store.alwaysShowChapterTransition;
+      _orientationLock = _store.orientationLock;
+      _keepScreenOn = _store.keepScreenOn;
+      _displayCutout = _store.displayCutout;
+      _autoScrollSpeed = _store.autoScrollSpeed;
       _doubleTapZoomSpeed = _store.doubleTapZoomSpeed;
       _controlsTapSensitivity = _store.controlsTapSensitivity;
-      _dim = ((prefs.getInt(_dimPrefKey) ?? 0).clamp(0, 100)) / 100.0;
-      _warmth = ((prefs.getInt(_warmthPrefKey) ?? 0).clamp(0, 100)) / 100.0;
-      _volumePaging = prefs.getBool(_volumePagingPrefKey) ?? false;
-      _tapPaging = prefs.getBool(_tapPagingPrefKey) ?? false;
-      _doubleTapZoom =
-          (prefs.getDouble(_doubleTapZoomPrefKey) ?? 2.0).clamp(1.25, 3.0);
-      _verticalPageGap =
-          (prefs.getDouble(_verticalPageGapPrefKey) ?? 0.0).clamp(0.0, 32.0);
+      _dim = _store.dim;
+      _warmth = _store.warmth;
+      _volumePaging = _store.volumePaging;
+      _tapPaging = _store.tapPaging;
+      _doubleTapZoom = _store.doubleTapZoom;
+      _verticalPageGap = _store.verticalPageGap;
       _loaded = true;
     });
   }
@@ -134,21 +136,6 @@ class _ReaderSettingsScreenState extends State<ReaderSettingsScreen> {
     if (!mounted) return;
     setState(() => _seriesOverrideCount = 0);
     showKomaSnackbar(context, message: 'Reset all per-series reading modes');
-  }
-
-  Future<void> _saveIntPref(String key, int value) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setInt(key, value);
-  }
-
-  Future<void> _saveBoolPref(String key, bool value) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool(key, value);
-  }
-
-  Future<void> _saveDoublePref(String key, double value) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setDouble(key, value);
   }
 
   String _formatZoom(double value) {
@@ -302,10 +289,7 @@ class _ReaderSettingsScreenState extends State<ReaderSettingsScreen> {
                                   onChanged: (v) {
                                     final snapped = (v * 4).round() / 4;
                                     setState(() => _doubleTapZoom = snapped);
-                                    _saveDoublePref(
-                                      _doubleTapZoomPrefKey,
-                                      snapped,
-                                    );
+                                    _store.setDoubleTapZoom(snapped);
                                   },
                                 ),
                               ),
@@ -359,10 +343,7 @@ class _ReaderSettingsScreenState extends State<ReaderSettingsScreen> {
                                   onChanged: (v) {
                                     final snapped = (v / 4).round() * 4.0;
                                     setState(() => _verticalPageGap = snapped);
-                                    _saveDoublePref(
-                                      _verticalPageGapPrefKey,
-                                      snapped,
-                                    );
+                                    _store.setVerticalPageGap(snapped);
                                   },
                                 ),
                               ),
@@ -446,7 +427,7 @@ class _ReaderSettingsScreenState extends State<ReaderSettingsScreen> {
                                   value: _dim,
                                   onChanged: (v) {
                                     setState(() => _dim = v);
-                                    _saveIntPref(_dimPrefKey, (v * 100).round());
+                                    _store.setDim(v);
                                   },
                                 ),
                               ),
@@ -458,10 +439,7 @@ class _ReaderSettingsScreenState extends State<ReaderSettingsScreen> {
                                   value: _warmth,
                                   onChanged: (v) {
                                     setState(() => _warmth = v);
-                                    _saveIntPref(
-                                      _warmthPrefKey,
-                                      (v * 100).round(),
-                                    );
+                                    _store.setWarmth(v);
                                   },
                                 ),
                               ),
@@ -522,7 +500,7 @@ class _ReaderSettingsScreenState extends State<ReaderSettingsScreen> {
                                 value: _tapPaging,
                                 onChanged: (v) {
                                   setState(() => _tapPaging = v);
-                                  _saveBoolPref(_tapPagingPrefKey, v);
+                                  _store.setTapPaging(v);
                                 },
                               ),
                               const _RowDivider(),
@@ -591,7 +569,7 @@ class _ReaderSettingsScreenState extends State<ReaderSettingsScreen> {
                                 value: _volumePaging,
                                 onChanged: (v) {
                                   setState(() => _volumePaging = v);
-                                  _saveBoolPref(_volumePagingPrefKey, v);
+                                  _store.setVolumePaging(v);
                                 },
                               ),
                               const _RowDivider(),
@@ -679,6 +657,90 @@ class _ReaderSettingsScreenState extends State<ReaderSettingsScreen> {
                                   _store.setAlwaysShowChapterTransition(v);
                                 },
                               ),
+                              const _RowDivider(),
+                              Padding(
+                                padding: const EdgeInsets.fromLTRB(18, 12, 18, 12),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      'Orientation lock',
+                                      style: context.komaText.bodyStrong,
+                                    ),
+                                    const SizedBox(height: 8),
+                                    Wrap(
+                                      spacing: 8,
+                                      runSpacing: 8,
+                                      children: [
+                                        for (final lock
+                                            in ReaderOrientationLock.values)
+                                          KomaGlassPill(
+                                            key: ValueKey(
+                                              'reader_orientation_${lock.name}',
+                                            ),
+                                            label: lock.label,
+                                            compact: true,
+                                            selected: _orientationLock == lock,
+                                            onTap: () {
+                                              setState(
+                                                () => _orientationLock = lock,
+                                              );
+                                              _store.setOrientationLock(lock);
+                                            },
+                                          ),
+                                      ],
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const _RowDivider(),
+                              _ToggleRow(
+                                key: const ValueKey(
+                                  'profile_reader_keep_screen_on_switch',
+                                ),
+                                title: 'Keep screen on',
+                                subtitle: 'Prevent screen timeout while reading',
+                                value: _keepScreenOn,
+                                onChanged: (v) {
+                                  setState(() => _keepScreenOn = v);
+                                  _store.setKeepScreenOn(v);
+                                },
+                              ),
+                              const _RowDivider(),
+                              _ToggleRow(
+                                key: const ValueKey(
+                                  'profile_reader_display_cutout_switch',
+                                ),
+                                title: 'Draw into display cutout',
+                                subtitle: 'Extend pages behind camera notch',
+                                value: _displayCutout,
+                                onChanged: (v) {
+                                  setState(() => _displayCutout = v);
+                                  _store.setDisplayCutout(v);
+                                },
+                              ),
+                              const _RowDivider(),
+                              Padding(
+                                padding: const EdgeInsets.fromLTRB(18, 8, 18, 8),
+                                child: _SliderRow(
+                                  icon: Icons.slow_motion_video_rounded,
+                                  label: 'Auto-scroll',
+                                  valueText: '${_autoScrollSpeed.toStringAsFixed(1)}×',
+                                  slider: Slider(
+                                    key: const ValueKey(
+                                      'reader_auto_scroll_speed_slider',
+                                    ),
+                                    value: _autoScrollSpeed,
+                                    min: ReaderPrefsStore.minAutoScrollSpeed,
+                                    max: ReaderPrefsStore.maxAutoScrollSpeed,
+                                    divisions: 9,
+                                    onChanged: (v) {
+                                      setState(() => _autoScrollSpeed = v);
+                                      _store.setAutoScrollSpeed(v);
+                                    },
+                                  ),
+                                ),
+                              ),
                             ],
                           ),
                         ),
@@ -724,6 +786,56 @@ class _ReaderSettingsScreenState extends State<ReaderSettingsScreen> {
                                   setState(() => _preloadNextWifiOnly = v);
                                   _store.setPreloadNextWifiOnly(v);
                                 },
+                              ),
+                              const _RowDivider(),
+                              Padding(
+                                padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Row(
+                                      children: [
+                                        Expanded(
+                                          child: Text(
+                                            'Prefetch pages ahead',
+                                            style: context.komaText.bodyStrong,
+                                          ),
+                                        ),
+                                        Text(
+                                          '$_prefetchAhead pages',
+                                          style: context.komaText.bodySmall
+                                              .copyWith(
+                                            color: context.komaColors.primary,
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      'Warms upcoming pages in bounded disk cache',
+                                      style: context.komaText.bodySmall,
+                                    ),
+                                    Slider(
+                                      key: const ValueKey(
+                                        'reader_prefetch_ahead_slider',
+                                      ),
+                                      min: ReaderPrefsStore.minPrefetchAhead
+                                          .toDouble(),
+                                      max: ReaderPrefsStore.maxPrefetchAhead
+                                          .toDouble(),
+                                      divisions:
+                                          ReaderPrefsStore.maxPrefetchAhead -
+                                              ReaderPrefsStore.minPrefetchAhead,
+                                      value: _prefetchAhead.toDouble(),
+                                      onChanged: (v) {
+                                        final next = v.round();
+                                        setState(() => _prefetchAhead = next);
+                                        _store.setPrefetchAhead(next);
+                                      },
+                                    ),
+                                  ],
+                                ),
                               ),
                             ],
                           ),

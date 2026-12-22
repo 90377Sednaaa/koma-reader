@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
@@ -43,6 +43,7 @@ import 'services/secure_screen_service.dart';
 import 'services/update_known_store.dart';
 import 'services/update_settings_store.dart';
 import 'theme/app_theme.dart';
+import 'widgets/app_lock_overlay.dart';
 
 /// How long startup waits for the persisted appearance before painting
 /// anyway (the in-flight load still applies whenever it resolves).
@@ -177,6 +178,9 @@ Future<void> main() async {
     sourceResolver: catalog.sourceFor,
   );
   final connectivity = ConnectivityMonitor();
+  connectivity.onOnline.listen((_) {
+    downloads.service.onConnectivityChanged();
+  });
 
   // Shared with BookmarkProvider so the one-time key migration and the
   // provider's in-memory mirror stay on the same instance (a write through a
@@ -217,6 +221,7 @@ Future<void> main() async {
           debugPrint('Library key migration: $report');
         }
         await downloads.service.initialize();
+        unawaited(downloads.service.restorePersistedQueue());
         // Best-effort startup orphan cleanup keeps `updates` and `chapters`
         // lean even if a previous session terminated mid-removal.
         try {
@@ -488,6 +493,9 @@ class _KomaAppState extends State<KomaApp> with WidgetsBindingObserver {
             customPrimary: theme.customPrimary,
           ),
           themeMode: theme.themeMode,
+          builder: (context, child) => AppLockOverlay(
+            child: child ?? const SizedBox.shrink(),
+          ),
           routes: {
             '/detail': (_) => const MangaDetailScreen(),
           },

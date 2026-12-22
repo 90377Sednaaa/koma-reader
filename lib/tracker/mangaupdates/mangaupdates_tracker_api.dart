@@ -12,6 +12,7 @@ import 'dart:io';
 import 'package:http/http.dart' as http;
 
 import '../tracker_models.dart';
+import '../tracker_rate_limiter.dart';
 import '../tracker_service_id.dart';
 import '../tracker_status.dart';
 
@@ -70,7 +71,18 @@ class MangaUpdatesTrackerApiClient {
     this.baseUrl = 'https://api.mangaupdates.com/v1',
     this.requestTimeout = const Duration(seconds: 15),
     this.userAgent = 'KomaMangaReader/1.0 (https://github.com/koma-reader)',
-  }) : _clientOverride = client;
+    Duration? minRequestInterval,
+    Future<void> Function(Duration)? delay,
+    DateTime Function()? now,
+  })  : _clientOverride = client,
+        _rateLimiter = TrackerRateLimiter(
+          minInterval: minRequestInterval ??
+              (client != null
+                  ? Duration.zero
+                  : const Duration(milliseconds: 350)),
+          delay: delay,
+          now: now,
+        );
 
   static MangaUpdatesTrackerApiClient? _shared;
   static MangaUpdatesTrackerApiClient get shared =>
@@ -85,6 +97,7 @@ class MangaUpdatesTrackerApiClient {
   final String baseUrl;
   final Duration requestTimeout;
   final String userAgent;
+  final TrackerRateLimiter _rateLimiter;
   http.Client? _ownedClient;
 
   static const Set<String> _excludedTypes = {
@@ -322,13 +335,16 @@ class MangaUpdatesTrackerApiClient {
     };
     final http.Response response;
     try {
-      response = await switch (method) {
-        'POST' => _client.post(uri, headers: headers, body: jsonEncode(body)),
-        'PUT' => _client.put(uri, headers: headers, body: jsonEncode(body)),
-        'DELETE' => _client.delete(uri, headers: headers),
-        _ => _client.get(uri, headers: headers),
-      }
-          .timeout(requestTimeout);
+      response = await _rateLimiter.run(
+        () => (switch (method) {
+          'POST' =>
+            _client.post(uri, headers: headers, body: jsonEncode(body)),
+          'PUT' => _client.put(uri, headers: headers, body: jsonEncode(body)),
+          'DELETE' => _client.delete(uri, headers: headers),
+          _ => _client.get(uri, headers: headers),
+        })
+            .timeout(requestTimeout),
+      );
     } on TimeoutException {
       throw MangaUpdatesTrackerApiException('MangaUpdates request timed out');
     } on http.ClientException catch (e) {

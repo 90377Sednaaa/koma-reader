@@ -63,7 +63,7 @@ class NativeImageCacheTest {
         val networkHits = AtomicInteger(0)
         val started = CountDownLatch(1)
         val release = CountDownLatch(1)
-        val payload = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 1, 2, 3, 4)
+        val payload = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte(), 1, 2, 3, 4)
 
         val client = stubClient {
             networkHits.incrementAndGet()
@@ -107,17 +107,17 @@ class NativeImageCacheTest {
         val hits = AtomicInteger(0)
         val client = stubClient {
             val n = hits.incrementAndGet()
-            "version-$n".toByteArray()
+            byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte()) + "version-$n".toByteArray()
         }
         val url = "https://cdn.example.com/retry.jpg"
         val req = Request.Builder().url(url).build()
 
         val first = cache.fetchToFile(7L, url, "reader", client, req)
-        assertEquals("version-1", first.readText())
+        assertTrue(first.readBytes().decodeToString().endsWith("version-1"))
         assertEquals(1, hits.get())
 
         val refreshed = cache.fetchToFile(7L, url, "reader", client, req, forceRefresh = true)
-        assertEquals("version-2", refreshed.readText())
+        assertTrue(refreshed.readBytes().decodeToString().endsWith("version-2"))
         assertEquals(2, hits.get())
     }
 
@@ -213,7 +213,7 @@ class NativeImageCacheTest {
         val cache = NativeImageCache(cacheRoot = tempDir)
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)
-        val payload = byteArrayOf(9, 8, 7, 6)
+        val payload = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 9, 8, 7, 6)
 
         val client = OkHttpClient.Builder()
             .addInterceptor(
@@ -258,7 +258,14 @@ class NativeImageCacheTest {
     @Test
     fun poolCacheBytesAndClearPoolAreIsolatedAndTrimSkipsFreshTmp() = runBlocking {
         val cache = NativeImageCache(cacheRoot = tempDir)
-        val client = stubClient { ByteArray(64) { 1 } }
+        val validJpeg = ByteArray(64) { i ->
+            when (i) {
+                0, 2 -> 0xFF.toByte()
+                1 -> 0xD8.toByte()
+                else -> 1
+            }
+        }
+        val client = stubClient { validJpeg }
         cache.fetchToFile(1L, "https://cdn.example.com/c.jpg", "cover", client, Request.Builder().url("https://cdn.example.com/c.jpg").build())
         cache.fetchToFile(1L, "https://cdn.example.com/r.jpg", "reader", client, Request.Builder().url("https://cdn.example.com/r.jpg").build())
 
@@ -328,5 +335,59 @@ class NativeImageCacheTest {
 
         val result = holder.await()
         assertTrue("Expected holder fetch to be canceled", result.isFailure)
+    }
+
+    @Test
+    fun setsNoStoreCacheControlAndRejectsNonImagePayloads() = runBlocking {
+        val cache = NativeImageCache(cacheRoot = tempDir)
+        var seenNoStore = false
+        val htmlClient = OkHttpClient.Builder()
+            .addInterceptor(
+                Interceptor { chain ->
+                    seenNoStore = chain.request().cacheControl.noStore
+                    Response.Builder()
+                        .request(chain.request())
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body("<html>Just a moment...</html>".toResponseBody("text/html".toMediaType()))
+                        .build()
+                },
+            )
+            .build()
+
+        val url = "https://cdn.example.com/cf-blocked.jpg"
+        val req = Request.Builder().url(url).build()
+        val outcome = runCatching { cache.fetchToFile(1L, url, "reader", htmlClient, req) }
+        assertTrue(seenNoStore)
+        assertTrue(outcome.isFailure)
+        assertFalse(cache.cacheFileFor(1L, "reader", url).exists())
+
+        // Even with image/jpeg Content-Type, invalid magic bytes must fail.
+        val disguisedClient = stubClient { "{\"error\":\"blocked\"}".toByteArray() }
+        val disguisedUrl = "https://cdn.example.com/disguised.jpg"
+        val disguisedOutcome = runCatching {
+            cache.fetchToFile(1L, disguisedUrl, "reader", disguisedClient, Request.Builder().url(disguisedUrl).build())
+        }
+        assertTrue(disguisedOutcome.isFailure)
+        assertFalse(cache.cacheFileFor(1L, "reader", disguisedUrl).exists())
+    }
+
+    @Test
+    fun recognizesAllSupportedImageMagicHeaders() {
+        fun check(vararg bytes: Int): Boolean {
+            val arr = ByteArray(bytes.size) { bytes[it].toByte() }
+            return NativeImageCache.isSupportedImageHeader(arr, arr.size)
+        }
+        assertTrue(check(0xFF, 0xD8, 0xFF, 0xE0)) // JPEG
+        assertTrue(check(0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A)) // PNG
+        assertTrue(check(0x47, 0x49, 0x46, 0x38, 0x39, 0x61)) // GIF
+        assertTrue(check(0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x45, 0x42, 0x50)) // WebP
+        assertTrue(check(0x42, 0x4D, 0, 0)) // BMP
+        assertTrue(check(0, 0, 0, 0x1C, 0x66, 0x74, 0x79, 0x70, 'a'.code, 'v'.code, 'i'.code, 'f'.code)) // AVIF
+        assertTrue(check(0xFF, 0x0A)) // JXL codestream
+        assertTrue(check(0, 0, 0, 0x0C, 0x4A, 0x58, 0x4C, 0x20, 0x0D, 0x0A, 0x87, 0x0A)) // JXL container
+        assertFalse(check('<'.code, 'h'.code, 't'.code, 'm'.code))
+        assertFalse(check('{'.code, '"'.code, 'a'.code))
     }
 }

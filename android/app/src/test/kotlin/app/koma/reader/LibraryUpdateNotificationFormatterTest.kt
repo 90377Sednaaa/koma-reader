@@ -68,4 +68,31 @@ class LibraryUpdateNotificationFormatterTest {
         assertFalse(expanded.contains("Series 11"))
         assertTrue(expanded.endsWith("+2 more"))
     }
+
+    @Test
+    fun formatsExtensionUpdateContentAndExpandedLines() {
+        assertEquals(
+            "Extension updates are ready to install",
+            LibraryUpdateNotificationFormatter.formatExtensionContentText(emptyList()),
+        )
+        assertEquals(
+            "Comix has an update",
+            LibraryUpdateNotificationFormatter.formatExtensionContentText(listOf("Comix")),
+        )
+        assertEquals(
+            "3 extensions can be updated",
+            LibraryUpdateNotificationFormatter.formatExtensionContentText(
+                listOf("Comix", "MangaDex", "Kagurabachi"),
+            ),
+        )
+        assertNull(
+            LibraryUpdateNotificationFormatter.formatExtensionExpandedLines(listOf("Comix")),
+        )
+        val twelve = (1..12).map { "Ext $it" }
+        val expanded = LibraryUpdateNotificationFormatter.formatExtensionExpandedLines(twelve)!!
+        assertTrue(expanded.contains("Ext 1"))
+        assertTrue(expanded.contains("Ext 10"))
+        assertFalse(expanded.contains("Ext 11"))
+        assertTrue(expanded.endsWith("+2 more"))
+    }
 }

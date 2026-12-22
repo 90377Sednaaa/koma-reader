@@ -510,10 +510,13 @@ class VerticalListLayout {
         final ch = chain.chapters[i];
         for (var p = 0; p < ch.pageCount; p++) {
           final extent = _extentOfChainPage(ch.chapterIndex, p);
-          if (y < offset + extent) return cursor + p;
-          offset += extent;
+          final width = ch.splitPages.contains(p) ? 2 : 1;
+          for (var half = 0; half < width; half++) {
+            if (y < offset + extent) return cursor;
+            offset += extent;
+            cursor += 1;
+          }
         }
-        cursor += ch.pageCount;
         if (chain.hasTrailingTransition(i)) {
           if (y < offset + slotExtent) return cursor;
           offset += slotExtent;

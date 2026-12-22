@@ -132,9 +132,16 @@ class BookmarkStore {
           toEncodable: (obj) => obj is DateTime ? obj.toIso8601String() : obj,
         ),
         'updated_at_ms': b.updatedAt.millisecondsSinceEpoch,
+        'title': b.title,
+        'status': b.status,
+        'source_id': b.sourceId,
+        'date_added_ms': b.updatedAt.millisecondsSinceEpoch,
       };
 
-  Future<void> _upsertSqlRows(Database db, Iterable<Bookmark> bookmarks) async {
+  Future<void> _upsertSqlRows(
+    DatabaseExecutor db,
+    Iterable<Bookmark> bookmarks,
+  ) async {
     final list = bookmarks is List<Bookmark> ? bookmarks : bookmarks.toList();
     if (list.isEmpty) return;
     if (list.length == 1) {
@@ -156,7 +163,10 @@ class BookmarkStore {
     await batch.commit(noResult: true);
   }
 
-  Future<void> _deleteSqlKeys(Database db, Iterable<String> keys) async {
+  Future<void> _deleteSqlKeys(
+    DatabaseExecutor db,
+    Iterable<String> keys,
+  ) async {
     final list = keys is List<String> ? keys : keys.toList();
     if (list.isEmpty) return;
     if (list.length == 1) {
@@ -197,11 +207,13 @@ class BookmarkStore {
     _rows[bookmark.key] = bookmark;
     if (!inMemory) {
       if (_useDatabase) {
-        final db = await _db.open();
+        final db = await _db.executor;
         if (db != null) {
           try {
             await _upsertSqlRows(db, [bookmark]);
-          } catch (_) {}
+          } catch (_) {
+            if (_db.activeTransaction != null) rethrow;
+          }
           _emit();
           return;
         }
@@ -216,11 +228,13 @@ class BookmarkStore {
     if (_rows.remove(key) == null) return;
     if (!inMemory) {
       if (_useDatabase) {
-        final db = await _db.open();
+        final db = await _db.executor;
         if (db != null) {
           try {
             await _deleteSqlKeys(db, [key]);
-          } catch (_) {}
+          } catch (_) {
+            if (_db.activeTransaction != null) rethrow;
+          }
           _emit();
           return;
         }
@@ -238,11 +252,13 @@ class BookmarkStore {
     }
     if (!inMemory) {
       if (_useDatabase) {
-        final db = await _db.open();
+        final db = await _db.executor;
         if (db != null) {
           try {
             await _upsertSqlRows(db, bookmarks);
-          } catch (_) {}
+          } catch (_) {
+            if (_db.activeTransaction != null) rethrow;
+          }
           _emit();
           return;
         }
@@ -261,11 +277,13 @@ class BookmarkStore {
     if (removed.isEmpty) return;
     if (!inMemory) {
       if (_useDatabase) {
-        final db = await _db.open();
+        final db = await _db.executor;
         if (db != null) {
           try {
             await _deleteSqlKeys(db, removed);
-          } catch (_) {}
+          } catch (_) {
+            if (_db.activeTransaction != null) rethrow;
+          }
           _emit();
           return;
         }

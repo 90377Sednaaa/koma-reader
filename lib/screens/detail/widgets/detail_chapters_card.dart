@@ -341,6 +341,10 @@ class _ChaptersCardState extends State<_ChaptersCard> {
     final view = widget.viewOptions;
     if (view.unreadOnly && _isRead(chapter)) return false;
     if (view.downloadedOnly && !_isDownloaded(chapter)) return false;
+    if (view.bookmarkedOnly &&
+        !(widget.chapterRecords[chapter.id]?.bookmarked ?? false)) {
+      return false;
+    }
     if (!chapterPassesOriginFilter(chapter, view.hiddenOrigins)) return false;
     return true;
   }
@@ -424,6 +428,10 @@ class _ChaptersCardState extends State<_ChaptersCard> {
     // and the filters run on the ordered view so both compose.
     // Pagination slices AFTER the filter so page labels stay truthful.
     final view = widget.viewOptions;
+    // DO NOT invert this condition: `sliceChapterPage` reverses an ascending
+    // list internally to produce newest-first pages. Passing the ascending
+    // list when `!view.ascending` yields newest-first; reversing it first
+    // when `view.ascending` yields oldest-first.
     final ordered = (chapters == null || !view.ascending)
         ? chapters
         : chapters.reversed.toList();

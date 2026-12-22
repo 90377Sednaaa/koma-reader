@@ -2,13 +2,14 @@ import 'dart:async';
 
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:file_picker/file_picker.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
 import '../../services/koma_image_caches.dart';
 import '../../services/mihon/mihon_extension_model.dart';
 import '../../services/mihon/mihon_extension_service.dart';
 import '../../services/mihon/mihon_repo_url.dart';
+import '../../services/update_notification_service.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/koma_typography.dart';
 import '../../widgets/app_top_bar.dart';
@@ -65,6 +66,8 @@ class _ExtensionsScreenState extends State<ExtensionsScreen> with SingleTickerPr
 
   final Map<String, double> _downloadProgress = {};
   bool _updatingAll = false;
+  int _updateAllDone = 0;
+  int _updateAllTotal = 0;
 
   Future<void> _openExtensionInfo(MihonExtension ext) async {
     unawaited(HapticFeedback.lightImpact());
@@ -86,13 +89,23 @@ class _ExtensionsScreenState extends State<ExtensionsScreen> with SingleTickerPr
 
   Future<void> _updateAll(List<MihonExtension> updates) async {
     if (_updatingAll || updates.isEmpty) return;
-    setState(() => _updatingAll = true);
+    setState(() {
+      _updatingAll = true;
+      _updateAllDone = 0;
+      _updateAllTotal = updates.length;
+    });
     unawaited(HapticFeedback.lightImpact());
 
     int successCount = 0;
-    for (final ext in updates) {
+    for (int i = 0; i < updates.length; i++) {
+      final ext = updates[i];
       if (ext.apk == null) continue;
-      if (mounted) setState(() => _downloadProgress[ext.pkg] = 0.0);
+      if (mounted) {
+        setState(() {
+          _updateAllDone = i + 1;
+          _downloadProgress[ext.pkg] = 0.0;
+        });
+      }
       final ok = await _service.installFromUrl(
         ext.apk!,
         ext.pkg,
@@ -105,8 +118,23 @@ class _ExtensionsScreenState extends State<ExtensionsScreen> with SingleTickerPr
     }
 
     if (mounted) {
-      setState(() => _updatingAll = false);
-      unawaited(_loadDiscover());
+      setState(() {
+        _updatingAll = false;
+        _updateAllDone = 0;
+        _updateAllTotal = 0;
+      });
+      unawaited(
+        _service.fetchRepository().then((result) {
+          if (!mounted) return;
+          setState(() {
+            _discoverList = result.extensions;
+            _repoErrors = result.errors;
+          });
+        }).catchError((_) {}),
+      );
+      if (_service.pendingUpdateCount == 0) {
+        unawaited(UpdateNotificationService.instance.cancelExtensionUpdates());
+      }
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text('Updated $successCount of ${updates.length} extensions'),
@@ -127,6 +155,7 @@ class _ExtensionsScreenState extends State<ExtensionsScreen> with SingleTickerPr
     );
     _service.addListener(_onServiceChanged);
     _searchFocusNode.addListener(_onFocusChanged);
+    unawaited(UpdateNotificationService.instance.cancelExtensionUpdates());
     // Cold boot skips local-APK icon decoding; load icons lazily when this
     // screen opens if any installed extension still lacks decoded icon bytes.
     if (_service.installed.any((e) => e.iconBytes == null)) {
@@ -516,6 +545,8 @@ class _ExtensionsScreenState extends State<ExtensionsScreen> with SingleTickerPr
   Widget build(BuildContext context) {
     final colors = context.komaColors;
     final installed = _service.installed;
+    final pendingUpdateCount =
+        installed.where((e) => e.hasUpdate && e.apk != null).length;
 
     return Scaffold(
       backgroundColor: colors.background,
@@ -555,7 +586,36 @@ class _ExtensionsScreenState extends State<ExtensionsScreen> with SingleTickerPr
               ),
               unselectedLabelStyle: KomaText.bodySmallStrong,
               tabs: [
-                Tab(text: 'Installed (${installed.length})'),
+                Tab(
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text('Installed (${installed.length})'),
+                      if (pendingUpdateCount > 0) ...[
+                        const SizedBox(width: 6),
+                        Container(
+                          key: const Key('extensions_installed_update_badge'),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 1.5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: colors.primary.withValues(alpha: 0.18),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Text(
+                            '$pendingUpdateCount',
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              color: colors.primary,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
                 const Tab(text: 'Discover'),
               ],
             ),
@@ -668,6 +728,7 @@ class _ExtensionsScreenState extends State<ExtensionsScreen> with SingleTickerPr
     }
 
     final pendingUpdates = installed.where((e) => e.hasUpdate && e.apk != null).toList();
+    final upToDate = installed.where((e) => !(e.hasUpdate && e.apk != null)).toList();
 
     return RefreshIndicator(
       onRefresh: () async {
@@ -679,64 +740,110 @@ class _ExtensionsScreenState extends State<ExtensionsScreen> with SingleTickerPr
         padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
         children: [
         if (pendingUpdates.isNotEmpty) ...[
-          Container(
-            margin: const EdgeInsets.only(bottom: 14),
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-            decoration: BoxDecoration(
-              color: colors.surface.withValues(alpha: 0.85),
-              borderRadius: BorderRadius.circular(18),
-              border: Border.all(color: colors.primary.withValues(alpha: 0.35)),
+          _buildUpdateNotificationBanner(pendingUpdates, colors),
+          const SizedBox(height: 14),
+          if (upToDate.isNotEmpty) ...[
+            Padding(
+              padding: const EdgeInsets.only(left: 2, bottom: 8),
+              child: Text(
+                'UPDATES AVAILABLE',
+                style: context.komaText.eyebrow,
+              ),
             ),
-            child: Row(
+          ],
+          for (int i = 0; i < pendingUpdates.length; i++) ...[
+            _buildInstalledCard(pendingUpdates[i], colors),
+            if (i < pendingUpdates.length - 1) const SizedBox(height: 12),
+          ],
+          if (upToDate.isNotEmpty) ...[
+            const SizedBox(height: 18),
+            Padding(
+              padding: const EdgeInsets.only(left: 2, bottom: 8),
+              child: Text(
+                'INSTALLED',
+                style: context.komaText.eyebrow,
+              ),
+            ),
+          ],
+        ],
+        for (int i = 0; i < upToDate.length; i++) ...[
+          _buildInstalledCard(upToDate[i], colors),
+          if (i < upToDate.length - 1) const SizedBox(height: 12),
+        ],
+      ],
+      ),
+    );
+  }
+
+  Widget _buildUpdateNotificationBanner(
+    List<MihonExtension> pendingUpdates,
+    KomaColors colors, {
+    EdgeInsetsGeometry margin = EdgeInsets.zero,
+  }) {
+    final count = pendingUpdates.length;
+    final subtitleText = _updatingAll
+        ? 'Updating $_updateAllDone of $_updateAllTotal...'
+        : '$count extension${count == 1 ? '' : 's'} ready to update';
+
+    return Container(
+      key: const Key('extensions_update_notification_banner'),
+      margin: margin,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      decoration: BoxDecoration(
+        color: colors.surface.withValues(alpha: 0.9),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: colors.primary.withValues(alpha: 0.35)),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            Icons.system_update_alt_rounded,
+            size: 20,
+            color: colors.textPrimary,
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text(
-                        'Updates pending',
-                        style: KomaText.subtitle,
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        '${pendingUpdates.length} extension${pendingUpdates.length == 1 ? '' : 's'} can be updated',
-                        style: context.komaText.bodySmall,
-                      ),
-                    ],
-                  ),
+                const Text(
+                  'Extension updates available',
+                  style: KomaText.subtitle,
                 ),
-                PressableScale(
-                  onTap: _updatingAll ? null : () => _updateAll(pendingUpdates),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                    decoration: BoxDecoration(
-                      color: colors.primary,
-                      borderRadius: BorderRadius.circular(20),
-                    ),
-                    child: _updatingAll
-                        ? KomaMorphingLoader(
-                            size: 14,
-                            color: colors.onPrimary,
-                          )
-                        : Text(
-                            'Update all',
-                            style: TextStyle(
-                              fontSize: KomaText.sizeLabel,
-                              fontWeight: FontWeight.w700,
-                              color: colors.onPrimary,
-                            ),
-                          ),
-                  ),
+                const SizedBox(height: 2),
+                Text(
+                  subtitleText,
+                  style: context.komaText.bodySmall,
                 ),
               ],
             ),
           ),
+          const SizedBox(width: 8),
+          PressableScale(
+            key: const Key('extensions_update_all_button'),
+            onTap: _updatingAll ? null : () => _updateAll(pendingUpdates),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+              decoration: BoxDecoration(
+                color: colors.primary,
+                borderRadius: BorderRadius.circular(20),
+              ),
+              child: _updatingAll
+                  ? KomaMorphingLoader(
+                      size: 14,
+                      color: colors.onPrimary,
+                    )
+                  : Text(
+                      'Update all',
+                      style: TextStyle(
+                        fontSize: KomaText.sizeLabel,
+                        fontWeight: FontWeight.w700,
+                        color: colors.onPrimary,
+                      ),
+                    ),
+            ),
+          ),
         ],
-        for (int i = 0; i < installed.length; i++) ...[
-          _buildInstalledCard(installed[i], colors),
-          if (i < installed.length - 1) const SizedBox(height: 12),
-        ],
-      ],
       ),
     );
   }
@@ -815,7 +922,7 @@ class _ExtensionsScreenState extends State<ExtensionsScreen> with SingleTickerPr
                   ),
                   const SizedBox(height: 2),
                   Text(
-                    ext.repoLabel,
+                    _service.repoLabelForExtension(ext),
                     style: context.komaText.meta,
                   ),
                   const SizedBox(height: 3),
@@ -977,9 +1084,19 @@ class _ExtensionsScreenState extends State<ExtensionsScreen> with SingleTickerPr
       return true;
     }).toList();
 
+    final pendingUpdates = _service.installed
+        .where((e) => e.hasUpdate && e.apk != null)
+        .toList();
+
     return Column(
       children: [
         if (_repoErrors.isNotEmpty) _buildRepoWarning(colors),
+        if (pendingUpdates.isNotEmpty)
+          _buildUpdateNotificationBanner(
+            pendingUpdates,
+            colors,
+            margin: const EdgeInsets.fromLTRB(20, 10, 20, 0),
+          ),
         // Search & Language Chips
         Padding(
           padding: const EdgeInsets.fromLTRB(20, 14, 20, 0),
@@ -1116,7 +1233,7 @@ class _ExtensionsScreenState extends State<ExtensionsScreen> with SingleTickerPr
                                   ),
                                   const SizedBox(height: 2),
                                   Text(
-                                    ext.repoLabel,
+                                    _service.repoLabelForExtension(ext),
                                     style: context.komaText.meta,
                                   ),
                                   const SizedBox(height: 3),
@@ -1237,7 +1354,9 @@ class _ExtensionsScreenState extends State<ExtensionsScreen> with SingleTickerPr
 
     final installedMatch = _service.installed.where((e) => e.pkg == ext.pkg).firstOrNull;
     final isInstalled = installedMatch != null;
-    final hasUpdate = isInstalled && (ext.versionCode > installedMatch.versionCode);
+    final hasUpdate = isInstalled &&
+        (ext.versionCode > installedMatch.versionCode) &&
+        _service.isUpdateAllowedFromRepo(ext.pkg, ext.apk);
 
     if (hasUpdate) {
       return PressableScale(
@@ -1374,7 +1493,7 @@ class _ExtensionsScreenState extends State<ExtensionsScreen> with SingleTickerPr
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      '${ext.repoLabel} · ${_formatLang(ext.lang)} · ${ext.versionName}',
+                      '${_service.repoLabelForExtension(ext)} · ${_formatLang(ext.lang)} · ${ext.versionName}',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: context.komaText.meta.copyWith(color: colors.textMuted),

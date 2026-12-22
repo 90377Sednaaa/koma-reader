@@ -57,7 +57,9 @@ class SecureScreenService extends ChangeNotifier {
   bool get shouldSecure => switch (_mode) {
         SecureScreenMode.off => false,
         SecureScreenMode.always => true,
-        SecureScreenMode.incognitoOnly => _extensions.globalIncognito,
+        SecureScreenMode.incognitoOnly =>
+            _extensions.globalIncognito ||
+            _extensions.incognitoExtensions.isNotEmpty,
       };
 
   /// Loads the persisted mode, subscribes to Incognito changes, and applies

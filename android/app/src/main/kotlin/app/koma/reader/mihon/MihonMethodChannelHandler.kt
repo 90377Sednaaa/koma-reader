@@ -82,7 +82,10 @@ class MihonMethodChannelHandler(
     )
     private val searchSemaphore = Semaphore(5)
     private val imageCache by lazy { NativeImageCache(context.cacheDir) }
-    private val resolvedPageUrlCache = boundedLru<String, String>(512)
+    private val resolvedPageUrlCache = TimedUrlCache(
+        maxSize = 512,
+        ttlMs = TimedUrlCache.DEFAULT_TTL_MS,
+    )
 
     /** Serialized `getFilters` payloads, keyed by source id. The serialized
      *  form is immutable JSON, so caching it cannot leak mutated filter state
@@ -531,7 +534,8 @@ class MihonMethodChannelHandler(
                         val pageIndex = call.argument<Int>("index") ?: 0
                         val pageUrl = call.argument<String>("url") ?: ""
                         val existingImageUrl = call.argument<String>("imageUrl")
-                        if (!existingImageUrl.isNullOrBlank()) {
+                        val forceRefresh = call.argument<Boolean>("forceRefresh") ?: false
+                        if (!forceRefresh && !existingImageUrl.isNullOrBlank()) {
                             safeReply.success(existingImageUrl)
                             return@launch
                         }
@@ -540,9 +544,13 @@ class MihonMethodChannelHandler(
                             return@launch
                         }
                         val cacheKey = "$sourceId:$pageUrl"
-                        resolvedPageUrlCache[cacheKey]?.let { cached ->
-                            safeReply.success(cached)
-                            return@launch
+                        if (forceRefresh) {
+                            resolvedPageUrlCache.evict(cacheKey)
+                        } else {
+                            resolvedPageUrlCache[cacheKey]?.let { cached ->
+                                safeReply.success(cached)
+                                return@launch
+                            }
                         }
                         val httpSource = manager.getSource(sourceId) as? HttpSource
                         if (httpSource == null) {
@@ -565,8 +573,18 @@ class MihonMethodChannelHandler(
                         safeReply.success(resolved)
                     }
 
+                    "evictPageUrl" -> {
+                        val sourceId = getSourceId(call)
+                        val pageUrl = call.argument<String>("url") ?: ""
+                        if (sourceId != null && pageUrl.isNotBlank()) {
+                            resolvedPageUrlCache.evict("$sourceId:$pageUrl")
+                        }
+                        safeReply.success(true)
+                    }
+
                     "resolvePageUrls" -> {
                         val sourceId = getSourceId(call)
+                        val forceRefresh = call.argument<Boolean>("forceRefresh") ?: false
                         @Suppress("UNCHECKED_CAST")
                         val rawPages = call.argument<List<Map<String, Any?>>>("pages")
                         if (sourceId == null) {
@@ -587,17 +605,21 @@ class MihonMethodChannelHandler(
                         for (raw in rawPages) {
                             val pageIndex = (raw["index"] as? Number)?.toInt() ?: continue
                             val existing = (raw["imageUrl"] as? String)?.trim()
-                            if (!existing.isNullOrEmpty()) {
+                            if (!forceRefresh && !existing.isNullOrEmpty()) {
                                 results[pageIndex] = existing
                                 continue
                             }
                             val pageUrl = (raw["url"] as? String)?.trim().orEmpty()
                             if (pageUrl.isEmpty()) continue
                             val cacheKey = "$sourceId:$pageUrl"
-                            val cached = resolvedPageUrlCache[cacheKey]
-                            if (!cached.isNullOrBlank()) {
-                                results[pageIndex] = cached
-                                continue
+                            if (forceRefresh) {
+                                resolvedPageUrlCache.evict(cacheKey)
+                            } else {
+                                val cached = resolvedPageUrlCache[cacheKey]
+                                if (!cached.isNullOrBlank()) {
+                                    results[pageIndex] = cached
+                                    continue
+                                }
                             }
                             pending.add(pageIndex to pageUrl)
                         }

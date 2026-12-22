@@ -1,10 +1,12 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../providers/tracker_provider.dart';
+import '../providers/updates_provider.dart';
+import '../services/background_update_scheduler.dart';
 import '../services/deep_link_service.dart';
 import '../services/metadata/manga_metadata_service.dart';
 import '../theme/app_theme.dart';
@@ -25,7 +27,8 @@ class HomeShell extends StatefulWidget {
   State<HomeShell> createState() => _HomeShellState();
 }
 
-class _HomeShellState extends State<HomeShell> with RestorationMixin {
+class _HomeShellState extends State<HomeShell>
+    with RestorationMixin, WidgetsBindingObserver {
   /// Survives process death / "Don't keep activities": the reader returns
   /// to the tab they were on instead of being dumped back on Home.
   late final RestorableInt _index = RestorableInt(0);
@@ -49,9 +52,25 @@ class _HomeShellState extends State<HomeShell> with RestorationMixin {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    BackgroundUpdateScheduler.instance.setOnBackgroundTick(null);
     _postHomeTimer?.cancel();
     _index.dispose();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_syncHeadlessBackgroundUpdates());
+    }
+  }
+
+  Future<void> _syncHeadlessBackgroundUpdates() async {
+    final triggered = await BackgroundUpdateScheduler.instance
+        .consumePendingTrigger();
+    if (triggered == null || !mounted) return;
+    await context.read<UpdatesProvider?>()?.reloadFromDisk();
   }
 
   /// Stable callbacks.
@@ -82,6 +101,11 @@ class _HomeShellState extends State<HomeShell> with RestorationMixin {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    BackgroundUpdateScheduler.instance.setOnBackgroundTick(() {
+      if (!mounted) return;
+      unawaited(context.read<UpdatesProvider?>()?.reloadFromDisk());
+    });
     // Drain a `tachiyomi://add-repo` link only after the first frame, so the
     // root navigator exists and can host the confirmation dialog. init() is
     // idempotent, so a rebuilt shell never re-opens a handled link.
@@ -95,6 +119,7 @@ class _HomeShellState extends State<HomeShell> with RestorationMixin {
     _postHomeTimer = Timer(const Duration(milliseconds: 800), () {
       if (!mounted) return;
       unawaited(MangaMetadataService.instance.preload());
+      unawaited(_syncHeadlessBackgroundUpdates());
       context.read<TrackerProvider>().maybeSyncOnStartup();
     });
   }
@@ -111,28 +136,85 @@ class _HomeShellState extends State<HomeShell> with RestorationMixin {
   @override
   Widget build(BuildContext context) {
     final colors = context.komaColors;
+    final size = MediaQuery.sizeOf(context);
+    // True tablet breakpoint matching Material 3 sw600dp while leaving
+    // Flutter's default 800x600 test viewport on the phone PillNavBar layout.
+    final useRail =
+        size.width >= 600 && size.shortestSide >= 600 && size.longestSide >= 840;
+    final stack = IndexedStack(
+      index: _index.value,
+      children: [
+        // An IndexedStack keeps every mounted tab ALIVE, animations included.
+        // Unvisited tabs stay as SizedBox.shrink() until first tap, and a
+        // TickerMode + RepaintBoundary per slot mutes offstage tabs and
+        // isolates each tab's GPU layer for zero-jank switches.
+        for (var i = 0; i < _builtTabs.length; i++)
+          TickerMode(
+            key: ValueKey('shell-tab-ticker-$i'),
+            enabled: i == _index.value,
+            child: RepaintBoundary(
+              child: _mountedTabs.contains(i)
+                  ? _tabAt(i)
+                  : const SizedBox.shrink(),
+            ),
+          ),
+      ],
+    );
+
+    if (useRail) {
+      return Scaffold(
+        backgroundColor: colors.background,
+        body: Row(
+          children: [
+            NavigationRail(
+              key: const ValueKey('shell_navigation_rail'),
+              backgroundColor: colors.surface,
+              selectedIndex: _index.value,
+              onDestinationSelected: _select,
+              labelType: NavigationRailLabelType.all,
+              destinations: const [
+                NavigationRailDestination(
+                  icon: Icon(Icons.home_outlined),
+                  selectedIcon: Icon(Icons.home_rounded),
+                  label: Text('Home'),
+                ),
+                NavigationRailDestination(
+                  icon: Icon(Icons.search_rounded),
+                  selectedIcon: Icon(Icons.search_rounded),
+                  label: Text('Search'),
+                ),
+                NavigationRailDestination(
+                  icon: Icon(Icons.collections_bookmark_outlined),
+                  selectedIcon: Icon(Icons.collections_bookmark_rounded),
+                  label: Text('Library'),
+                ),
+                NavigationRailDestination(
+                  icon: Icon(Icons.person_outline_rounded),
+                  selectedIcon: Icon(Icons.person_rounded),
+                  label: Text('Profile'),
+                ),
+              ],
+            ),
+            VerticalDivider(
+              width: 1,
+              color: context.komaHairline(Colors.white.withValues(alpha: 0.08)),
+            ),
+            Expanded(child: stack),
+          ],
+        ),
+        bottomNavigationBar: (_index.value == 2 && _librarySelectionBar != null)
+            ? KeyedSubtree(
+                key: const ValueKey('library_bottom_selection_bar'),
+                child: _librarySelectionBar!,
+              )
+            : null,
+      );
+    }
+
     return Scaffold(
       backgroundColor: colors.background,
       extendBody: true,
-      body: IndexedStack(
-        index: _index.value,
-        children: [
-          // An IndexedStack keeps every mounted tab ALIVE, animations included.
-          // Unvisited tabs stay as SizedBox.shrink() until first tap, and a
-          // TickerMode + RepaintBoundary per slot mutes offstage tabs and
-          // isolates each tab's GPU layer for zero-jank switches.
-          for (var i = 0; i < _builtTabs.length; i++)
-            TickerMode(
-              key: ValueKey('shell-tab-ticker-$i'),
-              enabled: i == _index.value,
-              child: RepaintBoundary(
-                child: _mountedTabs.contains(i)
-                    ? _tabAt(i)
-                    : const SizedBox.shrink(),
-              ),
-            ),
-        ],
-      ),
+      body: stack,
       bottomNavigationBar: KomaSharedAxisSwitcher(
         axis: KomaSharedAxisType.vertical,
         duration: KomaDurations.medium1,

@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../models/chapter_view_options.dart';
 import '../../theme/app_theme.dart';
@@ -181,9 +181,9 @@ class _ChapterViewSheetState extends State<_ChapterViewSheet>
 
   double _tabBodyHeight() {
     if (_tab != _ViewTab.filter) return 156.0;
-    if (!_scanlatorOpen) return 234.0;
+    if (!_scanlatorOpen) return 296.0;
     final rowCount = _allDisplayOriginKeys.length;
-    return (280.0 + rowCount * 46.0).clamp(360.0, 456.0);
+    return (340.0 + rowCount * 46.0).clamp(400.0, 512.0);
   }
 
   @override
@@ -396,6 +396,13 @@ class _FilterTab extends StatelessWidget {
           subtitle: 'Hide chapters you already finished',
           value: options.unreadOnly,
           onChanged: (v) => onChanged(options.copyWith(unreadOnly: v)),
+        ),
+        _SwitchRow(
+          icon: Icons.bookmark_outline_rounded,
+          title: 'Bookmarked only',
+          subtitle: 'Show chapters you bookmarked',
+          value: options.bookmarkedOnly,
+          onChanged: (v) => onChanged(options.copyWith(bookmarkedOnly: v)),
         ),
         _TapRow(
           icon: Icons.groups_2_outlined,

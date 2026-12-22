@@ -1,7 +1,6 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
@@ -29,6 +28,7 @@ import '../../theme/koma_typography.dart';
 import '../../widgets/cover_hero.dart';
 import '../../widgets/cover_image.dart';
 import '../../services/chapter_source.dart';
+import '../extensions/extensions_screen.dart';
 import '../updates/updates_screen.dart';
 import 'catalog_list_screen.dart';
 import '../../widgets/glow_button.dart';
@@ -106,6 +106,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     UpdateNotificationService.instance.setOnOpenUpdates(
       _openUpdatesFromNotification,
     );
+    UpdateNotificationService.instance.setOnOpenExtensions(
+      _openExtensionsFromNotification,
+    );
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       // Bookmarks stream in from Firestore asynchronously -- the first
@@ -125,6 +128,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   void dispose() {
     BackgroundUpdateScheduler.instance.setOnBackgroundTick(null);
     UpdateNotificationService.instance.setOnOpenUpdates(null);
+    UpdateNotificationService.instance.setOnOpenExtensions(null);
     WidgetsBinding.instance.removeObserver(this);
     _deferredMaintenanceTimer?.cancel();
     unawaited(_connectivitySub?.cancel());
@@ -326,6 +330,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         await UpdateNotificationService.instance.consumePendingOpenUpdates();
     if (open && mounted) {
       _openUpdatesFromNotification();
+      return;
+    }
+    final openExtensions =
+        await UpdateNotificationService.instance.consumePendingOpenExtensions();
+    if (openExtensions && mounted) {
+      _openExtensionsFromNotification();
     }
   }
 
@@ -334,6 +344,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     unawaited(UpdateNotificationService.instance.cancel());
     Navigator.of(context).push(
       MaterialPageRoute<void>(builder: (_) => const UpdatesScreen()),
+    );
+  }
+
+  void _openExtensionsFromNotification() {
+    if (!mounted) return;
+    unawaited(UpdateNotificationService.instance.cancelExtensionUpdates());
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => const ExtensionsScreen(initialTab: 0),
+      ),
     );
   }
 

@@ -4,7 +4,7 @@ library;
 
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../providers/tracker_provider.dart';
@@ -12,6 +12,7 @@ import '../screens/integrations/integrations_screen.dart';
 import '../theme/app_theme.dart';
 import '../theme/koma_typography.dart';
 import '../tracker/tracker_models.dart';
+import '../tracker/tracker_score_format.dart';
 import '../tracker/tracker_service_id.dart';
 import '../tracker/tracker_status.dart';
 import 'cover_image.dart';
@@ -167,26 +168,112 @@ class _MangaTrackingSheetBodyState extends State<_MangaTrackingSheetBody> {
     }
   }
 
-  Future<void> _pickScore(TrackerServiceId service, int currentScore100) async {
-    final initial = (currentScore100 / 10).round().clamp(0, 10);
+  String _effectiveScoreFormat(
+    TrackerServiceId service,
+    TrackerMangaMapping mapping,
+  ) =>
+      mapping.scoreFormat == kScoreFormatPoint100
+          ? defaultScoreFormatForTracker(service.id)
+          : mapping.scoreFormat;
+
+  Future<void> _pickScore(
+    TrackerServiceId service,
+    TrackerMangaMapping mapping,
+  ) async {
+    final format = _effectiveScoreFormat(service, mapping);
+    final maxNative = maxNativeScoreForFormat(format);
+    final divisions = scoreDivisionsForFormat(format);
+    final useSlider = format == kScoreFormatPoint100 ||
+        format == kScoreFormatPoint10Decimal ||
+        format == kScoreFormatHalfStars;
+    final initialNative = switch (format) {
+      kScoreFormatPoint100 => mapping.score100.clamp(0.0, 100.0),
+      kScoreFormatPoint10Decimal => (mapping.score100 / 10.0).clamp(0.0, 10.0),
+      kScoreFormatHalfStars =>
+        (((mapping.score100 / 10.0) * 2).round() / 2.0).clamp(0.0, 10.0),
+      kScoreFormatPoint5 => (mapping.score100 / 20.0).round().toDouble(),
+      kScoreFormatPoint3 => mapping.score100 <= 0
+          ? 0.0
+          : (mapping.score100 <= 35 ? 1.0 : (mapping.score100 <= 60 ? 2.0 : 3.0)),
+      _ => (mapping.score100 / 10.0).round().toDouble(),
+    };
+
     final picked = await showKomaGlassSheet<int>(
       context: context,
       title: '${service.displayName} score',
-      builder: (ctx) => Padding(
-        padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
-        child: Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: [
-            for (var s = 0; s <= 10; s++)
-              ChoiceChip(
-                label: Text(s == 0 ? 'Unrated' : '$s/10'),
-                selected: s == initial,
-                onSelected: (_) => Navigator.of(ctx).pop(s * 10),
-              ),
-          ],
-        ),
-      ),
+      builder: (ctx) {
+        if (useSlider) {
+          var draft = initialNative;
+          return StatefulBuilder(
+            builder: (ctx, setSheetState) {
+              final preview100 = normalizeTrackerScore(draft, format);
+              return Padding(
+                padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      formatTrackerScore(preview100, format),
+                      style: ctx.komaText.title.copyWith(
+                        color: ctx.komaColors.textPrimary,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Slider(
+                      value: draft.clamp(0.0, maxNative),
+                      min: 0.0,
+                      max: maxNative,
+                      divisions: divisions,
+                      onChanged: (v) => setSheetState(() => draft = v),
+                    ),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        TextButton(
+                          onPressed: () => Navigator.of(ctx).pop(0),
+                          child: const Text('Clear'),
+                        ),
+                        const Spacer(),
+                        FilledButton(
+                          onPressed: () =>
+                              Navigator.of(ctx).pop(preview100.round()),
+                          child: const Text('Save'),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              );
+            },
+          );
+        }
+
+        final maxInt = maxNative.round();
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (var s = 0; s <= maxInt; s++)
+                ChoiceChip(
+                  label: Text(
+                    s == 0
+                        ? 'Unrated'
+                        : formatTrackerScore(
+                            normalizeTrackerScore(s.toDouble(), format),
+                            format,
+                          ),
+                  ),
+                  selected: s == initialNative.round(),
+                  onSelected: (_) => Navigator.of(ctx).pop(
+                    normalizeTrackerScore(s.toDouble(), format).round(),
+                  ),
+                ),
+            ],
+          ),
+        );
+      },
     );
     if (picked == null || !mounted) return;
     final tracker = context.read<TrackerProvider>();
@@ -202,6 +289,110 @@ class _MangaTrackingSheetBodyState extends State<_MangaTrackingSheetBody> {
         icon: Icons.error_outline_rounded,
       );
     }
+  }
+
+  Future<void> _pickDate(
+    TrackerServiceId service, {
+    required bool isStart,
+    DateTime? current,
+  }) async {
+    final now = DateTime.now();
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: current ?? now,
+      firstDate: DateTime(1970),
+      lastDate: DateTime(now.year + 2),
+      helpText: isStart
+          ? '${service.displayName} start date'
+          : '${service.displayName} finish date',
+    );
+    if (picked == null || !mounted) return;
+    final tracker = context.read<TrackerProvider>();
+    final ok = await tracker.updateTrackerEntry(
+      service: service,
+      bookmarkKey: widget.bookmarkKey,
+      startedAt: isStart ? picked : null,
+      completedAt: isStart ? null : picked,
+    );
+    if (!ok && mounted) {
+      showKomaToast(
+        context,
+        message: tracker.lastError ?? 'Could not update ${service.displayName}.',
+        icon: Icons.error_outline_rounded,
+      );
+    }
+  }
+
+  Future<void> _togglePrivate(
+    TrackerServiceId service,
+    bool current,
+  ) async {
+    final tracker = context.read<TrackerProvider>();
+    final ok = await tracker.updateTrackerEntry(
+      service: service,
+      bookmarkKey: widget.bookmarkKey,
+      isPrivate: !current,
+    );
+    if (!ok && mounted) {
+      showKomaToast(
+        context,
+        message: tracker.lastError ?? 'Could not update ${service.displayName}.',
+        icon: Icons.error_outline_rounded,
+      );
+    }
+  }
+
+  Future<void> _confirmUnlink(TrackerServiceId service) async {
+    var deleteRemote = false;
+    final confirmed = await showKomaGlassDialog<bool>(
+      context: context,
+      title: 'Unlink ${service.displayName}?',
+      content: StatefulBuilder(
+        builder: (ctx, setDialogState) => Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              value: deleteRemote,
+              onChanged: (v) =>
+                  setDialogState(() => deleteRemote = v ?? false),
+              title: Text(
+                'Also remove from ${service.displayName}',
+                style: ctx.komaText.body.copyWith(
+                  color: ctx.komaColors.textPrimary,
+                ),
+              ),
+              controlAffinity: ListTileControlAffinity.leading,
+            ),
+            const SizedBox(height: 12),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                TextButton(
+                  onPressed: () => Navigator.of(ctx).pop(false),
+                  child: const Text('Cancel'),
+                ),
+                const SizedBox(width: 8),
+                FilledButton(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: AppColors.danger,
+                  ),
+                  onPressed: () => Navigator.of(ctx).pop(true),
+                  child: const Text('Unlink'),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    await context.read<TrackerProvider>().unlinkTrackerFromBookmark(
+          service: service,
+          bookmarkKey: widget.bookmarkKey,
+          deleteRemote: deleteRemote,
+        );
   }
 
   Future<void> _stepProgress(TrackerServiceId service, int next) async {
@@ -328,21 +519,32 @@ class _MangaTrackingSheetBodyState extends State<_MangaTrackingSheetBody> {
           return _LinkedRow(
             service: service,
             mapping: mapping,
+            scoreFormat: _effectiveScoreFormat(service, mapping),
             isConnected: tracker.isConnectedTo(service),
             needsReconnect: needsReconnect,
             onReconnect: _openIntegrations,
             onStatusTap: () => _pickStatus(service, mapping.status),
-            onScoreTap: () =>
-                _pickScore(service, mapping.score100.round()),
+            onScoreTap: () => _pickScore(service, mapping),
+            onStartDateTap: () => _pickDate(
+              service,
+              isStart: true,
+              current: mapping.startedAt,
+            ),
+            onFinishDateTap: () => _pickDate(
+              service,
+              isStart: false,
+              current: mapping.completedAt,
+            ),
+            onTogglePrivate: (service == TrackerServiceId.anilist ||
+                    service == TrackerServiceId.kitsu)
+                ? () => _togglePrivate(service, mapping.isPrivate)
+                : null,
             onStepProgress: (delta) {
               final next = (mapping.progress + delta).clamp(0, 99999);
               if (next == mapping.progress) return;
               unawaited(_stepProgress(service, next));
             },
-            onUnlink: () => tracker.unlinkTrackerFromBookmark(
-              service: service,
-              bookmarkKey: widget.bookmarkKey,
-            ),
+            onUnlink: () => unawaited(_confirmUnlink(service)),
           );
         },
       ),
@@ -417,29 +619,42 @@ class _LinkedRow extends StatelessWidget {
   const _LinkedRow({
     required this.service,
     required this.mapping,
+    required this.scoreFormat,
     required this.isConnected,
     this.needsReconnect = false,
     required this.onReconnect,
     required this.onStatusTap,
     required this.onScoreTap,
+    required this.onStartDateTap,
+    required this.onFinishDateTap,
+    this.onTogglePrivate,
     required this.onStepProgress,
     required this.onUnlink,
   });
 
   final TrackerServiceId service;
   final TrackerMangaMapping mapping;
+  final String scoreFormat;
   final bool isConnected;
   final bool needsReconnect;
   final VoidCallback onReconnect;
   final VoidCallback onStatusTap;
   final VoidCallback onScoreTap;
+  final VoidCallback onStartDateTap;
+  final VoidCallback onFinishDateTap;
+  final VoidCallback? onTogglePrivate;
   final ValueChanged<int> onStepProgress;
   final VoidCallback onUnlink;
+
+  String _formatDate(DateTime d) =>
+      '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
 
   @override
   Widget build(BuildContext context) {
     final koma = context.komaColors;
-    final score10 = (mapping.score100 / 10).round();
+    final scoreLabel = mapping.score100 > 0
+        ? formatTrackerScore(mapping.score100, scoreFormat)
+        : 'Rate';
     final total = mapping.mediaChapters;
     final progressLabel = (total != null && total > 0)
         ? '${mapping.progress} / $total'
@@ -573,9 +788,29 @@ class _LinkedRow extends StatelessWidget {
               ),
               _SheetActionPill(
                 key: Key('tracking_score_${service.id}'),
-                label: score10 > 0 ? '$score10/10' : 'Rate',
+                label: scoreLabel,
                 onTap: isConnected ? onScoreTap : null,
               ),
+              _SheetActionPill(
+                key: Key('tracking_start_${service.id}'),
+                label: mapping.startedAt != null
+                    ? 'Start: ${_formatDate(mapping.startedAt!)}'
+                    : 'Start date',
+                onTap: isConnected ? onStartDateTap : null,
+              ),
+              _SheetActionPill(
+                key: Key('tracking_finish_${service.id}'),
+                label: mapping.completedAt != null
+                    ? 'Finish: ${_formatDate(mapping.completedAt!)}'
+                    : 'Finish date',
+                onTap: isConnected ? onFinishDateTap : null,
+              ),
+              if (onTogglePrivate != null)
+                _SheetActionPill(
+                  key: Key('tracking_private_${service.id}'),
+                  label: mapping.isPrivate ? 'Private' : 'Public',
+                  onTap: isConnected ? onTogglePrivate : null,
+                ),
             ],
           ),
         ],

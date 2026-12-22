@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:koma/services/chapter_source.dart';
 import 'package:koma/widgets/source_entry_card.dart';

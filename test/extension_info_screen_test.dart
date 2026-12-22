@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:koma/screens/extensions/extension_info_screen.dart';
@@ -76,5 +76,43 @@ void main() {
     await tester.tap(sourceSwitch);
     await tester.pumpAndSettle();
     expect(service.isSourceEnabled('9901'), isFalse);
+  });
+
+  testWidgets('ExtensionInfoScreen shows actual provider name instead of Community Extension',
+      (tester) async {
+    const meta = MihonRepoMetadata(
+      name: 'Keiyoushi Extensions',
+      shortName: 'Keiyoushi',
+    );
+    expect(meta.providerName, 'Keiyoushi');
+    expect(
+      MihonRepoMetadata.deriveProviderNameFromUrl(
+        'https://raw.githubusercontent.com/keiyoushi/extensions/repo/index.min.json',
+      ),
+      'Keiyoushi',
+    );
+
+    final service = MihonExtensionService();
+    const ext = MihonExtension(
+      pkg: 'eu.kanade.tachiyomi.extension.en.sample',
+      name: 'Sample',
+      versionName: '1.0.0',
+      versionCode: 1,
+      lang: 'en',
+      apk: 'https://raw.githubusercontent.com/keiyoushi/extensions/repo/apk/sample.apk',
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ExtensionInfoScreen(
+          extension: ext,
+          service: service,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Keiyoushi'), findsOneWidget);
+    expect(find.text('Community Extension'), findsNothing);
   });
 }

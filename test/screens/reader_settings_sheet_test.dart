@@ -1,7 +1,9 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:koma/models/reader_background_color.dart';
+import 'package:koma/models/reader_double_tap_zoom_speed.dart';
 import 'package:koma/models/reader_mode.dart';
+import 'package:koma/models/reader_page_turn_feel.dart';
 import 'package:koma/models/reader_scale_type.dart';
 import 'package:koma/models/reader_tap_zone_layout.dart';
 import 'package:koma/screens/reader/reader_settings_sheet.dart';
@@ -39,6 +41,9 @@ void main() {
     ValueChanged<bool>? onInvertVolumeChanged,
     ValueChanged<ReaderTapZoneLayout>? onTapZoneLayoutChanged,
     VoidCallback? onPreviewTapZones,
+    ValueChanged<double>? onControlsTapSensitivityChanged,
+    ValueChanged<ReaderDoubleTapZoomSpeed>? onDoubleTapZoomSpeedChanged,
+    ValueChanged<ReaderPageTurnFeel>? onPageTurnFeelChanged,
   }) {
     return MaterialApp(
       theme: AppTheme.pureDark,
@@ -74,6 +79,9 @@ void main() {
           onInvertVolumeChanged: onInvertVolumeChanged ?? (_) {},
           onTapZoneLayoutChanged: onTapZoneLayoutChanged,
           onPreviewTapZones: onPreviewTapZones,
+          onControlsTapSensitivityChanged: onControlsTapSensitivityChanged,
+          onDoubleTapZoomSpeedChanged: onDoubleTapZoomSpeedChanged,
+          onPageTurnFeelChanged: onPageTurnFeelChanged,
         ),
       ),
     );
@@ -300,5 +308,45 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Invert volume keys'), findsOneWidget);
+  });
+
+  testWidgets(
+      'Navigation tab exposes page turn feel, double-tap zoom speed, and controls sensitivity',
+      (tester) async {
+    ReaderPageTurnFeel? lastFeel;
+    ReaderDoubleTapZoomSpeed? lastSpeed;
+    double? lastSensitivity;
+
+    await tester.pumpWidget(
+      buildTestSheet(
+        onPageTurnFeelChanged: (v) => lastFeel = v,
+        onDoubleTapZoomSpeedChanged: (v) => lastSpeed = v,
+        onControlsTapSensitivityChanged: (v) => lastSensitivity = v,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Navigation'));
+    await tester.pumpAndSettle();
+
+    final feelBtn = find.byKey(const ValueKey('reader_page_turn_feel_snappy'));
+    await tester.ensureVisible(feelBtn);
+    await tester.tap(feelBtn);
+    await tester.pumpAndSettle();
+    expect(lastFeel, ReaderPageTurnFeel.snappy);
+
+    final speedBtn = find.byKey(const ValueKey('reader_zoom_speed_none'));
+    await tester.ensureVisible(speedBtn);
+    await tester.tap(speedBtn);
+    await tester.pumpAndSettle();
+    expect(lastSpeed, ReaderDoubleTapZoomSpeed.none);
+
+    final sliderFinder =
+        find.byKey(const ValueKey('reader_controls_tap_sensitivity_slider'));
+    await tester.ensureVisible(sliderFinder);
+    final slider = tester.widget<Slider>(sliderFinder);
+    slider.onChanged?.call(0.5);
+    await tester.pumpAndSettle();
+    expect(lastSensitivity, 0.5);
   });
 }

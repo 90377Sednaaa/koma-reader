@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:koma/providers/catalog_provider.dart';
@@ -592,11 +592,95 @@ void main() {
     expect(find.byTooltip('Manage Repositories'), findsOneWidget);
     expect(find.byTooltip('Install .apk from device'), findsOneWidget);
   });
+
+  testWidgets('ExtensionsScreen shows update notification banner, inline badge, and Update All button',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    var installCalls = 0;
+
+    final fakeService = _CountingInstallService(
+      onInstallUrl: () => installCalls++,
+      mockInstalled: [
+        const MihonExtension(
+          pkg: 'eu.kanade.tachiyomi.extension.en.exta',
+          name: 'Ext A',
+          versionName: '1.0',
+          versionCode: 1,
+          lang: 'en',
+          isInstalled: true,
+          hasUpdate: true,
+          apk: 'https://example.org/exta-v2.apk',
+        ),
+        const MihonExtension(
+          pkg: 'eu.kanade.tachiyomi.extension.en.extb',
+          name: 'Ext B',
+          versionName: '1.0',
+          versionCode: 1,
+          lang: 'en',
+          isInstalled: true,
+          hasUpdate: true,
+          apk: 'https://example.org/extb-v2.apk',
+        ),
+        const MihonExtension(
+          pkg: 'eu.kanade.tachiyomi.extension.en.extc',
+          name: 'Ext C',
+          versionName: '1.0',
+          versionCode: 1,
+          lang: 'en',
+          isInstalled: true,
+          hasUpdate: false,
+        ),
+      ],
+      mockDiscover: [
+        const MihonExtension(
+          pkg: 'eu.kanade.tachiyomi.extension.en.exta',
+          name: 'Ext A',
+          versionName: '2.0',
+          versionCode: 2,
+          lang: 'en',
+          apk: 'https://example.org/exta-v2.apk',
+        ),
+        const MihonExtension(
+          pkg: 'eu.kanade.tachiyomi.extension.en.extb',
+          name: 'Ext B',
+          versionName: '2.0',
+          versionCode: 2,
+          lang: 'en',
+          apk: 'https://example.org/extb-v2.apk',
+        ),
+      ],
+    );
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider(create: (_) => CatalogProvider()),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.pureDark,
+          home: ExtensionsScreen(service: fakeService),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('extensions_installed_update_badge')), findsOneWidget);
+    expect(find.byKey(const Key('extensions_update_notification_banner')), findsOneWidget);
+    expect(find.byKey(const Key('extensions_update_all_button')), findsOneWidget);
+    expect(find.text('UPDATES AVAILABLE'), findsOneWidget);
+    expect(find.text('INSTALLED'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('extensions_update_all_button')));
+    await tester.pumpAndSettle();
+
+    expect(installCalls, 2);
+  });
 }
 
 class _CountingInstallService extends FakeMihonExtensionService {
   _CountingInstallService({
     required this.onInstallUrl,
+    super.mockInstalled,
     super.mockDiscover,
   });
 

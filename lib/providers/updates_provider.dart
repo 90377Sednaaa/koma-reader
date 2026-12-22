@@ -3,7 +3,7 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../models/bookmark.dart';
 import '../models/chapter.dart';
@@ -12,6 +12,7 @@ import '../services/chapter_source.dart';
 import '../services/scraped_http_client.dart';
 import '../services/muted_updates_store.dart';
 import '../services/notification_read_store.dart';
+import '../services/update_error_store.dart';
 import '../services/update_known_store.dart';
 import '../services/update_notification_service.dart';
 import '../services/update_settings_store.dart';
@@ -97,6 +98,7 @@ class UpdatesProvider extends ChangeNotifier {
     UpdateSweepCursor? sweepCursor,
     MutedUpdatesStore? mutedStore,
     UpdatesStore? updatesStore,
+    UpdateErrorStore? errorStore,
     UpdateNotificationService? notificationService,
     this.settingsStore,
     this.requestDelayOverride,
@@ -111,7 +113,11 @@ class UpdatesProvider extends ChangeNotifier {
       _updatesStore = updatesStore ??
           (readStore != null || knownStore != null
               ? InMemoryUpdatesStore()
-              : UpdatesStore());
+              : UpdatesStore()),
+      _errorStore = errorStore ??
+          (readStore != null || knownStore != null
+              ? UpdateErrorStore.inMemory()
+              : UpdateErrorStore());
 
   /// Upper bound on one title's chapter fetch. A source that never
   /// answers used to hold the whole sweep open indefinitely.
@@ -123,7 +129,49 @@ class UpdatesProvider extends ChangeNotifier {
 
   /// Persisted updates store for surviving app restarts immediately.
   final UpdatesStore _updatesStore;
+  final UpdateErrorStore _errorStore;
   bool _updatesLoaded = false;
+  bool _errorsLoaded = false;
+  final Map<String, UpdateErrorEntry> _persistentErrors = {};
+
+  /// All persisted update check failures, newest first.
+  List<UpdateErrorEntry> get persistentErrors {
+    final list = _persistentErrors.values.toList()
+      ..sort((a, b) => b.occurredAtMs.compareTo(a.occurredAtMs));
+    return List.unmodifiable(list);
+  }
+
+  Future<void> dismissError(String key) async {
+    final removed = _persistentErrors.remove(key) != null;
+    _errors.remove(key);
+    await _errorStore.remove(key);
+    if (removed) notifyListeners();
+  }
+
+  Future<void> clearAllErrors() async {
+    if (_persistentErrors.isEmpty && _errors.isEmpty) return;
+    _persistentErrors.clear();
+    _errors.clear();
+    await _errorStore.clearAll();
+    notifyListeners();
+  }
+
+  Future<bool> retryError(
+    Bookmark bookmark,
+    List<ChapterSource> sources,
+  ) async {
+    await _ensureLoaded();
+    final ok = await _checkOne(
+      bookmark,
+      sources,
+      respectCategories: false,
+      respectReleaseCadence: false,
+    );
+    if (ok) {
+      await _updatesStore.save(_updates, lastCheck: _lastCheck);
+    }
+    return ok;
+  }
 
   /// Dismissed-notification keys; filters [all] and [totalNew].
   final NotificationReadStore _reads;
@@ -307,6 +355,27 @@ class UpdatesProvider extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Re-reads persisted updates, errors, and baselines directly from disk so
+  /// results written by the native headless background update worker appear
+  /// immediately without restarting the app.
+  Future<void> reloadFromDisk() async {
+    if (_checking) return;
+    await _known.reload();
+    _knownLoaded = true;
+    await _updatesStore.load();
+    final rows = await _errorStore.loadAll();
+    _persistentErrors
+      ..clear()
+      ..addEntries(rows.map((e) => MapEntry(e.bookmarkKey, e)));
+    _errorsLoaded = true;
+    _lastCheck = _updatesStore.lastCheck;
+    _updates
+      ..clear()
+      ..addAll(_updatesStore.all);
+    _updatesLoaded = true;
+    notifyListeners();
+  }
+
   /// Loads every persisted tier at once - the old sequential reads made a
   /// cold start pay five disk round trips before the first notification.
   Future<void> _ensureLoaded() =>
@@ -322,6 +391,13 @@ class UpdatesProvider extends ChangeNotifier {
       if (settingsStore != null && !settingsStore!.loaded)
         settingsStore!.load(),
       if (loadUpdates) _updatesStore.load(),
+      if (!_errorsLoaded)
+        _errorStore.loadAll().then((rows) {
+          _persistentErrors
+            ..clear()
+            ..addEntries(rows.map((e) => MapEntry(e.bookmarkKey, e)));
+          _errorsLoaded = true;
+        }),
     ]);
     if (loadUpdates) {
       _lastCheck = _updatesStore.lastCheck;
@@ -852,6 +928,9 @@ class UpdatesProvider extends ChangeNotifier {
 
       final prev = _updates[bookmark.key];
       final recoveredFromError = _errors.remove(bookmark.key) != null;
+      if (_persistentErrors.remove(bookmark.key) != null) {
+        unawaited(_errorStore.remove(bookmark.key));
+      }
 
       final updated = TitleUpdate(
         key: bookmark.key,
@@ -895,10 +974,23 @@ class UpdatesProvider extends ChangeNotifier {
       return true;
     } catch (e) {
       debugPrint('Update check failed for ${bookmark.title}: $e');
+      final (type, message) = classifyUpdateError(e);
+      final errEntry = UpdateErrorEntry(
+        bookmarkKey: bookmark.key,
+        title: bookmark.title,
+        coverUrl: bookmark.coverUrl,
+        sourceId: bookmark.sourceId,
+        sourceKey: bookmark.sourceKey,
+        errorType: type,
+        errorMessage: message,
+        occurredAtMs: DateTime.now().millisecondsSinceEpoch,
+      );
+      _persistentErrors[bookmark.key] = errEntry;
+      unawaited(_errorStore.upsert(errEntry));
       if (_errors[bookmark.key] == null) {
         _errors[bookmark.key] = 'Couldn\'t check for updates';
-        notifyListeners();
       }
+      notifyListeners();
       return false;
     }
   }

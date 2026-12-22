@@ -1,6 +1,6 @@
 import 'dart:convert';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -207,6 +207,8 @@ void main() {
 
     // Unlink MAL while Kitsu remains linked.
     await tester.tap(find.byKey(const Key('tracking_unlink_mal')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Unlink'));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('tracking_linked_mal')), findsNothing);
     expect(find.byKey(const Key('tracking_linked_kitsu')), findsOneWidget);
