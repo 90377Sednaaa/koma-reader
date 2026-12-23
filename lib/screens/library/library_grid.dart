@@ -933,30 +933,6 @@ class _SavedGridCard extends StatelessWidget {
         // own edge to stay legible.
         if (sourceMissing)
           const Positioned(bottom: 6, left: 6, child: _SourceMissingChip()),
-        if (displayPrefs.showContinueButton &&
-            !selectionMode &&
-            (bookmark.unreadCount > 0 || bookmark.hasProgress))
-          Positioned(
-            bottom: 6,
-            right: 6,
-            child: GestureDetector(
-              key: ValueKey('lib_continue_play_${bookmark.key}'),
-              onTap: () => _openBookmarkDetail(context, bookmark),
-              child: Container(
-                width: 28,
-                height: 28,
-                decoration: BoxDecoration(
-                  color: Colors.black.withValues(alpha: 0.68),
-                  shape: BoxShape.circle,
-                ),
-                child: const Icon(
-                  Icons.play_arrow_rounded,
-                  size: 17,
-                  color: Colors.white,
-                ),
-              ),
-            ),
-          ),
         if (!selectionMode)
           Positioned(
             top: 6,

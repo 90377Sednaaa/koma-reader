@@ -143,5 +143,8 @@ void main() {
     expect(find.text('3'), findsOneWidget);
     expect(find.text('No Count'), findsOneWidget);
     expect(find.text('Badge Me'), findsOneWidget);
+    // Saved tab no longer renders the New chapters chip or corner play button.
+    expect(find.byKey(const ValueKey('library_new_chapters_pill')), findsNothing);
+    expect(find.byIcon(Icons.play_arrow_rounded), findsNothing);
   });
 }

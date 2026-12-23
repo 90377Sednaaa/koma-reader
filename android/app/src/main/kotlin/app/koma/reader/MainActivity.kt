@@ -95,7 +95,7 @@ class MainActivity : FlutterActivity() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 val bm = getSystemService(Context.BIOMETRIC_SERVICE) as? BiometricManager
                 val auth = bm?.canAuthenticate(
-                    BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                    BiometricManager.Authenticators.BIOMETRIC_WEAK or
                         BiometricManager.Authenticators.DEVICE_CREDENTIAL,
                 )
                 auth == BiometricManager.BIOMETRIC_SUCCESS
@@ -103,7 +103,8 @@ class MainActivity : FlutterActivity() {
                 val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
                 km?.isDeviceSecure == true
             }
-        } catch (_: Throwable) {
+        } catch (e: Throwable) {
+            Log.w("KomaSecurity", "canAuthenticateDevice failed", e)
             false
         }
     }
@@ -125,7 +126,7 @@ class MainActivity : FlutterActivity() {
                     .setTitle(reason)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     builder.setAllowedAuthenticators(
-                        BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                        BiometricManager.Authenticators.BIOMETRIC_WEAK or
                             BiometricManager.Authenticators.DEVICE_CREDENTIAL,
                     )
                 } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -146,11 +147,13 @@ class MainActivity : FlutterActivity() {
                         }
 
                         override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
+                            Log.w("KomaSecurity", "Biometric error $errorCode: $errString")
                             reply(false)
                         }
                     },
                 )
-            } catch (_: Throwable) {
+            } catch (e: Throwable) {
+                Log.w("KomaSecurity", "authenticateDevice failed", e)
                 reply(false)
             }
         }

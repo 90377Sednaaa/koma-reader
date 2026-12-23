@@ -345,7 +345,6 @@ class _LibraryScreenState extends State<LibraryScreen>
     required UpdatesProvider? updates,
     required bool canCheckUpdates,
     required bool isCheckingUpdates,
-    required int newTitlesCount,
     required LibraryQuery savedQuery,
   }) {
     final colors = context.komaColors;
@@ -426,67 +425,6 @@ class _LibraryScreenState extends State<LibraryScreen>
               ),
             ),
           ),
-        if (newTitlesCount > 0)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 8, 20, 10),
-            child: Row(
-              children: [
-                Material(
-                  color: savedQuery.newChaptersOnly
-                      ? colors.primary.withValues(alpha: 0.2)
-                      : colors.surface,
-                  shape: StadiumBorder(
-                    side: BorderSide(
-                      color: savedQuery.newChaptersOnly
-                          ? colors.primary
-                          : context.komaHairline(
-                              Colors.white.withValues(alpha: 0.1),
-                            ),
-                    ),
-                  ),
-                  clipBehavior: Clip.antiAlias,
-                  child: InkWell(
-                    key: const ValueKey('library_new_chapters_pill'),
-                    onTap: () => setState(() {
-                      _query = _query.copyWith(
-                        newChaptersOnly: !savedQuery.newChaptersOnly,
-                      );
-                    }),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 5,
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Container(
-                            width: 6,
-                            height: 6,
-                            decoration: const BoxDecoration(
-                              color: Color(0xFF10B981),
-                              shape: BoxShape.circle,
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                          Text(
-                            'New chapters ($newTitlesCount)',
-                            style: context.komaText.meta.copyWith(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w700,
-                              color: savedQuery.newChaptersOnly
-                                  ? colors.primary
-                                  : colors.textPrimary,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
         Expanded(
           child: NotificationListener<ScrollNotification>(
             onNotification: (notification) {
@@ -550,9 +488,8 @@ class _LibraryScreenState extends State<LibraryScreen>
       (t) => t?.allMappings.length ?? 0,
     );
     final tracker = context.read<TrackerProvider?>();
-    final (newTitlesCount, isCheckingUpdates) =
-        context.select<UpdatesProvider?, (int, bool)>(
-      (u) => (u?.totalNewTitlesCount ?? 0, u?.checking ?? false),
+    final isCheckingUpdates = context.select<UpdatesProvider?, bool>(
+      (u) => u?.checking ?? false,
     );
     final updates = context.read<UpdatesProvider?>();
     CatalogProvider? catalog;
@@ -781,7 +718,6 @@ class _LibraryScreenState extends State<LibraryScreen>
                       updates: updates,
                       canCheckUpdates: canCheckUpdates,
                       isCheckingUpdates: isCheckingUpdates,
-                      newTitlesCount: newTitlesCount,
                       savedQuery: savedQuery,
                     ),
                     for (final name in groupNames)
@@ -792,7 +728,6 @@ class _LibraryScreenState extends State<LibraryScreen>
                         updates: updates,
                         canCheckUpdates: canCheckUpdates,
                         isCheckingUpdates: isCheckingUpdates,
-                        newTitlesCount: newTitlesCount,
                         savedQuery: savedQuery,
                       ),
                   ],

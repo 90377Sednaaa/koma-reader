@@ -18,6 +18,7 @@ import 'screens/profile/download_queue_screen.dart';
 import 'screens/root_screen.dart';
 import 'screens/splash_screen.dart';
 import 'services/app_bootstrap.dart';
+import 'services/app_lock_service.dart';
 import 'services/app_version_service.dart';
 import 'services/backup/library_key_migration.dart';
 import 'services/bookmark_store.dart';
@@ -245,9 +246,10 @@ Future<void> main() async {
   );
   unawaited(bootstrap.start());
 
-  // Apply FLAG_SECURE immediately during boot (in parallel with splash vector
-  // precaching) so Frame 0 and Recents are protected when set to Always.
+  // Apply FLAG_SECURE and load App Lock state once during cold boot so the
+  // lock engages at launch (never mid-session when opening Settings).
   unawaited(SecureScreenService.instance.load());
+  unawaited(AppLockService.instance.load());
 
   // Pre-compile the inline splash SVGs before runApp() so Frame 0 of
   // SplashScreen renders immediately without blank isolate frames.

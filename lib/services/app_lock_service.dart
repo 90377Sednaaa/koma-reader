@@ -31,12 +31,17 @@ class AppLockService extends ChangeNotifier {
   int _timeoutMinutes = 0;
   bool _isLocked = false;
   bool _loaded = false;
+  bool _authUnavailable = false;
+  String? _lastAuthError;
   DateTime? _backgroundedAt;
+  Future<void>? _loadFuture;
 
   bool get enabled => _enabled;
   int get timeoutMinutes => _timeoutMinutes;
   bool get isLocked => _isLocked;
   bool get isLoaded => _loaded;
+  bool get authUnavailable => _authUnavailable;
+  String? get lastAuthError => _lastAuthError;
   DateTime? get backgroundedAt => _backgroundedAt;
 
   Future<SharedPreferences> _ensurePrefs() async =>
@@ -60,7 +65,18 @@ class AppLockService extends ChangeNotifier {
     return now.difference(backgroundedAt) >= Duration(minutes: _timeoutMinutes);
   }
 
-  Future<void> load() async {
+  /// Loads persisted App Lock preferences once.
+  ///
+  /// Idempotent after the first load so opening `SettingsScreen` never
+  /// re-locks an already-unlocked foreground session.
+  Future<void> load({bool force = false}) {
+    if (_loaded && !force) return Future<void>.value();
+    return _loadFuture ??= _doLoad(force: force)
+        .whenComplete(() => _loadFuture = null);
+  }
+
+  Future<void> _doLoad({required bool force}) async {
+    final wasLoaded = _loaded;
     try {
       final prefs = await _ensurePrefs();
       _enabled = prefs.getBool(keyEnabled) ?? false;
@@ -69,7 +85,17 @@ class AppLockService extends ChangeNotifier {
           allowedTimeouts.contains(rawTimeout) ? rawTimeout : 0;
     } catch (_) {}
     _loaded = true;
-    _isLocked = _enabled;
+    // Only engage the lock screen on cold start (or when App Lock was disabled).
+    // Reloading preferences while the user is already unlocked must never
+    // trap them behind the lock overlay mid-session.
+    if (!wasLoaded) {
+      _isLocked = _enabled;
+    } else if (!_enabled) {
+      _isLocked = false;
+      _backgroundedAt = null;
+      _authUnavailable = false;
+      _lastAuthError = null;
+    }
     await _syncNativeFlag(_enabled);
     notifyListeners();
   }
@@ -86,6 +112,8 @@ class AppLockService extends ChangeNotifier {
   Future<void> setEnabled(bool value) async {
     _enabled = value;
     _loaded = true;
+    _authUnavailable = false;
+    _lastAuthError = null;
     if (!value) {
       _isLocked = false;
       _backgroundedAt = null;
@@ -140,11 +168,25 @@ class AppLockService extends ChangeNotifier {
       if (ok == true) {
         _isLocked = false;
         _backgroundedAt = null;
+        _authUnavailable = false;
+        _lastAuthError = null;
         notifyListeners();
         return true;
       }
+      final available = await canAuthenticate();
+      _authUnavailable = !available;
+      _lastAuthError = available
+          ? 'Authentication canceled. Tap Unlock to try again.'
+          : 'No screen lock or biometric is set up on this device.';
+      notifyListeners();
       return false;
     } catch (_) {
+      final available = await canAuthenticate();
+      _authUnavailable = !available;
+      _lastAuthError = available
+          ? 'Could not start authentication. Tap Unlock to try again.'
+          : 'No screen lock or biometric is set up on this device.';
+      notifyListeners();
       return false;
     }
   }
@@ -153,6 +195,8 @@ class AppLockService extends ChangeNotifier {
   void unlockForTesting() {
     _isLocked = false;
     _backgroundedAt = null;
+    _authUnavailable = false;
+    _lastAuthError = null;
     notifyListeners();
   }
 

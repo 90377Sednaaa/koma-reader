@@ -793,12 +793,6 @@ class _DisplayTab extends StatelessWidget {
             onChanged: (v) =>
                 onChanged(prefs.copyWith(showNewChaptersBadge: v)),
           ),
-          _SheetCheckboxRow(
-            label: 'Continue play button',
-            value: prefs.showContinueButton,
-            onChanged: (v) =>
-                onChanged(prefs.copyWith(showContinueButton: v)),
-          ),
           const SizedBox(height: 10),
           Text(
             'Tabs',

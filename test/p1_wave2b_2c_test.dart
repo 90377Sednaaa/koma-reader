@@ -20,6 +20,7 @@ import 'package:koma/screens/reader/reader_image_decode.dart';
 import 'package:koma/screens/stats/stats_pipeline.dart';
 import 'package:koma/screens/updates/upcoming_calendar_screen.dart';
 import 'package:koma/services/app_lock_service.dart';
+import 'package:koma/widgets/app_lock_overlay.dart';
 import 'package:koma/services/bookmark_store.dart';
 import 'package:koma/services/koma_database.dart';
 import 'package:koma/services/reader_prefs_store.dart';
@@ -396,6 +397,81 @@ void main() {
       );
       await lock.setTimeoutMinutes(0);
       expect(lock.shouldLockAfterBackground(backgroundedAt: t0, now: t0), isTrue);
+    });
+
+    test('AppLockService.load does not re-lock an already unlocked session',
+        () async {
+      SharedPreferences.setMockInitialValues({
+        AppLockService.keyEnabled: true,
+        AppLockService.keyTimeoutMinutes: 0,
+      });
+      const channel = MethodChannel('koma/security');
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async => true);
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, null);
+      });
+
+      final lock = AppLockService(channel: channel);
+      await lock.load();
+      expect(lock.isLocked, isTrue);
+
+      final unlocked = await lock.unlockWithBiometrics();
+      expect(unlocked, isTrue);
+      expect(lock.isLocked, isFalse);
+
+      // Re-invoking load() (e.g. when entering SettingsScreen) must NOT re-lock.
+      await lock.load();
+      expect(lock.isLocked, isFalse);
+      await lock.load(force: true);
+      expect(lock.isLocked, isFalse);
+    });
+
+    testWidgets(
+        'AppLockOverlay shows error and recovery button when device auth is unavailable',
+        (tester) async {
+      SharedPreferences.setMockInitialValues({
+        AppLockService.keyEnabled: true,
+      });
+      const channel = MethodChannel('koma/security');
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'authenticate') return false;
+        if (call.method == 'canAuthenticate') return false;
+        return true;
+      });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, null);
+      });
+
+      final lock = AppLockService(channel: channel);
+      await lock.load();
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.pureDark,
+          home: AppLockOverlay(
+            service: lock,
+            child: const Scaffold(body: Text('Library body')),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Koma is locked'), findsOneWidget);
+      expect(find.byKey(const ValueKey('app_lock_error_text')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('app_lock_disable_recovery')),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.byKey(const ValueKey('app_lock_disable_recovery')));
+      await tester.pumpAndSettle();
+      expect(lock.enabled, isFalse);
+      expect(lock.isLocked, isFalse);
+      expect(find.text('Koma is locked'), findsNothing);
     });
 
     testWidgets('SettingsSearchScreen filters declarative settings index', (tester) async {

@@ -22,6 +22,7 @@ import '../../theme/app_theme.dart';
 import '../../theme/koma_typography.dart';
 import '../../widgets/app_top_bar.dart';
 import '../../widgets/glass/glass.dart';
+import '../../widgets/koma_snackbar.dart';
 import '../../widgets/source_logo.dart';
 import '../appearance/appearance_screen.dart';
 import '../integrations/integrations_screen.dart';
@@ -941,7 +942,24 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                     style: context.komaText.bodySmall,
                                   ),
                                   value: lock.enabled,
-                                  onChanged: (v) => lock.setEnabled(v),
+                                  onChanged: (v) async {
+                                    if (!v) {
+                                      await lock.setEnabled(false);
+                                      return;
+                                    }
+                                    final available =
+                                        await lock.canAuthenticate();
+                                    if (!available) {
+                                      if (!context.mounted) return;
+                                      showKomaSnackbar(
+                                        context,
+                                        message:
+                                            'Set up a screen lock or biometric in Android Settings first.',
+                                      );
+                                      return;
+                                    }
+                                    await lock.setEnabled(true);
+                                  },
                                 ),
                                 if (lock.enabled) ...[
                                   const ProfileListDivider(),
