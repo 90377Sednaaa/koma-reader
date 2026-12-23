@@ -37,6 +37,16 @@ class _PillNavBarState extends State<PillNavBar>
     upperBound: (PillNavBar._items.length - 1).toDouble(),
   );
 
+  final List<int> _replayTicks =
+      List<int>.filled(PillNavBar._items.length, 0);
+
+  void _handleTap(int i) {
+    if (i == widget.index) {
+      setState(() => _replayTicks[i]++);
+    }
+    widget.onSelect(i);
+  }
+
   @override
   void didUpdateWidget(PillNavBar oldWidget) {
     super.didUpdateWidget(oldWidget);
@@ -154,9 +164,15 @@ class _PillNavBarState extends State<PillNavBar>
                                   child: _NavItem(
                                     item: PillNavBar._items[i],
                                     selected: widget.index == i,
+                                    knockoutColor: Color.lerp(
+                                      colors.surface,
+                                      colors.surfaceHigh,
+                                      0.5,
+                                    )!,
+                                    replayTick: _replayTicks[i],
                                     showUpdatesBadge: i == 2,
                                     showUpdateDot: i == 3,
-                                    onTap: () => widget.onSelect(i),
+                                    onTap: () => _handleTap(i),
                                   ),
                                 ),
                             ],
@@ -180,6 +196,8 @@ class _NavItem extends StatelessWidget {
   const _NavItem({
     required this.item,
     required this.selected,
+    required this.knockoutColor,
+    required this.replayTick,
     required this.onTap,
     this.showUpdatesBadge = false,
     this.showUpdateDot = false,
@@ -187,6 +205,8 @@ class _NavItem extends StatelessWidget {
 
   final (KomaNavIconKind, String) item;
   final bool selected;
+  final Color knockoutColor;
+  final int replayTick;
   final VoidCallback onTap;
   final bool showUpdatesBadge;
   final bool showUpdateDot;
@@ -209,6 +229,13 @@ class _NavItem extends StatelessWidget {
       kind: kind,
       selected: selected,
       color: selected ? colors.primary : colors.textMuted,
+      knockoutColor: selected
+          ? Color.alphaBlend(
+              colors.primary.withValues(alpha: 0.21),
+              knockoutColor,
+            )
+          : knockoutColor,
+      replayTick: replayTick,
       size: 22,
     );
 

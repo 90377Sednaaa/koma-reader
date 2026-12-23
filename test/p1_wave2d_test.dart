@@ -675,6 +675,16 @@ void main() {
       await tester.pump(const Duration(milliseconds: 350));
       await tester.pump(const Duration(milliseconds: 100));
       expect(tester.getTopLeft(pillFinder).dx, greaterThan(midX));
+      // Active Discover capsule must fit strictly inside the track border + inset.
+      final trackRect = tester.getRect(
+        find.ancestor(
+          of: pillFinder,
+          matching: find.byType(Container),
+        ).first,
+      );
+      final discoverPillRect = tester.getRect(pillFinder);
+      expect(discoverPillRect.right, lessThanOrEqualTo(trackRect.right - 3.9));
+      expect(discoverPillRect.left, greaterThan(trackRect.left));
       expect(find.byType(SearchScreen), findsOneWidget);
       expect(tester.takeException(), isNull);
     });

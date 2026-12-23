@@ -1160,9 +1160,10 @@ class _HomeModeToggle extends StatelessWidget {
   final PageController? pageController;
   final ValueChanged<int>? onSelectPage;
 
-  static const double _segmentWidth = 76.0;
+  static const double _segmentWidth = 78.0;
   static const double _toggleHeight = 34.0;
   static const double _inset = 3.0;
+  static const double _borderWidth = 1.0;
 
   double _liveProgress() {
     final controller = pageController;
@@ -1183,12 +1184,13 @@ class _HomeModeToggle extends StatelessWidget {
 
     return Container(
       height: _toggleHeight,
-      width: _segmentWidth * 2 + _inset * 2,
+      width: _segmentWidth * 2 + _inset * 2 + _borderWidth * 2,
       padding: const EdgeInsets.all(_inset),
       decoration: BoxDecoration(
         color: colors.surface,
         borderRadius: BorderRadius.circular(_toggleHeight / 2),
         border: Border.all(
+          width: _borderWidth,
           color: context.komaHairline(
             Colors.white.withValues(alpha: 0.08),
           ),
@@ -1226,41 +1228,49 @@ class _HomeModeToggle extends StatelessWidget {
   Widget _buildStack(BuildContext context, KomaColors colors, double t) {
     final feedColor = Color.lerp(colors.onPrimary, colors.textMuted, t)!;
     final discoverColor = Color.lerp(colors.textMuted, colors.onPrimary, t)!;
+    final innerRadius = (_toggleHeight - _inset * 2 - _borderWidth * 2) / 2;
 
-    return Stack(
-      children: [
-        Positioned(
-          left: t * _segmentWidth,
-          top: 0,
-          bottom: 0,
-          width: _segmentWidth,
-          child: DecoratedBox(
-            key: const ValueKey('home_mode_active_pill'),
-            decoration: BoxDecoration(
-              color: colors.primary,
-              borderRadius: BorderRadius.circular((_toggleHeight - _inset * 2) / 2),
-            ),
-          ),
-        ),
-        Row(
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final segWidth = constraints.maxWidth / 2;
+        return Stack(
           children: [
-            _segment(
-              context,
-              key: const ValueKey('home_mode_feed'),
-              label: 'Feed',
-              color: feedColor,
-              onTap: () => onSelectPage?.call(0),
+            Positioned(
+              left: t * segWidth,
+              top: 0,
+              bottom: 0,
+              width: segWidth,
+              child: DecoratedBox(
+                key: const ValueKey('home_mode_active_pill'),
+                decoration: BoxDecoration(
+                  color: colors.primary,
+                  borderRadius: BorderRadius.circular(innerRadius),
+                ),
+              ),
             ),
-            _segment(
-              context,
-              key: const ValueKey('home_mode_discover'),
-              label: 'Discover',
-              color: discoverColor,
-              onTap: () => onSelectPage?.call(1),
+            Row(
+              children: [
+                _segment(
+                  context,
+                  key: const ValueKey('home_mode_feed'),
+                  label: 'Feed',
+                  color: feedColor,
+                  radius: innerRadius,
+                  onTap: () => onSelectPage?.call(0),
+                ),
+                _segment(
+                  context,
+                  key: const ValueKey('home_mode_discover'),
+                  label: 'Discover',
+                  color: discoverColor,
+                  radius: innerRadius,
+                  onTap: () => onSelectPage?.call(1),
+                ),
+              ],
             ),
           ],
-        ),
-      ],
+        );
+      },
     );
   }
 
@@ -1269,12 +1279,13 @@ class _HomeModeToggle extends StatelessWidget {
     required Key key,
     required String label,
     required Color color,
+    required double radius,
     required VoidCallback onTap,
   }) {
     return Expanded(
       child: Material(
         type: MaterialType.transparency,
-        borderRadius: BorderRadius.circular((_toggleHeight - _inset * 2) / 2),
+        borderRadius: BorderRadius.circular(radius),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           key: key,

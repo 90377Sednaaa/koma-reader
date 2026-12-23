@@ -240,6 +240,181 @@ class MihonExtensionService extends ChangeNotifier {
   /// entries from removed extensions still display a human-readable source name.
   final Map<String, String> _historicalSourceNames = {};
 
+  /// In-memory PNG icon cache (`pkg -> bytes`) backed by persistent files under
+  /// `<appSupport>/source_icons/` so Home source logos render on Frame 0
+  /// without decoding every installed extension APK during cold boot.
+  final Map<String, Uint8List> _cachedIconBytesByPkg = {};
+  final Set<String> _missingIconDiskLookups = {};
+  final Set<String> _attemptedFullIconPkgs = {};
+  Future<void>? _inFlightFullIconLoad;
+  Future<void>? _inFlightDiskHydration;
+
+  @visibleForTesting
+  Directory? debugIconCacheDir;
+
+  static String _sanitizeIconFilePrefix(String pkg) =>
+      pkg.replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_');
+
+  Future<Directory?> _resolveIconCacheDir({bool create = false}) async {
+    if (debugIconCacheDir != null) {
+      if (create && !await debugIconCacheDir!.exists()) {
+        await debugIconCacheDir!.create(recursive: true);
+      }
+      return debugIconCacheDir;
+    }
+    if (kIsWeb || Platform.environment.containsKey('FLUTTER_TEST')) {
+      return null;
+    }
+    try {
+      final support = await getApplicationSupportDirectory();
+      final dir = Directory('${support.path}${Platform.pathSeparator}source_icons');
+      if (create && !await dir.exists()) {
+        await dir.create(recursive: true);
+      }
+      return dir;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Cached PNG bytes for [pkg], if already hydrated in memory.
+  Uint8List? cachedIconBytesFor(String pkg) => _cachedIconBytesByPkg[pkg];
+
+  Future<void> _persistIconBytes(
+    String pkg,
+    int versionCode,
+    Uint8List bytes,
+  ) async {
+    if (bytes.isEmpty) return;
+    _cachedIconBytesByPkg[pkg] = bytes;
+    _missingIconDiskLookups.remove(pkg);
+    _attemptedFullIconPkgs.remove(pkg);
+    final dir = await _resolveIconCacheDir(create: true);
+    if (dir == null) return;
+    try {
+      final prefix = '${_sanitizeIconFilePrefix(pkg)}_';
+      final targetName = '$prefix$versionCode.png';
+      final targetFile = File('${dir.path}${Platform.pathSeparator}$targetName');
+      await targetFile.writeAsBytes(bytes, flush: true);
+      // Prune stale versioned icons for the same package.
+      await for (final entity in dir.list(followLinks: false)) {
+        if (entity is File) {
+          final name = entity.uri.pathSegments.last;
+          if (name.startsWith(prefix) && name != targetName) {
+            try {
+              await entity.delete();
+            } catch (_) {}
+          }
+        }
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _deleteCachedIconsForPkg(String pkg) async {
+    _cachedIconBytesByPkg.remove(pkg);
+    _missingIconDiskLookups.remove(pkg);
+    _attemptedFullIconPkgs.remove(pkg);
+    final dir = await _resolveIconCacheDir();
+    if (dir == null) return;
+    try {
+      if (!await dir.exists()) return;
+      final prefix = '${_sanitizeIconFilePrefix(pkg)}_';
+      await for (final entity in dir.list(followLinks: false)) {
+        if (entity is File) {
+          final name = entity.uri.pathSegments.last;
+          if (name.startsWith(prefix)) {
+            try {
+              await entity.delete();
+            } catch (_) {}
+          }
+        }
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _hydrateCachedIconsFromDisk() {
+    return _inFlightDiskHydration ??= _doHydrateCachedIconsFromDisk()
+        .whenComplete(() => _inFlightDiskHydration = null);
+  }
+
+  Future<void> _doHydrateCachedIconsFromDisk() async {
+    if (_installed.isEmpty) return;
+    final dir = await _resolveIconCacheDir();
+    if (dir == null) return;
+    try {
+      if (!await dir.exists()) return;
+      var updated = false;
+      final nextInstalled = List<MihonExtension>.of(_installed);
+      for (var i = 0; i < nextInstalled.length; i++) {
+        final ext = nextInstalled[i];
+        if (ext.iconBytes != null && ext.iconBytes!.isNotEmpty) {
+          _cachedIconBytesByPkg[ext.pkg] = ext.iconBytes!;
+          continue;
+        }
+        final mem = _cachedIconBytesByPkg[ext.pkg];
+        if (mem != null && mem.isNotEmpty) {
+          nextInstalled[i] = ext.copyWith(iconBytes: mem);
+          updated = true;
+          continue;
+        }
+        final file = File(
+          '${dir.path}${Platform.pathSeparator}${_sanitizeIconFilePrefix(ext.pkg)}_${ext.versionCode}.png',
+        );
+        if (await file.exists()) {
+          final bytes = await file.readAsBytes();
+          if (bytes.isNotEmpty) {
+            _cachedIconBytesByPkg[ext.pkg] = bytes;
+            nextInstalled[i] = ext.copyWith(iconBytes: bytes);
+            updated = true;
+          }
+        }
+      }
+      if (updated) {
+        _installed = nextInstalled;
+        notifyListeners();
+      }
+    } catch (_) {}
+  }
+
+  /// Lazily ensures [pkg]'s extension icon is hydrated in memory (and cached on
+  /// disk for future cold boots). Coalesces concurrent requests from multiple
+  /// `SourceLogo` widgets into a single disk/native fetch.
+  Future<void> ensureIconLoaded(String pkg) async {
+    if (pkg.isEmpty) return;
+    final mem = _cachedIconBytesByPkg[pkg];
+    if (mem != null && mem.isNotEmpty) return;
+
+    final match = _installed.where((e) => e.pkg == pkg).firstOrNull;
+    if (match != null && match.iconBytes != null && match.iconBytes!.isNotEmpty) {
+      _cachedIconBytesByPkg[pkg] = match.iconBytes!;
+      return;
+    }
+
+    if (!_missingIconDiskLookups.contains(pkg)) {
+      await _hydrateCachedIconsFromDisk();
+      final afterDisk = _cachedIconBytesByPkg[pkg];
+      if (afterDisk != null && afterDisk.isNotEmpty) return;
+      _missingIconDiskLookups.add(pkg);
+    }
+
+    if (!kIsWeb && !Platform.isAndroid && !debugMockAndroid) return;
+    if (_attemptedFullIconPkgs.contains(pkg)) return;
+    _attemptedFullIconPkgs.add(pkg);
+    if (_inFlightFullIconLoad != null) {
+      await _inFlightFullIconLoad;
+      return;
+    }
+    final fut = loadInstalled(includeIcons: true).then<void>((_) {});
+    _inFlightFullIconLoad = fut;
+    try {
+      await fut;
+    } finally {
+      if (identical(_inFlightFullIconLoad, fut)) {
+        _inFlightFullIconLoad = null;
+      }
+    }
+  }
+
   /// Repository signing fingerprints per extension package, learned from
   /// every repository index parsed by [fetchRepository].
   ///
@@ -413,9 +588,10 @@ class MihonExtensionService extends ChangeNotifier {
       }
       _signaturesByPkg.addAll(snap.signaturesByPkg);
       _repoMetadataByUrl.addAll(snap.repoMetadataByUrl);
-      // Cold boot never renders extension icons on Home; skip Bitmap/PNG
-      // icon decoding until the Extensions screen opens.
+      // Keep cold boot fast by skipping APK/PNG decoding up front, then
+      // hydrate previously cached source logos from disk asynchronously.
       await loadInstalled(includeIcons: false);
+      unawaited(_hydrateCachedIconsFromDisk());
       if (_installed.any((e) => e.sources.isEmpty)) {
         unawaited(_backgroundBackfillFromRepo());
       }
@@ -766,6 +942,7 @@ class MihonExtensionService extends ChangeNotifier {
         final existingIcons = includeIcons
             ? const <String, Uint8List>{}
             : {
+                ..._cachedIconBytesByPkg,
                 for (final e in _installed)
                   if (e.iconBytes != null) e.pkg: e.iconBytes!,
               };
@@ -799,6 +976,9 @@ class MihonExtensionService extends ChangeNotifier {
         ];
         for (final ext in _installed) {
           _rememberSourceNames(ext.sources);
+          if (includeIcons && ext.iconBytes != null && ext.iconBytes!.isNotEmpty) {
+            unawaited(_persistIconBytes(ext.pkg, ext.versionCode, ext.iconBytes!));
+          }
         }
         if (merged.discoveredSources) {
           _persistSourcesCache();
@@ -1044,6 +1224,7 @@ class MihonExtensionService extends ChangeNotifier {
     }
     _signaturesByPkg.remove(pkgName);
     _repoNamesByPkg.remove(pkgName);
+    unawaited(_deleteCachedIconsForPkg(pkgName));
     _filtersCache.clear();
     // Drop it before the listing so the card disappears even if the follow-up
     // listing fails; [loadInstalled] then reconciles with the host.

@@ -17,6 +17,7 @@ import '../tracker/tracker_service_id.dart';
 import '../tracker/tracker_status.dart';
 import 'cover_image.dart';
 import 'glass/glass.dart';
+import 'koma_expressive_progress.dart';
 import 'koma_toast.dart';
 import 'tracker_badge.dart';
 
@@ -35,6 +36,33 @@ Future<void> showMangaTrackingSheet(
       title: title,
     ),
   );
+}
+
+IconData _statusIcon(TrackerStatus status) => switch (status) {
+      TrackerStatus.reading => Icons.auto_stories_rounded,
+      TrackerStatus.completed => Icons.check_circle_outline_rounded,
+      TrackerStatus.onHold => Icons.pause_circle_outline_rounded,
+      TrackerStatus.dropped => Icons.cancel_outlined,
+      TrackerStatus.planToRead => Icons.bookmark_border_rounded,
+      TrackerStatus.repeating => Icons.replay_rounded,
+    };
+
+String _formatShortDate(DateTime d) {
+  const months = [
+    'Jan',
+    'Feb',
+    'Mar',
+    'Apr',
+    'May',
+    'Jun',
+    'Jul',
+    'Aug',
+    'Sep',
+    'Oct',
+    'Nov',
+    'Dec',
+  ];
+  return '${months[d.month - 1]} ${d.day}, ${d.year}';
 }
 
 class _MangaTrackingSheetBody extends StatefulWidget {
@@ -132,25 +160,57 @@ class _MangaTrackingSheetBodyState extends State<_MangaTrackingSheetBody> {
     final picked = await showKomaGlassSheet<TrackerStatus>(
       context: context,
       title: '${service.displayName} status',
-      builder: (ctx) => Padding(
-        padding: const EdgeInsets.only(bottom: 12),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            for (final status in TrackerStatus.values)
-              ListTile(
-                title: Text(trackerStatusLabel(status)),
-                trailing: status == current
-                    ? Icon(
-                        Icons.check_rounded,
-                        color: ctx.komaColors.primary,
-                      )
-                    : null,
-                onTap: () => Navigator.of(ctx).pop(status),
-              ),
-          ],
-        ),
-      ),
+      builder: (ctx) {
+        final colors = ctx.komaColors;
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(12, 4, 12, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (final status in TrackerStatus.values)
+                Material(
+                  color: status == current
+                      ? colors.primary.withValues(alpha: 0.12)
+                      : Colors.transparent,
+                  borderRadius: BorderRadius.circular(14),
+                  clipBehavior: Clip.antiAlias,
+                  child: ListTile(
+                    dense: true,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    leading: Icon(
+                      _statusIcon(status),
+                      size: 20,
+                      color: status == current
+                          ? colors.primary
+                          : colors.textMuted,
+                    ),
+                    title: Text(
+                      trackerStatusLabel(status),
+                      style: ctx.komaText.body.copyWith(
+                        fontWeight: status == current
+                            ? FontWeight.w700
+                            : FontWeight.w500,
+                        color: status == current
+                            ? colors.primary
+                            : colors.textPrimary,
+                      ),
+                    ),
+                    trailing: status == current
+                        ? Icon(
+                            Icons.check_rounded,
+                            size: 20,
+                            color: colors.primary,
+                          )
+                        : null,
+                    onTap: () => Navigator.of(ctx).pop(status),
+                  ),
+                ),
+            ],
+          ),
+        );
+      },
     );
     if (picked == null || !mounted) return;
     final tracker = context.read<TrackerProvider>();
@@ -206,19 +266,59 @@ class _MangaTrackingSheetBodyState extends State<_MangaTrackingSheetBody> {
           var draft = initialNative;
           return StatefulBuilder(
             builder: (ctx, setSheetState) {
+              final colors = ctx.komaColors;
+              final isDark = Theme.of(ctx).brightness == Brightness.dark;
               final preview100 = normalizeTrackerScore(draft, format);
+              final label = preview100 <= 0
+                  ? 'Unrated'
+                  : formatTrackerScore(preview100, format);
               return Padding(
-                padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
+                padding: const EdgeInsets.fromLTRB(20, 8, 20, 22),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Text(
-                      formatTrackerScore(preview100, format),
-                      style: ctx.komaText.title.copyWith(
-                        color: ctx.komaColors.textPrimary,
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 18,
+                        vertical: 10,
+                      ),
+                      decoration: BoxDecoration(
+                        // Use surface (not surfaceHigh) so the badge separates
+                        // cleanly from KomaGlassSheet's surfaceHigh backdrop.
+                        color: colors.surface,
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(
+                          color: ctx.komaHairline(
+                            isDark
+                                ? Colors.white.withValues(alpha: 0.10)
+                                : Colors.black.withValues(alpha: 0.08),
+                          ),
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            preview100 > 0
+                                ? Icons.star_rounded
+                                : Icons.star_border_rounded,
+                            size: 20,
+                            color: preview100 > 0
+                                ? colors.primary
+                                : colors.textMuted,
+                          ),
+                          const SizedBox(width: 8),
+                          Text(
+                            label,
+                            style: ctx.komaText.title.copyWith(
+                              color: colors.textPrimary,
+                              fontFeatures: const [FontFeature.tabularFigures()],
+                            ),
+                          ),
+                        ],
                       ),
                     ),
-                    const SizedBox(height: 8),
+                    const SizedBox(height: 12),
                     Slider(
                       value: draft.clamp(0.0, maxNative),
                       min: 0.0,
@@ -226,7 +326,7 @@ class _MangaTrackingSheetBodyState extends State<_MangaTrackingSheetBody> {
                       divisions: divisions,
                       onChanged: (v) => setSheetState(() => draft = v),
                     ),
-                    const SizedBox(height: 12),
+                    const SizedBox(height: 10),
                     Row(
                       children: [
                         TextButton(
@@ -235,6 +335,12 @@ class _MangaTrackingSheetBodyState extends State<_MangaTrackingSheetBody> {
                         ),
                         const Spacer(),
                         FilledButton(
+                          style: FilledButton.styleFrom(
+                            minimumSize: const Size(104, 44),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                          ),
                           onPressed: () =>
                               Navigator.of(ctx).pop(preview100.round()),
                           child: const Text('Save'),
@@ -250,7 +356,7 @@ class _MangaTrackingSheetBodyState extends State<_MangaTrackingSheetBody> {
 
         final maxInt = maxNative.round();
         return Padding(
-          padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
+          padding: const EdgeInsets.fromLTRB(20, 8, 20, 22),
           child: Wrap(
             spacing: 8,
             runSpacing: 8,
@@ -424,9 +530,6 @@ class _MangaTrackingSheetBodyState extends State<_MangaTrackingSheetBody> {
   Widget build(BuildContext context) {
     final tracker = context.watch<TrackerProvider>();
     final koma = context.komaColors;
-    final dividerColor = context.komaHairline(
-      Colors.white.withValues(alpha: 0.08),
-    );
 
     if (_searchingService != null) {
       final service = _searchingService!;
@@ -445,32 +548,62 @@ class _MangaTrackingSheetBodyState extends State<_MangaTrackingSheetBody> {
 
     final connected = tracker.connectedTrackers;
     final linked = tracker.mappingsForBookmark(widget.bookmarkKey);
-    final servicesToShow = <TrackerServiceId>[
-      for (final s in TrackerServiceId.values)
-        if (connected.contains(s) ||
-            tracker.accountFor(s)?.connectionState ==
-                TrackerConnectionState.reconnectNeeded ||
-            linked.any((m) => TrackerServiceId.tryParse(m.tracker) == s))
-          s,
-    ];
+    final linkedServices = <TrackerServiceId>[];
+    final availableServices = <TrackerServiceId>[];
 
-    if (servicesToShow.isEmpty) {
+    for (final s in TrackerServiceId.values) {
+      final isVisible = connected.contains(s) ||
+          tracker.accountFor(s)?.connectionState ==
+              TrackerConnectionState.reconnectNeeded ||
+          linked.any((m) => TrackerServiceId.tryParse(m.tracker) == s);
+      if (!isVisible) continue;
+      if (tracker.mappingForTracker(widget.bookmarkKey, s) != null) {
+        linkedServices.add(s);
+      } else {
+        availableServices.add(s);
+      }
+    }
+
+    if (linkedServices.isEmpty && availableServices.isEmpty) {
+      final isDark = Theme.of(context).brightness == Brightness.dark;
       return Padding(
-        padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
+        padding: const EdgeInsets.fromLTRB(24, 12, 24, 28),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(Icons.sync_rounded, size: 32, color: koma.textMuted),
-            const SizedBox(height: 10),
+            Container(
+              width: 56,
+              height: 56,
+              decoration: BoxDecoration(
+                color: koma.surface,
+                borderRadius: BorderRadius.circular(18),
+                border: Border.all(
+                  color: context.komaHairline(
+                    isDark
+                        ? Colors.white.withValues(alpha: 0.09)
+                        : Colors.black.withValues(alpha: 0.08),
+                  ),
+                ),
+              ),
+              child: Icon(Icons.sync_rounded, size: 26, color: koma.textMuted),
+            ),
+            const SizedBox(height: 14),
             Text(
-              'Connect AniList, MyAnimeList, Kitsu, or MangaUpdates to sync this title across one or more trackers.',
+              'No trackers connected',
+              style: context.komaText.subtitle.copyWith(
+                color: koma.textPrimary,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'Connect AniList, MyAnimeList, Kitsu, or MangaUpdates to keep chapter progress, status, and ratings in sync.',
               textAlign: TextAlign.center,
               style: context.komaText.bodySmall.copyWith(
                 color: koma.textMuted,
-                height: 1.4,
+                height: 1.45,
               ),
             ),
-            const SizedBox(height: 16),
+            const SizedBox(height: 20),
             FilledButton(
               style: FilledButton.styleFrom(
                 minimumSize: const Size(double.infinity, 48),
@@ -478,14 +611,7 @@ class _MangaTrackingSheetBodyState extends State<_MangaTrackingSheetBody> {
                   borderRadius: BorderRadius.circular(14),
                 ),
               ),
-              onPressed: () {
-                Navigator.of(context).pop();
-                Navigator.of(context).push(
-                  MaterialPageRoute<void>(
-                    builder: (_) => const IntegrationsScreen(),
-                  ),
-                );
-              },
+              onPressed: _openIntegrations,
               child: const Text('Open Integrations'),
             ),
           ],
@@ -495,58 +621,110 @@ class _MangaTrackingSheetBodyState extends State<_MangaTrackingSheetBody> {
 
     return ConstrainedBox(
       constraints: BoxConstraints(
-        maxHeight: MediaQuery.of(context).size.height * 0.72,
+        maxHeight: MediaQuery.of(context).size.height * 0.74,
       ),
-      child: ListView.separated(
-        shrinkWrap: true,
-        padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
-        itemCount: servicesToShow.length,
-        separatorBuilder: (_, _) => Divider(height: 1, color: dividerColor),
-        itemBuilder: (ctx, index) {
-          final service = servicesToShow[index];
-          final needsReconnect = tracker.accountFor(service)?.connectionState ==
-              TrackerConnectionState.reconnectNeeded;
-          final mapping =
-              tracker.mappingForTracker(widget.bookmarkKey, service);
-          if (mapping == null) {
-            return _UnlinkedRow(
-              service: service,
-              needsReconnect: needsReconnect,
-              onAdd: () => _openSearch(service),
-              onReconnect: _openIntegrations,
-            );
-          }
-          return _LinkedRow(
-            service: service,
-            mapping: mapping,
-            scoreFormat: _effectiveScoreFormat(service, mapping),
-            isConnected: tracker.isConnectedTo(service),
-            needsReconnect: needsReconnect,
-            onReconnect: _openIntegrations,
-            onStatusTap: () => _pickStatus(service, mapping.status),
-            onScoreTap: () => _pickScore(service, mapping),
-            onStartDateTap: () => _pickDate(
-              service,
-              isStart: true,
-              current: mapping.startedAt,
-            ),
-            onFinishDateTap: () => _pickDate(
-              service,
-              isStart: false,
-              current: mapping.completedAt,
-            ),
-            onTogglePrivate: (service == TrackerServiceId.anilist ||
-                    service == TrackerServiceId.kitsu)
-                ? () => _togglePrivate(service, mapping.isPrivate)
-                : null,
-            onStepProgress: (delta) {
-              final next = (mapping.progress + delta).clamp(0, 99999);
-              if (next == mapping.progress) return;
-              unawaited(_stepProgress(service, next));
-            },
-            onUnlink: () => unawaited(_confirmUnlink(service)),
-          );
-        },
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 22),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (var i = 0; i < linkedServices.length; i++) ...[
+              if (i > 0) const SizedBox(height: 12),
+              () {
+                final service = linkedServices[i];
+                final mapping =
+                    tracker.mappingForTracker(widget.bookmarkKey, service)!;
+                final needsReconnect =
+                    tracker.accountFor(service)?.connectionState ==
+                        TrackerConnectionState.reconnectNeeded;
+                return _LinkedTrackerCard(
+                  service: service,
+                  mapping: mapping,
+                  sheetTitle: widget.title,
+                  scoreFormat: _effectiveScoreFormat(service, mapping),
+                  isConnected: tracker.isConnectedTo(service),
+                  needsReconnect: needsReconnect,
+                  onReconnect: _openIntegrations,
+                  onStatusTap: () => _pickStatus(service, mapping.status),
+                  onScoreTap: () => _pickScore(service, mapping),
+                  onStartDateTap: () => _pickDate(
+                    service,
+                    isStart: true,
+                    current: mapping.startedAt,
+                  ),
+                  onFinishDateTap: () => _pickDate(
+                    service,
+                    isStart: false,
+                    current: mapping.completedAt,
+                  ),
+                  onTogglePrivate: (service == TrackerServiceId.anilist ||
+                          service == TrackerServiceId.kitsu)
+                      ? () => _togglePrivate(service, mapping.isPrivate)
+                      : null,
+                  onStepProgress: (delta) {
+                    final next = (mapping.progress + delta).clamp(0, 99999);
+                    if (next == mapping.progress) return;
+                    unawaited(_stepProgress(service, next));
+                  },
+                  onUnlink: () => unawaited(_confirmUnlink(service)),
+                );
+              }(),
+            ],
+            if (availableServices.isNotEmpty) ...[
+              SizedBox(height: linkedServices.isEmpty ? 4 : 18),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
+                child: Text(
+                  linkedServices.isEmpty ? 'Connect a tracker' : 'Add another tracker',
+                  style: context.komaText.label.copyWith(
+                    color: koma.textMuted,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              Container(
+                decoration: BoxDecoration(
+                  color: koma.surface,
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(
+                    color: context.komaHairline(
+                      Colors.white.withValues(alpha: 0.08),
+                    ),
+                  ),
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    for (var i = 0; i < availableServices.length; i++) ...[
+                      if (i > 0)
+                        Divider(
+                          height: 1,
+                          indent: 62,
+                          color: context.komaHairline(
+                            Colors.white.withValues(alpha: 0.06),
+                          ),
+                        ),
+                      () {
+                        final service = availableServices[i];
+                        final needsReconnect =
+                            tracker.accountFor(service)?.connectionState ==
+                                TrackerConnectionState.reconnectNeeded;
+                        return _UnlinkedRow(
+                          service: service,
+                          needsReconnect: needsReconnect,
+                          onAdd: () => _openSearch(service),
+                          onReconnect: _openIntegrations,
+                        );
+                      }(),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+          ],
+        ),
       ),
     );
   }
@@ -569,10 +747,10 @@ class _UnlinkedRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final koma = context.komaColors;
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 12),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
       child: Row(
         children: [
-          TrackerLogo(service: service, size: 36),
+          TrackerLogo(service: service, size: 36, borderRadius: 10),
           const SizedBox(width: 12),
           Expanded(
             child: Column(
@@ -584,9 +762,9 @@ class _UnlinkedRow extends StatelessWidget {
                     color: koma.textPrimary,
                   ),
                 ),
-                const SizedBox(height: 2),
+                const SizedBox(height: 1),
                 Text(
-                  needsReconnect ? 'Session expired · Reconnect' : 'Not linked',
+                  needsReconnect ? 'Session expired' : 'Not linked',
                   style: context.komaText.meta.copyWith(
                     color: needsReconnect ? AppColors.warning : koma.textMuted,
                   ),
@@ -594,20 +772,35 @@ class _UnlinkedRow extends StatelessWidget {
               ],
             ),
           ),
-          OutlinedButton(
-            key: Key(
-              needsReconnect
-                  ? 'tracking_reconnect_${service.id}'
-                  : 'tracking_add_${service.id}',
-            ),
-            style: OutlinedButton.styleFrom(
-              minimumSize: const Size(72, 44),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(12),
+          const SizedBox(width: 8),
+          Material(
+            color: needsReconnect
+                ? AppColors.warning.withValues(alpha: 0.14)
+                : koma.surfaceHigh,
+            borderRadius: BorderRadius.circular(12),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              key: Key(
+                needsReconnect
+                    ? 'tracking_reconnect_${service.id}'
+                    : 'tracking_add_${service.id}',
+              ),
+              onTap: needsReconnect ? onReconnect : onAdd,
+              child: Container(
+                constraints: const BoxConstraints(minWidth: 72, minHeight: 38),
+                padding: const EdgeInsets.symmetric(horizontal: 14),
+                alignment: Alignment.center,
+                child: Text(
+                  needsReconnect ? 'Reconnect' : 'Add',
+                  style: context.komaText.label.copyWith(
+                    fontWeight: FontWeight.w700,
+                    color: needsReconnect
+                        ? AppColors.warning
+                        : koma.textPrimary,
+                  ),
+                ),
               ),
             ),
-            onPressed: needsReconnect ? onReconnect : onAdd,
-            child: Text(needsReconnect ? 'Reconnect' : 'Add'),
           ),
         ],
       ),
@@ -615,10 +808,11 @@ class _UnlinkedRow extends StatelessWidget {
   }
 }
 
-class _LinkedRow extends StatelessWidget {
-  const _LinkedRow({
+class _LinkedTrackerCard extends StatelessWidget {
+  const _LinkedTrackerCard({
     required this.service,
     required this.mapping,
+    required this.sheetTitle,
     required this.scoreFormat,
     required this.isConnected,
     this.needsReconnect = false,
@@ -634,6 +828,7 @@ class _LinkedRow extends StatelessWidget {
 
   final TrackerServiceId service;
   final TrackerMangaMapping mapping;
+  final String sheetTitle;
   final String scoreFormat;
   final bool isConnected;
   final bool needsReconnect;
@@ -646,33 +841,56 @@ class _LinkedRow extends StatelessWidget {
   final ValueChanged<int> onStepProgress;
   final VoidCallback onUnlink;
 
-  String _formatDate(DateTime d) =>
-      '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
-
   @override
   Widget build(BuildContext context) {
     final koma = context.komaColors;
-    final scoreLabel = mapping.score100 > 0
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final cardBorder = context.komaHairline(
+      isDark
+          ? Colors.white.withValues(alpha: 0.08)
+          : Colors.black.withValues(alpha: 0.08),
+    );
+    final controlBorder = context.komaHairline(
+      isDark
+          ? Colors.white.withValues(alpha: 0.10)
+          : Colors.black.withValues(alpha: 0.08),
+    );
+    final hasScore = mapping.score100 > 0;
+    final scoreLabel = hasScore
         ? formatTrackerScore(mapping.score100, scoreFormat)
         : 'Rate';
     final total = mapping.mediaChapters;
-    final progressLabel = (total != null && total > 0)
+    final hasTotal = total != null && total > 0;
+    final ratio = hasTotal ? (mapping.progress / total).clamp(0.0, 1.0) : 0.0;
+    final progressLabel = hasTotal
         ? '${mapping.progress} / $total'
         : 'Ch. ${mapping.progress}';
+    // Avoid repeating the exact same long manga title directly beneath the
+    // sheet subtitle; only show the remote title when it differs.
+    final remoteTitle = mapping.titleSnapshot.trim();
+    final showRemoteTitle = remoteTitle.isNotEmpty &&
+        remoteTitle.toLowerCase() != sheetTitle.trim().toLowerCase();
 
-    return Padding(
+    return Container(
       key: Key('tracking_linked_${service.id}'),
-      padding: const EdgeInsets.symmetric(vertical: 12),
+      padding: const EdgeInsets.fromLTRB(14, 14, 14, 14),
+      decoration: BoxDecoration(
+        color: koma.surface,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: cardBorder),
+      ),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          // Header: official logo + name (+ differing remote title) + unlink action
           Row(
             children: [
-              TrackerLogo(service: service, size: 36),
+              TrackerLogo(service: service, size: 38, borderRadius: 10),
               const SizedBox(width: 12),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
                   children: [
                     Text(
                       service.displayName,
@@ -680,10 +898,10 @@ class _LinkedRow extends StatelessWidget {
                         color: koma.textPrimary,
                       ),
                     ),
-                    if (mapping.titleSnapshot.isNotEmpty) ...[
+                    if (showRemoteTitle) ...[
                       const SizedBox(height: 1),
                       Text(
-                        mapping.titleSnapshot,
+                        remoteTitle,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: context.komaText.meta.copyWith(
@@ -694,62 +912,157 @@ class _LinkedRow extends StatelessWidget {
                   ],
                 ),
               ),
-              IconButton(
-                key: Key('tracking_unlink_${service.id}'),
-                tooltip: 'Unlink ${service.displayName}',
-                onPressed: onUnlink,
-                icon: const Icon(
-                  Icons.link_off_rounded,
-                  size: 20,
-                  color: AppColors.danger,
+              Material(
+                color: AppColors.danger.withValues(alpha: 0.10),
+                borderRadius: BorderRadius.circular(10),
+                clipBehavior: Clip.antiAlias,
+                child: InkWell(
+                  key: Key('tracking_unlink_${service.id}'),
+                  onTap: onUnlink,
+                  child: const Tooltip(
+                    message: 'Unlink tracker',
+                    child: SizedBox(
+                      width: 36,
+                      height: 36,
+                      child: Icon(
+                        Icons.link_off_rounded,
+                        size: 18,
+                        color: AppColors.danger,
+                      ),
+                    ),
+                  ),
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 10),
-          if (needsReconnect) ...[
-            InkWell(
-              key: Key('tracking_reconnect_${service.id}'),
-              borderRadius: BorderRadius.circular(10),
-              onTap: onReconnect,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 4),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
+
+          if (hasTotal) ...[
+            const SizedBox(height: 12),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(999),
+              child: SizedBox(
+                height: 3.5,
+                child: Stack(
+                  fit: StackFit.expand,
                   children: [
-                    const Icon(
-                      Icons.warning_amber_rounded,
-                      size: 16,
-                      color: AppColors.warning,
-                    ),
-                    const SizedBox(width: 6),
-                    Text(
-                      'Session expired · Reconnect',
-                      style: context.komaText.meta.copyWith(
-                        color: AppColors.warning,
-                        fontWeight: FontWeight.w600,
-                      ),
+                    ColoredBox(color: koma.surfaceHigh),
+                    FractionallySizedBox(
+                      alignment: Alignment.centerLeft,
+                      widthFactor: ratio,
+                      child: ColoredBox(color: koma.primary),
                     ),
                   ],
                 ),
               ),
             ),
-            const SizedBox(height: 8),
           ],
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              _SheetActionPill(
-                key: Key('tracking_status_${service.id}'),
-                label: trackerStatusLabel(mapping.status),
-                onTap: isConnected ? onStatusTap : null,
+
+          if (needsReconnect) ...[
+            const SizedBox(height: 10),
+            Material(
+              color: AppColors.warning.withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(12),
+              clipBehavior: Clip.antiAlias,
+              child: InkWell(
+                key: Key('tracking_reconnect_${service.id}'),
+                onTap: onReconnect,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 8,
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(
+                        Icons.warning_amber_rounded,
+                        size: 16,
+                        color: AppColors.warning,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Session expired',
+                          style: context.komaText.meta.copyWith(
+                            color: AppColors.warning,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      Text(
+                        'Reconnect',
+                        style: context.komaText.meta.copyWith(
+                          color: AppColors.warning,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               ),
+            ),
+          ],
+
+          const SizedBox(height: 12),
+
+          // Primary row: Status picker + Chapter stepper
+          Row(
+            children: [
+              Expanded(
+                child: Material(
+                  color: koma.primary.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(12),
+                  clipBehavior: Clip.antiAlias,
+                  child: InkWell(
+                    key: Key('tracking_status_${service.id}'),
+                    onTap: isConnected ? onStatusTap : null,
+                    child: Container(
+                      height: 44,
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: koma.primary.withValues(alpha: 0.28),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            _statusIcon(mapping.status),
+                            size: 16,
+                            color: isConnected ? koma.primary : koma.textMuted,
+                          ),
+                          const SizedBox(width: 7),
+                          Expanded(
+                            child: Text(
+                              trackerStatusLabel(mapping.status),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: context.komaText.label.copyWith(
+                                fontWeight: FontWeight.w700,
+                                color: isConnected
+                                    ? koma.textPrimary
+                                    : koma.textMuted,
+                              ),
+                            ),
+                          ),
+                          Icon(
+                            Icons.keyboard_arrow_down_rounded,
+                            size: 16,
+                            color: koma.textMuted,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
               Container(
+                height: 44,
                 decoration: BoxDecoration(
                   color: koma.surfaceHigh,
-                  borderRadius: BorderRadius.circular(999),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: controlBorder),
                 ),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
@@ -757,60 +1070,103 @@ class _LinkedRow extends StatelessWidget {
                     IconButton(
                       key: Key('tracking_dec_${service.id}'),
                       tooltip: 'Previous chapter',
-                      visualDensity: VisualDensity.compact,
-                      constraints:
-                          const BoxConstraints(minWidth: 40, minHeight: 40),
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints.tightFor(
+                        width: 38,
+                        height: 44,
+                      ),
                       onPressed: (isConnected && mapping.progress > 0)
                           ? () => onStepProgress(-1)
                           : null,
-                      icon: const Icon(Icons.remove_rounded, size: 16),
+                      icon: const Icon(Icons.remove_rounded, size: 17),
                     ),
                     Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 2),
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
                       child: Text(
                         progressLabel,
                         style: context.komaText.label.copyWith(
+                          fontWeight: FontWeight.w700,
                           color: koma.textPrimary,
+                          fontFeatures: const [FontFeature.tabularFigures()],
                         ),
                       ),
                     ),
                     IconButton(
                       key: Key('tracking_inc_${service.id}'),
                       tooltip: 'Next chapter',
-                      visualDensity: VisualDensity.compact,
-                      constraints:
-                          const BoxConstraints(minWidth: 40, minHeight: 40),
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints.tightFor(
+                        width: 38,
+                        height: 44,
+                      ),
                       onPressed: isConnected ? () => onStepProgress(1) : null,
-                      icon: const Icon(Icons.add_rounded, size: 16),
+                      icon: const Icon(Icons.add_rounded, size: 17),
                     ),
                   ],
                 ),
               ),
-              _SheetActionPill(
-                key: Key('tracking_score_${service.id}'),
-                label: scoreLabel,
-                onTap: isConnected ? onScoreTap : null,
-              ),
-              _SheetActionPill(
-                key: Key('tracking_start_${service.id}'),
-                label: mapping.startedAt != null
-                    ? 'Start: ${_formatDate(mapping.startedAt!)}'
-                    : 'Start date',
-                onTap: isConnected ? onStartDateTap : null,
-              ),
-              _SheetActionPill(
-                key: Key('tracking_finish_${service.id}'),
-                label: mapping.completedAt != null
-                    ? 'Finish: ${_formatDate(mapping.completedAt!)}'
-                    : 'Finish date',
-                onTap: isConnected ? onFinishDateTap : null,
-              ),
-              if (onTogglePrivate != null)
-                _SheetActionPill(
-                  key: Key('tracking_private_${service.id}'),
-                  label: mapping.isPrivate ? 'Private' : 'Public',
-                  onTap: isConnected ? onTogglePrivate : null,
+            ],
+          ),
+
+          const SizedBox(height: 8),
+
+          // Balanced 2-row metadata grid (flush left & right, zero ragged wraps)
+          Row(
+            children: [
+              Expanded(
+                child: _MetaTile(
+                  key: Key('tracking_score_${service.id}'),
+                  icon: hasScore
+                      ? Icons.star_rounded
+                      : Icons.star_border_rounded,
+                  label: scoreLabel,
+                  active: hasScore,
+                  tabular: hasScore,
+                  onTap: isConnected ? onScoreTap : null,
                 ),
+              ),
+              if (onTogglePrivate != null) ...[
+                const SizedBox(width: 8),
+                Expanded(
+                  child: _MetaTile(
+                    key: Key('tracking_private_${service.id}'),
+                    icon: mapping.isPrivate
+                        ? Icons.lock_outline_rounded
+                        : Icons.public_rounded,
+                    label: mapping.isPrivate ? 'Private' : 'Public',
+                    active: mapping.isPrivate,
+                    onTap: isConnected ? onTogglePrivate : null,
+                  ),
+                ),
+              ],
+            ],
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: _MetaTile(
+                  key: Key('tracking_start_${service.id}'),
+                  icon: Icons.calendar_today_outlined,
+                  label: mapping.startedAt != null
+                      ? _formatShortDate(mapping.startedAt!)
+                      : 'Start date',
+                  active: mapping.startedAt != null,
+                  onTap: isConnected ? onStartDateTap : null,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _MetaTile(
+                  key: Key('tracking_finish_${service.id}'),
+                  icon: Icons.event_available_outlined,
+                  label: mapping.completedAt != null
+                      ? _formatShortDate(mapping.completedAt!)
+                      : 'Finish date',
+                  active: mapping.completedAt != null,
+                  onTap: isConnected ? onFinishDateTap : null,
+                ),
+              ),
             ],
           ),
         ],
@@ -819,32 +1175,69 @@ class _LinkedRow extends StatelessWidget {
   }
 }
 
-class _SheetActionPill extends StatelessWidget {
-  const _SheetActionPill({
+class _MetaTile extends StatelessWidget {
+  const _MetaTile({
     super.key,
+    required this.icon,
     required this.label,
     required this.onTap,
+    this.active = false,
+    this.tabular = false,
   });
 
+  final IconData icon;
   final String label;
   final VoidCallback? onTap;
+  final bool active;
+  final bool tabular;
 
   @override
   Widget build(BuildContext context) {
     final koma = context.komaColors;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final enabled = onTap != null;
+    final fg = !enabled
+        ? koma.textMuted.withValues(alpha: 0.55)
+        : (active ? koma.textPrimary : koma.textMuted);
+
     return Material(
-      color: koma.surfaceHigh,
-      shape: const StadiumBorder(),
+      color: koma.surfaceHigh.withValues(alpha: active ? 1.0 : 0.72),
+      borderRadius: BorderRadius.circular(11),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-          child: Text(
-            label,
-            style: context.komaText.label.copyWith(
-              color: onTap == null ? koma.textMuted : koma.textPrimary,
+        child: Container(
+          height: 40,
+          padding: const EdgeInsets.symmetric(horizontal: 11),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(11),
+            border: Border.all(
+              color: context.komaHairline(
+                isDark
+                    ? Colors.white.withValues(alpha: active ? 0.12 : 0.08)
+                    : Colors.black.withValues(alpha: active ? 0.10 : 0.06),
+              ),
             ),
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(icon, size: 15, color: active ? koma.primary : fg),
+              const SizedBox(width: 6),
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: context.komaText.meta.copyWith(
+                    fontWeight: active ? FontWeight.w700 : FontWeight.w600,
+                    color: fg,
+                    fontFeatures:
+                        tabular ? const [FontFeature.tabularFigures()] : null,
+                  ),
+                ),
+              ),
+            ],
           ),
         ),
       ),
@@ -897,10 +1290,13 @@ class _SearchBindView extends StatelessWidget {
                 IconButton(
                   tooltip: 'Back',
                   onPressed: onBack,
-                  icon: const Icon(Icons.arrow_back_rounded),
+                  icon: Icon(
+                    Icons.arrow_back_rounded,
+                    color: koma.textPrimary,
+                  ),
                 ),
-                TrackerLogo(service: service, size: 22, borderRadius: 6),
-                const SizedBox(width: 8),
+                TrackerLogo(service: service, size: 24, borderRadius: 6),
+                const SizedBox(width: 10),
                 Expanded(
                   child: Text(
                     'Link ${service.displayName}',
@@ -911,44 +1307,91 @@ class _SearchBindView extends StatelessWidget {
                 ),
               ],
             ),
-            const SizedBox(height: 8),
-            TextField(
-              key: Key('tracking_search_input_${service.id}'),
-              controller: controller,
-              textInputAction: TextInputAction.search,
-              onSubmitted: (_) => onSearch(),
-              decoration: InputDecoration(
-                hintText: 'Search ${service.displayName}',
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(14),
+            const SizedBox(height: 10),
+            Container(
+              height: 44,
+              decoration: BoxDecoration(
+                // Distinct surface against KomaGlassSheet's surfaceHigh fill.
+                color: koma.surface,
+                borderRadius: BorderRadius.circular(22),
+                border: Border.all(
+                  color: context.komaHairline(
+                    Theme.of(context).brightness == Brightness.dark
+                        ? Colors.white.withValues(alpha: 0.10)
+                        : Colors.black.withValues(alpha: 0.08),
+                  ),
                 ),
-                suffixIcon: IconButton(
-                  tooltip: 'Search',
-                  onPressed: searching ? null : onSearch,
-                  icon: const Icon(Icons.search_rounded),
+              ),
+              child: TextField(
+                key: Key('tracking_search_input_${service.id}'),
+                controller: controller,
+                textInputAction: TextInputAction.search,
+                onSubmitted: (_) => onSearch(),
+                style: context.komaText.bodySmall.copyWith(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w500,
+                  color: koma.textPrimary,
+                ),
+                decoration: InputDecoration(
+                  filled: false,
+                  isDense: true,
+                  hintText: 'Search ${service.displayName}...',
+                  hintStyle: context.komaText.bodySmall.copyWith(
+                    fontSize: 14,
+                    color: koma.textMuted.withValues(alpha: 0.8),
+                  ),
+                  prefixIcon: Icon(
+                    Icons.search_rounded,
+                    size: 19,
+                    color: koma.textMuted,
+                  ),
+                  prefixIconConstraints: const BoxConstraints(
+                    minWidth: 40,
+                    minHeight: 44,
+                  ),
+                  suffixIcon: IconButton(
+                    tooltip: 'Search',
+                    onPressed: searching ? null : onSearch,
+                    icon: Icon(
+                      Icons.arrow_forward_rounded,
+                      size: 19,
+                      color: searching ? koma.textMuted : koma.primary,
+                    ),
+                  ),
+                  border: InputBorder.none,
+                  enabledBorder: InputBorder.none,
+                  focusedBorder: InputBorder.none,
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 12,
+                  ),
                 ),
               ),
             ),
             const SizedBox(height: 12),
             if (searching || binding)
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 28),
-                child: CircularProgressIndicator(strokeWidth: 2.5),
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 32),
+                child: KomaCircularProgressIndicator(
+                  size: 28,
+                  strokeWidth: 2.5,
+                  color: koma.primary,
+                ),
               )
             else if (error != null)
               Padding(
-                padding: const EdgeInsets.symmetric(vertical: 20),
+                padding: const EdgeInsets.symmetric(vertical: 24),
                 child: Text(
                   error!,
                   textAlign: TextAlign.center,
                   style: context.komaText.bodySmall.copyWith(
-                    color: koma.textMuted,
+                    color: AppColors.danger,
                   ),
                 ),
               )
             else if (results.isEmpty)
               Padding(
-                padding: const EdgeInsets.symmetric(vertical: 20),
+                padding: const EdgeInsets.symmetric(vertical: 24),
                 child: Text(
                   'No matches found.',
                   style: context.komaText.bodySmall.copyWith(
@@ -958,9 +1401,10 @@ class _SearchBindView extends StatelessWidget {
               )
             else
               Flexible(
-                child: ListView.builder(
+                child: ListView.separated(
                   shrinkWrap: true,
                   itemCount: results.length,
+                  separatorBuilder: (_, _) => const SizedBox(height: 6),
                   itemBuilder: (_, index) {
                     final hit = results[index];
                     final details = [
@@ -969,32 +1413,59 @@ class _SearchBindView extends StatelessWidget {
                       if (hit.totalChapters != null && hit.totalChapters! > 0)
                         '${hit.totalChapters} ch',
                     ].join(' · ');
-                    return ListTile(
-                      key: Key('tracking_result_${service.id}_${hit.remoteId}'),
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 4,
-                        vertical: 4,
-                      ),
-                      leading: SizedBox(
-                        width: 40,
-                        height: 56,
-                        child: CoverImage(url: hit.coverUrl, borderRadius: 8),
-                      ),
-                      title: Text(
-                        hit.title,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: context.komaText.bodySmallStrong,
-                      ),
-                      subtitle: details.isNotEmpty
-                          ? Text(
-                              details,
-                              style: context.komaText.meta.copyWith(
+                    return Material(
+                      color: koma.surface,
+                      borderRadius: BorderRadius.circular(14),
+                      clipBehavior: Clip.antiAlias,
+                      child: InkWell(
+                        key: Key('tracking_result_${service.id}_${hit.remoteId}'),
+                        onTap: () => onSelect(hit),
+                        child: Padding(
+                          padding: const EdgeInsets.all(10),
+                          child: Row(
+                            children: [
+                              SizedBox(
+                                width: 44,
+                                height: 62,
+                                child: CoverImage(
+                                  url: hit.coverUrl,
+                                  borderRadius: 9,
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      hit.title,
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: context.komaText.bodySmallStrong
+                                          .copyWith(color: koma.textPrimary),
+                                    ),
+                                    if (details.isNotEmpty) ...[
+                                      const SizedBox(height: 3),
+                                      Text(
+                                        details,
+                                        style: context.komaText.meta.copyWith(
+                                          color: koma.textMuted,
+                                        ),
+                                      ),
+                                    ],
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Icon(
+                                Icons.add_circle_outline_rounded,
+                                size: 20,
                                 color: koma.textMuted,
                               ),
-                            )
-                          : null,
-                      onTap: () => onSelect(hit),
+                            ],
+                          ),
+                        ),
+                      ),
                     );
                   },
                 ),

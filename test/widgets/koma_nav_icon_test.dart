@@ -92,4 +92,52 @@ void main() {
     await tester.pumpWidget(buildIcon(selected: true, disableAnimations: true));
     expect(tester.binding.transientCallbackCount, 0);
   });
+
+  testWidgets('KomaNavIcon replays on active tab re-tap and paints all 4 kinds cleanly',
+      (tester) async {
+    final theme = AppTheme.pureDark;
+    for (final kind in KomaNavIconKind.values) {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: theme,
+          home: Scaffold(
+            body: Center(
+              child: KomaNavIcon(
+                kind: kind,
+                selected: true,
+                color: theme.colorScheme.primary,
+                knockoutColor: theme.colorScheme.surface,
+                replayTick: 0,
+                size: 24,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: theme,
+          home: Scaffold(
+            body: Center(
+              child: KomaNavIcon(
+                kind: kind,
+                selected: true,
+                color: theme.colorScheme.primary,
+                knockoutColor: theme.colorScheme.surface,
+                replayTick: 1,
+                size: 24,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(tester.binding.transientCallbackCount, greaterThan(0));
+      await tester.pumpAndSettle();
+      expect(tester.binding.transientCallbackCount, 0);
+      expect(tester.takeException(), isNull);
+    }
+  });
 }
