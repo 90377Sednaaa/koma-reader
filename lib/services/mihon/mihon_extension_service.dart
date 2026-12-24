@@ -437,10 +437,6 @@ class MihonExtensionService extends ChangeNotifier {
   static const String _pinnedReposPrefKey = 'mihon_pinned_repos_v1';
   final Map<String, String> _pinnedReposByPkg = {};
 
-  /// Exposed for unit/contract tests.
-  @visibleForTesting
-  Map<String, String> get pinnedReposByPkg => Map.unmodifiable(_pinnedReposByPkg);
-
   /// Normalizes a repo base URL or APK URL to a canonical origin+path prefix
   /// for repo-pinning comparisons.
   static String? normalizeRepoOrigin(String? rawUrl) {
@@ -492,14 +488,6 @@ class MihonExtensionService extends ChangeNotifier {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_pinnedReposPrefKey, jsonEncode(_pinnedReposByPkg));
     } catch (_) {}
-  }
-
-  @visibleForTesting
-  void pinRepoForTesting(String pkg, String repoUrl) {
-    final origin = normalizeRepoOrigin(repoUrl);
-    if (origin != null) {
-      _pinnedReposByPkg[pkg] = origin;
-    }
   }
 
   List<MihonExtension> _installed = [];
@@ -1545,13 +1533,6 @@ class MihonExtensionService extends ChangeNotifier {
       _signaturesByPkg[pkg] = fingerprint;
     }
   }
-
-  /// Short, displayable reason a repository could not be read.
-  static String describeRepositoryFailure(Object error) =>
-      MihonRepoClient(
-        dio: Dio(),
-        fallbackFailureFormatter: describeFailure,
-      ).describeFailure(error);
 
   void _persistSourcesCache() {
     unawaited(

@@ -821,6 +821,7 @@ class _SyncSettingsGroupState extends State<_SyncSettingsGroup> {
 
   Widget _buildSwitchTile(
     BuildContext context, {
+    Key? key,
     required String title,
     required String subtitle,
     required bool value,
@@ -828,6 +829,7 @@ class _SyncSettingsGroupState extends State<_SyncSettingsGroup> {
   }) {
     final koma = context.komaColors;
     return SwitchListTile(
+      key: key,
       contentPadding: EdgeInsets.zero,
       title: Text(
         title,
@@ -956,7 +958,8 @@ class _SyncSettingsGroupState extends State<_SyncSettingsGroup> {
     final koma = context.komaColors;
     // Reads/writes go through the LIVE store shared with the engine -
     // building a separate instance would orphan every preference change.
-    final settings = context.read<TrackerProvider>().settings;
+    final tracker = context.watch<TrackerProvider>();
+    final settings = tracker.settings;
     final catalog = context.watch<CatalogProvider>();
     final sources = catalog.orderedSources;
     final dividerColor = context.komaHairline(
@@ -992,6 +995,47 @@ class _SyncSettingsGroupState extends State<_SyncSettingsGroup> {
               value: settings.autoSyncProgress,
               onChanged: (v) => setState(() => settings.autoSyncProgress = v),
             ),
+            _buildSwitchTile(
+              context,
+              key: const ValueKey('integrations_auto_track_on_save_switch'),
+              title: 'Auto-track when saved',
+              subtitle: 'Automatically link and track newly saved manga',
+              value: settings.autoTrackOnSave,
+              onChanged: (v) => setState(() => settings.autoTrackOnSave = v),
+            ),
+            if (settings.autoTrackOnSave)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(4, 0, 4, 10),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Choose which trackers auto-link on save',
+                      style: TextStyle(
+                        color: koma.textMuted,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        for (final service in TrackerServiceId.values)
+                          _AutoTrackTrackerChip(
+                            service: service,
+                            selected: settings.autoTrackTrackers.contains(service),
+                            connected: tracker.isConnectedTo(service),
+                            onSelected: (enabled) => setState(
+                              () => settings.setAutoTrackTracker(service, enabled),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
             _buildSwitchTile(
               context,
               title: 'Automatically import new AniList manga',
@@ -1540,6 +1584,53 @@ class _AdditionalTrackerRow extends StatelessWidget {
     if (confirmed == true && context.mounted) {
       await context.read<TrackerProvider>().disconnectService(service);
     }
+  }
+}
+
+class _AutoTrackTrackerChip extends StatelessWidget {
+  const _AutoTrackTrackerChip({
+    required this.service,
+    required this.selected,
+    required this.connected,
+    required this.onSelected,
+  });
+
+  final TrackerServiceId service;
+  final bool selected;
+  final bool connected;
+  final ValueChanged<bool> onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    final koma = context.komaColors;
+    final borderColor = selected
+        ? koma.primary.withValues(alpha: 0.7)
+        : context.komaHairline(Colors.white.withValues(alpha: 0.12));
+    return FilterChip(
+      key: ValueKey('auto_track_tracker_${service.id}'),
+      selected: selected,
+      showCheckmark: false,
+      avatar: Opacity(
+        opacity: connected ? 1.0 : 0.45,
+        child: TrackerLogo(service: service, size: 18),
+      ),
+      label: Text(
+        service.shortLabel,
+        style: TextStyle(
+          fontSize: 12.5,
+          fontWeight: FontWeight.w600,
+          color: selected
+              ? koma.textPrimary
+              : (connected ? koma.textMuted : koma.textMuted.withValues(alpha: 0.65)),
+        ),
+      ),
+      backgroundColor: koma.surfaceHigh.withValues(alpha: 0.55),
+      selectedColor: koma.primary.withValues(alpha: 0.16),
+      side: BorderSide(color: borderColor),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      materialTapTargetSize: MaterialTapTargetSize.padded,
+      onSelected: onSelected,
+    );
   }
 }
 

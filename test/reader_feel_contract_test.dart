@@ -32,6 +32,7 @@ void main() {
       expect(FastPageScrollPhysics.maxSettleDurationMs, 600.0);
       expect(FastPageScrollPhysics.zeroVelocityBaseMs, 100.0);
       expect(FastPageScrollPhysics.smoothMinSettleDurationMs, 340.0);
+      expect(FastPageScrollPhysics.balancedMinSettleDurationMs, 240.0);
     });
 
     test('zero-velocity settle is (pageDelta + 1) * 100ms for snappy', () {
@@ -68,6 +69,68 @@ void main() {
           expect(seconds, lessThanOrEqualTo(0.600 + 1e-9));
         }
       }
+    });
+
+    test('balanced settle stays in [240ms, 600ms] and sits between snappy and smooth', () {
+      expect(readerPageTurnFeelFromName('balanced'), ReaderPageTurnFeel.balanced);
+      expect(
+        ReaderPageTurnFeel.balanced.tapTurnDuration,
+        const Duration(milliseconds: 260),
+      );
+      for (final distance in <double>[1, 40, 200, 400]) {
+        for (final velocity in <double>[0, 120, 900, 6000]) {
+          final seconds = FastPageScrollPhysics.computeSettleDurationSeconds(
+            distancePixels: distance,
+            viewportDimension: 400.0,
+            velocity: velocity,
+            feel: ReaderPageTurnFeel.balanced,
+          );
+          expect(seconds, greaterThanOrEqualTo(0.240 - 1e-9));
+          expect(seconds, lessThanOrEqualTo(0.600 + 1e-9));
+        }
+      }
+      final smoothMid = FastPageScrollPhysics.computeSettleDurationSeconds(
+        distancePixels: 300.0,
+        viewportDimension: 400.0,
+        velocity: 1800.0,
+        feel: ReaderPageTurnFeel.smooth,
+      );
+      final balancedMid = FastPageScrollPhysics.computeSettleDurationSeconds(
+        distancePixels: 300.0,
+        viewportDimension: 400.0,
+        velocity: 1800.0,
+        feel: ReaderPageTurnFeel.balanced,
+      );
+      expect(balancedMid, lessThan(smoothMid));
+
+      final snappyZero = FastPageScrollPhysics.computeSettleDurationSeconds(
+        distancePixels: 400.0,
+        viewportDimension: 400.0,
+        velocity: 0.0,
+        feel: ReaderPageTurnFeel.snappy,
+      );
+      final balancedZero = FastPageScrollPhysics.computeSettleDurationSeconds(
+        distancePixels: 400.0,
+        viewportDimension: 400.0,
+        velocity: 0.0,
+        feel: ReaderPageTurnFeel.balanced,
+      );
+      final smoothZero = FastPageScrollPhysics.computeSettleDurationSeconds(
+        distancePixels: 400.0,
+        viewportDimension: 400.0,
+        velocity: 0.0,
+        feel: ReaderPageTurnFeel.smooth,
+      );
+      expect(snappyZero, lessThan(balancedZero));
+      expect(balancedZero, lessThan(smoothZero));
+      expect(
+        ReaderPageTurnFeel.snappy.tapTurnDuration,
+        lessThan(ReaderPageTurnFeel.balanced.tapTurnDuration),
+      );
+      expect(
+        ReaderPageTurnFeel.balanced.tapTurnDuration,
+        lessThan(ReaderPageTurnFeel.smooth.tapTurnDuration),
+      );
     });
   });
 

@@ -129,8 +129,6 @@ class ChapterChainLayout {
   /// `false`.
   final Set<int> chapterGapAfterIndices;
 
-  int get backwardSlotCount => 1;
-
   /// Whether chapter at position [chapterChainIndex] in [chapters] is followed
   /// by a trailing transition/dead-end slot.
   bool hasTrailingTransition(int chapterChainIndex) {

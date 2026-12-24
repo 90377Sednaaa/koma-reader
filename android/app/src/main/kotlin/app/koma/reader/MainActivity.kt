@@ -70,7 +70,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableHighRefreshRate()
+        clearDisplayModeLock()
         if (savedInstanceState == null) {
             pendingRepoUrl = extractAddRepoUrl(intent)
             if (isOpenUpdatesIntent(intent)) {
@@ -177,24 +177,11 @@ class MainActivity : FlutterActivity() {
         } catch (_: Throwable) {}
     }
 
-    private fun enableHighRefreshRate() {
+    private fun clearDisplayModeLock() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
-        val currentDisplay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            display
-        } else {
-            @Suppress("DEPRECATION")
-            windowManager.defaultDisplay
-        } ?: return
-        val currentMode = currentDisplay.mode
-        val bestMode = currentDisplay.supportedModes
-            .filter {
-                it.physicalWidth == currentMode.physicalWidth &&
-                    it.physicalHeight == currentMode.physicalHeight
-            }
-            .maxByOrNull { it.refreshRate } ?: return
-        if (bestMode.modeId != currentMode.modeId) {
-            val params = window.attributes
-            params.preferredDisplayModeId = bestMode.modeId
+        val params = window.attributes
+        if (params.preferredDisplayModeId != 0) {
+            params.preferredDisplayModeId = 0
             window.attributes = params
         }
     }
@@ -423,7 +410,6 @@ class MainActivity : FlutterActivity() {
                 }
             }
         }
-        AutoBackupScheduler.activeChannel = autoBackupChannel
 
         widgetsChannel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
@@ -526,12 +512,6 @@ class MainActivity : FlutterActivity() {
                             )
                         }
                         result.success(shown)
-                    }
-                    "showUpdateErrors" -> {
-                        val count = call.argument<Int>("count") ?: 0
-                        result.success(
-                            LibraryUpdateNotifier.showUpdateErrors(applicationContext, count),
-                        )
                     }
                     "cancel" -> {
                         LibraryUpdateNotifier.cancel(applicationContext)

@@ -67,13 +67,13 @@ void main() {
   });
 
   group('pill nav bar surface (translucency + border)', () {
-    testWidgets('pureDark: fill is opaque, border is a hairline',
+    testWidgets('pureDark: translucent 72% fill with hairline border',
         (tester) async {
       await pumpBar(tester, AppTheme.pureDark);
       final surface = barSurfaceOf(tester);
 
-      // TUNED: with extendBody:true content scrolls behind the pill, so the
-      // fill must be fully opaque -- no ghosting through the interior.
+      // TUNED: translucent 72% dark glass fill lets backdrop hint softly
+      // while the 1px hairline defines the pill edge.
       final gradient = surface.gradient! as LinearGradient;
       final colors = gradient.colors;
       final palette = AppTheme.pureDarkPalette;

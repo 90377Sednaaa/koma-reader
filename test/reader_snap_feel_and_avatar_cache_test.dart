@@ -155,10 +155,48 @@ void main() {
       final reloaded = ReaderPrefsStore();
       await reloaded.load();
       expect(reloaded.pageTurnFeel, ReaderPageTurnFeel.snappy);
+
+      await store.setPageTurnFeel(ReaderPageTurnFeel.balanced);
+      final reloadedBalanced = ReaderPrefsStore();
+      await reloadedBalanced.load();
+      expect(reloadedBalanced.pageTurnFeel, ReaderPageTurnFeel.balanced);
     });
 
     testWidgets(
-      'Page snap feel toggle lives in Profile ReaderSettingsScreen and NOT in ReaderSettingsSheet',
+      'Profile ReaderSettingsScreen selects and persists balanced feel pill',
+      (tester) async {
+        SharedPreferences.setMockInitialValues({});
+        final store = ReaderPrefsStore();
+        await store.load();
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.buildTheme(
+              preset: AppThemePreset.values.first,
+              brightness: Brightness.dark,
+            ),
+            home: ReaderSettingsScreen(readerPrefsStore: store),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.scrollUntilVisible(
+          find.byKey(const ValueKey('profile_reader_page_turn_feel_balanced')),
+          250,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const ValueKey('profile_reader_page_turn_feel_balanced')),
+        );
+        await tester.pumpAndSettle();
+        expect(store.pageTurnFeel, ReaderPageTurnFeel.balanced);
+      },
+    );
+
+    testWidgets(
+      'Page snap feel toggle lives in Profile ReaderSettingsScreen and Page turn feel lives in ReaderSettingsSheet Navigation tab',
       (tester) async {
         SharedPreferences.setMockInitialValues({});
         final store = ReaderPrefsStore();
@@ -257,6 +295,10 @@ void main() {
         );
         await tester.pumpAndSettle();
 
+        await tester.tap(find.text('Navigation'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Page turn feel'), findsOneWidget);
         expect(find.text('Page snap feel'), findsNothing);
       },
     );

@@ -137,6 +137,13 @@ void main() {
     expect(prebufferImageHead(const []), isEmpty);
   });
 
+  test('recommendedPrebufferMaxImages scales with active ImageCache budget', () {
+    const mb = 1024 * 1024;
+    expect(recommendedPrebufferMaxImages(128 * mb), 1);
+    expect(recommendedPrebufferMaxImages(192 * mb), 3);
+    expect(recommendedPrebufferMaxImages(256 * mb), 4);
+  });
+
   test('shouldPrebufferNextChapter returns true within final 5 pages or >= 80%', () {
     expect(shouldPrebufferNextChapter(pageIndex: 0, totalPages: 10), isFalse);
     expect(shouldPrebufferNextChapter(pageIndex: 4, totalPages: 10), isFalse);
@@ -223,6 +230,10 @@ void main() {
 
   testWidgets('approaching end of chapter pre-buffers the next chapter',
       (tester) async {
+    final prevCacheBytes = PaintingBinding.instance.imageCache.maximumSizeBytes;
+    PaintingBinding.instance.imageCache.maximumSizeBytes = 192 << 20;
+    addTearDown(() =>
+        PaintingBinding.instance.imageCache.maximumSizeBytes = prevCacheBytes);
     tester.view.physicalSize = const Size(800, 1600);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -272,6 +283,10 @@ void main() {
 
   testWidgets('a long next chapter is only decoded up to the pre-buffer budget',
       (tester) async {
+    final prevCacheBytes = PaintingBinding.instance.imageCache.maximumSizeBytes;
+    PaintingBinding.instance.imageCache.maximumSizeBytes = 192 << 20;
+    addTearDown(() =>
+        PaintingBinding.instance.imageCache.maximumSizeBytes = prevCacheBytes);
     tester.view.physicalSize = const Size(800, 1600);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -337,6 +352,10 @@ void main() {
 
   testWidgets('opening near chapter start pre-buffers the previous chapter tail',
       (tester) async {
+    final prevCacheBytes = PaintingBinding.instance.imageCache.maximumSizeBytes;
+    PaintingBinding.instance.imageCache.maximumSizeBytes = 192 << 20;
+    addTearDown(() =>
+        PaintingBinding.instance.imageCache.maximumSizeBytes = prevCacheBytes);
     tester.view.physicalSize = const Size(800, 1600);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);

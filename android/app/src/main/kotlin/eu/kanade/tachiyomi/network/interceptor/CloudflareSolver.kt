@@ -120,9 +120,6 @@ object CloudflareSolver {
         null
     }
 
-    /** True when a `cf_clearance` cookie is already stored for [url]. */
-    fun hasClearance(url: String): Boolean = clearanceValue(url) != null
-
     /** Clears any memoized headless failure for [url]'s host. */
     fun clearFailure(url: String) {
         val host = ClearanceUserAgents.hostOf(url).ifEmpty { url }
@@ -520,15 +517,6 @@ object CloudflareSolver {
     private fun isNewClearance(url: String, previous: String?): Boolean {
         val current = clearanceValue(url) ?: return false
         return current != previous
-    }
-
-    private fun originOf(url: String): String {
-        val parsed = url.toHttpUrlOrNull() ?: return url
-        return if (parsed.port == HttpUrl.defaultPort(parsed.scheme)) {
-            "${parsed.scheme}://${parsed.host}"
-        } else {
-            "${parsed.scheme}://${parsed.host}:${parsed.port}"
-        }
     }
 
     /**

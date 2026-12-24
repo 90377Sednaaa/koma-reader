@@ -13,7 +13,7 @@ body:
     id: version
     attributes:
       label: Koma version
-      placeholder: e.g. Stable v1.0.0 (1)
+      placeholder: e.g. Stable v1.1.2 (19)
     validations:
       required: true
 

@@ -10,7 +10,7 @@ import '../../theme/koma_typography.dart';
 const AnimationStyle kKomaSheetAnimationStyle = AnimationStyle(
   curve: KomaSpringCurves.expressiveDefaultSpatial,
   reverseCurve: KomaEasing.emphasizedAccelerate,
-  duration: KomaDurations.medium4,
+  duration: KomaDurations.expressiveSheetEnter, // matches durationSeconds: 0.46
   reverseDuration: KomaDurations.short4,
 );
 

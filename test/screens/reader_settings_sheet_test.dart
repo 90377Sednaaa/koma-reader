@@ -329,6 +329,13 @@ void main() {
     await tester.tap(find.text('Navigation'));
     await tester.pumpAndSettle();
 
+    final balancedBtn =
+        find.byKey(const ValueKey('reader_page_turn_feel_balanced'));
+    await tester.ensureVisible(balancedBtn);
+    await tester.tap(balancedBtn);
+    await tester.pumpAndSettle();
+    expect(lastFeel, ReaderPageTurnFeel.balanced);
+
     final feelBtn = find.byKey(const ValueKey('reader_page_turn_feel_snappy'));
     await tester.ensureVisible(feelBtn);
     await tester.tap(feelBtn);
@@ -344,6 +351,10 @@ void main() {
     final sliderFinder =
         find.byKey(const ValueKey('reader_controls_tap_sensitivity_slider'));
     await tester.ensureVisible(sliderFinder);
+    final labelRect = tester.getRect(find.text('Controls zone'));
+    final sliderRect = tester.getRect(sliderFinder);
+    expect(labelRect.bottom, lessThanOrEqualTo(sliderRect.top));
+    expect(labelRect.width, greaterThan(80));
     final slider = tester.widget<Slider>(sliderFinder);
     slider.onChanged?.call(0.5);
     await tester.pumpAndSettle();

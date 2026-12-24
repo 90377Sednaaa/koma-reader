@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:collection';
 import 'dart:io';
 import 'dart:isolate';
@@ -31,6 +32,7 @@ Future<List<String>?> sliceTallImageNative(
   String path, {
   int maxHeight = kTallStripMaxHeight,
   int tileHeight = kTallStripTileHeight,
+  String? requestId,
   MethodChannel? channel,
 }) async {
   if (path.isEmpty || maxHeight <= 0 || tileHeight <= 0) return null;
@@ -38,16 +40,36 @@ Future<List<String>?> sliceTallImageNative(
     return null;
   }
   try {
-    final result = await (channel ?? _kImageRegionChannel)
-        .invokeListMethod<String>('sliceTallImage', <String, dynamic>{
+    final args = <String, dynamic>{
       'path': path,
       'maxHeight': maxHeight,
       'tileHeight': tileHeight,
-    });
+      'requestId': ?requestId,
+    };
+    final result = await (channel ?? _kImageRegionChannel)
+        .invokeListMethod<String>('sliceTallImage', args);
     if (result == null || result.isEmpty) return null;
     return result;
   } catch (_) {
     return null;
+  }
+}
+
+/// Cancels an in-flight native tall-strip slice request by [requestId].
+/// Safe to call even if the request already completed or ran on a non-Android
+/// host.
+Future<void> cancelSliceImageNative(
+  String requestId, {
+  MethodChannel? channel,
+}) async {
+  if (requestId.isEmpty || !MihonExtensionService.isNativeAndroidHost) return;
+  try {
+    await (channel ?? _kImageRegionChannel).invokeMethod<void>(
+      'cancelSlice',
+      <String, dynamic>{'requestId': requestId},
+    );
+  } catch (_) {
+    // Best-effort cancellation.
   }
 }
 
@@ -183,7 +205,12 @@ class TallStripAwareImage extends StatefulWidget {
 class _TallStripAwareImageState extends State<TallStripAwareImage> {
   List<Uint8List>? _tiles;
   List<String>? _tileFiles;
+  List<Uint8List>? _pendingTiles;
+  List<String>? _pendingTileFiles;
   bool _probing = false;
+  int _probeGeneration = 0;
+  String? _activeSliceRequestId;
+  ScrollPosition? _scrollPosition;
 
   /// Guards the purge-recovery path so a column of failing tiles schedules
   /// exactly one re-probe.
@@ -196,12 +223,82 @@ class _TallStripAwareImageState extends State<TallStripAwareImage> {
   }
 
   @override
+  void dispose() {
+    _probeGeneration++;
+    _cancelActiveSlice();
+    _detachScrollListener();
+    super.dispose();
+  }
+
+  void _cancelActiveSlice() {
+    final requestId = _activeSliceRequestId;
+    _activeSliceRequestId = null;
+    if (requestId != null) {
+      unawaited(cancelSliceImageNative(requestId));
+    }
+  }
+
+  void _detachScrollListener() {
+    _scrollPosition?.isScrollingNotifier.removeListener(_onScrollActivityChanged);
+    _scrollPosition = null;
+  }
+
+  void _onScrollActivityChanged() {
+    final pos = _scrollPosition;
+    if (pos == null || pos.isScrollingNotifier.value) return;
+    _detachScrollListener();
+    if (!mounted) return;
+    final pendingFiles = _pendingTileFiles;
+    final pendingBytes = _pendingTiles;
+    _pendingTileFiles = null;
+    _pendingTiles = null;
+    if (pendingFiles != null || pendingBytes != null) {
+      setState(() {
+        if (pendingFiles != null) _tileFiles = pendingFiles;
+        if (pendingBytes != null) _tiles = pendingBytes;
+      });
+    }
+  }
+
+  void _applyOrDeferTiles({
+    List<String>? tileFiles,
+    List<Uint8List>? tiles,
+  }) {
+    if (!mounted) return;
+    final scrollPos = Scrollable.maybeOf(context)?.position;
+    final isScrolling = scrollPos?.isScrollingNotifier.value ?? false;
+    final defer = isScrolling || Scrollable.recommendDeferredLoadingForContext(context);
+    if (defer && scrollPos != null && isScrolling) {
+      _pendingTileFiles = tileFiles;
+      _pendingTiles = tiles;
+      if (_scrollPosition != scrollPos) {
+        _detachScrollListener();
+        _scrollPosition = scrollPos;
+        scrollPos.isScrollingNotifier.addListener(_onScrollActivityChanged);
+      }
+      return;
+    }
+    _pendingTileFiles = null;
+    _pendingTiles = null;
+    _detachScrollListener();
+    setState(() {
+      if (tileFiles != null) _tileFiles = tileFiles;
+      if (tiles != null) _tiles = tiles;
+    });
+  }
+
+  @override
   void didUpdateWidget(covariant TallStripAwareImage oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.url != widget.url ||
         oldWidget.nativeSourceId != widget.nativeSourceId) {
+      _cancelActiveSlice();
+      _detachScrollListener();
+      _probeGeneration++;
       _tiles = null;
       _tileFiles = null;
+      _pendingTiles = null;
+      _pendingTileFiles = null;
       _probing = false;
       _recoveringMissingTiles = false;
       _syncFromCacheOrProbe();
@@ -283,35 +380,61 @@ class _TallStripAwareImageState extends State<TallStripAwareImage> {
   Future<void> _probeAsync() async {
     if (_probing || widget.url.isEmpty) return;
     _probing = true;
+    final gen = _probeGeneration;
+    final probeUrl = widget.url;
+    final requestId = '${identityHashCode(this)}_${gen}_${probeUrl.hashCode}';
     try {
       final useNative = MihonExtensionService.isNativeAndroidHost;
       if (useNative) {
         final localPath = await _resolveLocalFilePath();
-        if (!mounted || localPath == null) return;
-        final nativeTiles = await sliceTallImageNative(localPath);
-        if (!mounted) return;
-        TallStripCache.putFiles(widget.url, nativeTiles);
+        if (!mounted || gen != _probeGeneration || widget.url != probeUrl || localPath == null) {
+          return;
+        }
+        _activeSliceRequestId = requestId;
+        final nativeTiles = await sliceTallImageNative(
+          localPath,
+          requestId: requestId,
+        );
+        if (_activeSliceRequestId == requestId) {
+          _activeSliceRequestId = null;
+        }
+        if (!mounted || gen != _probeGeneration || widget.url != probeUrl) {
+          return;
+        }
+        TallStripCache.putFiles(probeUrl, nativeTiles);
         if (nativeTiles != null && nativeTiles.isNotEmpty) {
-          setState(() => _tileFiles = nativeTiles);
+          _applyOrDeferTiles(tileFiles: nativeTiles);
         }
         return;
       }
 
       final manager = widget.cacheManager;
       if (manager == null) return;
-      final fileInfo = await manager.getFileFromCache(widget.url);
-      if (!mounted || fileInfo == null) return;
+      final fileInfo = await manager.getFileFromCache(probeUrl);
+      if (!mounted || gen != _probeGeneration || widget.url != probeUrl || fileInfo == null) {
+        return;
+      }
       final bytes = await fileInfo.file.readAsBytes();
-      if (!mounted) return;
+      if (!mounted || gen != _probeGeneration || widget.url != probeUrl) {
+        return;
+      }
       final tiles = await splitTallStripBytesAsync(bytes);
-      TallStripCache.put(widget.url, tiles);
-      if (mounted && tiles != null && tiles.isNotEmpty) {
-        setState(() => _tiles = tiles);
+      if (!mounted || gen != _probeGeneration || widget.url != probeUrl) {
+        return;
+      }
+      TallStripCache.put(probeUrl, tiles);
+      if (tiles != null && tiles.isNotEmpty) {
+        _applyOrDeferTiles(tiles: tiles);
       }
     } catch (_) {
       // Best-effort upgrade; fallback continues rendering normally.
     } finally {
-      _probing = false;
+      if (_activeSliceRequestId == requestId) {
+        _activeSliceRequestId = null;
+      }
+      if (gen == _probeGeneration) {
+        _probing = false;
+      }
     }
   }
 

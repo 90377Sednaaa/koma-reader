@@ -191,15 +191,6 @@ class AppLockService extends ChangeNotifier {
     }
   }
 
-  @visibleForTesting
-  void unlockForTesting() {
-    _isLocked = false;
-    _backgroundedAt = null;
-    _authUnavailable = false;
-    _lastAuthError = null;
-    notifyListeners();
-  }
-
   Future<void> _syncNativeFlag(bool enabled) async {
     try {
       await _channel.invokeMethod<bool>(

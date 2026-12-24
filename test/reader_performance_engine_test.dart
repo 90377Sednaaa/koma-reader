@@ -55,12 +55,13 @@ void main() {
         ],
       );
 
-      expect(started, isEmpty);
-      expect(queue.pendingCount, 3);
+      // While active page 2 loads, only anchor + 1 (p3) is allowed to start.
+      expect(started, ['https://img/p3.jpg']);
+      expect(queue.pendingCount, 2);
 
       // Releasing an unrelated page index must not drop the gate.
       queue.setActivePageLoading(false, pageIndex: 99);
-      expect(started, isEmpty);
+      expect(started, ['https://img/p3.jpg']);
 
       // Releasing the active page drains forward (+1) before backward (-1) and +2.
       queue.setActivePageLoading(false, pageIndex: 2);

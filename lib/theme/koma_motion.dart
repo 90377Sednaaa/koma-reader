@@ -48,6 +48,7 @@ abstract final class KomaDurations {
   static const Duration medium3 = Duration(milliseconds: 350);
   static const Duration medium4 = Duration(milliseconds: 400);
   static const Duration long1 = Duration(milliseconds: 450);
+  static const Duration expressiveSheetEnter = Duration(milliseconds: 460);
   static const Duration long2 = Duration(milliseconds: 500);
   static const Duration long3 = Duration(milliseconds: 550);
   static const Duration long4 = Duration(milliseconds: 600);

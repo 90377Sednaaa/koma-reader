@@ -1,5 +1,3 @@
-import 'dart:collection';
-
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -52,12 +50,6 @@ class SuggestionsPreferences extends ChangeNotifier {
         for (final id in TrackerServiceId.values)
           if (_enabled.contains(id)) id,
       ];
-
-  /// Unmodifiable view of enabled providers in canonical enum order.
-  Set<TrackerServiceId> get enabledProviders =>
-      UnmodifiableSetView<TrackerServiceId>(
-        Set<TrackerServiceId>.from(orderedEnabledProviders),
-      );
 
   bool isEnabled(TrackerServiceId id) => _enabled.contains(id);
 
@@ -129,21 +121,6 @@ class SuggestionsPreferences extends ChangeNotifier {
           if (existing != id) existing,
       };
     }
-    _loaded = true;
-    notifyListeners();
-    await _persist();
-    return true;
-  }
-
-  /// Replaces the enabled provider set. Ignores empty sets and returns `false`.
-  Future<bool> setEnabledProviders(Set<TrackerServiceId> providers) async {
-    final valid = {
-      for (final p in providers)
-        if (p.supportsSuggestions) p,
-    };
-    if (valid.isEmpty) return false;
-    if (setEquals(_enabled, valid)) return true;
-    _enabled = valid;
     _loaded = true;
     notifyListeners();
     await _persist();

@@ -229,9 +229,6 @@ class _UpdatesScreenState extends State<UpdatesScreen> {
                       title: updates.updates.isEmpty
                           ? 'No tracked titles yet'
                           : 'All caught up',
-                      icon: updates.updates.isEmpty
-                          ? Icons.notifications_off_rounded
-                          : Icons.done_all_rounded,
                       subtitle: updates.updates.isEmpty
                           ? 'Save a manga and its chapter updates will show up here.'
                           : 'New releases appear here once they are published.',
@@ -747,14 +744,12 @@ class _EmptyUpdates extends StatelessWidget {
   const _EmptyUpdates({
     required this.title,
     required this.subtitle,
-    required this.icon,
     this.skippedCount = 0,
     this.onOpenSettings,
   });
 
   final String title;
   final String subtitle;
-  final IconData icon;
   final int skippedCount;
   final VoidCallback? onOpenSettings;
 

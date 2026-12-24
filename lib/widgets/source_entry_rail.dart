@@ -25,7 +25,6 @@ class SourceEntryRail extends StatelessWidget {
     this.staggered = false,
     this.enableHero = true,
     this.section,
-    this.heroRegistry,
   });
 
   final List<SourceEntry> entries;
@@ -37,9 +36,6 @@ class SourceEntryRail extends StatelessWidget {
   /// Scopes Hero cover tags to this rail (e.g. 'home-recommended', 'home-latest'),
   /// preventing collisions when the same title appears in multiple rails.
   final String? section;
-
-  /// Legacy registry for backward-compatibility with tests; ignored when [section] is provided.
-  final Set<String>? heroRegistry;
 
   @override
   Widget build(BuildContext context) {

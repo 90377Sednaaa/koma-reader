@@ -359,8 +359,8 @@ class ReaderPrefsStore {
   /// instantaneously (`false`). Default `true`.
   bool get pageTransitions => _pageTransitions;
 
-  /// Paged reader snap/turn feel (`smooth` default silky 60Hz glide, or
-  /// `snappy` Mihon quintic snap).
+  /// Paged reader snap/turn feel (`smooth` default silky 60Hz glide,
+  /// `balanced` crisp mid-speed glide, or `snappy` Mihon quintic snap).
   ReaderPageTurnFeel get pageTurnFeel => _pageTurnFeel;
 
   Future<void> setPageTurnFeel(ReaderPageTurnFeel value) async {

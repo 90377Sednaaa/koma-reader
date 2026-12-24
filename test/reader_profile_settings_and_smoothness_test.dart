@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:koma/models/bookmark.dart';
 import 'package:koma/models/chapter.dart';
 import 'package:koma/models/reader_double_tap_zoom_speed.dart';
+import 'package:koma/models/reader_page_turn_feel.dart';
 import 'package:koma/models/reader_scale_type.dart';
 import 'package:koma/models/reader_tap_zone_layout.dart';
 import 'package:koma/providers/bookmark_provider.dart';
@@ -308,7 +309,10 @@ void main() {
       expect(curve.transform(0.5), closeTo(0.96875, 1e-6));
       expect(curve.transform(1.0), closeTo(1.0, 1e-6));
 
-      const physics = FastPageScrollPhysics(parent: ClampingScrollPhysics());
+      const physics = FastPageScrollPhysics(
+        parent: ClampingScrollPhysics(),
+        feel: ReaderPageTurnFeel.smooth,
+      );
       final metrics = FixedScrollMetrics(
         minScrollExtent: 0.0,
         maxScrollExtent: 1200.0,
@@ -318,7 +322,7 @@ void main() {
         devicePixelRatio: 2.0,
       );
 
-      // Slow release (< 280 dp/s) before halfway snaps smoothly back to page 1 (400px).
+      // Slow release (< 400 dp/s) before halfway snaps smoothly back to page 1 (400px).
       final snapBack = physics.createBallisticSimulation(metrics, 80.0);
       expect(snapBack, isA<ViewPagerQuinticSimulation>());
       final backSim = snapBack! as ViewPagerQuinticSimulation;
@@ -326,7 +330,7 @@ void main() {
       expect(backSim.x(backSim.durationSeconds), closeTo(400.0, 1e-6));
       expect(backSim.isDone(backSim.durationSeconds), isTrue);
 
-      // Brisk flick (> 280 dp/s) commits forward to page 2 (800px) with zero overshoot.
+      // Brisk flick (> 400 dp/s) commits forward to page 2 (800px) with zero overshoot.
       final flickForward = physics.createBallisticSimulation(metrics, 2600.0);
       expect(flickForward, isA<ViewPagerQuinticSimulation>());
       final fwdSim = flickForward! as ViewPagerQuinticSimulation;
@@ -388,16 +392,16 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
     });
 
-    testWidgets('BackdropFilter unmounts after reader chrome fades out',
+    testWidgets('reader chrome uses solid dark surfaces with zero BackdropFilter passes',
         (tester) async {
       await _pumpReader(tester, {'reader_mode': 'ltr'});
       // Chrome starts hidden on chapter open: zero BackdropFilters mounted.
       expect(find.byType(BackdropFilter), findsNothing);
 
-      // Tap center to reveal chrome -> mounts both top/bottom BackdropFilters.
+      // Tap center to reveal chrome -> still zero BackdropFilter GPU blur passes.
       await tester.tapAt(const Offset(200, 400));
       await tester.pump(const Duration(milliseconds: 300));
-      expect(find.byType(BackdropFilter), findsNWidgets(2));
+      expect(find.byType(BackdropFilter), findsNothing);
 
       // Let 3s auto-hide timer + fade-out animation complete.
       await tester.pump(const Duration(seconds: 4));

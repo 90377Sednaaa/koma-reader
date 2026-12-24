@@ -256,10 +256,4 @@ class MihonPreferences {
       }
     } catch (_) {}
   }
-
-  void resetDedupeCache() {
-    _lastPersistedSourcesCache = null;
-    _lastPersistedSignatures = null;
-    _lastPersistedRepoNames = null;
-  }
 }

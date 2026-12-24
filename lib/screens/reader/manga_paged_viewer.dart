@@ -28,8 +28,8 @@ class MihonViewPagerCurve extends Curve {
 /// polynomial curve (`1 - (1 - t)^n`) over a finite, velocity-scaled duration.
 ///
 /// Uses `exponent = 5` (AndroidX `ViewPager` / Mihon `DirectionalViewPager`
-/// quintic `(t - 1)^5 + 1`) for both [ReaderPageTurnFeel.smooth] and
-/// [ReaderPageTurnFeel.snappy], differentiated by their settle duration window.
+/// quintic `(t - 1)^5 + 1`) for all [ReaderPageTurnFeel] presets,
+/// differentiated by their settle duration window.
 class ViewPagerQuinticSimulation extends Simulation {
   ViewPagerQuinticSimulation({
     required this.start,
@@ -114,7 +114,12 @@ class FastPageScrollPhysics extends PageScrollPhysics {
   /// feathering tail cleanly across 20+ frames on 60Hz displays.
   static const double smoothMinSettleDurationMs = 340.0;
 
-  /// Selected page-turn feel (`smooth` default or `snappy` Mihon quintic).
+  /// Minimum settle floor in milliseconds for [ReaderPageTurnFeel.balanced]
+  /// (~14–15 frames on 60Hz displays), tighter than `smooth` (340 ms) without
+  /// `snappy`'s 16 ms floor.
+  static const double balancedMinSettleDurationMs = 240.0;
+
+  /// Selected page-turn feel (`smooth` default, `balanced`, or `snappy`).
   final ReaderPageTurnFeel feel;
 
   /// Optional provider returning the page index (`mCurItem`) at which the
@@ -182,6 +187,8 @@ class FastPageScrollPhysics extends PageScrollPhysics {
   ///
   /// - [ReaderPageTurnFeel.smooth]: glides smoothly across 340–600 ms without
   ///   a zero-velocity drop-off cliff or abrupt fast-flick snaps.
+  /// - [ReaderPageTurnFeel.balanced]: crisp mid-speed glide across 240–600 ms
+  ///   with a shorter Mihon deceleration tail.
   /// - [ReaderPageTurnFeel.snappy]: exact AndroidX `ViewPager.smoothScrollTo`
   ///   timing (`(pageDelta + 1) * 100 ms` at zero velocity, 16–600 ms clamp).
   static double computeSettleDurationSeconds({
@@ -199,24 +206,40 @@ class FastPageScrollPhysics extends PageScrollPhysics {
 
     final speed = velocity.abs();
     final double durationMs;
-    if (feel == ReaderPageTurnFeel.smooth) {
-      if (speed > 1.0) {
-        durationMs = 4.5 * (1000.0 * (distance / speed)).roundToDouble();
-      } else {
-        final pageDelta = dx / viewportDimension;
-        durationMs = smoothMinSettleDurationMs + pageDelta * 140.0;
-      }
-      return durationMs.clamp(smoothMinSettleDurationMs, maxSettleDurationMs) /
-          1000.0;
+    switch (feel) {
+      case ReaderPageTurnFeel.smooth:
+        if (speed > 1.0) {
+          durationMs = 4.5 * (1000.0 * (distance / speed)).roundToDouble();
+        } else {
+          final pageDelta = dx / viewportDimension;
+          durationMs = smoothMinSettleDurationMs + pageDelta * 140.0;
+        }
+        return durationMs.clamp(
+              smoothMinSettleDurationMs,
+              maxSettleDurationMs,
+            ) /
+            1000.0;
+      case ReaderPageTurnFeel.balanced:
+        if (speed > 1.0) {
+          durationMs = 4.0 * (1000.0 * (distance / speed)).roundToDouble();
+        } else {
+          final pageDelta = dx / viewportDimension;
+          durationMs = balancedMinSettleDurationMs + pageDelta * 120.0;
+        }
+        return durationMs.clamp(
+              balancedMinSettleDurationMs,
+              maxSettleDurationMs,
+            ) /
+            1000.0;
+      case ReaderPageTurnFeel.snappy:
+        if (speed > 1.0) {
+          durationMs = 4.0 * (1000.0 * (distance / speed)).roundToDouble();
+        } else {
+          final pageDelta = dx / viewportDimension;
+          durationMs = (pageDelta + 1.0) * zeroVelocityBaseMs;
+        }
+        return durationMs.clamp(16.0, maxSettleDurationMs) / 1000.0;
     }
-
-    if (speed > 1.0) {
-      durationMs = 4.0 * (1000.0 * (distance / speed)).roundToDouble();
-    } else {
-      final pageDelta = dx / viewportDimension;
-      durationMs = (pageDelta + 1.0) * zeroVelocityBaseMs;
-    }
-    return durationMs.clamp(16.0, maxSettleDurationMs) / 1000.0;
   }
 
   @override

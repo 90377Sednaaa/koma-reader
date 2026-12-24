@@ -3407,55 +3407,6 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
                                 initialPage: resumePage,
                               );
                             },
-                      // Long-press actions write through the active source's
-                      // bookmark key; unsaved titles land in the local tier.
-                      onPinChapter: activeEntry == null
-                          ? null
-                          : (chapter) => bookmarks.setPinnedChapter(
-                                key: bookmarkKey,
-                                chapterId: chapter.id,
-                                chapterIndex:
-                                    chaptersForSource.indexOf(chapter),
-                              ),
-                      onClearPin: activeEntry == null
-                          ? null
-                          : () =>
-                              bookmarks.clearPin(key: bookmarkKey),
-                      onToggleChapterRead: activeEntry == null
-                          ? null
-                          : (chapter) => bookmarks.setChaptersRead(
-                                key: bookmarkKey,
-                                chapterIds: [chapter.id],
-                                read: !(bookmarks
-                                        .progressFor(bookmarkKey)
-                                        ?.isChapterCompleted(chapter.id) ??
-                                    false),
-                                chapterNumbersById: {
-                                  for (final c in chaptersForSource)
-                                    c.id: c.number,
-                                },
-                              ),
-                      onMarkEarlierRead: activeEntry == null
-                          ? null
-                          : (chapter) {
-                              final scope = visibleChapters.isNotEmpty
-                                  ? visibleChapters
-                                  : chaptersForSource;
-                              final pressed = scope.indexOf(chapter);
-                              if (pressed <= 0) return;
-                              bookmarks.setChaptersRead(
-                                key: bookmarkKey,
-                                chapterIds: [
-                                  for (var i = 0; i < pressed; i++)
-                                    scope[i].id,
-                                ],
-                                read: true,
-                                chapterNumbersById: {
-                                  for (final c in chaptersForSource)
-                                    c.id: c.number,
-                                },
-                              );
-                            },
                     ),
                     const SizedBox(height: 26),
                     if (_similarLoading) ...[

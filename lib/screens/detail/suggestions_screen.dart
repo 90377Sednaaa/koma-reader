@@ -31,22 +31,6 @@ Iterable<String> _suggestionTitleCandidates(MangaSuggestion suggestion) => [
       ...suggestion.metadata.synonyms,
     ];
 
-/// Returns true when any localized title or synonym on [suggestion] matches an
-/// entry in [savedNormalizedTitles] (normalized via [normalizeTitleForMatch]).
-bool isSuggestionInLibrary(
-  MangaSuggestion suggestion,
-  Set<String> savedNormalizedTitles,
-) {
-  if (savedNormalizedTitles.isEmpty) return false;
-  for (final candidate in _suggestionTitleCandidates(suggestion)) {
-    final norm = normalizeTitleForMatch(candidate);
-    if (norm.isNotEmpty && savedNormalizedTitles.contains(norm)) {
-      return true;
-    }
-  }
-  return false;
-}
-
 /// Finds a saved [Bookmark] matching any localized title or synonym of
 /// [suggestion] in [bookmarksByNormalizedTitle].
 Bookmark? findBookmarkedSuggestion(

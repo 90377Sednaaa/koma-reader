@@ -12,6 +12,7 @@ import 'package:koma/models/chapter.dart';
 import 'package:koma/models/reader_background_color.dart';
 import 'package:koma/models/reader_color_filter.dart';
 import 'package:koma/models/reader_mode.dart';
+import 'package:koma/models/reader_page_turn_feel.dart';
 import 'package:koma/models/reader_scale_type.dart';
 import 'package:koma/providers/bookmark_provider.dart';
 import 'package:koma/screens/reader/edge_slots.dart';
@@ -103,6 +104,7 @@ void main() {
           distancePixels: 400.0,
           viewportDimension: 400.0,
           velocity: 0.0,
+          feel: ReaderPageTurnFeel.snappy,
         ),
         closeTo(0.200, 1e-6),
       );
@@ -112,6 +114,7 @@ void main() {
           distancePixels: 160.0,
           viewportDimension: 400.0,
           velocity: 0.0,
+          feel: ReaderPageTurnFeel.snappy,
         ),
         closeTo(0.140, 1e-6),
       );
@@ -121,6 +124,7 @@ void main() {
           distancePixels: 280.0,
           viewportDimension: 400.0,
           velocity: 600.0,
+          feel: ReaderPageTurnFeel.snappy,
         ),
         closeTo(0.600, 1e-6),
       );
@@ -129,6 +133,7 @@ void main() {
         distancePixels: 300.0,
         viewportDimension: 400.0,
         velocity: 8000.0,
+        feel: ReaderPageTurnFeel.snappy,
       );
       expect(fastDuration, lessThan(0.150));
       expect(fastDuration, greaterThanOrEqualTo(0.016));

@@ -162,7 +162,7 @@ void main() {
     await tester.pumpAndSettle();
 
     // Reopen sheet
-    await tester.tap(find.byIcon(Icons.tune_rounded).first);
+    await tester.tap(find.byKey(const ValueKey('search_filter_button')));
     await tester.pumpAndSettle();
 
     expect(find.text('1 active'), findsOneWidget);

@@ -1124,20 +1124,23 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet>
                 ),
               ),
               _buildDivider(),
-              _buildSliderRow(
-                sliderKey: const ValueKey('reader_controls_tap_sensitivity_slider'),
-                icon: Icons.touch_app_outlined,
-                label: 'Controls zone',
-                value: _controlsTapSensitivity,
-                min: kMinControlsTapSensitivity,
-                max: kMaxControlsTapSensitivity,
-                divisions: 8,
-                valueLabel: '${(_controlsTapSensitivity * 100).round()}%',
-                colors: colors,
-                onChanged: (v) {
-                  setState(() => _controlsTapSensitivity = v);
-                  widget.onControlsTapSensitivityChanged?.call(v);
-                },
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
+                child: _buildSliderRow(
+                  sliderKey: const ValueKey('reader_controls_tap_sensitivity_slider'),
+                  icon: Icons.touch_app_outlined,
+                  label: 'Controls zone',
+                  value: _controlsTapSensitivity,
+                  min: kMinControlsTapSensitivity,
+                  max: kMaxControlsTapSensitivity,
+                  divisions: 8,
+                  valueLabel: '${(_controlsTapSensitivity * 100).round()}%',
+                  colors: colors,
+                  onChanged: (v) {
+                    setState(() => _controlsTapSensitivity = v);
+                    widget.onControlsTapSensitivityChanged?.call(v);
+                  },
+                ),
               ),
             ],
           ),
@@ -1192,45 +1195,51 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet>
     required KomaColors colors,
     required ValueChanged<double> onChanged,
   }) {
-    return Row(
-      children: [
-        Icon(icon, size: 20, color: colors.textMuted),
-        const SizedBox(width: 12),
-        SizedBox(
-          width: 62,
-          child: Text(
-            label,
-            maxLines: 1,
-            softWrap: false,
-            overflow: TextOverflow.ellipsis,
-            style: context.komaText.bodySmallStrong,
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Icon(icon, size: 18, color: colors.textMuted),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: context.komaText.bodySmallStrong.copyWith(
+                    color: colors.textPrimary,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                valueLabel,
+                textAlign: TextAlign.end,
+                maxLines: 1,
+                softWrap: false,
+                style: context.komaText.label.copyWith(
+                  fontWeight: FontWeight.w700,
+                  color: colors.textMuted,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
+            ],
           ),
-        ),
-        Expanded(
-          child: Slider(
+          Slider(
             key: sliderKey,
+            padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 2),
             value: value.clamp(min, max),
             min: min,
             max: max,
             divisions: divisions,
             onChanged: onChanged,
           ),
-        ),
-        SizedBox(
-          width: 44,
-          child: Text(
-            valueLabel,
-            textAlign: TextAlign.end,
-            maxLines: 1,
-            softWrap: false,
-            style: context.komaText.label.copyWith(
-              fontWeight: FontWeight.w700,
-              color: colors.textMuted,
-              fontFeatures: const [FontFeature.tabularFigures()],
-            ),
-          ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 }

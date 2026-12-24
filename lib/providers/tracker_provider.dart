@@ -256,7 +256,7 @@ class TrackerProvider extends ChangeNotifier {
           (!_unmappedKeys.contains(event.key) && await _hasMapping(event.key));
       if (hasMapping) {
         await _sync.handleProgressEvent(uid, event).catchError((_) {});
-      } else {
+      } else if (_settings.isAutoTrackEnabledFor(TrackerServiceId.anilist)) {
         final row = _bookmarks?.progressFor(event.key);
         if (row != null && row.title.isNotEmpty) {
           final mediaId = await _resolveAniListMediaId(
@@ -302,19 +302,97 @@ class TrackerProvider extends ChangeNotifier {
   }
 
   Future<void> _onBookmarkSaved(String key) async {
-    if (!isConnected || !_settings.autoSyncProgress) return;
-    if (_mappingsByKey.containsKey(key)) return;
+    if (!hasAnyConnectedTracker || !_settings.autoTrackOnSave) return;
     final row = _bookmarks?.progressFor(key);
     if (row == null || row.title.isEmpty) return;
-    final mediaId = await _resolveAniListMediaId(
-      row.title,
-      null,
-      sourceId: row.sourceId,
-      sourceKey: row.sourceKey,
+
+    final tasks = <Future<void>>[];
+
+    if (isConnectedTo(TrackerServiceId.anilist) &&
+        _settings.isAutoTrackEnabledFor(TrackerServiceId.anilist) &&
+        !_mappingsByKey.containsKey(key)) {
+      tasks.add(() async {
+        final mediaId = await _resolveAniListMediaId(
+          row.title,
+          null,
+          sourceId: row.sourceId,
+          sourceKey: row.sourceKey,
+        );
+        if (mediaId == null) return;
+        final created = await _trackBookmark(key, mediaId);
+        if (created != null) _unmappedKeys.remove(key);
+      }().catchError((_) {}));
+    }
+
+    for (final service in _secondaryServices) {
+      if (!isConnectedTo(service) ||
+          !_settings.isAutoTrackEnabledFor(service) ||
+          (_mappingsByTracker[service]?.containsKey(key) ?? false)) {
+        continue;
+      }
+      tasks.add(() async {
+        final match = await _resolveSecondaryAutoTrackMatch(
+          service,
+          row.title,
+          sourceId: row.sourceId,
+          sourceKey: row.sourceKey,
+        );
+        if (match == null) return;
+        await bindTrackerToBookmark(
+          service: service,
+          bookmarkKey: key,
+          target: match,
+        );
+      }().catchError((_) {}));
+    }
+
+    if (tasks.isNotEmpty) {
+      await Future.wait(tasks);
+    }
+  }
+
+  Future<TrackerSearchResult?> _resolveSecondaryAutoTrackMatch(
+    TrackerServiceId service,
+    String title, {
+    String? sourceId,
+    String? sourceKey,
+  }) async {
+    final candidates = await _candidateQueriesForAutoTrack(
+      title,
+      sourceId: sourceId,
+      sourceKey: sourceKey,
     );
-    if (mediaId == null) return;
-    final created = await _trackBookmark(key, mediaId);
-    if (created != null) _unmappedKeys.remove(key);
+    if (candidates.isEmpty) return null;
+    final target = TitleCluster(candidates);
+    try {
+      TrackerSearchResult? bestOverall;
+      var bestOverallScore = 0.0;
+      for (final query in candidates) {
+        final folded = foldTypographicPunctuation(query);
+        if (folded.trim().isEmpty) continue;
+        final results = await searchTrackerManga(service, folded);
+        if (results.isEmpty) continue;
+        TrackerSearchResult? best;
+        var bestScore = 0.0;
+        for (final hit in results) {
+          final cluster = TitleCluster([hit.title]);
+          if (cluster.normalizedMatches(target)) return hit;
+          final score = cluster.fuzzyScoreAgainst(target);
+          if (score > bestScore) {
+            bestScore = score;
+            best = hit;
+          }
+        }
+        if (bestScore > bestOverallScore) {
+          bestOverallScore = bestScore;
+          bestOverall = best;
+        }
+        if (bestOverallScore >= 0.9) break;
+      }
+      return bestOverallScore >= 0.9 ? bestOverall : null;
+    } catch (_) {
+      return null;
+    }
   }
 
   Future<bool> _hasMapping(String bookmarkKey) async {

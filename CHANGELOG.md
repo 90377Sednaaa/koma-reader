@@ -4,6 +4,26 @@ All notable user-facing changes to Koma are documented in this file.
 
 ## [Unreleased]
 
+## [1.1.2] - 2026-12-24
+
+### Added
+- **Opt-in `Balanced` page-turn feel:** Added a third **Balanced** option (`240 ms` settle floor, `4.0×` velocity scaling, `260 ms` tap turns) alongside the untouched default **Smooth** (`340 ms` / `4.5×` / `360 ms`) and **Snappy** (`16 ms` / `4.0×` / `200 ms`) presets in both Reader Settings and Profile → Reader Settings.
+- **Per-tracker auto-track on save:** Added an **Auto-track when saved** toggle in **Integrations** with per-tracker chips (**AniList**, **MyAnimeList**, **Kitsu**, **MangaUpdates**) so you can pick exactly which connected trackers automatically link when saving a title to your library.
+- **Direct Reading History resume:** Tapping the play button on a Reading History entry now launches the reader directly (falling back to the series page when the source is unavailable).
+- **Android 14+ predictive back & crash log redaction:** Enabled `android:enableOnBackInvokedCallback="true"` with `PopScope` predictive back and non-blocking exit progress flushing, plus automatic redaction of bearer tokens, cookies, JWTs, secrets, URL paths/queries, and device paths in exported crash logs.
+
+### Improved
+- **Discover source browse view:** Redesigned single-source browsing with a compact header (source switcher, search, grid/list layout toggle, and overflow menu), quick **Popular**, **Latest**, and **Filter** pills, and list-mode shimmer skeletons.
+- **WebView header & performance:** Compacted the in-app WebView header to show the source title and scheme-stripped URL (tap to inspect or copy the full URL), streamlined trailing toolbar actions, applied the theme surface background up front, and throttled progress and title updates.
+- **Homepage & Feed shimmer skeletons:** Upgraded shimmer contrast across Light, Dark, and AMOLED themes (preserving the `#000000` AMOLED base and respecting Reduced Motion), added shimmer skeletons to unified Feed loading cards, and matched the Home skeleton to the live layout.
+- **Reader smoothness, GPU efficiency & memory budgeting:** Removed dual `BackdropFilter` GPU blur passes from reader top/bottom bars (using clean `90%` opaque dark surfaces), aligned sheet entrance animation duration (`460 ms`) with its spring physics, cleared hardcoded high-refresh display-mode locking so Android/LTPO adapts dynamically, narrowed `ThemeProvider` rebuilds in `ReaderScreen` via `context.select`, deferred `immersiveSticky` until route entry completes, and scaled chapter prebuffering to the active `ImageCache` budget.
+- **Tall-strip tiling, prefetch & scrubber responsiveness:** Added ref-counted native `cancelSlice` cancellation and unconditional JPEG tile output on `koma/image_region`, deferred tall-strip layout swaps while scrolling, unblocked one slot for `anchor + 1` during active page loads, upgraded `MihonReaderSlider` to live preview during drags and commit on release, tightened zoomed edge-drag deadzone (`18 px → 10 px`) with `VelocityTracker` velocity continuity, and handed zoomed vertical fling overflow smoothly to the chapter strip.
+- **Security, APK hygiene & cleanup:** Set `android:allowBackup="false"` and `android:usesCleartextTraffic="false"` in `AndroidManifest.xml`, kept README-only `assets/logo/koma_logo.svg` out of the APK bundle, switched the MangaDex User-Agent to use `BuildConfig.VERSION_NAME`, removed unused dead files and helpers, and consolidated duplicate Dart and Kotlin test suites.
+
+### Fixed
+- **Home Feed "See all" Latest redirect:** Tapping **See all** on a **Latest** rail now opens Discover on the **Latest** feed instead of defaulting back to **Popular**.
+- **Reader settings slider truncation:** Stacked slider labels and tabular values above full-width tracks so controls like **Controls zone** no longer truncate or overflow on narrow screens.
+
 ## [1.1.1] - 2026-12-22
 
 ### Added

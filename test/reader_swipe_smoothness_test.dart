@@ -18,7 +18,6 @@ import 'package:koma/screens/reader/reader_screen.dart';
 import 'package:koma/services/chapter_source.dart';
 import 'package:koma/services/bookmark_store.dart';
 import 'package:koma/services/local_progress_store.dart';
-import 'package:koma/widgets/app_loader.dart';
 
 class _FakeFirestore extends BookmarkStore {
   @override
@@ -335,7 +334,6 @@ void main() {
         child: placeholder,
       ),
     );
-    expect(find.byType(DotsLoader), findsNothing);
     expect(find.byType(ReaderPageLoading), findsOneWidget);
   });
 

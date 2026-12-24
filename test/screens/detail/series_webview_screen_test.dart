@@ -91,6 +91,9 @@ class _FakeWebViewController extends PlatformWebViewController {
   Future<void> setUserAgent(String? userAgent) async {}
 
   @override
+  Future<void> setBackgroundColor(Color color) async {}
+
+  @override
   Future<void> loadRequest(LoadRequestParams params) async {
     state.currentUrlValue ??= params.uri.toString();
   }
@@ -209,7 +212,9 @@ void main() {
     );
 
     state.currentUrlValue = 'https://example.com/chapter/42';
-    await tester.tap(find.byTooltip('Open in browser'));
+    await tester.tap(find.byKey(const ValueKey('webview_overflow_menu')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Open in browser'));
     await tester.pumpAndSettle();
 
     expect(launched, Uri.parse('https://example.com/chapter/42'));
@@ -228,19 +233,39 @@ void main() {
     );
 
     state.currentUrlValue = 'about:blank';
-    await tester.tap(find.byTooltip('Open in browser'));
+    await tester.tap(find.byKey(const ValueKey('webview_overflow_menu')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Open in browser'));
     await tester.pumpAndSettle();
 
     expect(launched, Uri.parse('https://example.com/series/one-piece'));
     expect(find.text('Could not open in browser.'), findsOneWidget);
   });
 
-  testWidgets('Reload button triggers controller reload', (tester) async {
+  testWidgets('Reload menu item triggers controller reload', (tester) async {
     await pushWebView(tester);
 
-    await tester.tap(find.byTooltip('Reload'));
+    await tester.tap(find.byKey(const ValueKey('webview_overflow_menu')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Reload'));
     await tester.pumpAndSettle();
 
     expect(state.reloadCalls, 1);
+  });
+
+  testWidgets('tapping header displays full URL sheet', (tester) async {
+    await pushWebView(
+      tester,
+      url: Uri.parse('https://mangafire.to/manga/one-piece-12345'),
+    );
+
+    await tester.tap(find.byKey(const ValueKey('webview_url_header')));
+    await tester.pumpAndSettle();
+
+    expect(
+      find.text('https://mangafire.to/manga/one-piece-12345'),
+      findsOneWidget,
+    );
+    expect(find.text('Copy URL'), findsOneWidget);
   });
 }

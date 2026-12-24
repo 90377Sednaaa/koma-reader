@@ -19,8 +19,8 @@ import 'home/home_screen.dart';
 import 'profile/profile_screen.dart';
 import 'updates/updates_screen.dart';
 
-/// Main navigation shell: Home, Search and Library tabs kept alive in an
-/// [IndexedStack], with a custom animated pill navigation bar.
+/// Main navigation shell: Home, Library, Updates, and Profile tabs kept alive
+/// in an [IndexedStack], with a custom animated pill navigation bar.
 class HomeShell extends StatefulWidget {
   const HomeShell({super.key});
 
@@ -37,7 +37,7 @@ class _HomeShellState extends State<HomeShell>
 
   /// Tabs that have been visited at least once. Unvisited tabs stay unmounted
   /// on cold boot so Home owns Frame 0 without paying the widget/prefs cost of
-  /// Search, Library, and Profile up front; once visited, each tab stays alive.
+  /// Library, Updates, and Profile up front; once visited, each tab stays alive.
   final Set<int> _mountedTabs = {0};
   final List<Widget?> _builtTabs = List<Widget?>.filled(4, null);
   Timer? _postHomeTimer;

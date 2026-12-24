@@ -4,12 +4,13 @@ import '../../theme/app_theme.dart';
 /// Material 3 reader page slider with a gapped thick pill track, vertical
 /// handle thumb, accent page pill while scrubbing, and bidirectional RTL
 /// manga support.
-class MihonReaderSlider extends StatelessWidget {
+class MihonReaderSlider extends StatefulWidget {
   const MihonReaderSlider({
     super.key,
     required this.pageIndex,
     required this.totalPages,
     required this.onPageChanged,
+    this.onPreviewChanged,
     this.onChangeStart,
     this.onChangeEnd,
     this.isRtl = false,
@@ -19,20 +20,39 @@ class MihonReaderSlider extends StatelessWidget {
   final int pageIndex;
   final int totalPages;
   final ValueChanged<int> onPageChanged;
+  final ValueChanged<int?>? onPreviewChanged;
   final ValueChanged<double>? onChangeStart;
   final ValueChanged<double>? onChangeEnd;
   final bool isRtl;
   final Color? accentColor;
 
   @override
+  State<MihonReaderSlider> createState() => _MihonReaderSliderState();
+}
+
+class _MihonReaderSliderState extends State<MihonReaderSlider> {
+  double? _dragValue;
+
+  @override
+  void didUpdateWidget(covariant MihonReaderSlider oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.totalPages != widget.totalPages || widget.totalPages <= 1) {
+      _dragValue = null;
+    }
+  }
+
+  int _roundPage(double value) => value.round().clamp(0, widget.totalPages - 1);
+
+  @override
   Widget build(BuildContext context) {
-    if (totalPages <= 1) {
+    if (widget.totalPages <= 1) {
       return const SizedBox.shrink();
     }
 
-    final maxVal = (totalPages - 1).toDouble();
-    final currentVal = pageIndex.toDouble().clamp(0.0, maxVal);
-    final accent = accentColor ?? context.komaColors.primary;
+    final maxVal = (widget.totalPages - 1).toDouble();
+    final currentVal =
+        (_dragValue ?? widget.pageIndex.toDouble()).clamp(0.0, maxVal);
+    final accent = widget.accentColor ?? context.komaColors.primary;
     final onAccent = accent.computeLuminance() > 0.5
         ? const Color(0xFF101216)
         : Colors.white;
@@ -72,20 +92,30 @@ class MihonReaderSlider extends StatelessWidget {
         value: currentVal,
         min: 0.0,
         max: maxVal,
-        divisions: totalPages > 1 ? totalPages - 1 : null,
+        divisions: widget.totalPages > 1 ? widget.totalPages - 1 : null,
         label: '${currentVal.round() + 1}',
-        onChangeStart: onChangeStart,
-        onChangeEnd: onChangeEnd,
+        onChangeStart: (v) {
+          setState(() => _dragValue = v);
+          widget.onPreviewChanged?.call(_roundPage(v));
+          widget.onChangeStart?.call(v);
+        },
         onChanged: (v) {
-          final target = v.round().clamp(0, totalPages - 1);
-          if (target != pageIndex) {
-            onPageChanged(target);
+          setState(() => _dragValue = v);
+          widget.onPreviewChanged?.call(_roundPage(v));
+        },
+        onChangeEnd: (v) {
+          final target = _roundPage(v);
+          setState(() => _dragValue = null);
+          widget.onPreviewChanged?.call(null);
+          if (target != widget.pageIndex) {
+            widget.onPageChanged(target);
           }
+          widget.onChangeEnd?.call(v);
         },
       ),
     );
 
-    if (isRtl) {
+    if (widget.isRtl) {
       return Directionality(
         textDirection: TextDirection.rtl,
         child: slider,

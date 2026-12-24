@@ -624,7 +624,7 @@ class ReaderPageRetryView extends StatelessWidget {
             style: TextStyle(color: readerMuted, fontSize: 12.5),
           ),
           const SizedBox(height: 14),
-          ReaderRetryPill(key: buttonKey),
+          _ReaderRetryPill(key: buttonKey),
         ],
       ),
     );
@@ -633,8 +633,8 @@ class ReaderPageRetryView extends StatelessWidget {
 
 /// Pill-styled Retry affordance (reader's GlowButton rhythm). Tap handling
 /// lives in the reader's tap catcher, not here.
-class ReaderRetryPill extends StatelessWidget {
-  const ReaderRetryPill({super.key});
+class _ReaderRetryPill extends StatelessWidget {
+  const _ReaderRetryPill({super.key});
 
   @override
   Widget build(BuildContext context) {

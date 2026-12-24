@@ -324,7 +324,7 @@ class _SplashScreenState extends State<SplashScreen>
                     ),
 
                     // LAYER 6: Finale Accent Star (pops at top-right of logo)
-                    _buildFinaleStar(loop),
+                    _buildFinaleStar(),
                   ],
                 );
               },
@@ -365,7 +365,7 @@ class _SplashScreenState extends State<SplashScreen>
   }
 
   /// Builds the white finale accent star at (294, 344) matching the official SVG.
-  Widget _buildFinaleStar(double loop) {
+  Widget _buildFinaleStar() {
     if (_entrance.value < 0.74) {
       return const SizedBox.shrink();
     }

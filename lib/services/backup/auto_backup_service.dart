@@ -155,14 +155,6 @@ class AutoBackupService {
     }
   }
 
-  Future<int?> consumePendingNativeTrigger() async {
-    try {
-      return await _jobChannel.invokeMethod<int>('consumePendingTrigger');
-    } catch (_) {
-      return null;
-    }
-  }
-
   Future<void> _syncNativeSchedule({
     required bool enabled,
     required int hours,
@@ -187,13 +179,6 @@ class AutoBackupService {
   Future<void> setMaxCopies(int count) async {
     final prefs = await _ensurePrefs();
     await prefs.setInt(keyMaxCopies, count.clamp(1, 20));
-  }
-
-  Future<DateTime?> lastRunAt() async {
-    final prefs = await _ensurePrefs();
-    final ms = prefs.getInt(keyLastRunMs);
-    if (ms == null || ms <= 0) return null;
-    return DateTime.fromMillisecondsSinceEpoch(ms);
   }
 
   /// Writes a timestamped `.json` backup into the local backup folder if

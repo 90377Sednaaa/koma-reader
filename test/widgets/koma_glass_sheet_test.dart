@@ -195,7 +195,7 @@ void main() {
         await tester.pump(const Duration(milliseconds: 50));
         expect(settledCount, 0);
 
-        await tester.pump(const Duration(milliseconds: 400));
+        await tester.pump(const Duration(milliseconds: 460));
         expect(settledCount, 1);
       },
     );

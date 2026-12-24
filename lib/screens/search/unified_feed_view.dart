@@ -15,6 +15,7 @@ import '../../widgets/cover_hero.dart';
 import '../../widgets/glass/glass.dart';
 import '../../widgets/pressable.dart';
 import '../../widgets/shell_metrics.dart';
+import '../../widgets/skeleton.dart';
 import '../../widgets/source_entry_card.dart';
 import '../../widgets/source_logo.dart';
 import 'unified_feed_controller.dart';
@@ -464,39 +465,21 @@ class _SkeletonCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colors = context.komaColors;
     final coverHeight = width * 1.45;
     return SizedBox(
       width: width,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Container(
+          SkeletonCover(
             width: width,
             height: coverHeight,
-            decoration: BoxDecoration(
-              color: colors.surface,
-              borderRadius: BorderRadius.circular(16),
-            ),
+            borderRadius: 16,
           ),
           const SizedBox(height: 8),
-          Container(
-            width: width * 0.85,
-            height: 11,
-            decoration: BoxDecoration(
-              color: colors.surfaceHigh,
-              borderRadius: BorderRadius.circular(4),
-            ),
-          ),
-          const SizedBox(height: 5),
-          Container(
-            width: width * 0.55,
-            height: 11,
-            decoration: BoxDecoration(
-              color: colors.surface,
-              borderRadius: BorderRadius.circular(4),
-            ),
-          ),
+          SkeletonLine(width: width * 0.85, height: 11),
+          const SizedBox(height: 6),
+          SkeletonLine(width: width * 0.55, height: 11),
         ],
       ),
     );

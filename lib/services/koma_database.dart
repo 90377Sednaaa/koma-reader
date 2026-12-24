@@ -94,23 +94,6 @@ class KomaDatabase {
   /// keyed by `(bookmark_key, chapter_id)`.
   static const String tableReadingHistory = 'reading_history';
 
-  /// Column list for [tableChapters], in `ChapterRecord` order.
-  static const List<String> chapterColumns = [
-    'bookmark_key',
-    'chapter_id',
-    'name',
-    'number',
-    'scanlator',
-    'read',
-    'bookmarked',
-    'last_page_read',
-    'source_order',
-    'date_upload_ms',
-    'last_read_ms',
-    'read_duration_ms',
-    'memo',
-  ];
-
   final DatabaseFactory? _factoryOverride;
   final String? _customPath;
 

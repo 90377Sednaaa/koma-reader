@@ -156,5 +156,36 @@ void main() {
       expect(reloaded.logs, hasLength(1));
       expect(reloaded.logs.first.count, 2);
     });
+
+    test('exportFormatted redacts secrets, URLs, and device paths by default', () {
+      service.recordError(
+        'HTTP failed\n'
+        'Authorization: Bearer supersecret123\n'
+        'Cookie: session=abc123; cf_clearance=xyz\n'
+        'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.c2lnbmF0dXJl\n'
+        'https://api.example.com/private/path?token=leaked\n'
+        '/data/user/0/app.koma.reader/files/secret.db\n'
+        'at package:koma/services/api.dart:42',
+        null,
+        tag: 'Network',
+        context: 'GET https://cdn.example.com/img.jpg?api_key=mykey',
+      );
+
+      final redacted = service.exportFormatted();
+      expect(redacted, isNot(contains('supersecret123')));
+      expect(redacted, isNot(contains('session=abc123')));
+      expect(redacted, isNot(contains('cf_clearance=xyz')));
+      expect(redacted, isNot(contains('eyJhbGciOiJIUzI1NiJ9')));
+      expect(redacted, isNot(contains('token=leaked')));
+      expect(redacted, isNot(contains('api_key=mykey')));
+      expect(redacted, isNot(contains('/data/user/0/app.koma.reader/files/secret.db')));
+      expect(redacted, contains('[redacted]'));
+      expect(redacted, contains('[jwt]'));
+      expect(redacted, contains('[path]'));
+      expect(redacted, contains('package:koma/services/api.dart:42'));
+
+      final raw = service.exportFormatted(redact: false);
+      expect(raw, contains('supersecret123'));
+    });
   });
 }

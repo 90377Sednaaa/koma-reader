@@ -15,9 +15,3 @@ double? parseChapterNumber(String? label) {
   if (matches.isEmpty) return null;
   return double.tryParse(matches.last.group(0)!);
 }
-
-/// Formats a chapter number the way the app renders labels ("25", "25.5").
-String formatChapterNumber(double number) =>
-    number == number.truncateToDouble()
-        ? number.truncate().toString()
-        : number.toStringAsFixed(1);

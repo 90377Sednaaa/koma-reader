@@ -105,7 +105,8 @@ class _ShimmerBoxState extends State<ShimmerBox> {
     super.didChangeDependencies();
     // Only shimmer while this subtree may tick: an IndexedStack keeps the
     // other tabs mounted, and offstage skeletons must not keep the clock on.
-    final active = TickerMode.valuesOf(context).enabled;
+    final active = TickerMode.valuesOf(context).enabled &&
+        !MediaQuery.disableAnimationsOf(context);
     if (active && !_registered) {
       ShimmerTicker.instance.acquire();
       _registered = true;
@@ -124,12 +125,15 @@ class _ShimmerBoxState extends State<ShimmerBox> {
   @override
   Widget build(BuildContext context) {
     final colors = context.komaColors;
+    final isLight = Theme.of(context).brightness == Brightness.light;
     final isAmoled = colors.background == Colors.black ||
         colors.background.toARGB32() == 0xFF000000;
-    final baseColor = isAmoled ? const Color(0xFF000000) : colors.surface;
-    final highlightBand = isAmoled
-        ? const Color(0xFF141414)
-        : const Color(0x14FFFFFF);
+    final baseColor = isLight
+        ? const Color(0xFFE6E6EE)
+        : (isAmoled ? const Color(0xFF000000) : colors.surface);
+    final highlightBand = isLight
+        ? const Color(0xB8FFFFFF)
+        : (isAmoled ? const Color(0xFF2B2B36) : Colors.white.withValues(alpha: 0.13));
 
     return RepaintBoundary(
       child: SizedBox(
@@ -178,13 +182,13 @@ class _ShimmerHighlightPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     if (size.isEmpty) return;
     // Sweep the highlight band from left to right.
-    final shift = Curves.easeInOutSine.transform(phase.value) * 2 - 1;
+    final shift = Curves.easeInOutSine.transform(phase.value) * 2.4 - 1.2;
     final rect = Offset.zero & size;
     final shader = LinearGradient(
-      begin: Alignment(-1 + shift, 0),
-      end: Alignment(1 + shift, 0),
+      begin: Alignment(-1 + shift, -0.15),
+      end: Alignment(1 + shift, 0.15),
       colors: [Colors.transparent, highlightColor, Colors.transparent],
-      stops: const [0.3, 0.5, 0.7],
+      stops: const [0.24, 0.5, 0.76],
     ).createShader(rect);
     canvas.save();
     canvas.clipRRect(

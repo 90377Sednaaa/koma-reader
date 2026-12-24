@@ -124,7 +124,7 @@ void main() {
       () => Future<void>.delayed(const Duration(milliseconds: 150)),
     );
     await tester.pump();
-    // Auto-resolve matches 'Unsupported Title' automatically via matchOnSources!
+    // Auto-resolve matches 'Unsupported Title' automatically via SourceMatcher.
     await tester.pump(const Duration(milliseconds: 300));
 
     // Preview bottom sheet opens with 1 title restored (auto-matched!)

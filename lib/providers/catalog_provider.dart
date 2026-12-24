@@ -1214,6 +1214,7 @@ class CatalogProvider extends ChangeNotifier {
     int page = 1,
     Map<String, List<Map<String, dynamic>>>? mihonFilters,
     Set<String>? scope,
+    SourceFeed browseFeed = SourceFeed.trending,
   }) async {
     await _sourcePreferenceReady;
     final hasFilters =
@@ -1224,7 +1225,7 @@ class CatalogProvider extends ChangeNotifier {
         if (scopedSource != null) {
           final result = await scopedSource.discover(
             page: page,
-            feed: SourceFeed.trending,
+            feed: browseFeed,
             extraParams: preferenceExtraParamsFor(scopedSource.id),
           );
           _prefetchUntaggedForPreferences(result.entries);

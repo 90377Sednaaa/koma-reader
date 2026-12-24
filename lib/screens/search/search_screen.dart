@@ -26,6 +26,7 @@ import '../../widgets/source_entry_card.dart';
 import '../../widgets/source_logo.dart';
 import '../../widgets/stagger_in.dart';
 import '../../widgets/standalone_onboarding_card.dart';
+import '../detail/series_webview_screen.dart';
 import 'global_search_controller.dart';
 import 'global_source_rail.dart';
 import 'mihon_filter_list.dart';
@@ -82,9 +83,11 @@ class SearchScreen extends StatefulWidget {
   /// the search field right after sliding to Discover.
   final FocusNode? externalFocusNode;
 
-  /// Optional trigger to jump Discover directly to a specific source and
-  /// saved search (used when tapping "See all" on a pinned Feed rail).
-  final ValueNotifier<({String sourceId, SavedSearch? savedSearch})?>?
+  /// Optional trigger to jump Discover directly to a specific source, feed
+  /// (`Popular` / `Latest`), or saved search (used when tapping "See all" on
+  /// a pinned Feed rail).
+  final ValueNotifier<
+      ({String sourceId, SavedSearch? savedSearch, SourceFeed? feed})?>?
       openRequest;
 
   @override
@@ -97,6 +100,9 @@ class _SearchScreenState extends State<SearchScreen> {
   FocusNode get _focus => widget.externalFocusNode ?? (_ownedFocus ??= FocusNode());
   Timer? _debounce;
   String _scope = 'all';
+  SourceFeed _browseFeed = SourceFeed.trending;
+  bool _compactList = false;
+  bool _inlineSearchOpen = false;
   final Map<String, List<Map<String, dynamic>>> _mihonFilters = {};
   final ValueNotifier<Map<String, int>> _mihonCounts = ValueNotifier(const {});
   String _debouncedQuery = '';
@@ -120,6 +126,40 @@ class _SearchScreenState extends State<SearchScreen> {
     }
     setState(() {
       _scope = req.sourceId;
+      _controller.clear();
+      _debouncedQuery = '';
+      _inlineSearchOpen = false;
+      _mihonFilters.remove(req.sourceId);
+      final counts = Map<String, int>.from(_mihonCounts.value)
+        ..remove(req.sourceId);
+      _mihonCounts.value = Map.unmodifiable(counts);
+      _browseFeed = req.feed ?? SourceFeed.trending;
+      _searchVersion++;
+    });
+  }
+
+  void _exitSourceScope() {
+    _focus.unfocus();
+    setState(() {
+      _scope = 'all';
+      _browseFeed = SourceFeed.trending;
+      _inlineSearchOpen = false;
+      _controller.clear();
+      _debouncedQuery = '';
+      _searchVersion++;
+    });
+  }
+
+  void _selectBrowseFeed(SourceFeed feed) {
+    _focus.unfocus();
+    setState(() {
+      _browseFeed = feed;
+      _inlineSearchOpen = false;
+      _controller.clear();
+      _debouncedQuery = '';
+      _mihonFilters.remove(_scope);
+      final counts = Map<String, int>.from(_mihonCounts.value)..remove(_scope);
+      _mihonCounts.value = Map.unmodifiable(counts);
       _searchVersion++;
     });
   }
@@ -280,6 +320,7 @@ class _SearchScreenState extends State<SearchScreen> {
       _scope = saved.sourceId;
       _controller.text = saved.query;
       _debouncedQuery = saved.query.trim();
+      _inlineSearchOpen = saved.query.trim().isNotEmpty;
       if (saved.filters.isNotEmpty) {
         _mihonFilters[saved.sourceId] = List<Map<String, dynamic>>.from(
           saved.filters,
@@ -470,243 +511,99 @@ class _SearchScreenState extends State<SearchScreen> {
                 const SizedBox(height: 10),
               ] else
                 const SizedBox(height: 6),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 20),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Container(
-                        height: 42,
-                        clipBehavior: Clip.antiAlias,
-                        decoration: BoxDecoration(
-                          color: colors.surface,
-                          borderRadius: BorderRadius.circular(21),
-                          border: Border.all(
-                            color: context.komaHairline(
-                              Colors.white.withValues(alpha: 0.08),
-                            ),
-                          ),
-                        ),
-                        child: TextField(
-                          controller: _controller,
-                          focusNode: _focus,
-                          scrollPadding: EdgeInsets.zero,
-                          onChanged: _onChanged,
-                          textInputAction: TextInputAction.search,
-                          style: context.komaText.bodySmall.copyWith(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w500,
-                            color: colors.textPrimary,
-                          ),
-                          decoration: InputDecoration(
-                            filled: false,
-                            isDense: true,
-                            hintText: 'Search the catalog...',
-                            hintStyle: context.komaText.bodySmall.copyWith(
-                              fontSize: 14,
-                              color: colors.textMuted.withValues(alpha: 0.8),
-                            ),
-                            prefixIcon: Icon(
-                              Icons.search_rounded,
-                              size: 19,
+              if (_scope != 'all') ...[
+                _buildScopedSourceHeader(catalog, colors),
+                if (_inlineSearchOpen || _debouncedQuery.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    child: _buildSearchField(colors),
+                  ),
+                ],
+                const SizedBox(height: 8),
+                _buildScopedFeedPillBar(colors),
+                const SizedBox(height: 8),
+              ] else ...[
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 20),
+                  child: _buildSearchField(colors),
+                ),
+                if (_debouncedQuery.isEmpty && _recentQueries.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  RecentSearchBar(
+                    queries: _recentQueries,
+                    onTap: (q) {
+                      _controller.text = q;
+                      _debounce?.cancel();
+                      _bumpSearch(query: q);
+                      _focus.unfocus();
+                    },
+                    onRemove: (q) {
+                      unawaited(_recents.remove(q));
+                      setState(() => _recentQueries = _recents.queries);
+                    },
+                    onClear: () {
+                      unawaited(_recents.clear());
+                      setState(() => _recentQueries = const []);
+                    },
+                  ),
+                ],
+                const SizedBox(height: 8),
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.symmetric(horizontal: 20),
+                  child: ListenableBuilder(
+                    listenable: _globalSearch,
+                    builder: (context, _) {
+                      final showGlobalToggles = _debouncedQuery.isNotEmpty;
+                      return Row(
+                        children: [
+                          _SourceDropdownTrigger(
+                            key: const ValueKey('search_source_dropdown'),
+                            label: 'All Sources',
+                            leading: Icon(
+                              Icons.public_rounded,
+                              size: 16,
                               color: colors.textMuted,
                             ),
-                            prefixIconConstraints: const BoxConstraints(
-                              minWidth: 38,
-                              minHeight: 42,
-                            ),
-                            suffixIcon: ValueListenableBuilder<TextEditingValue>(
-                              valueListenable: _controller,
-                              builder: (context, value, _) {
-                                if (value.text.isEmpty) {
-                                  return const SizedBox.shrink();
-                                }
-                                return IconButton(
-                                  icon: Icon(
-                                    Icons.close_rounded,
-                                    size: 18,
-                                    color: colors.textMuted,
-                                  ),
-                                  padding: EdgeInsets.zero,
-                                  constraints: const BoxConstraints.tightFor(
-                                    width: 36,
-                                    height: 42,
-                                  ),
-                                  onPressed: () {
-                                    _controller.clear();
-                                    _debounce?.cancel();
-                                    _bumpSearch(query: '');
-                                    _focus.requestFocus();
-                                  },
-                                );
-                              },
-                            ),
-                            suffixIconConstraints: const BoxConstraints(),
-                            border: InputBorder.none,
-                            enabledBorder: InputBorder.none,
-                            focusedBorder: InputBorder.none,
-                            errorBorder: InputBorder.none,
-                            disabledBorder: InputBorder.none,
-                            contentPadding: const EdgeInsets.symmetric(
-                              horizontal: 12,
-                              vertical: 11,
-                            ),
+                            isAllSources: true,
+                            onTap: () => _openSourcePicker(catalog),
                           ),
-                          onSubmitted: (v) {
-                            _debounce?.cancel();
-                            _bumpSearch(query: v);
-                          },
-                        ),
-                      ),
-                    ),
-                    if (_scope.startsWith('mihon_')) ...[
-                      const SizedBox(width: 8),
-                      PressableScale(
-                        key: const ValueKey('search_filter_button'),
-                        onTap: () => _openFilterSheet(),
-                        child: Container(
-                          width: 42,
-                          height: 42,
-                          decoration: BoxDecoration(
-                            color: _activeFilterCount > 0
-                                ? colors.primary
-                                : colors.surface,
-                            borderRadius: BorderRadius.circular(21),
-                            border: Border.all(
-                              color: _activeFilterCount > 0
-                                  ? colors.primary
-                                  : context.komaHairline(
-                                      Colors.white.withValues(alpha: 0.08),
-                                    ),
-                            ),
-                          ),
-                          child: Stack(
-                            alignment: Alignment.center,
-                            children: [
-                              Icon(
-                                Icons.tune_rounded,
-                                size: 18,
-                                color: _activeFilterCount > 0
-                                    ? colors.onPrimary
-                                    : colors.textMuted,
+                          if (showGlobalToggles) ...[
+                            const SizedBox(width: 8),
+                            _GlobalTogglePill(
+                              key: const ValueKey('search_hide_empty_toggle'),
+                              label: 'Hide empty',
+                              icon: _globalSearch.hideEmpty
+                                  ? Icons.visibility_off_rounded
+                                  : Icons.visibility_off_outlined,
+                              active: _globalSearch.hideEmpty,
+                              onTap: () => unawaited(
+                                _globalSearch
+                                    .setHideEmpty(!_globalSearch.hideEmpty),
                               ),
-                              if (_activeFilterCount > 0)
-                                Positioned(
-                                  right: 3,
-                                  top: 3,
-                                  child: Container(
-                                    width: 15,
-                                    height: 15,
-                                    decoration: BoxDecoration(
-                                      color: colors.onPrimary,
-                                      shape: BoxShape.circle,
-                                      border: Border.all(
-                                        color: colors.primary,
-                                        width: 1.5,
-                                      ),
-                                    ),
-                                    child: Center(
-                                      child: Text(
-                                        '$_activeFilterCount',
-                                        style: context.komaText.badge.copyWith(
-                                          color: colors.primary,
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-              if (_debouncedQuery.isEmpty && _recentQueries.isNotEmpty) ...[
-                const SizedBox(height: 8),
-                RecentSearchBar(
-                  queries: _recentQueries,
-                  onTap: (q) {
-                    _controller.text = q;
-                    _debounce?.cancel();
-                    _bumpSearch(query: q);
-                    _focus.unfocus();
-                  },
-                  onRemove: (q) {
-                    unawaited(_recents.remove(q));
-                    setState(() => _recentQueries = _recents.queries);
-                  },
-                  onClear: () {
-                    unawaited(_recents.clear());
-                    setState(() => _recentQueries = const []);
-                  },
-                ),
-              ],
-              const SizedBox(height: 8),
-              SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.symmetric(horizontal: 20),
-                child: ListenableBuilder(
-                  listenable: _globalSearch,
-                  builder: (context, _) {
-                    final showGlobalToggles =
-                        _scope == 'all' && _debouncedQuery.isNotEmpty;
-                    return Row(
-                      children: [
-                        _SourceDropdownTrigger(
-                          key: const ValueKey('search_source_dropdown'),
-                          label: _scope == 'all'
-                              ? 'All Sources'
-                              : catalog.sources
-                                      .where((s) => s.id == _scope)
-                                      .map((s) => s.name)
-                                      .firstOrNull ??
-                                  'All Sources',
-                          leading: _scope == 'all'
-                              ? Icon(
-                                  Icons.public_rounded,
-                                  size: 16,
-                                  color: colors.textMuted,
-                                )
-                              : SourceLogo(sourceId: _scope, size: 16),
-                          isAllSources: _scope == 'all',
-                          onTap: () => _openSourcePicker(catalog),
-                        ),
-                        if (showGlobalToggles) ...[
-                          const SizedBox(width: 8),
-                          _GlobalTogglePill(
-                            key: const ValueKey('search_hide_empty_toggle'),
-                            label: 'Hide empty',
-                            icon: _globalSearch.hideEmpty
-                                ? Icons.visibility_off_rounded
-                                : Icons.visibility_off_outlined,
-                            active: _globalSearch.hideEmpty,
-                            onTap: () => unawaited(
-                              _globalSearch
-                                  .setHideEmpty(!_globalSearch.hideEmpty),
                             ),
-                          ),
-                          const SizedBox(width: 8),
-                          _GlobalTogglePill(
-                            key: const ValueKey('search_pinned_only_toggle'),
-                            label: 'Pinned',
-                            icon: _globalSearch.pinnedOnly
-                                ? Icons.push_pin_rounded
-                                : Icons.push_pin_outlined,
-                            active: _globalSearch.pinnedOnly,
-                            onTap: () => unawaited(
-                              _globalSearch
-                                  .setPinnedOnly(!_globalSearch.pinnedOnly),
+                            const SizedBox(width: 8),
+                            _GlobalTogglePill(
+                              key: const ValueKey('search_pinned_only_toggle'),
+                              label: 'Pinned',
+                              icon: _globalSearch.pinnedOnly
+                                  ? Icons.push_pin_rounded
+                                  : Icons.push_pin_outlined,
+                              active: _globalSearch.pinnedOnly,
+                              onTap: () => unawaited(
+                                _globalSearch
+                                    .setPinnedOnly(!_globalSearch.pinnedOnly),
+                              ),
                             ),
-                          ),
+                          ],
                         ],
-                      ],
-                    );
-                  },
+                      );
+                    },
+                  ),
                 ),
-              ),
-              const SizedBox(height: 8),
+                const SizedBox(height: 8),
+              ],
               if (_scope.startsWith('mihon_'))
                 ListenableBuilder(
                   listenable: _savedSearches,
@@ -1036,16 +933,298 @@ class _SearchScreenState extends State<SearchScreen> {
     return false;
   }
 
+  Widget _buildSearchField(KomaColors colors) {
+    return Container(
+      height: 42,
+      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(
+        color: colors.surface,
+        borderRadius: BorderRadius.circular(21),
+        border: Border.all(
+          color: context.komaHairline(
+            Colors.white.withValues(alpha: 0.08),
+          ),
+        ),
+      ),
+      child: TextField(
+        controller: _controller,
+        focusNode: _focus,
+        scrollPadding: EdgeInsets.zero,
+        onChanged: _onChanged,
+        textInputAction: TextInputAction.search,
+        style: context.komaText.bodySmall.copyWith(
+          fontSize: 14,
+          fontWeight: FontWeight.w500,
+          color: colors.textPrimary,
+        ),
+        decoration: InputDecoration(
+          filled: false,
+          isDense: true,
+          hintText: _scope == 'all'
+              ? 'Search the catalog...'
+              : 'Search in this source...',
+          hintStyle: context.komaText.bodySmall.copyWith(
+            fontSize: 14,
+            color: colors.textMuted.withValues(alpha: 0.8),
+          ),
+          prefixIcon: Icon(
+            Icons.search_rounded,
+            size: 19,
+            color: colors.textMuted,
+          ),
+          prefixIconConstraints: const BoxConstraints(
+            minWidth: 38,
+            minHeight: 42,
+          ),
+          suffixIcon: ValueListenableBuilder<TextEditingValue>(
+            valueListenable: _controller,
+            builder: (context, value, _) {
+              if (value.text.isEmpty) {
+                return const SizedBox.shrink();
+              }
+              return IconButton(
+                icon: Icon(
+                  Icons.close_rounded,
+                  size: 18,
+                  color: colors.textMuted,
+                ),
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints.tightFor(
+                  width: 36,
+                  height: 42,
+                ),
+                onPressed: () {
+                  _controller.clear();
+                  _debounce?.cancel();
+                  _bumpSearch(query: '');
+                  _focus.requestFocus();
+                },
+              );
+            },
+          ),
+          suffixIconConstraints: const BoxConstraints(),
+          border: InputBorder.none,
+          enabledBorder: InputBorder.none,
+          focusedBorder: InputBorder.none,
+          errorBorder: InputBorder.none,
+          disabledBorder: InputBorder.none,
+          contentPadding: const EdgeInsets.symmetric(
+            horizontal: 12,
+            vertical: 11,
+          ),
+        ),
+        onSubmitted: (v) {
+          _debounce?.cancel();
+          _bumpSearch(query: v);
+        },
+      ),
+    );
+  }
+
+  Widget _buildScopedSourceHeader(_SearchCatalog catalog, KomaColors colors) {
+    final activeSource =
+        catalog.sources.where((s) => s.id == _scope).firstOrNull;
+    final sourceName = activeSource?.name ?? _scope;
+    final canOpenWeb =
+        activeSource is MihonSourceAdapter && activeSource.baseUrl.isNotEmpty;
+    final canSave = _scope.startsWith('mihon_') &&
+        (_debouncedQuery.isNotEmpty || _activeFilterCount > 0);
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(4, 0, 4, 0),
+      child: Row(
+        children: [
+          IconButton(
+            tooltip: 'All sources',
+            icon: Icon(Icons.arrow_back_rounded, color: colors.textPrimary),
+            onPressed: _exitSourceScope,
+          ),
+          Expanded(
+            child: InkWell(
+              key: const ValueKey('search_source_dropdown'),
+              borderRadius: BorderRadius.circular(10),
+              onTap: () => _openSourcePicker(catalog),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    SourceLogo(sourceId: _scope, size: 22, borderRadius: 6),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        sourceName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                              fontWeight: FontWeight.w600,
+                              color: colors.textPrimary,
+                            ),
+                      ),
+                    ),
+                    const SizedBox(width: 2),
+                    Icon(
+                      Icons.keyboard_arrow_down_rounded,
+                      size: 18,
+                      color: colors.textMuted,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          IconButton(
+            key: const ValueKey('discover_search_toggle'),
+            tooltip: _inlineSearchOpen ? 'Hide search' : 'Search source',
+            icon: Icon(
+              _inlineSearchOpen ? Icons.close_rounded : Icons.search_rounded,
+              color: colors.textPrimary,
+            ),
+            onPressed: () {
+              if (_inlineSearchOpen) {
+                _focus.unfocus();
+                setState(() {
+                  _inlineSearchOpen = false;
+                  if (_controller.text.isNotEmpty || _debouncedQuery.isNotEmpty) {
+                    _controller.clear();
+                    _debouncedQuery = '';
+                    _searchVersion++;
+                  }
+                });
+              } else {
+                setState(() => _inlineSearchOpen = true);
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  if (mounted) _focus.requestFocus();
+                });
+              }
+            },
+          ),
+          IconButton(
+            key: const ValueKey('discover_layout_toggle'),
+            tooltip: _compactList ? 'Grid view' : 'List view',
+            icon: Icon(
+              _compactList
+                  ? Icons.grid_view_rounded
+                  : Icons.view_agenda_outlined,
+              color: colors.textPrimary,
+            ),
+            onPressed: () => setState(() => _compactList = !_compactList),
+          ),
+          PopupMenuButton<String>(
+            tooltip: 'More options',
+            icon: Icon(Icons.more_vert_rounded, color: colors.textPrimary),
+            onSelected: (value) {
+              switch (value) {
+                case 'switch':
+                  unawaited(_openSourcePicker(catalog));
+                case 'webview':
+                  final uri = Uri.tryParse(
+                    (activeSource as MihonSourceAdapter).baseUrl,
+                  );
+                  if (uri != null) {
+                    unawaited(
+                      Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => SeriesWebViewScreen(
+                            title: sourceName,
+                            url: uri,
+                            userAgent: activeSource.imageHeaders['User-Agent'],
+                          ),
+                        ),
+                      ),
+                    );
+                  }
+                case 'save':
+                  unawaited(
+                    _promptSaveSearch(
+                      sourceId: _scope,
+                      filters: List<Map<String, dynamic>>.from(
+                        _mihonFilters[_scope] ?? const [],
+                      ),
+                    ),
+                  );
+              }
+            },
+            itemBuilder: (_) => [
+              const PopupMenuItem(
+                value: 'switch',
+                child: Text('Switch source'),
+              ),
+              if (canOpenWeb)
+                const PopupMenuItem(
+                  value: 'webview',
+                  child: Text('Open in WebView'),
+                ),
+              if (canSave)
+                const PopupMenuItem(
+                  value: 'save',
+                  child: Text('Save search'),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildScopedFeedPillBar(KomaColors colors) {
+    final isBrowsingFeed = _debouncedQuery.isEmpty && _activeFilterCount == 0;
+    final isPopular = isBrowsingFeed && _browseFeed == SourceFeed.trending;
+    final isLatest = isBrowsingFeed && _browseFeed == SourceFeed.latest;
+    final hasFilters = _activeFilterCount > 0;
+
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: Row(
+        children: [
+          _DiscoverActionPill(
+            key: const ValueKey('discover_feed_popular'),
+            icon: isPopular
+                ? Icons.favorite_rounded
+                : Icons.favorite_outline_rounded,
+            label: 'Popular',
+            selected: isPopular,
+            colors: colors,
+            onTap: () => _selectBrowseFeed(SourceFeed.trending),
+          ),
+          const SizedBox(width: 8),
+          _DiscoverActionPill(
+            key: const ValueKey('discover_feed_latest'),
+            icon: isLatest ? Icons.verified_rounded : Icons.verified_outlined,
+            label: 'Latest',
+            selected: isLatest,
+            colors: colors,
+            onTap: () => _selectBrowseFeed(SourceFeed.latest),
+          ),
+          if (_scope.startsWith('mihon_')) ...[
+            const SizedBox(width: 8),
+            _DiscoverActionPill(
+              key: const ValueKey('search_filter_button'),
+              icon: Icons.filter_list_rounded,
+              label: hasFilters ? 'Filter ($_activeFilterCount)' : 'Filter',
+              selected: hasFilters,
+              colors: colors,
+              onTap: () => unawaited(_openFilterSheet()),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
   Widget _buildInfiniteResults() {
     final query = _debouncedQuery;
     final scope = _scope == 'all' ? null : {_scope};
     return InfiniteSourceGrid(
-      key: ValueKey('search-$_searchVersion'),
+      key: ValueKey('search-$_searchVersion-$_scope-${_browseFeed.name}'),
+      compactList: _compactList,
       loader: (page) => context.read<CatalogProvider>().searchPage(
             query,
             page: page,
             mihonFilters: _mihonFilters,
             scope: scope,
+            browseFeed: _browseFeed,
           ),
       emptyIcon: Icons.search_off_rounded,
       emptyText: query.isEmpty

@@ -13,6 +13,7 @@ import '../services/manga_preferences.dart';
 import '../services/metadata/manga_metadata_service.dart';
 import '../theme/app_theme.dart';
 import '../theme/koma_typography.dart';
+import 'cover_image.dart';
 import 'skeleton.dart';
 import 'source_entry_card.dart';
 import 'stagger_in.dart';
@@ -32,12 +33,14 @@ class InfiniteSourceGrid extends StatefulWidget {
     this.emptyIcon = Icons.search_off_rounded,
     this.emptyText = 'Nothing here yet.',
     this.emptyAction,
+    this.compactList = false,
   });
 
   final Future<SourceFeedPage> Function(int page) loader;
   final IconData emptyIcon;
   final String emptyText;
   final Widget? emptyAction;
+  final bool compactList;
 
   @override
   State<InfiniteSourceGrid> createState() => _InfiniteSourceGridState();
@@ -232,6 +235,29 @@ class _InfiniteSourceGridState extends State<InfiniteSourceGrid> {
   Widget build(BuildContext context) {
     final colors = context.komaColors;
     if (_initialLoading) {
+      if (widget.compactList) {
+        return ListView.separated(
+          padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
+          itemCount: 8,
+          separatorBuilder: (_, _) => const SizedBox(height: 12),
+          itemBuilder: (_, _) => const Row(
+            children: [
+              SkeletonCover(width: 56, height: 80, borderRadius: 10),
+              SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    SkeletonLine(width: 180, height: 13),
+                    SizedBox(height: 8),
+                    SkeletonLine(width: 110, height: 11),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        );
+      }
       return GridView.builder(
         padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
         gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
@@ -331,51 +357,158 @@ class _InfiniteSourceGridState extends State<InfiniteSourceGrid> {
       // A fixed 2-column grid wasted half a tablet. Phones stay at 2
       // (unchanged browsing density); wide layouts get 4.
       final crossAxisCount = constraints.maxWidth >= 900 ? 4 : 2;
+      final bottomPad = _error != null ? 90.0 : 32.0;
       return Stack(
       children: [
-        GridView.builder(
-          controller: _controller,
-          physics: const BouncingScrollPhysics(),
-          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-          scrollCacheExtent: const ScrollCacheExtent.pixels(600),
-          padding: EdgeInsets.fromLTRB(20, 16, 20, _error != null ? 90 : 32),
-          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-            crossAxisCount: crossAxisCount,
-            mainAxisSpacing: 20,
-            crossAxisSpacing: 16,
-            childAspectRatio: 0.56,
-          ),
-          // A failed page must NOT leave permanent shimmer tiles behind.
-          itemCount: _items.length + (_error == null && _hasMore ? 2 : 0),
-          itemBuilder: (context, i) {
-            if (i >= _items.length) {
-              return const SkeletonCover(height: double.infinity);
-            }
-            final entry = _items[i];
-            BookmarkProvider? bookmarks;
-            try {
-              bookmarks = context.watch<BookmarkProvider?>();
-            } catch (_) {}
-            final src = _catalog?.sourceFor(entry.sourceId);
-            final inLibrary = bookmarks != null &&
-                src != null &&
-                bookmarks.isBookmarkedKey(
-                  Bookmark.keyFor(
-                    prefix: src.keyPrefix,
-                    key: entry.key,
-                  ),
+        if (widget.compactList)
+          ListView.separated(
+            controller: _controller,
+            physics: const BouncingScrollPhysics(),
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+            scrollCacheExtent: const ScrollCacheExtent.pixels(600),
+            padding: EdgeInsets.fromLTRB(20, 12, 20, bottomPad),
+            itemCount: _items.length + (_error == null && _hasMore ? 2 : 0),
+            separatorBuilder: (_, _) => const SizedBox(height: 10),
+            itemBuilder: (context, i) {
+              if (i >= _items.length) {
+                return const Row(
+                  children: [
+                    SkeletonCover(width: 56, height: 80, borderRadius: 10),
+                    SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          SkeletonLine(width: 160, height: 13),
+                          SizedBox(height: 8),
+                          SkeletonLine(width: 96, height: 11),
+                        ],
+                      ),
+                    ),
+                  ],
                 );
-            return StaggerIn(
-              index: i % 8,
-              child: SourceEntryCard(
-                entry: entry,
-                inLibrary: inLibrary,
-                onTap: () =>
-                    Navigator.of(context).pushNamed('/detail', arguments: entry),
-              ),
-            );
-          },
-        ),
+              }
+              final entry = _items[i];
+              BookmarkProvider? bookmarks;
+              try {
+                bookmarks = context.watch<BookmarkProvider?>();
+              } catch (_) {}
+              final src = _catalog?.sourceFor(entry.sourceId);
+              final inLibrary = bookmarks != null &&
+                  src != null &&
+                  bookmarks.isBookmarkedKey(
+                    Bookmark.keyFor(prefix: src.keyPrefix, key: entry.key),
+                  );
+              return Material(
+                color: colors.surface,
+                borderRadius: BorderRadius.circular(14),
+                clipBehavior: Clip.antiAlias,
+                child: InkWell(
+                  onTap: () => Navigator.of(context)
+                      .pushNamed('/detail', arguments: entry),
+                  child: Padding(
+                    padding: const EdgeInsets.all(8),
+                    child: Row(
+                      children: [
+                        CoverImage(
+                          url: entry.coverUrl,
+                          width: 56,
+                          height: 80,
+                          borderRadius: 10,
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                entry.title,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: context.komaText.bodySmallStrong
+                                    .copyWith(color: colors.textPrimary),
+                              ),
+                              if (entry.status != null &&
+                                  entry.status!.trim().isNotEmpty) ...[
+                                const SizedBox(height: 4),
+                                Text(
+                                  entry.status!.trim(),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: context.komaText.meta.copyWith(
+                                    color: colors.textMuted,
+                                  ),
+                                ),
+                              ],
+                              if (inLibrary) ...[
+                                const SizedBox(height: 4),
+                                Text(
+                                  'In library',
+                                  style: context.komaText.meta.copyWith(
+                                    color: colors.primary,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                        Icon(
+                          Icons.chevron_right_rounded,
+                          size: 20,
+                          color: colors.textMuted,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            },
+          )
+        else
+          GridView.builder(
+            controller: _controller,
+            physics: const BouncingScrollPhysics(),
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+            scrollCacheExtent: const ScrollCacheExtent.pixels(600),
+            padding: EdgeInsets.fromLTRB(20, 16, 20, bottomPad),
+            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: crossAxisCount,
+              mainAxisSpacing: 20,
+              crossAxisSpacing: 16,
+              childAspectRatio: 0.56,
+            ),
+            // A failed page must NOT leave permanent shimmer tiles behind.
+            itemCount: _items.length + (_error == null && _hasMore ? 2 : 0),
+            itemBuilder: (context, i) {
+              if (i >= _items.length) {
+                return const SkeletonCover(height: double.infinity);
+              }
+              final entry = _items[i];
+              BookmarkProvider? bookmarks;
+              try {
+                bookmarks = context.watch<BookmarkProvider?>();
+              } catch (_) {}
+              final src = _catalog?.sourceFor(entry.sourceId);
+              final inLibrary = bookmarks != null &&
+                  src != null &&
+                  bookmarks.isBookmarkedKey(
+                    Bookmark.keyFor(
+                      prefix: src.keyPrefix,
+                      key: entry.key,
+                    ),
+                  );
+              return StaggerIn(
+                index: i % 8,
+                child: SourceEntryCard(
+                  entry: entry,
+                  inLibrary: inLibrary,
+                  onTap: () =>
+                      Navigator.of(context).pushNamed('/detail', arguments: entry),
+                ),
+              );
+            },
+          ),
         if (_error != null)
           Positioned(
             left: 16,

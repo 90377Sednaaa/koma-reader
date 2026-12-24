@@ -76,7 +76,7 @@ class MangaPageCanvas extends StatefulWidget {
   /// left/right edge of a zoomed-in panel, letting the parent `PageView`
   /// follow the user's finger directly just like an unzoomed swipe.
   final VoidCallback? onEdgeDragStart;
-  final ValueChanged<double>? onEdgeDragUpdate;
+  final void Function(double dx, Offset globalPosition)? onEdgeDragUpdate;
   final ValueChanged<double>? onEdgeDragEnd;
 
   /// Called once [imageProvider] finishes loading or reports an error so
@@ -106,13 +106,11 @@ class _MangaPageCanvasState extends State<MangaPageCanvas>
 
   Offset? _lastPanPos;
   VelocityTracker? _panVelocityTracker;
-  Duration? _panStamp;
 
   // Mihon-style live 1:1 edge-pan handoff while zoomed in.
-  static const double _edgeDragDeadzone = 18.0;
+  static const double _edgeDragDeadzone = 10.0;
   double _edgeOverscrollX = 0.0;
   bool _edgeDragActive = false;
-  double _edgeVelocityX = 0.0;
 
   // One-handed double-tap + hold + vertical drag zoom tracking.
   DateTime? _lastTapDownTime;
@@ -393,10 +391,8 @@ class _MangaPageCanvasState extends State<MangaPageCanvas>
         _lastPanPos = event.localPosition;
         _panVelocityTracker = VelocityTracker.withKind(event.kind)
           ..addPosition(event.timeStamp, event.localPosition);
-        _panStamp = event.timeStamp;
         _edgeOverscrollX = 0.0;
         _edgeDragActive = false;
-        _edgeVelocityX = 0.0;
       }
     }
   }
@@ -455,15 +451,9 @@ class _MangaPageCanvasState extends State<MangaPageCanvas>
       final delta = event.localPosition - prev;
 
       if (_edgeDragActive) {
-        final stamp = _panStamp;
-        if (stamp != null) {
-          final dt = (event.timeStamp - stamp).inMicroseconds / 1000000.0;
-          if (dt > 0.0005) {
-            _edgeVelocityX = _edgeVelocityX * 0.55 + (delta.dx / dt) * 0.45;
-          }
-        }
-        _panStamp = event.timeStamp;
-        widget.onEdgeDragUpdate?.call(delta.dx);
+        (_panVelocityTracker ??= VelocityTracker.withKind(event.kind))
+            .addPosition(event.timeStamp, event.localPosition);
+        widget.onEdgeDragUpdate?.call(delta.dx, event.position);
         return;
       }
 
@@ -476,7 +466,7 @@ class _MangaPageCanvasState extends State<MangaPageCanvas>
       final afterX = widget.controller.offset.dx;
 
       // Once pinned at the left or right edge and dragging horizontally past
-      // a short 18px deadzone, hand off live 1:1 dragging to the PageView.
+      // a short 10px deadzone, hand off live 1:1 dragging to the PageView.
       if (widget.onEdgeDragStart != null &&
           delta.dx.abs() > 0.5 &&
           delta.dx.abs() > delta.dy.abs() * 1.15 &&
@@ -489,11 +479,10 @@ class _MangaPageCanvasState extends State<MangaPageCanvas>
         if (_edgeOverscrollX.abs() >= _edgeDragDeadzone) {
           _edgeDragActive = true;
           _edgeOverscrollX = 0.0;
-          _edgeVelocityX = 0.0;
-          _panVelocityTracker = null;
-          _panStamp = event.timeStamp;
+          (_panVelocityTracker ??= VelocityTracker.withKind(event.kind))
+              .addPosition(event.timeStamp, event.localPosition);
           widget.onEdgeDragStart!.call();
-          widget.onEdgeDragUpdate?.call(delta.dx);
+          widget.onEdgeDragUpdate?.call(delta.dx, event.position);
           return;
         }
       } else if ((afterX - beforeX).abs() >= delta.dx.abs() * 0.5) {
@@ -502,7 +491,6 @@ class _MangaPageCanvasState extends State<MangaPageCanvas>
 
       (_panVelocityTracker ??= VelocityTracker.withKind(event.kind))
           .addPosition(event.timeStamp, event.localPosition);
-      _panStamp = event.timeStamp;
     }
   }
 
@@ -541,18 +529,15 @@ class _MangaPageCanvasState extends State<MangaPageCanvas>
       }
 
       _lastPanPos = null;
-      _panStamp = null;
       _edgeOverscrollX = 0.0;
       final wasEdgeDrag = _edgeDragActive;
-      final edgeVx = _edgeVelocityX;
       _edgeDragActive = false;
-      _edgeVelocityX = 0.0;
       final velocity =
           _panVelocityTracker?.getVelocity().pixelsPerSecond ?? Offset.zero;
       _panVelocityTracker = null;
 
       if (wasEdgeDrag) {
-        widget.onEdgeDragEnd?.call(edgeVx);
+        widget.onEdgeDragEnd?.call(velocity.dx);
         return;
       }
 

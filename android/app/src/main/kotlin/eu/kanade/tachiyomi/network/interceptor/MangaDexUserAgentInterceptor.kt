@@ -1,5 +1,6 @@
 package eu.kanade.tachiyomi.network.interceptor
 
+import app.koma.reader.BuildConfig
 import okhttp3.Interceptor
 import okhttp3.Response
 
@@ -21,7 +22,8 @@ class MangaDexUserAgentInterceptor : Interceptor {
     }
 
     companion object {
-        const val MANGADEX_USER_AGENT = "Koma/1.1.0 (https://github.com/koma-reader)"
+        val MANGADEX_USER_AGENT: String =
+            "Koma/${BuildConfig.VERSION_NAME} (https://github.com/koma-reader)"
 
         fun shouldApplyMangaDexUserAgent(host: String?): Boolean {
             val normalized = host?.trim()?.lowercase() ?: return false

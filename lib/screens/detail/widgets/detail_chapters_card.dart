@@ -52,10 +52,6 @@ class _ChaptersCard extends StatefulWidget {
     this.chapterRecords = const {},
     this.pinnedChapterId = '',
     required this.onOpenChapter,
-    this.onPinChapter,
-    this.onClearPin,
-    this.onToggleChapterRead,
-    this.onMarkEarlierRead,
     this.downloadKey = '',
     this.downloadSource,
     this.downloadEntry,
@@ -121,13 +117,6 @@ class _ChaptersCard extends StatefulWidget {
   final String pinnedChapterId;
 
   final ValueChanged<Chapter>? onOpenChapter;
-  final ValueChanged<Chapter>? onPinChapter;
-
-  /// Drops the resume anchor entirely (the unpin counterpart of
-  /// [onPinChapter]).
-  final VoidCallback? onClearPin;
-  final ValueChanged<Chapter>? onToggleChapterRead;
-  final ValueChanged<Chapter>? onMarkEarlierRead;
 
   /// Download identity of this title: '' (or missing source/entry) hides
   /// every download affordance. Non-empty keys route through the provided

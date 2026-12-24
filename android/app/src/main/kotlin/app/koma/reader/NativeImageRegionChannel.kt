@@ -11,11 +11,14 @@ import android.os.Looper
 import app.koma.reader.mihon.NativeImageCache
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -23,6 +26,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.coroutineContext
 
 /**
  * Native Android `BitmapRegionDecoder` channel (`koma/image_region`) for
@@ -38,8 +42,15 @@ class NativeImageRegionChannel(
     // Cap concurrent native BitmapRegionDecoder allocations to prevent OOM
     // spikes during fast webtoon flings, and deduplicate concurrent slices of
     // the exact same source file + geometry.
+    private class InFlightSlice(
+        val deferred: CompletableDeferred<List<String>?>,
+        val waiters: MutableSet<String> = ConcurrentHashMap.newKeySet(),
+        @Volatile var job: Job? = null,
+    )
+
     private val sliceSemaphore = Semaphore(2)
-    private val inFlightSlices = ConcurrentHashMap<String, CompletableDeferred<List<String>?>>()
+    private val inFlightSlices = ConcurrentHashMap<String, InFlightSlice>()
+    private val requestToDedupeKey = ConcurrentHashMap<String, String>()
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
@@ -48,6 +59,7 @@ class NativeImageRegionChannel(
                 val maxHeight = call.argument<Int>("maxHeight") ?: 4096
                 val tileHeight = call.argument<Int>("tileHeight") ?: 2048
                 val maxWidth = call.argument<Int>("maxWidth") ?: DEFAULT_MAX_WIDTH
+                val requestId = call.argument<String>("requestId")
                 if (path.isNullOrBlank() || maxHeight <= 0 || tileHeight <= 0) {
                     mainHandler.post { result.success(null) }
                     return
@@ -60,10 +72,18 @@ class NativeImageRegionChannel(
                             maxHeight = maxHeight,
                             tileHeight = tileHeight,
                             maxWidth = maxWidth,
+                            requestId = requestId,
                         )
                     }.getOrNull()
                     mainHandler.post { result.success(tiles) }
                 }
+            }
+            "cancelSlice" -> {
+                val requestId = call.argument<String>("requestId")
+                if (!requestId.isNullOrBlank()) {
+                    cancelSliceRequest(requestId)
+                }
+                mainHandler.post { result.success(null) }
             }
             "detectBorders" -> {
                 val path = call.argument<String>("path")
@@ -86,19 +106,78 @@ class NativeImageRegionChannel(
         }
     }
 
+    private fun cancelSliceRequest(requestId: String) {
+        val dedupeKey = requestToDedupeKey.remove(requestId) ?: return
+        val entry = inFlightSlices[dedupeKey] ?: return
+        synchronized(entry) {
+            entry.waiters.remove(requestId)
+            if (entry.waiters.isEmpty()) {
+                inFlightSlices.remove(dedupeKey, entry)
+                entry.deferred.complete(null)
+                entry.job?.cancel()
+            }
+        }
+    }
+
     private suspend fun sliceTallImageDeduped(
         sourceFile: File,
         tilesDir: File,
         maxHeight: Int,
         tileHeight: Int,
         maxWidth: Int,
+        requestId: String?,
     ): List<String>? {
         if (!sourceFile.exists() || sourceFile.length() <= 0L) return null
         val dedupeKey = "${sourceFile.absolutePath}|${sourceFile.length()}|${sourceFile.lastModified()}|$maxHeight|$tileHeight|$maxWidth"
-        val mine = CompletableDeferred<List<String>?>()
-        val existing = inFlightSlices.putIfAbsent(dedupeKey, mine)
-        if (existing != null) {
-            return existing.await()
+        val entry: InFlightSlice
+        val isOwner: Boolean
+        while (true) {
+            val mine = InFlightSlice(CompletableDeferred())
+            val existing = inFlightSlices.putIfAbsent(dedupeKey, mine)
+            if (existing == null) {
+                if (!requestId.isNullOrBlank()) {
+                    synchronized(mine) {
+                        mine.waiters.add(requestId)
+                    }
+                    requestToDedupeKey[requestId] = dedupeKey
+                }
+                mine.job = coroutineContext[Job]
+                entry = mine
+                isOwner = true
+                break
+            } else if (!requestId.isNullOrBlank()) {
+                val joined = synchronized(existing) {
+                    if (existing.deferred.isCompleted) {
+                        false
+                    } else {
+                        existing.waiters.add(requestId)
+                        true
+                    }
+                }
+                if (joined) {
+                    requestToDedupeKey[requestId] = dedupeKey
+                    entry = existing
+                    isOwner = false
+                    break
+                }
+                inFlightSlices.remove(dedupeKey, existing)
+            } else {
+                entry = existing
+                isOwner = false
+                break
+            }
+        }
+        if (!isOwner) {
+            return try {
+                entry.deferred.await()
+            } finally {
+                if (!requestId.isNullOrBlank()) {
+                    requestToDedupeKey.remove(requestId, dedupeKey)
+                    synchronized(entry) {
+                        entry.waiters.remove(requestId)
+                    }
+                }
+            }
         }
         return try {
             val result = sliceSemaphore.withPermit {
@@ -110,17 +189,26 @@ class NativeImageRegionChannel(
                     maxWidth = maxWidth,
                 )
             }
-            mine.complete(result)
+            entry.deferred.complete(result)
             result
+        } catch (ce: CancellationException) {
+            entry.deferred.complete(null)
+            throw ce
         } catch (t: Throwable) {
-            mine.complete(null)
+            entry.deferred.complete(null)
             throw t
         } finally {
-            inFlightSlices.remove(dedupeKey, mine)
+            synchronized(entry) {
+                for (waiter in entry.waiters) {
+                    requestToDedupeKey.remove(waiter, dedupeKey)
+                }
+                entry.waiters.clear()
+            }
+            inFlightSlices.remove(dedupeKey, entry)
         }
     }
 
-    private fun sliceTallImageFile(
+    private suspend fun sliceTallImageFile(
         sourceFile: File,
         tilesDir: File,
         maxHeight: Int,
@@ -138,8 +226,7 @@ class NativeImageRegionChannel(
         }
 
         val sampleSize = computeInSampleSize(width, maxWidth)
-        val useWebp = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
-        val ext = if (useWebp) "webp" else "jpg"
+        val ext = "jpg"
 
         if (!tilesDir.exists()) tilesDir.mkdirs()
         val fingerprint = NativeImageCache.sha256Hex(
@@ -162,15 +249,12 @@ class NativeImageRegionChannel(
                 inPreferredConfig = Bitmap.Config.ARGB_8888
                 inSampleSize = sampleSize
             }
-            val compressFormat = if (useWebp) {
-                Bitmap.CompressFormat.WEBP_LOSSY
-            } else {
-                Bitmap.CompressFormat.JPEG
-            }
+            val compressFormat = Bitmap.CompressFormat.JPEG
             val outPaths = ArrayList<String>(tileCount)
             var y = 0
             var idx = 0
             while (y < height) {
+                coroutineContext.ensureActive()
                 val sliceH = minOf(tileHeight, height - y)
                 val target = expectedFiles[idx]
                 val region = Rect(0, y, width, y + sliceH)
@@ -184,6 +268,7 @@ class NativeImageRegionChannel(
                             }
                             out.flush()
                         }
+                        coroutineContext.ensureActive()
                         // Rely on atomic POSIX rename replacement instead of
                         // deleting target first, which opens a FileNotFound
                         // race window for concurrent ImageProviders.
@@ -192,9 +277,8 @@ class NativeImageRegionChannel(
                             tmp.delete()
                         }
                         target.setLastModified(System.currentTimeMillis())
-                    } catch (t: Throwable) {
+                    } finally {
                         runCatching { if (tmp.exists()) tmp.delete() }
-                        throw t
                     }
                 } finally {
                     bitmap.recycle()
@@ -259,6 +343,8 @@ class NativeImageRegionChannel(
     }
 
     fun dispose() {
+        inFlightSlices.clear()
+        requestToDedupeKey.clear()
         scope.cancel()
         mainHandler.removeCallbacksAndMessages(null)
     }

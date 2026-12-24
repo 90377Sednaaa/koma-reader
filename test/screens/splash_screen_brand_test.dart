@@ -2,7 +2,6 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:koma/screens/splash_screen.dart';
-import 'package:koma/widgets/app_loader.dart';
 import 'package:koma/theme/app_theme.dart';
 
 void main() {
@@ -30,8 +29,5 @@ void main() {
           (widget.image as AssetImage).assetName == 'assets/logo/Koma_Splashscreen.jpg',
     );
     expect(legacyImageFinder, findsNothing);
-
-    // Verify loading indicator is removed as requested
-    expect(find.byType(DotsLoader), findsNothing);
   });
 }

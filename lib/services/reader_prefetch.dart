@@ -45,14 +45,14 @@ List<int> backwardPrefetchIndices({
 /// The page LIST of the next chapter is always warmed in full (it is cheap
 /// and it is what makes the switch itself instant); the decoded IMAGES are
 /// capped. Warming a whole chapter is a trap: 57 full-resolution
-/// external source pages decode to roughly 370 MB, more than the app's 180 MB
+/// external source pages decode to roughly 370 MB, more than the app's 192 MiB
 /// image cache, so the cache evicts the pages the reader is currently on
 /// and every later page turn has to decode its image again from disk - the
 /// turn stops feeling instant exactly when it should feel fastest.
 ///
 /// [maxImages] is part of one shared budget, not a free-standing number. At
 /// the reader's decode width a page costs ~15 MB, so three head pages cost
-/// ~45 MB of the 180 MB cache. The peak live window - `current - 1`,
+/// ~45 MB of the 192 MiB cache. The peak live window - `current - 1`,
 /// `current`, `current + 1..+5`, reached exactly when the 80%-of-chapter
 /// trigger fires - is seven pages (~105 MB). Together that is ten pages,
 /// ~150 MB, 83% of the cache: enough slack for a double-page spread, a tall
@@ -62,6 +62,16 @@ List<int> backwardPrefetchIndices({
 /// it is a cache that evicts the page being read as soon as one page comes in
 /// heavier than the median. Eight head pages (the original value) consumed
 /// ~120 MB on their own and guaranteed eviction of the live window.
+/// Derives the chapter prebuffer cap from Flutter's active
+/// `imageCache.maximumSizeBytes` so <=4 GB RAM devices (128 MiB cap in
+/// `main.dart`) avoid evicting live pages.
+int recommendedPrebufferMaxImages(int maxCacheBytes) {
+  const mb = 1024 * 1024;
+  if (maxCacheBytes <= 128 * mb) return 1;
+  if (maxCacheBytes <= 192 * mb) return 3;
+  return 4;
+}
+
 List<String> prebufferImageHead(List<String> urls, {int maxImages = 3}) {
   if (urls.isEmpty) return const [];
   if (urls.length <= maxImages) return List.unmodifiable(urls);

@@ -194,8 +194,14 @@ void main() {
 
   testWidgets('disconnected state offers Connect', (tester) async {
     await pump(tester);
-    expect(find.text('AniList'), findsOneWidget);
+    expect(find.text('AniList'), findsWidgets);
     expect(find.text('Connect AniList'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('integrations_auto_track_on_save_switch')),
+      findsOneWidget,
+    );
+    expect(find.byKey(const ValueKey('auto_track_tracker_anilist')), findsOneWidget);
+    expect(find.byKey(const ValueKey('auto_track_tracker_mal')), findsOneWidget);
   });
 
   testWidgets('Connect fails fast with a clear notice when the build lacks '
@@ -532,9 +538,18 @@ void main() {
       expect(find.byKey(const Key('tracker_row_mal')), findsOneWidget);
       expect(find.byKey(const Key('tracker_row_kitsu')), findsOneWidget);
       expect(find.byKey(const Key('tracker_row_mangaupdates')), findsOneWidget);
-      expect(find.text('MyAnimeList'), findsOneWidget);
-      expect(find.text('Kitsu'), findsOneWidget);
-      expect(find.text('MangaUpdates'), findsOneWidget);
+      expect(
+        find.descendant(of: trackersCard, matching: find.text('MyAnimeList')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: trackersCard, matching: find.text('Kitsu')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: trackersCard, matching: find.text('MangaUpdates')),
+        findsOneWidget,
+      );
       expect(find.text('MORE TRACKERS'), findsNothing);
 
       final tile = find.byKey(const Key('integrations_suggestion_sources_tile'));

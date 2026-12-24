@@ -37,9 +37,6 @@ class ReaderPrefetchQueue {
   bool _activePageLoading = false;
   int? _activeLoadingPageIndex;
 
-  /// All URLs that have been started or completed by this queue.
-  Set<String> get startedUrls => Set.unmodifiable(_startedOrDone);
-
   /// All URLs currently queued or already started by this queue.
   Set<String> get queuedAndStartedUrls => Set.unmodifiable({
         ..._startedOrDone,
@@ -164,13 +161,21 @@ class ReaderPrefetchQueue {
   int _totalInFlight = 0;
 
   void _pump() {
-    if (_disposed || _activePageLoading) return;
+    if (_disposed) return;
     final gen = _generation;
     final globalCap = maxConcurrency * 2;
-    while (_activeCount < maxConcurrency &&
+    final effectiveCap = _activePageLoading ? 1 : maxConcurrency;
+    while (_activeCount < effectiveCap &&
         _totalInFlight < globalCap &&
         _pending.isNotEmpty) {
-      final next = _pending.removeAt(0);
+      final int pickIndex;
+      if (_activePageLoading) {
+        pickIndex = _pending.indexWhere((r) => r.pageIndex == _anchorIndex + 1);
+        if (pickIndex == -1) return;
+      } else {
+        pickIndex = 0;
+      }
+      final next = _pending.removeAt(pickIndex);
       if (!_startedOrDone.add(next.url)) continue;
       _activeCount++;
       _totalInFlight++;

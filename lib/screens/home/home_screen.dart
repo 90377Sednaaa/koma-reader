@@ -17,6 +17,7 @@ import '../../services/background_update_scheduler.dart';
 import '../../services/backup/auto_backup_service.dart';
 import '../../services/bookmark_source_entry.dart';
 import '../../services/connectivity_monitor.dart';
+import '../../services/feed_config_store.dart';
 import '../../services/koma_expressions.dart';
 import '../../services/metadata/manga_metadata_service.dart';
 import '../../services/mihon/mihon_extension_service.dart';
@@ -112,7 +113,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   bool _feedScrolled = false;
   final UnifiedFeedController _feedController = UnifiedFeedController();
   final FocusNode _discoverFocus = FocusNode();
-  final ValueNotifier<({String sourceId, SavedSearch? savedSearch})?>
+  final ValueNotifier<
+      ({String sourceId, SavedSearch? savedSearch, SourceFeed? feed})?>
       _discoverOpenRequest = ValueNotifier(null);
   bool _didLoadFeed = false;
 
@@ -531,11 +533,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
-  void _openFeedRailInDiscover(String sourceId, String? savedSearchId) {
-    final saved = savedSearchId != null
-        ? _feedController.savedSearches.byId(savedSearchId)
+  void _openFeedRailInDiscover(FeedEntryConfig config) {
+    final saved = config.savedSearchId != null
+        ? _feedController.savedSearches.byId(config.savedSearchId!)
         : null;
-    _discoverOpenRequest.value = (sourceId: sourceId, savedSearch: saved);
+    final feed = switch (config.kind) {
+      FeedKind.latest => SourceFeed.latest,
+      FeedKind.popular => SourceFeed.trending,
+      FeedKind.savedSearch => null,
+    };
+    _discoverOpenRequest.value = (
+      sourceId: config.sourceId,
+      savedSearch: saved,
+      feed: feed,
+    );
     _switchToPage(1);
   }
 
@@ -629,10 +640,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                               rail.config.sourceId,
                       source: sourceById[rail.config.sourceId],
                       bookmarks: bookmarks,
-                      onSeeAll: () => _openFeedRailInDiscover(
-                        rail.config.sourceId,
-                        rail.config.savedSearchId,
-                      ),
+                      onSeeAll: () => _openFeedRailInDiscover(rail.config),
                       onRetry: () => unawaited(
                         _feedController.retryFeed(rail.config.id, sources),
                       ),
@@ -1663,15 +1671,26 @@ class _HomeSkeleton extends StatelessWidget {
 
   static Widget _rail() {
     return SizedBox(
-      height: 198,
+      height: 236,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
         physics: const NeverScrollableScrollPhysics(),
         padding: EdgeInsets.zero,
-        itemCount: 3,
-        separatorBuilder: (_, _) => const SizedBox(width: 14),
-        itemBuilder: (_, _) =>
-            const SkeletonCover(width: 132, height: 198, borderRadius: 16),
+        itemCount: 4,
+        separatorBuilder: (_, _) => const SizedBox(width: 12),
+        itemBuilder: (_, _) => const SizedBox(
+          width: 128,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SkeletonCover(width: 128, height: 186, borderRadius: 16),
+              SizedBox(height: 8),
+              SkeletonLine(width: 108, height: 11),
+              SizedBox(height: 6),
+              SkeletonLine(width: 72, height: 11),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -1680,29 +1699,18 @@ class _HomeSkeleton extends StatelessWidget {
   Widget build(BuildContext context) {
     return ListView(
       physics: const NeverScrollableScrollPhysics(),
-      padding: EdgeInsets.fromLTRB(20, topInset + 16, 20, 0),
+      padding: EdgeInsets.fromLTRB(20, topInset + 8, 20, 0),
       children: [
-        Row(
-          children: [
-            const Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  SkeletonLine(width: 110),
-                  SizedBox(height: 8),
-                  SkeletonLine(width: 150, height: 18),
-                ],
-              ),
-            ),
-            ShimmerBox(width: 44, height: 44, borderRadius: 22),
-          ],
+        const Align(
+          alignment: Alignment.centerLeft,
+          child: SkeletonBox(width: 176, height: 38, borderRadius: 20),
         ),
-        const SizedBox(height: 24),
+        const SizedBox(height: 18),
         // Hero card, matching the live carousel's rounded banner.
         const SkeletonCover(height: 380, borderRadius: 28),
         const SizedBox(height: 28),
         _section(),
-        const SizedBox(height: 28),
+        const SizedBox(height: 24),
         _section(),
       ],
     );

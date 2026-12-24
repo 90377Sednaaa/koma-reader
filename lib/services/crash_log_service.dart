@@ -235,10 +235,47 @@ class CrashLogService extends ChangeNotifier {
         '${two(t.hour)}${two(t.minute)}${two(t.second)}.txt';
   }
 
-  String exportFormatted() {
+  static final RegExp _bearerRe = RegExp(
+    r'(Authorization\s*[:=]\s*Bearer\s+)[^\s,;"]+',
+    caseSensitive: false,
+  );
+  static final RegExp _cookieHeaderRe = RegExp(
+    r'((?:Set-)?Cookie\s*[:=]\s*)[^\r\n]+',
+    caseSensitive: false,
+  );
+  static final RegExp _secretParamRe = RegExp(
+    r'''((?:access_token|refresh_token|id_token|api_?key|token|secret|password|session(?:_id)?|cf_clearance)\s*[=:]\s*)[^\s&;,;"']+''',
+    caseSensitive: false,
+  );
+  static final RegExp _jwtRe = RegExp(
+    r'\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b',
+  );
+  static final RegExp _urlRe = RegExp(
+    r'''https?://([^\s/"'<>?#]+)[^\s"'<>]*''',
+  );
+  static final RegExp _devicePathRe = RegExp(
+    r'''(?:/data/user/\d+/|/storage/emulated/\d+/|/Users/|C:\\Users\\)[^\s"':)]+''',
+  );
+
+  /// Scrubs bearer tokens, cookies, JWTs, secret query/header parameters,
+  /// URL paths/queries, and local device paths while preserving `package:koma/`
+  /// Dart frame locations.
+  static String redactSensitive(String input) {
+    return input
+        .replaceAllMapped(_bearerRe, (m) => '${m[1]}[redacted]')
+        .replaceAllMapped(_cookieHeaderRe, (m) => '${m[1]}[redacted]')
+        .replaceAllMapped(_jwtRe, (_) => '[jwt]')
+        .replaceAllMapped(_secretParamRe, (m) => '${m[1]}[redacted]')
+        .replaceAllMapped(_urlRe, (m) => 'https://${m[1]}/[redacted]')
+        .replaceAll(_devicePathRe, '[path]');
+  }
+
+  String exportFormatted({bool redact = true}) {
     if (_logs.isEmpty) {
       return '=== KOMA CRASH & ERROR LOGS ===\nNo errors logged.';
     }
+
+    String clean(String value) => redact ? redactSensitive(value) : value;
 
     final buffer = StringBuffer();
     buffer.writeln('=== KOMA CRASH & ERROR LOGS ===');
@@ -257,11 +294,11 @@ class CrashLogService extends ChangeNotifier {
             'Last seen: ${(log.lastSeen ?? log.timestamp).toIso8601String()}');
       }
       if (log.context != null && log.context!.isNotEmpty) {
-        buffer.writeln('Context: ${log.context}');
+        buffer.writeln('Context: ${clean(log.context!)}');
       }
-      buffer.writeln('Message: ${log.message}');
+      buffer.writeln('Message: ${clean(log.message)}');
       if (log.stackTrace != null && log.stackTrace!.isNotEmpty) {
-        buffer.writeln('Stack Trace:\n${log.stackTrace}');
+        buffer.writeln('Stack Trace:\n${clean(log.stackTrace!)}');
       }
       buffer.writeln();
     }

@@ -306,13 +306,6 @@ class DecodedBackup {
   final String? komaPayloadJson;
 }
 
-/// Offloads gzip decompression and protobuf decoding to a background isolate
-/// so large backups never hitch the UI thread.
-Future<DecodedBackup> decodeBackupBytesAsync(List<int> raw) {
-  final bytes = raw is Uint8List ? raw : Uint8List.fromList(raw);
-  return Isolate.run(() => decodeBackupBytes(bytes));
-}
-
 /// Encodes [backup] as a standalone human-readable UTF-8 JSON file in one pass
 /// (directly from the payload map without a redundant encode -> decode cycle).
 Uint8List encodeJsonBackupBytes(KomaBackup backup) {

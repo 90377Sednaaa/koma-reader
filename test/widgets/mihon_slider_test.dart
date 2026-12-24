@@ -90,6 +90,44 @@ void main() {
     expect(changedPage, greaterThan(0));
   });
 
+  testWidgets('MihonReaderSlider emits preview during drag and commits on release',
+      (tester) async {
+    final previews = <int?>[];
+    final committed = <int>[];
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 300,
+            child: MihonReaderSlider(
+              pageIndex: 0,
+              totalPages: 10,
+              onPreviewChanged: previews.add,
+              onPageChanged: committed.add,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final gesture = await tester.startGesture(tester.getCenter(find.byType(Slider)));
+    await tester.pump();
+    await gesture.moveBy(const Offset(80, 0));
+    await tester.pump();
+
+    expect(previews.whereType<int>(), isNotEmpty);
+    expect(committed, isEmpty);
+
+    await gesture.up();
+    await tester.pump();
+
+    expect(committed, hasLength(1));
+    expect(committed.single, greaterThan(0));
+    expect(previews.last, isNull);
+  });
+
   testWidgets('MihonReaderSlider respects RTL direction',
       (tester) async {
     await tester.pumpWidget(

@@ -48,7 +48,6 @@ class MangaPageController {
       _zoom > zoomThreshold ||
       _zoom < minZoom - 0.01 ||
       canPan(_viewportSize);
-  bool get isSplitSpread => _isSplitSpread;
   int get spreadHalf => spreadHalfNotifier.value;
   Size? get imageSize => _imageSize;
   double get devicePixelRatio => _devicePixelRatio;

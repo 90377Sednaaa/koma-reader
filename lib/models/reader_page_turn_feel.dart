@@ -11,27 +11,32 @@ import 'package:flutter/animation.dart';
 ///   tap turns) for rapid page flipping.
 enum ReaderPageTurnFeel {
   smooth,
+  balanced,
   snappy;
 
   String get label => switch (this) {
         ReaderPageTurnFeel.smooth => 'Smooth',
+        ReaderPageTurnFeel.balanced => 'Balanced',
         ReaderPageTurnFeel.snappy => 'Snappy',
       };
 
   String get description => switch (this) {
         ReaderPageTurnFeel.smooth =>
           'Slower, silky glide with a gentle Mihon deceleration tail',
+        ReaderPageTurnFeel.balanced =>
+          'Crisp mid-speed glide with a shorter Mihon deceleration tail',
         ReaderPageTurnFeel.snappy => 'Faster, brisker page snap',
       };
 
   /// Polynomial ease-out exponent used by `ViewPagerQuinticSimulation`.
-  /// Both presets use Mihon's quintic `(t - 1)^5 + 1` feathering curve,
+  /// All presets use Mihon's quintic `(t - 1)^5 + 1` feathering curve,
   /// differentiated by their settle duration window.
   int get curveExponent => 5;
 
   /// Duration used when turning pages via tap edges or volume keys.
   Duration get tapTurnDuration => switch (this) {
         ReaderPageTurnFeel.smooth => const Duration(milliseconds: 360),
+        ReaderPageTurnFeel.balanced => const Duration(milliseconds: 260),
         ReaderPageTurnFeel.snappy => const Duration(milliseconds: 200),
       };
 

@@ -71,22 +71,6 @@ class UpdateNotificationService {
     }
   }
 
-  /// Posts a grouped OS alert when library update checks encounter failures.
-  Future<bool> showUpdateErrors(int errorCount) async {
-    if (errorCount <= 0 || !_isSupported) return false;
-    try {
-      final shown = await _channel.invokeMethod<bool>(
-        'showUpdateErrors',
-        <String, Object>{'count': errorCount},
-      );
-      return shown ?? false;
-    } on MissingPluginException {
-      return false;
-    } on PlatformException {
-      return false;
-    }
-  }
-
   /// Dismisses any active new-chapters OS notification (e.g. when the user
   /// opens the Updates screen or marks all updates read).
   Future<void> cancel() async {

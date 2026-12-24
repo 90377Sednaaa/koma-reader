@@ -233,10 +233,6 @@ UnfoldPalette generateUnfoldPalette(int seed) {
   );
 }
 
-/// Generates saturated Replay palettes for showcase cards (Home, Profile, Archive).
-UnfoldPalette generateVibrantUnfoldPalette(int seed) =>
-    generateUnfoldPalette(seed);
-
 /// Per-app-launch random seed so Home & Profile Unfold showcase cards pick
 /// a fresh color palette each time Koma launches.
 final int kUnfoldSessionLaunchSeed = Random().nextInt(1 << 20);

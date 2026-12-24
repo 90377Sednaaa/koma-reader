@@ -7,10 +7,7 @@ import android.app.job.JobService
 import android.content.ComponentName
 import android.content.Context
 import android.os.Build
-import android.os.Handler
-import android.os.Looper
 import android.util.Log
-import io.flutter.plugin.common.MethodChannel
 
 /**
  * Pure JVM-testable schedule math for Koma's periodic local auto-backup job.
@@ -36,9 +33,6 @@ object AutoBackupScheduleConfig {
 
 object AutoBackupScheduler {
     private const val TAG = "KomaAutoBackup"
-
-    @Volatile
-    var activeChannel: MethodChannel? = null
 
     fun schedule(context: Context, intervalHours: Int): Boolean {
         val intervalMs = AutoBackupScheduleConfig.resolveIntervalMillis(intervalHours)
@@ -123,14 +117,6 @@ class AutoBackupJobService : JobService() {
     override fun onStartJob(params: JobParameters?): Boolean {
         val nowMs = System.currentTimeMillis()
         AutoBackupScheduler.recordPendingTrigger(applicationContext, nowMs)
-        val channel = AutoBackupScheduler.activeChannel
-        if (channel != null) {
-            Handler(Looper.getMainLooper()).post {
-                try {
-                    AutoBackupScheduler.activeChannel?.invokeMethod("onAutoBackupTick", nowMs)
-                } catch (_: Throwable) {}
-            }
-        }
         jobFinished(params, false)
         return false
     }

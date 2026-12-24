@@ -116,8 +116,6 @@ class GlobalSearchController extends ChangeNotifier {
   bool get hideEmpty => _hideEmpty;
   Set<String> get pinnedSourceIds => Set.unmodifiable(_pinnedSourceIds);
   List<ChapterSource> get sources => _sources;
-  Map<String, GlobalSourceResult> get resultsBySourceId =>
-      Map.unmodifiable(_resultsBySourceId);
 
   bool isPinned(String sourceId) => _pinnedSourceIds.contains(sourceId);
 

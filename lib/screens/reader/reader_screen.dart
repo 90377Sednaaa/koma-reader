@@ -387,9 +387,6 @@ class ReaderScreenState extends State<ReaderScreen>
     }
   }
 
-  @visibleForTesting
-  int get debugPagedControllerCount => _pagedControllers.length;
-
   /// Whether the pager is currently resting on a real manga page (rather than
   /// a transition slot like `finishedInfo`, `prevInfo`, or `deadEnd`).
   bool get _isDisplayedSlotPage {
@@ -428,9 +425,9 @@ class ReaderScreenState extends State<ReaderScreen>
       _pagedControllers[(_chapterIndex, page, 0)] ??
       _pagedControllers[(_chapterIndex, page, 1)];
 
-  /// Snaps away any tiny residual PageView settle tail (< 18% of a page) on
-  /// pointer down so Tap #1 of an immediate double-tap on a newly entered
-  /// slide or chapter is never swallowed by `Scrollable.hold()`.
+  /// Snaps away any tiny residual PageView settle tail (< 18% of a page)
+  /// inside `_togglePagedZoom` so double-tapping during a settle aligns the
+  /// page cleanly before zooming in instead of zooming off-center.
   void _snapPagerIfSettling() {
     if (_mode == ReaderMode.vertical || !_pageController.hasClients) return;
     final page = _pageController.page;
@@ -573,13 +570,17 @@ class ReaderScreenState extends State<ReaderScreen>
     _pageTurnToken++;
   }
 
-  /// Duration of an animated tap / volume-key page turn (exact match to
   /// Cached scroll physics per [ReaderPageTurnFeel] so `MangaPagedViewer` keeps
   /// stable physics object identity across rebuilds.
   static const FastPageScrollPhysics _smoothPagedPhysics =
       FastPageScrollPhysics(
     parent: ClampingScrollPhysics(),
     feel: ReaderPageTurnFeel.smooth,
+  );
+  static const FastPageScrollPhysics _balancedPagedPhysics =
+      FastPageScrollPhysics(
+    parent: ClampingScrollPhysics(),
+    feel: ReaderPageTurnFeel.balanced,
   );
   static const FastPageScrollPhysics _snappyPagedPhysics =
       FastPageScrollPhysics(
@@ -658,9 +659,6 @@ class ReaderScreenState extends State<ReaderScreen>
   @visibleForTesting
   ValueNotifier<int> get debugPageNotifier => _pageNotifier;
 
-  @visibleForTesting
-  bool get debugSwitchingMode => _switchingMode;
-
   /// How many times [_applyPages] has remounted the pager/list (test hook:
   /// chain crossings between already-loaded chapters must NOT remount).
   @visibleForTesting
@@ -696,11 +694,7 @@ class ReaderScreenState extends State<ReaderScreen>
 
   final ValueNotifier<bool> _overlayVisibleNotifier = ValueNotifier<bool>(false);
   bool get _overlayVisible => _overlayVisibleNotifier.value;
-
-  /// Keeps `BackdropFilter` mounted only while the top/bottom chrome is
-  /// visible or fading out, avoiding two GPU Gaussian blur passes over every
-  /// page frame during distraction-free reading.
-  final ValueNotifier<bool> _chromeBlurMounted = ValueNotifier<bool>(false);
+  final ValueNotifier<int?> _scrubPreviewPage = ValueNotifier<int?>(null);
   Timer? _overlayTimer;
   DateTime _lastSave = DateTime.now();
 
@@ -714,13 +708,11 @@ class ReaderScreenState extends State<ReaderScreen>
   StreamSubscription<bool>? _connectivitySub;
   bool _connectivityBound = false;
 
-  /// Chrome reveal/hide motion: smooth 220ms glide/fade composited via
-  /// RepaintBoundary so the blurred top and bottom bars never look abrupt.
-  static const Duration _chromeDuration = Duration(milliseconds: 220);
-
-  /// Guards the exit path so a double back gesture cannot pop twice while
-  /// the forced progress write is still awaiting.
+  /// Guards the exit path so a double back gesture cannot run exit side
+  /// effects or pop twice.
   bool _leaving = false;
+  Animation<double>? _immersiveRouteAnim;
+  AnimationStatusListener? _immersiveRouteListener;
 
   /// Active foreground reading stopwatch for the currently displayed chapter.
   /// Pauses automatically when the app backgrounds and flushes into
@@ -821,7 +813,35 @@ class ReaderScreenState extends State<ReaderScreen>
         _chapters = filtered;
       }
     }
-    SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _leaving) return;
+      final anim = ModalRoute.of(context)?.animation;
+      if (anim == null || anim.isCompleted) {
+        unawaited(
+          SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky),
+        );
+        return;
+      }
+      void listener(AnimationStatus status) {
+        if (status == AnimationStatus.completed) {
+          anim.removeStatusListener(listener);
+          _immersiveRouteAnim = null;
+          _immersiveRouteListener = null;
+          if (mounted && !_leaving) {
+            unawaited(
+              SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky),
+            );
+          }
+        } else if (status == AnimationStatus.dismissed) {
+          anim.removeStatusListener(listener);
+          _immersiveRouteAnim = null;
+          _immersiveRouteListener = null;
+        }
+      }
+      _immersiveRouteAnim = anim;
+      _immersiveRouteListener = listener;
+      anim.addStatusListener(listener);
+    });
     // Align high-frequency touch digitizer samples (120–240Hz) to the display
     // VSync (especially impactful on 60Hz panels), matching native Android
     // InputEventReceiver resampling for judder-free drags and clean fling
@@ -915,6 +935,11 @@ class ReaderScreenState extends State<ReaderScreen>
 
   @override
   void dispose() {
+    if (_immersiveRouteAnim != null && _immersiveRouteListener != null) {
+      _immersiveRouteAnim!.removeStatusListener(_immersiveRouteListener!);
+      _immersiveRouteAnim = null;
+      _immersiveRouteListener = null;
+    }
     DownloadCleanupPrefs.instance.clearActiveChapter(owner: this);
     WidgetsBinding.instance.removeObserver(this);
     _readStopwatch.stop();
@@ -925,7 +950,7 @@ class ReaderScreenState extends State<ReaderScreen>
           .cancelImageFetches(tag: _activeFetchTag));
     }
     _overlayVisibleNotifier.dispose();
-    _chromeBlurMounted.dispose();
+    _scrubPreviewPage.dispose();
     unawaited(_volumeKeySub?.cancel());
     unawaited(VolumeKeyChannel.instance.setInterceptEnabled(false));
     unawaited(_connectivitySub?.cancel());
@@ -1327,9 +1352,9 @@ class ReaderScreenState extends State<ReaderScreen>
   /// boundary.
   ///
   /// Animated when [_pageTransitions] is enabled: Mihon drives tap and volume
-  /// turns through `pager.setCurrentItem(pos, usePageTransitions)` using a
-  /// 200 ms quintic ease-out (`(t - 1)^5 + 1`). When disabled, cuts immediately
-  /// via `jumpToPage`.
+  /// turns through `pager.setCurrentItem(pos, usePageTransitions)` using
+  /// [_pageTurnFeel.tapTurnDuration] and a quintic ease-out (`(t - 1)^5 + 1`).
+  /// When disabled, cuts immediately via `jumpToPage`.
   void _stepPagedSlot(int delta) {
     if (!_pageController.hasClients) return;
     final currentRaw = _pagedStepTarget ??
@@ -1386,10 +1411,13 @@ class ReaderScreenState extends State<ReaderScreen>
       final target = (pos.pixels + (isNext ? step : -step))
           .clamp(pos.minScrollExtent, pos.maxScrollExtent);
       if (_pageTransitions) {
+        final distance = (target - pos.pixels).abs();
+        final durationMs =
+            ((distance / viewport + 1.0) * 300.0).round().clamp(300, 2000);
         unawaited(_verticalController.animateTo(
           target,
-          duration: const Duration(milliseconds: 200),
-          curve: Curves.easeOutCubic,
+          duration: Duration(milliseconds: durationMs),
+          curve: const Cubic(0.23, 1.0, 0.32, 1.0),
         ));
       } else {
         _verticalController.jumpTo(target);
@@ -4053,9 +4081,14 @@ class ReaderScreenState extends State<ReaderScreen>
       // instant); decoding a whole chapter of full-resolution pages would
       // overrun the image cache and evict the pages being read right now.
       await _precacheWithHeaders(
-        prebufferImageHead([
-          for (final page in pages) ...page,
-        ]),
+        prebufferImageHead(
+          [
+            for (final page in pages) ...page,
+          ],
+          maxImages: recommendedPrebufferMaxImages(
+            PaintingBinding.instance.imageCache.maximumSizeBytes,
+          ),
+        ),
         chapterIndex: nextIndex,
       );
     } catch (_) {
@@ -4094,9 +4127,14 @@ class ReaderScreenState extends State<ReaderScreen>
       final pages = await _chapterPageList(prevIndex);
       if (!mounted || pages.isEmpty) return;
       await _precacheWithHeaders(
-        prebufferPrevTail([
-          for (final page in pages) ...page,
-        ]),
+        prebufferPrevTail(
+          [
+            for (final page in pages) ...page,
+          ],
+          maxImages: recommendedPrebufferMaxImages(
+            PaintingBinding.instance.imageCache.maximumSizeBytes,
+          ),
+        ),
         chapterIndex: prevIndex,
       );
     } catch (_) {
@@ -5126,10 +5164,27 @@ class ReaderScreenState extends State<ReaderScreen>
       duration: Duration(milliseconds: milliseconds),
     );
     _verticalFlingAnim = anim;
+    var handedOff = false;
     anim.addListener(() {
       if (!mounted) return;
       final t = Curves.decelerate.transform(anim.value);
-      _applyVerticalOffset(start + travel * t);
+      final proposed = start + travel * t;
+      final clamped = _clampVerticalOffset(proposed);
+      _applyVerticalOffset(clamped);
+      if (!handedOff &&
+          (proposed.dy - clamped.dy).abs() > 0.5 &&
+          _verticalZoom > 1.05 &&
+          _verticalController.hasClients) {
+        final pos = _verticalController.position;
+        if (pos is ScrollPositionWithSingleContext) {
+          final remaining = (1.0 - anim.value).clamp(0.0, 1.0);
+          final stripVelocity = -(velocity.dy / _verticalZoom) * remaining;
+          if (stripVelocity.abs() > 120.0) {
+            handedOff = true;
+            pos.goBallistic(stripVelocity);
+          }
+        }
+      }
     });
     anim.forward(from: 0.0);
   }
@@ -5467,34 +5522,32 @@ class ReaderScreenState extends State<ReaderScreen>
     );
   }
 
-  /// Forced progress write before the screen pops -- reached by both the
-  /// top-bar back button and the system back gesture through [PopScope].
-  /// Never auto-opens the next chapter.
-  Future<void> _handlePop() async {
+  /// Exit side effects shared by programmatic pops ([_handlePop]) and
+  /// predictive back system pops ([PopScope.onPopInvokedWithResult]).
+  void _runExitSideEffects() {
     if (_leaving) return;
     _leaving = true;
     _stopAutoScrollTimer();
     unawaited(SystemChrome.setPreferredOrientations(DeviceOrientation.values));
     unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
-    try {
-      await _saveProgress(force: true)
-          .timeout(const Duration(milliseconds: 400));
-    } catch (_) {
-      // Best-effort flush; never block popping on progress writes
-    } finally {
-      if (mounted && Navigator.of(context).canPop()) {
-        Navigator.of(context).pop();
-      }
+    unawaited(_saveProgress(force: true).catchError((Object _) {}));
+  }
+
+  /// Immediate exit reached by in-reader back buttons and dead-end pills.
+  /// Never blocks route popping on progress writes or auto-opens next chapter.
+  void _handlePop() {
+    _runExitSideEffects();
+    if (mounted && Navigator.of(context).canPop()) {
+      Navigator.of(context).pop();
     }
   }
 
   @visibleForTesting
-  void handlePopForTest() => unawaited(_handlePop());
+  void handlePopForTest() => _handlePop();
 
   bool _isScrubbingSlider = false;
 
   void _showOverlay() {
-    _chromeBlurMounted.value = true;
     _overlayVisibleNotifier.value = true;
     _overlayTimer?.cancel();
     if (!_isScrubbingSlider && !_isSettingsSheetOpen) {
@@ -5832,23 +5885,45 @@ class ReaderScreenState extends State<ReaderScreen>
   @override
   Widget build(BuildContext context) {
     _cachedViewportSize = MediaQuery.sizeOf(context);
-    ThemeProvider? themeProvider;
+    ({
+      bool dynamicCoverTheme,
+      CoverPaletteStyle coverPaletteStyle,
+      bool pureBlack,
+    })? themeSlice;
     try {
-      themeProvider = context.watch<ThemeProvider?>();
+      themeSlice = context.select<
+          ThemeProvider?,
+          ({
+            bool dynamicCoverTheme,
+            CoverPaletteStyle coverPaletteStyle,
+            bool pureBlack,
+          })?>(
+        (tp) => tp == null
+            ? null
+            : (
+                dynamicCoverTheme: tp.dynamicCoverTheme,
+                coverPaletteStyle: tp.coverPaletteStyle,
+                pureBlack: tp.pureBlack,
+              ),
+      );
     } catch (_) {}
-    // canPop:false funnels every exit (top-bar button + system gesture)
-    // through [_handlePop], which flushes progress before popping.
+    // canPop:true on pushed routes enables Android 14+ predictive back while
+    // running exit side effects on pop. On a root route (isFirst == true),
+    // Navigator.maybePop() would not invoke onPopInvokedWithResult if canPop
+    // were true, so keep canPop false there to guarantee progress flushes.
+    final canPopRoute = !(ModalRoute.of(context)?.isFirst ?? true);
     return CoverThemeScope(
       coverUrl: widget.entry?.coverUrl ?? widget.manga?.coverUrl ?? '',
       cacheKey: _bookmarkKey,
-      enabled: themeProvider?.dynamicCoverTheme ?? false,
-      style: themeProvider?.coverPaletteStyle ?? CoverPaletteStyle.tonalSpot,
-      pureBlack: themeProvider?.pureBlack ?? false,
+      enabled: themeSlice?.dynamicCoverTheme ?? false,
+      style: themeSlice?.coverPaletteStyle ?? CoverPaletteStyle.tonalSpot,
+      pureBlack: themeSlice?.pureBlack ?? false,
       child: PopScope(
-      canPop: false,
+      canPop: canPopRoute,
       onPopInvokedWithResult: (didPop, _) {
-        if (didPop) return;
-        _handlePop();
+        if (didPop || !canPopRoute) {
+          _runExitSideEffects();
+        }
       },
       child: Scaffold(
         backgroundColor: _backgroundColor.color,
@@ -5858,9 +5933,11 @@ class ReaderScreenState extends State<ReaderScreen>
           child: Stack(
             children: [
               Positioned.fill(
-                child: _displayCutout
-                    ? _buildBody()
-                    : SafeArea(top: true, bottom: false, child: _buildBody()),
+                child: RepaintBoundary(
+                  child: _displayCutout
+                      ? _buildBody()
+                      : SafeArea(top: true, bottom: false, child: _buildBody()),
+                ),
               ),
               // Ambient display filter (dim + warmth): covers the pages
               // ONLY - it sits below the tap catcher, chrome and counter
@@ -5983,8 +6060,12 @@ class ReaderScreenState extends State<ReaderScreen>
                     child: ValueListenableBuilder<bool>(
                       valueListenable: _overlayVisibleNotifier,
                       builder: (context, visible, child) => AnimatedOpacity(
-                        duration: _chromeDuration,
-                        curve: Curves.easeOutCubic,
+                        duration: visible
+                            ? KomaDurations.short3
+                            : KomaDurations.short4,
+                        curve: visible
+                            ? KomaEasing.emphasizedAccelerate
+                            : KomaEasing.emphasizedDecelerate,
                         opacity: visible ? 0 : 1,
                         child: child,
                       ),
@@ -5996,17 +6077,14 @@ class ReaderScreenState extends State<ReaderScreen>
             ),
             ValueListenableBuilder<bool>(
               valueListenable: _overlayVisibleNotifier,
-              builder: (context, visible, _) => ValueListenableBuilder<bool>(
-                valueListenable: _chromeBlurMounted,
-                builder: (context, blurMounted, _) => IgnorePointer(
-                  ignoring: !visible,
-                  child: Column(
-                    children: [
-                      _topBar(visible: visible, blurMounted: blurMounted),
-                      const Spacer(),
-                      _bottomBar(visible: visible, blurMounted: blurMounted),
-                    ],
-                  ),
+              builder: (context, visible, _) => IgnorePointer(
+                ignoring: !visible,
+                child: Column(
+                  children: [
+                    _topBar(visible: visible),
+                    const Spacer(),
+                    _bottomBar(visible: visible),
+                  ],
                 ),
               ),
             ),
@@ -6097,10 +6175,10 @@ class ReaderScreenState extends State<ReaderScreen>
     );
   }
 
-  void _onZoomedEdgeDragUpdate(double dx) {
+  void _onZoomedEdgeDragUpdate(double dx, Offset globalPosition) {
     _zoomedEdgeDrag?.update(
       DragUpdateDetails(
-        globalPosition: Offset.zero,
+        globalPosition: globalPosition,
         delta: Offset(dx, 0),
         primaryDelta: dx,
       ),
@@ -6145,9 +6223,11 @@ class ReaderScreenState extends State<ReaderScreen>
         reverse: _mode == ReaderMode.rtl,
         backgroundColor: _backgroundColor.color,
         allowImplicitScrolling: true,
-        scrollPhysics: _pageTurnFeel == ReaderPageTurnFeel.snappy
-            ? _snappyPagedPhysics
-            : _smoothPagedPhysics,
+        scrollPhysics: switch (_pageTurnFeel) {
+          ReaderPageTurnFeel.smooth => _smoothPagedPhysics,
+          ReaderPageTurnFeel.balanced => _balancedPagedPhysics,
+          ReaderPageTurnFeel.snappy => _snappyPagedPhysics,
+        },
         isZoomedListenable: _pagedZoomActive,
         loadingBuilder: _buildPagedLoading,
         itemBuilder: (context, rawIndex) {
@@ -6445,12 +6525,12 @@ class ReaderScreenState extends State<ReaderScreen>
     );
   }
 
-  Widget _topBar({required bool visible, required bool blurMounted}) {
+  Widget _topBar({required bool visible}) {
     final chapters = _chapters ?? const <Chapter>[];
     final barSurface = Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
       decoration: BoxDecoration(
-        color: Colors.black.withValues(alpha: 0.72),
+        color: Colors.black.withValues(alpha: 0.90),
         borderRadius: BorderRadius.circular(22),
         border: Border.all(
           color: Colors.white.withValues(alpha: 0.12),
@@ -6479,7 +6559,7 @@ class ReaderScreenState extends State<ReaderScreen>
                   ),
                 ),
                 const SizedBox(height: 1),
-                if (visible || blurMounted)
+                if (visible)
                   ValueListenableBuilder<int>(
                     valueListenable: _pageNotifier,
                     builder: (context, pIndex, _) =>
@@ -6551,40 +6631,25 @@ class ReaderScreenState extends State<ReaderScreen>
             ? KomaEasing.emphasizedDecelerate
             : KomaEasing.emphasizedAccelerate,
         opacity: visible ? 1 : 0,
-        onEnd: () {
-          if (!visible && _chromeBlurMounted.value) {
-            _chromeBlurMounted.value = false;
-          }
-        },
-        child: RepaintBoundary(
-          child: SafeArea(
-            bottom: false,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(14, 8, 14, 0),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(22),
-                child: (visible || blurMounted)
-                    ? BackdropFilter(
-                        filter: ui.ImageFilter.blur(sigmaX: 10, sigmaY: 10),
-                        child: barSurface,
-                      )
-                    : barSurface,
-              ),
-            ),
+        child: SafeArea(
+          bottom: false,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(14, 8, 14, 0),
+            child: RepaintBoundary(child: barSurface),
           ),
         ),
       ),
     );
   }
 
-  Widget _bottomBar({required bool visible, required bool blurMounted}) {
+  Widget _bottomBar({required bool visible}) {
     final canGoPrev = _hasPrevChapter;
     final canGoNext = _hasNextChapter;
     final isRtl = _mode == ReaderMode.rtl;
     final barSurface = Container(
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
       decoration: BoxDecoration(
-        color: Colors.black.withValues(alpha: 0.72),
+        color: Colors.black.withValues(alpha: 0.90),
         borderRadius: BorderRadius.circular(22),
         border: Border.all(
           color: Colors.white.withValues(alpha: 0.12),
@@ -6624,7 +6689,7 @@ class ReaderScreenState extends State<ReaderScreen>
           Expanded(
             child: _currentPageCount == 0
                 ? const SizedBox.shrink()
-                : (visible || blurMounted)
+                : visible
                     ? ValueListenableBuilder<int>(
                         valueListenable: _pageNotifier,
                         builder: (context, pIndex, _) =>
@@ -6632,11 +6697,17 @@ class ReaderScreenState extends State<ReaderScreen>
                       )
                     : _bottomBarSlider(_pageIndex),
           ),
-          // Page indicator (e.g. 1/32, no 'p.')
+          // Page indicator (e.g. 1/32, no 'p.') — stays subscribed to
+          // _pageNotifier so the label is never stale when the bar reveals or
+          // when tests assert page updates without re-tapping the chrome.
           if (_currentPageCount > 0)
             ValueListenableBuilder<int>(
               valueListenable: _pageNotifier,
-              builder: (context, pIndex, _) => _bottomBarPageLabel(pIndex),
+              builder: (context, pIndex, _) => ValueListenableBuilder<int?>(
+                valueListenable: _scrubPreviewPage,
+                builder: (context, preview, _) =>
+                    _bottomBarPageLabel(preview ?? pIndex),
+              ),
             ),
           // Right skip button: Previous chapter in RTL, Next chapter in LTR/Vertical
           IconButton(
@@ -6668,21 +6739,11 @@ class ReaderScreenState extends State<ReaderScreen>
             ? KomaEasing.emphasizedDecelerate
             : KomaEasing.emphasizedAccelerate,
         opacity: visible ? 1 : 0,
-        child: RepaintBoundary(
-          child: SafeArea(
-            top: false,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(22),
-                child: (visible || blurMounted)
-                    ? BackdropFilter(
-                        filter: ui.ImageFilter.blur(sigmaX: 10, sigmaY: 10),
-                        child: barSurface,
-                      )
-                    : barSurface,
-              ),
-            ),
+        child: SafeArea(
+          top: false,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
+            child: RepaintBoundary(child: barSurface),
           ),
         ),
       ),
@@ -6717,12 +6778,14 @@ class ReaderScreenState extends State<ReaderScreen>
       pageIndex: pIndex,
       totalPages: _currentPageCount,
       isRtl: _mode == ReaderMode.rtl,
+      onPreviewChanged: (preview) => _scrubPreviewPage.value = preview,
       onChangeStart: (_) {
         _isScrubbingSlider = true;
         _overlayTimer?.cancel();
       },
       onChangeEnd: (_) {
         _isScrubbingSlider = false;
+        _scrubPreviewPage.value = null;
         _prefetchAheadImages();
         _checkSmartNextChapterBuffering();
         _checkPrevChapterBuffering();

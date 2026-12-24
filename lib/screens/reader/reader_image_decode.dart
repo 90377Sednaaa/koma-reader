@@ -27,11 +27,6 @@ double defaultVerticalPagePlaceholderHeight(Size? viewportSize) {
 /// underneath the full page while the full-resolution bitmap finishes decoding.
 const int kReaderPreviewDecodeWidth = 200;
 
-/// Smooth crossfade duration when an asynchronously decoded page frame lands
-/// over its preview or placeholder. Synchronously cached frames paint at full
-/// opacity on Frame 0 with zero animation.
-const Duration kReaderPageRevealDuration = Duration(milliseconds: 140);
-
 /// Minimum and maximum decoded pixel width for bounded reader images.
 ///
 /// Bounding the decode width preserves crisp text at typical zoom while
@@ -41,9 +36,9 @@ const Duration kReaderPageRevealDuration = Duration(milliseconds: 140);
 /// The ceiling is deliberately below the panel's native width. A 1080p phone
 /// asks for `1080 * 1.5 = 1620 px`, which decodes to roughly 15.5 MB of RGBA
 /// per page instead of the 28 MB a 2160 px decode costs. That difference is
-/// what decides whether the 180 MB `ImageCache` (`main.dart`) holds six pages
+/// what decides whether the 192 MiB `ImageCache` (`main.dart`) holds six pages
 /// or eleven: the reader's prefetch window is `current + 1..+5`, one page
-/// behind, and a four-page next-chapter head, so six pages is *smaller than
+/// behind, and a three-page next-chapter head, so six pages is *smaller than
 /// the working set* and every prefetch evicts the page the reader is about to
 /// swipe to. Eleven pages fits the window with room to spare, and the cost is
 /// only visible past ~1.5x zoom, where manga line art is already being

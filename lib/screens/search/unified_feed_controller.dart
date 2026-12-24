@@ -67,15 +67,10 @@ class UnifiedFeedController extends ChangeNotifier {
   int _generation = 0;
   bool _disposed = false;
 
-  bool get isRefreshing => _refreshing;
-
   List<FeedRailState> get rails => [
         for (final cfg in feedConfig.items)
           _states[cfg.id] ?? FeedRailState(config: cfg),
       ];
-
-  FeedRailState stateFor(String feedId, FeedEntryConfig fallback) =>
-      _states[feedId] ?? FeedRailState(config: fallback);
 
   void _safeNotify() {
     if (!_disposed) notifyListeners();
