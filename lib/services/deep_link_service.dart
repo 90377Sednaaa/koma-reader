@@ -2,10 +2,13 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
+import 'package:provider/provider.dart';
 
 import '../app_keys.dart';
+import '../providers/tracker_provider.dart';
 import '../screens/extensions/extensions_screen.dart';
 import '../theme/app_theme.dart';
+import '../tracker/mal/mal_oauth.dart';
 import '../widgets/glass/koma_glass_dialog.dart';
 import 'mihon/mihon_extension_service.dart';
 import 'mihon/mihon_repo_url.dart';
@@ -80,6 +83,24 @@ class DeepLinkService {
   String? _activeKey;
   bool _draining = false;
 
+  final StreamController<Uri> _oauthCallbackController =
+      StreamController<Uri>.broadcast();
+  Uri? _bufferedOAuthCallback;
+
+  /// Broadcast stream of `koma://mal?...` and `koma://anilist#...` OAuth
+  /// redirect URIs delivered by Android when the user completes tracker login
+  /// in Chrome Custom Tabs or an external browser.
+  Stream<Uri> get oauthCallbacks => _oauthCallbackController.stream;
+
+  /// Returns and clears a buffered OAuth callback matching [matcher], if one
+  /// arrived before a login screen subscribed to [oauthCallbacks].
+  Uri? consumeBufferedOAuthCallback(bool Function(Uri uri) matcher) {
+    final pending = _bufferedOAuthCallback;
+    if (pending == null || !matcher(pending)) return null;
+    _bufferedOAuthCallback = null;
+    return pending;
+  }
+
   MihonExtensionService get _extensions =>
       _extensionsOverride ?? MihonExtensionService.instance;
 
@@ -100,13 +121,73 @@ class DeepLinkService {
     } catch (_) {
       // A host that predates this channel simply has no pending link.
     }
+    try {
+      final pendingOAuth =
+          await _channel.invokeMethod<String>('consumeInitialOAuthCallback');
+      if (pendingOAuth != null && pendingOAuth.trim().isNotEmpty) {
+        await handleOAuthCallbackUrl(pendingOAuth);
+      }
+    } catch (_) {
+      // A host that predates OAuth deep links simply has no pending callback.
+    }
   }
 
   Future<void> _onCall(MethodCall call) async {
-    if (call.method != 'onAddRepo') return;
-    final url = call.arguments;
-    if (url is String && url.trim().isNotEmpty) {
-      await handleAddRepoUrl(url);
+    if (call.method == 'onAddRepo') {
+      final url = call.arguments;
+      if (url is String && url.trim().isNotEmpty) {
+        await handleAddRepoUrl(url);
+      }
+      return;
+    }
+    if (call.method == 'onOAuthCallback') {
+      final url = call.arguments;
+      if (url is String && url.trim().isNotEmpty) {
+        await handleOAuthCallbackUrl(url);
+      }
+    }
+  }
+
+  /// Dispatches a `koma://mal` / `koma://anilist` OAuth redirect URI to an
+  /// active login screen, or completes a pending MAL PKCE session directly
+  /// after Android process death during browser authorization.
+  Future<void> handleOAuthCallbackUrl(String raw) async {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return;
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null) return;
+    if (_oauthCallbackController.hasListener) {
+      _oauthCallbackController.add(uri);
+      return;
+    }
+    _bufferedOAuthCallback = uri;
+    if (isMalOAuthRedirect(uri)) {
+      await _completeColdStartMalOAuth(uri);
+    }
+  }
+
+  Future<void> _completeColdStartMalOAuth(Uri uri) async {
+    final code = extractMalAuthorizationCode(uri.toString());
+    if (code == null) return;
+    final verifier = await loadPendingMalPkceVerifier();
+    if (verifier == null || verifier.isEmpty) return;
+    final context = rootNavigatorKey.currentContext;
+    if (context == null || !context.mounted) return;
+    TrackerProvider? tracker;
+    try {
+      tracker = Provider.of<TrackerProvider>(context, listen: false);
+    } catch (_) {
+      tracker = null;
+    }
+    if (tracker == null) return;
+    _bufferedOAuthCallback = null;
+    await clearPendingMalPkceVerifier();
+    final ok = await tracker.connectMal(
+      code: code,
+      codeVerifier: verifier,
+    );
+    if (ok && context.mounted) {
+      _showMessage(context, 'Connected MyAnimeList.');
     }
   }
 

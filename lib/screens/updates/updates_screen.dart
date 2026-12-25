@@ -486,25 +486,6 @@ class _UpdatesScreenState extends State<UpdatesScreen> {
                       plainBack: true,
                       actions: [
                         IconButton(
-                          icon: Icon(
-                            Icons.tune_rounded,
-                            size: 21,
-                            color: context.komaColors.textPrimary,
-                          ),
-                          tooltip: 'Update settings',
-                          padding: EdgeInsets.zero,
-                          constraints: const BoxConstraints.tightFor(
-                            width: 42,
-                            height: 42,
-                          ),
-                          onPressed: () => Navigator.of(context).push(
-                            MaterialPageRoute<void>(
-                              builder: (_) => const UpdateSettingsScreen(),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 2),
-                        IconButton(
                           key: const ValueKey('updates_upcoming_button'),
                           icon: Icon(
                             Icons.calendar_month_rounded,
@@ -520,6 +501,26 @@ class _UpdatesScreenState extends State<UpdatesScreen> {
                           onPressed: () => Navigator.of(context).push(
                             MaterialPageRoute<void>(
                               builder: (_) => const UpcomingCalendarScreen(),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 2),
+                        IconButton(
+                          key: const ValueKey('updates_settings_button'),
+                          icon: Icon(
+                            Icons.tune_rounded,
+                            size: 21,
+                            color: context.komaColors.textPrimary,
+                          ),
+                          tooltip: 'Update settings',
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints.tightFor(
+                            width: 42,
+                            height: 42,
+                          ),
+                          onPressed: () => Navigator.of(context).push(
+                            MaterialPageRoute<void>(
+                              builder: (_) => const UpdateSettingsScreen(),
                             ),
                           ),
                         ),

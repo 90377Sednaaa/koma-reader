@@ -296,5 +296,33 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Add extension repository?'), findsNothing);
     });
+
+    test('OAuth callback stream delivers live callbacks and buffers when no listener is active', () async {
+      final deepLinks = DeepLinkService(
+        channel: testChannel,
+        extensions: MihonExtensionService(),
+      );
+
+      // Buffered when no listener is attached yet.
+      await deepLinks.handleOAuthCallbackUrl('koma://mal?code=buffered_1');
+      final consumed = deepLinks.consumeBufferedOAuthCallback(
+        (uri) => uri.scheme == 'koma' && uri.host == 'mal',
+      );
+      expect(consumed?.queryParameters['code'], 'buffered_1');
+      // Consumed once only.
+      expect(
+        deepLinks.consumeBufferedOAuthCallback((_) => true),
+        isNull,
+      );
+
+      // Live delivery when a listener is subscribed.
+      final received = <Uri>[];
+      final sub = deepLinks.oauthCallbacks.listen(received.add);
+      addTearDown(sub.cancel);
+      await deepLinks.handleOAuthCallbackUrl('koma://mal?code=live_2');
+      await Future<void>.delayed(Duration.zero);
+      expect(received, hasLength(1));
+      expect(received.single.queryParameters['code'], 'live_2');
+    });
   });
 }

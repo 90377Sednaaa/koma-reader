@@ -60,6 +60,10 @@ class MainActivity : FlutterActivity() {
     /// consume it. Drained by `consumeInitialAddRepo`.
     private var pendingRepoUrl: String? = null
 
+    /// A `koma://mal` / `koma://anilist` OAuth redirect that arrived before
+    /// Dart was ready to consume it. Drained by `consumeInitialOAuthCallback`.
+    private var pendingOAuthCallbackUrl: String? = null
+
     /// True only after Dart's `DeepLinkService` has registered its handler and
     /// drained any cold-start link. Intents arriving during the splash window
     /// before that point stay in `pendingRepoUrl` instead of firing into an
@@ -73,6 +77,7 @@ class MainActivity : FlutterActivity() {
         clearDisplayModeLock()
         if (savedInstanceState == null) {
             pendingRepoUrl = extractAddRepoUrl(intent)
+            pendingOAuthCallbackUrl = extractOAuthCallbackUrl(intent)
             if (isOpenUpdatesIntent(intent)) {
                 pendingOpenUpdates = true
             } else if (isOpenExtensionsIntent(intent)) {
@@ -312,6 +317,12 @@ class MainActivity : FlutterActivity() {
                         deepLinkReady = true
                         val pending = pendingRepoUrl
                         pendingRepoUrl = null
+                        result.success(pending)
+                    }
+                    "consumeInitialOAuthCallback" -> {
+                        deepLinkReady = true
+                        val pending = pendingOAuthCallbackUrl
+                        pendingOAuthCallbackUrl = null
                         result.success(pending)
                     }
                     else -> result.notImplemented()
@@ -637,6 +648,16 @@ class MainActivity : FlutterActivity() {
             }
             return
         }
+        val oauthUrl = extractOAuthCallbackUrl(intent)
+        if (oauthUrl != null) {
+            val channel = deepLinkChannel
+            if (channel != null && deepLinkReady) {
+                channel.invokeMethod("onOAuthCallback", oauthUrl)
+            } else {
+                pendingOAuthCallbackUrl = oauthUrl
+            }
+            return
+        }
         val url = extractAddRepoUrl(intent) ?: return
         val channel = deepLinkChannel
         if (channel != null && deepLinkReady) {
@@ -682,6 +703,22 @@ class MainActivity : FlutterActivity() {
             scheme = data.scheme,
             host = data.host,
             urlParam = data.getQueryParameter("url"),
+        )
+    }
+
+    /// The full `koma://mal?...` or `koma://anilist#...` OAuth redirect URI,
+    /// or null for anything else.
+    private fun extractOAuthCallbackUrl(intent: Intent?): String? {
+        if (intent == null) return null
+        if (intent.action != Intent.ACTION_VIEW) return null
+        if ((intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) {
+            return null
+        }
+        val data = intent.data ?: return null
+        return OAuthCallbackDeepLink.extractCallbackUrl(
+            scheme = data.scheme,
+            host = data.host,
+            rawUri = data.toString(),
         )
     }
 

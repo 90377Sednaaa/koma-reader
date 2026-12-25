@@ -240,6 +240,20 @@ class _CustomThemeScreenState extends State<CustomThemeScreen> {
     });
   }
 
+  void _selectHarmony(CoverPaletteStyle style, Brightness brightness) {
+    if (_paletteStyle == style) return;
+    HapticFeedback.selectionClick();
+    setState(() {
+      _paletteStyle = style;
+      if (_role == _ColorRole.secondary && _secondary == null) {
+        final nextColor = _effectiveColorForRole(_role, brightness);
+        _hsv = HSVColor.fromColor(nextColor);
+        _hexError = null;
+        _syncHexField(nextColor);
+      }
+    });
+  }
+
   void _updateHsv(HSVColor next, {bool syncHex = true}) {
     final nextColor = next.toColor();
     setState(() {
@@ -624,6 +638,13 @@ class _CustomThemeScreenState extends State<CustomThemeScreen> {
                             style: context.komaText.label
                                 .copyWith(color: colors.textMuted),
                           ),
+                          if (_secondary != null) ...[
+                            const SizedBox(height: 2),
+                            Text(
+                              'Secondary has a custom override — reset it to auto to apply harmony',
+                              style: context.komaText.meta,
+                            ),
+                          ],
                           const SizedBox(height: 8),
                           Wrap(
                             spacing: 8,
@@ -631,10 +652,37 @@ class _CustomThemeScreenState extends State<CustomThemeScreen> {
                             children: [
                               for (final style in _kHarmonyStyles)
                                 ChoiceChip(
+                                  key: Key('custom_color_harmony_${style.name}'),
                                   label: Text(style.label),
                                   selected: _paletteStyle == style,
+                                  showCheckmark: false,
+                                  visualDensity: VisualDensity.compact,
+                                  materialTapTargetSize:
+                                      MaterialTapTargetSize.shrinkWrap,
+                                  labelPadding: EdgeInsets.zero,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                    vertical: 6,
+                                  ),
+                                  backgroundColor: colors.surfaceHigh,
+                                  selectedColor: preview.primary.withValues(
+                                    alpha: brightness == Brightness.light
+                                        ? 0.16
+                                        : 0.24,
+                                  ),
+                                  side: BorderSide(
+                                    color: _paletteStyle == style
+                                        ? preview.primary.withValues(alpha: 0.72)
+                                        : context.komaHairline(
+                                            const Color(0x18FFFFFF),
+                                          ),
+                                  ),
+                                  labelStyle: context.komaText.label.copyWith(
+                                    color: colors.textPrimary,
+                                    fontWeight: FontWeight.w600,
+                                  ),
                                   onSelected: (_) =>
-                                      setState(() => _paletteStyle = style),
+                                      _selectHarmony(style, brightness),
                                 ),
                             ],
                           ),

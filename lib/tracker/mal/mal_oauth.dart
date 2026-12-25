@@ -70,6 +70,35 @@ bool isMalAuthHost(Uri url) =>
     url.scheme == 'https' &&
     (url.host == 'myanimelist.net' || url.host == 'accounts.myanimelist.net');
 
+const Set<String> _malExternalSsoHosts = <String>{
+  'accounts.google.com',
+  'appleid.apple.com',
+  'facebook.com',
+  'www.facebook.com',
+  'm.facebook.com',
+  'twitter.com',
+  'api.twitter.com',
+  'x.com',
+  'api.x.com',
+  'discord.com',
+};
+
+/// Whether [url] initiates or continues a third-party social login (Google,
+/// Apple, Facebook, X/Twitter, Discord) on MyAnimeList.
+///
+/// Google blocks OAuth inside embedded Android WebViews (`403
+/// disallowed_useragent`), so these flows hand off to Chrome Custom Tabs / the
+/// system browser and return via the `koma://mal` deep link.
+bool isMalExternalSsoUrl(Uri url) {
+  if (url.scheme != 'https') return false;
+  final host = url.host.toLowerCase();
+  if (_malExternalSsoHosts.contains(host)) return true;
+  if (isMalAuthHost(url) && url.path.toLowerCase().startsWith('/sns/')) {
+    return true;
+  }
+  return false;
+}
+
 /// Whether [url] is this app's MyAnimeList OAuth redirect target.
 bool isMalOAuthRedirect(Uri url) => url.scheme == 'koma' && url.host == 'mal';
 

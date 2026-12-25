@@ -932,6 +932,16 @@ void main() {
     ));
     await settleFrames(tester);
 
+    // Calendar (Upcoming releases) appears before Update settings in the header.
+    final calendarBtn = find.byKey(const ValueKey('updates_upcoming_button'));
+    final settingsBtn = find.byKey(const ValueKey('updates_settings_button'));
+    expect(calendarBtn, findsOneWidget);
+    expect(settingsBtn, findsOneWidget);
+    expect(
+      tester.getTopLeft(calendarBtn).dx,
+      lessThan(tester.getTopLeft(settingsBtn).dx),
+    );
+
     // One unmuted unread title exists -> mark-all-read button is visible.
     final markAllBtn = find.byIcon(Icons.done_all_rounded);
     expect(markAllBtn, findsOneWidget);

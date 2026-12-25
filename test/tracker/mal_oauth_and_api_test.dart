@@ -4,6 +4,7 @@ import 'dart:math';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:koma/screens/integrations/mal_login_webview.dart';
 import 'package:koma/tracker/mal/mal_oauth.dart';
 import 'package:koma/tracker/mal/mal_tracker_api.dart';
 import 'package:koma/tracker/tracker_status.dart';
@@ -35,6 +36,41 @@ void main() {
     expect(isMalOAuthRedirect(Uri.parse('koma://anilist?code=x')), isFalse);
     expect(malClientId, '5f263c8457c7e7fbb12fc1eab878b59f');
     expect(isMalConfigured, isTrue);
+  });
+
+  test('MAL login navigation routes Google/social SSO to browser and blocks untrusted hosts', () {
+    expect(
+      decideMalLoginNavigation(Uri.parse('https://myanimelist.net/v1/oauth2/authorize?client_id=x')),
+      MalLoginRedirectDecision.allow,
+    );
+    expect(
+      decideMalLoginNavigation(Uri.parse('https://myanimelist.net/login.php')),
+      MalLoginRedirectDecision.allow,
+    );
+    expect(
+      decideMalLoginNavigation(Uri.parse('https://myanimelist.net/sns/login/google')),
+      MalLoginRedirectDecision.openInBrowser,
+    );
+    expect(
+      decideMalLoginNavigation(Uri.parse('https://accounts.google.com/o/oauth2/v2/auth?client_id=1')),
+      MalLoginRedirectDecision.openInBrowser,
+    );
+    expect(
+      decideMalLoginNavigation(Uri.parse('https://appleid.apple.com/auth/authorize')),
+      MalLoginRedirectDecision.openInBrowser,
+    );
+    expect(
+      decideMalLoginNavigation(Uri.parse('http://accounts.google.com/o/oauth2/v2/auth')),
+      MalLoginRedirectDecision.block,
+    );
+    expect(
+      decideMalLoginNavigation(Uri.parse('https://evil.example/phish')),
+      MalLoginRedirectDecision.block,
+    );
+    expect(
+      decideMalLoginNavigation(Uri.parse('koma://mal?code=abc123')),
+      MalLoginRedirectDecision.complete,
+    );
   });
 
   test('MalTrackerApiClient exchanges PKCE code without secret, searches manga, updates status, and throws on 401', () async {

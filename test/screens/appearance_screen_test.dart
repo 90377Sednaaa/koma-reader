@@ -168,5 +168,35 @@ void main() {
     await tester.tap(find.byKey(const Key('custom_color_reset_role_button')));
     await tester.pumpAndSettle();
     expect(find.text('Secondary: auto from accent'), findsOneWidget);
+
+    // Color Harmony chips must keep a constant width when selected (no
+    // checkmark expansion / wrap jump) and update auto Secondary live.
+    final tonalChip = find.byKey(const Key('custom_color_harmony_tonalSpot'));
+    final vibrantChip = find.byKey(const Key('custom_color_harmony_vibrant'));
+    final monoChip = find.byKey(const Key('custom_color_harmony_monochrome'));
+    await tester.ensureVisible(monoChip);
+    await tester.pumpAndSettle();
+
+    final tonalWidthBefore = tester.getSize(tonalChip).width;
+    final vibrantWidthBefore = tester.getSize(vibrantChip).width;
+    final monoWidthBefore = tester.getSize(monoChip).width;
+
+    final hexBefore = tester
+        .widget<TextField>(find.byKey(const Key('custom_color_hex_field')))
+        .controller!
+        .text;
+
+    await tester.tap(monoChip);
+    await tester.pumpAndSettle();
+
+    expect(tester.getSize(tonalChip).width, tonalWidthBefore);
+    expect(tester.getSize(vibrantChip).width, vibrantWidthBefore);
+    expect(tester.getSize(monoChip).width, monoWidthBefore);
+
+    final hexAfter = tester
+        .widget<TextField>(find.byKey(const Key('custom_color_hex_field')))
+        .controller!
+        .text;
+    expect(hexAfter, isNot(hexBefore));
   });
 }
