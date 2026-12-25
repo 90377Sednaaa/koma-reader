@@ -21,9 +21,11 @@ class KomaImageCaches {
 
   static const String coverCacheKey = 'koma_cover_cache';
   static const String readerCacheKey = 'koma_reader_cache';
+  static const String iconCacheKey = 'koma_icon_cache';
 
   static CacheManager? _covers;
   static CacheManager? _readerPages;
+  static CacheManager? _icons;
 
   /// Per-URL cover cache version tokens (Mihon `MangaCoverKeyer` pattern:
   /// `${url};${version}`). Bumping a URL's version immediately serves a fresh
@@ -156,6 +158,16 @@ class KomaImageCaches {
           coverCacheKey,
           stalePeriod: const Duration(days: 60),
           maxNrOfCacheObjects: 1000,
+        ),
+      );
+
+  /// Dedicated small cache for extension & repository icons (200 objects, 30 days)
+  /// so Discover icon grids never evict the user's library manga covers.
+  static CacheManager get icons => _icons ??= CacheManager(
+        Config(
+          iconCacheKey,
+          stalePeriod: const Duration(days: 30),
+          maxNrOfCacheObjects: 200,
         ),
       );
 

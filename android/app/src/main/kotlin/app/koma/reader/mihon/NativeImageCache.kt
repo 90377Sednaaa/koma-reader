@@ -2,8 +2,12 @@ package app.koma.reader.mihon
 
 import eu.kanade.tachiyomi.network.await
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import okhttp3.Call
 import okhttp3.CacheControl
 import okhttp3.OkHttpClient
@@ -13,8 +17,10 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.coroutines.coroutineContext
 
 /**
  * Disk-backed native image cache for Kotlin OkHttp fetches (covers, reader
@@ -50,6 +56,8 @@ class NativeImageCache(
     private val tagLock = Any()
     private val activeFetchesByTag = HashMap<String, MutableSet<InFlightFetch>>()
     private val writeCounters = ConcurrentHashMap<String, AtomicInteger>()
+    private val trimmingPools = ConcurrentHashMap<String, AtomicBoolean>()
+    private val cacheScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private fun normalizePool(pool: String): String = when (pool.lowercase()) {
         "cover" -> "cover"
@@ -105,7 +113,10 @@ class NativeImageCache(
 
         val entry = InFlightFetch(CompletableDeferred())
         val winner = if (forceRefresh) {
-            inFlight[dedupeKey] = entry
+            val superseded = inFlight.put(dedupeKey, entry)
+            if (superseded != null) {
+                runCatching { superseded.callRef.get()?.cancel() }
+            }
             entry
         } else {
             inFlight.putIfAbsent(dedupeKey, entry) ?: entry
@@ -115,29 +126,34 @@ class NativeImageCache(
             return try {
                 winner.deferred.await()
             } finally {
-                detachTag(winner, tagKey)
+                detachTag(winner, tagKey, cancelIfOrphaned = true)
             }
         }
 
         attachTag(entry, tagKey)
-        return try {
-            val result = withContext(Dispatchers.IO) {
-                downloadAtomically(
+        // Execute download on the independent cacheScope so a leader caller's
+        // timeout does not abort deduplicated followers that are still awaiting
+        // the same image.
+        cacheScope.launch {
+            try {
+                val result = downloadAtomically(
                     target = target,
                     client = client,
                     request = request,
                     pool = pool,
                     entry = entry,
                 )
+                entry.deferred.complete(result)
+            } catch (t: Throwable) {
+                entry.deferred.completeExceptionally(t)
+            } finally {
+                inFlight.remove(dedupeKey, entry)
             }
-            entry.deferred.complete(result)
-            result
-        } catch (t: Throwable) {
-            entry.deferred.completeExceptionally(t)
-            throw t
+        }
+        return try {
+            entry.deferred.await()
         } finally {
-            detachTag(entry, tagKey)
-            inFlight.remove(dedupeKey, entry)
+            detachTag(entry, tagKey, cancelIfOrphaned = true)
         }
     }
 
@@ -148,7 +164,8 @@ class NativeImageCache(
         }
     }
 
-    private fun detachTag(entry: InFlightFetch, tagKey: String) {
+    private fun detachTag(entry: InFlightFetch, tagKey: String, cancelIfOrphaned: Boolean = false) {
+        var orphanCall: Call? = null
         synchronized(tagLock) {
             val current = entry.tagCounts[tagKey] ?: return
             if (current <= 1) {
@@ -163,7 +180,11 @@ class NativeImageCache(
             } else {
                 entry.tagCounts[tagKey] = current - 1
             }
+            if (cancelIfOrphaned && entry.tagCounts.isEmpty() && !entry.deferred.isCompleted) {
+                orphanCall = entry.callRef.get()
+            }
         }
+        orphanCall?.let { runCatching { it.cancel() } }
     }
 
     private suspend fun downloadAtomically(
@@ -191,9 +212,14 @@ class NativeImageCache(
             parent,
             "${target.name}.${System.nanoTime()}.tmp",
         )
+        val cancelHook = coroutineContext[Job]?.invokeOnCompletion { cause ->
+            if (cause != null) {
+                runCatching { call.cancel() }
+            }
+        }
         try {
-            // Cancellable OkHttp enqueue so withTimeoutOrNull aborts DNS /
-            // connect / TTFB immediately instead of blocking Dispatchers.IO.
+            // Cancellable OkHttp enqueue so timeouts/cancellations abort DNS,
+            // connect, TTFB, and body streaming immediately.
             call.await().use { response ->
                 if (!response.isSuccessful) {
                     throw IOException("HTTP ${response.code} fetching image")
@@ -217,6 +243,7 @@ class NativeImageCache(
                     FileOutputStream(tmp).use { output ->
                         val buffer = ByteArray(16 * 1024)
                         while (true) {
+                            coroutineContext.ensureActive()
                             val read = input.read(buffer)
                             if (read <= 0) break
                             if (headerLen < header.size) {
@@ -247,14 +274,27 @@ class NativeImageCache(
             val normPool = normalizePool(pool)
             val counter = writeCounters.computeIfAbsent(normPool) { AtomicInteger(0) }
             if (counter.incrementAndGet() % evictEveryNWrites == 0) {
-                trimPool(normPool)
+                scheduleAsyncTrim(normPool)
             }
             return target
         } catch (t: Throwable) {
             runCatching { if (tmp.exists()) tmp.delete() }
             throw t
         } finally {
+            cancelHook?.dispose()
             entry.callRef.set(null)
+        }
+    }
+
+    private fun scheduleAsyncTrim(pool: String) {
+        val guard = trimmingPools.computeIfAbsent(pool) { AtomicBoolean(false) }
+        if (!guard.compareAndSet(false, true)) return
+        cacheScope.launch {
+            try {
+                trimPool(pool)
+            } finally {
+                guard.set(false)
+            }
         }
     }
 
@@ -388,22 +428,27 @@ class NativeImageCache(
         internal fun trimDirectoryLru(dir: File, maxBytes: Long) {
             if (!dir.exists() || !dir.isDirectory) return
             val now = System.currentTimeMillis()
-            val files = dir.listFiles()?.filter { file ->
-                if (!file.isFile) return@filter false
+            data class FileStat(val file: File, val mtime: Long, val size: Long)
+            val rawFiles = dir.listFiles() ?: return
+            val stats = ArrayList<FileStat>(rawFiles.size)
+            var total = 0L
+            for (file in rawFiles) {
+                if (!file.isFile) continue
+                val mtime = file.lastModified()
                 // Skip active in-progress temp files; only allow stale orphans (>5 min) to be evicted.
-                if (file.name.endsWith(".tmp") && (now - file.lastModified()) < 5L * 60_000L) {
-                    return@filter false
+                if (file.name.endsWith(".tmp") && (now - mtime) < 5L * 60_000L) {
+                    continue
                 }
-                true
-            } ?: return
-            var total = files.sumOf { it.length() }
-            if (total <= maxBytes) return
-            val sorted = files.sortedBy { it.lastModified() }
-            for (file in sorted) {
-                if (total <= maxBytes) break
                 val size = file.length()
-                if (file.delete()) {
-                    total -= size
+                stats.add(FileStat(file, mtime, size))
+                total += size
+            }
+            if (total <= maxBytes) return
+            stats.sortBy { it.mtime }
+            for (entry in stats) {
+                if (total <= maxBytes) break
+                if (entry.file.delete()) {
+                    total -= entry.size
                 }
             }
         }

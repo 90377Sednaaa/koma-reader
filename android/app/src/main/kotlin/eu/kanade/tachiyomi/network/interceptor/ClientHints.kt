@@ -104,15 +104,18 @@ private fun platformOf(segment: String): Platform {
     }
 
     if (segment.contains("Linux")) {
+        val isArm = segment.contains("aarch64", ignoreCase = true) ||
+            segment.contains("arm64", ignoreCase = true) ||
+            segment.contains("armv", ignoreCase = true)
         val is64 = segment.contains("x86_64") ||
             segment.contains("x86-64") ||
-            segment.contains("aarch64") ||
-            segment.contains("arm64")
+            segment.contains("aarch64", ignoreCase = true) ||
+            segment.contains("arm64", ignoreCase = true)
         return Platform(
             name = "Linux",
             version = "",
             model = "",
-            architecture = "x86",
+            architecture = if (isArm) "arm" else "x86",
             bitness = if (is64) 64 else 32,
         )
     }

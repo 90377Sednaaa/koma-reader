@@ -139,10 +139,9 @@ object CloudflareSolver {
             if (host.isNotEmpty()) {
                 manager.setCookie(url, "cf_clearance=; Max-Age=0; Path=/; Domain=$host")
                 manager.setCookie(url, "cf_clearance=; Max-Age=0; Path=/; Domain=.$host")
-                // Also expire apex domain when called on a subdomain (e.g. www.example.com -> .example.com).
-                val parts = host.split('.')
-                if (parts.size >= 3) {
-                    val apex = parts.takeLast(2).joinToString(".")
+                // Expire PSL-aware apex domain (handles .co.uk / .com.br cleanly).
+                val apex = ClearanceUserAgents.apexOfHost(host)
+                if (apex != null && apex != host) {
                     manager.setCookie(url, "cf_clearance=; Max-Age=0; Path=/; Domain=$apex")
                     manager.setCookie(url, "cf_clearance=; Max-Age=0; Path=/; Domain=.$apex")
                 }
@@ -292,7 +291,7 @@ object CloudflareSolver {
         // seconds on a cold process, and that time used to sit OUTSIDE the
         // budget, so a solve could run 5s (setup) + 8s (poll) and blow the 15s
         // browse guard on its own.
-        val deadline = System.currentTimeMillis() + timeoutMs
+        val deadline = SystemClock.elapsedRealtime() + timeoutMs
         val ready = CountDownLatch(1)
         val finished = CountDownLatch(1)
         val webRef = AtomicReference<WebView?>(null)
@@ -303,12 +302,17 @@ object CloudflareSolver {
         val rendererGone = AtomicBoolean(false)
         val challengeFound = AtomicBoolean(false)
         val scriptInstalled = AtomicBoolean(false)
+        val aborted = AtomicBoolean(false)
 
         fun finish(reason: String) {
             if (failure.compareAndSet(null, reason)) finished.countDown()
         }
 
         mainHandler.post {
+            if (aborted.get()) {
+                ready.countDown()
+                return@post
+            }
             try {
                 val manager = CookieManager.getInstance()
                 manager.setAcceptCookie(true)
@@ -418,6 +422,29 @@ object CloudflareSolver {
                         )
                     }
 
+                    override fun onReceivedError(
+                        view: WebView?,
+                        request: WebResourceRequest?,
+                        error: android.webkit.WebResourceError?,
+                    ) {
+                        if (request?.isForMainFrame != true) return
+                        val desc = try {
+                            error?.description?.toString()
+                        } catch (_: Throwable) {
+                            null
+                        }
+                        finish("WebView network error: ${desc ?: "unreachable"}")
+                    }
+
+                    override fun onReceivedSslError(
+                        view: WebView?,
+                        handler: android.webkit.SslErrorHandler?,
+                        error: android.net.http.SslError?,
+                    ) {
+                        handler?.cancel()
+                        finish("WebView SSL error")
+                    }
+
                     override fun onRenderProcessGone(
                         view: WebView,
                         detail: RenderProcessGoneDetail,
@@ -442,13 +469,14 @@ object CloudflareSolver {
             // Bounded by the solve's own budget, not a fixed 5s: setup time is
             // part of the solve, so a slow WebView provider cannot add to it.
             if (!ready.await(minOf(5_000L, timeoutMs), TimeUnit.MILLISECONDS)) {
+                aborted.set(true)
                 return CloudflareSolveResult(false, "WebView setup timed out")
             }
             setupError.get()?.let { t ->
                 return CloudflareSolveResult(false, t.message ?: t.javaClass.simpleName)
             }
 
-            while (System.currentTimeMillis() < deadline) {
+            while (SystemClock.elapsedRealtime() < deadline) {
                 if (isNewClearance(url, previousClearance)) {
                     success(url, userAgent)
                     return CloudflareSolveResult(true, "cf_clearance minted")
@@ -473,6 +501,7 @@ object CloudflareSolver {
             ClearanceUserAgents.remove(url)
             return CloudflareSolveResult(false, reason, interactive.get())
         } finally {
+            aborted.set(true)
             mainHandler.post {
                 val web = webRef.getAndSet(null)
                 try {
@@ -484,6 +513,18 @@ object CloudflareSolver {
                     if (!rendererGone.get()) {
                         try {
                             web.stopLoading()
+                        } catch (_: Throwable) {
+                        }
+                        try {
+                            web.webViewClient = WebViewClient()
+                        } catch (_: Throwable) {
+                        }
+                        try {
+                            web.onPause()
+                        } catch (_: Throwable) {
+                        }
+                        try {
+                            web.loadUrl("about:blank")
                         } catch (_: Throwable) {
                         }
                         try {
@@ -592,7 +633,9 @@ object CloudflareSolver {
     private const val CHROME_BRAND = "Google Chrome"
 
     private val UNSAFE_HEADER_NAMES = setOf(
+        "accept",
         "accept-encoding",
+        "authorization",
         "content-length",
         "content-type",
         "host",
@@ -600,6 +643,7 @@ object CloudflareSolver {
         "te",
         "upgrade",
         "user-agent",
+        "x-requested-with",
         "cookie2",
         "keep-alive",
         "transfer-encoding",

@@ -51,6 +51,7 @@ class _ExtensionPreferencesSheetState
     extends State<_ExtensionPreferencesSheet> {
   List<Map<String, dynamic>> _prefs = const [];
   bool _loading = true;
+  String? _loadError;
 
   @override
   void initState() {
@@ -58,11 +59,20 @@ class _ExtensionPreferencesSheetState
     _load();
   }
 
-  Future<void> _load() async {
-    final items = await widget.service.getSourcePreferences(widget.sourceId);
+  Future<void> _load({bool silent = false}) async {
+    if (!silent && mounted) {
+      setState(() {
+        _loading = true;
+        _loadError = null;
+      });
+    }
+    final result = await widget.service.getSourcePreferencesDetailed(
+      widget.sourceId,
+    );
     if (!mounted) return;
     setState(() {
-      _prefs = items;
+      _prefs = result.items;
+      _loadError = result.error;
       _loading = false;
     });
   }
@@ -87,6 +97,9 @@ class _ExtensionPreferencesSheetState
           for (var i = 0; i < _prefs.length; i++) i == index ? copy : _prefs[i],
         ];
       });
+      // Re-read preferences silently so dependent toggles or dynamic summaries
+      // modified by the extension's onPreferenceChangeListener appear immediately.
+      unawaited(_load(silent: true));
     } else {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -94,6 +107,15 @@ class _ExtensionPreferencesSheetState
           behavior: SnackBarBehavior.floating,
         ),
       );
+    }
+  }
+
+  Future<void> _clickAction(String key) async {
+    unawaited(HapticFeedback.selectionClick());
+    final ok = await widget.service.clickSourcePreference(widget.sourceId, key);
+    if (!mounted) return;
+    if (ok) {
+      unawaited(_load(silent: true));
     }
   }
 
@@ -110,7 +132,34 @@ class _ExtensionPreferencesSheetState
               padding: EdgeInsets.symmetric(vertical: 48),
               child: Center(child: KomaMorphingLoader(size: 28)),
             )
-          : _prefs.isEmpty
+          : _loadError != null
+              ? Padding(
+                  padding: const EdgeInsets.fromLTRB(24, 24, 24, 32),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(
+                        Icons.error_outline_rounded,
+                        size: 32,
+                        color: AppColors.danger,
+                      ),
+                      const SizedBox(height: 10),
+                      Text(
+                        'Could not load source settings.\n$_loadError',
+                        textAlign: TextAlign.center,
+                        style: context.komaText.bodySmall,
+                      ),
+                      const SizedBox(height: 16),
+                      FilledButton.tonalIcon(
+                        key: const Key('extension_prefs_retry_button'),
+                        onPressed: () => _load(),
+                        icon: const Icon(Icons.refresh_rounded, size: 17),
+                        label: const Text('Retry'),
+                      ),
+                    ],
+                  ),
+                )
+              : _prefs.isEmpty
               ? Padding(
                   padding: const EdgeInsets.fromLTRB(24, 24, 24, 32),
                   child: Column(
@@ -241,10 +290,10 @@ class _ExtensionPreferencesSheetState
                       Text(title, style: context.komaText.bodySmallStrong),
                       const SizedBox(height: 2),
                       Text(
-                        summary != null &&
-                                summary.trim().isNotEmpty &&
-                                !summary.contains('%s')
-                            ? '$summary · $currentLabel'
+                        summary != null && summary.trim().isNotEmpty
+                            ? (summary.contains('%s')
+                                ? summary.replaceAll('%s', currentLabel)
+                                : '$summary · $currentLabel')
                             : currentLabel,
                         style: context.komaText.meta.copyWith(
                           color: colors.primary,
@@ -362,6 +411,54 @@ class _ExtensionPreferencesSheetState
                   size: 17,
                   color: colors.textMuted,
                 ),
+              ],
+            ),
+          ),
+        );
+
+      case 'category':
+        return Padding(
+          padding: const EdgeInsets.only(top: 8, left: 4, bottom: 2),
+          child: Text(
+            title.toUpperCase(),
+            style: context.komaText.eyebrow.copyWith(
+              color: colors.textMuted,
+            ),
+          ),
+        );
+
+      case 'action':
+        final clickable = pref['clickable'] == true;
+        return PressableScale(
+          onTap: enabled && clickable ? () => _clickAction(key) : null,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            decoration: cardDecoration,
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(title, style: context.komaText.bodySmallStrong),
+                      if (summary != null && summary.trim().isNotEmpty) ...[
+                        const SizedBox(height: 2),
+                        Text(
+                          summary,
+                          style: context.komaText.meta.copyWith(
+                            color: colors.textMuted,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                if (clickable)
+                  Icon(
+                    Icons.chevron_right_rounded,
+                    size: 18,
+                    color: colors.textMuted,
+                  ),
               ],
             ),
           ),

@@ -189,6 +189,7 @@ class MihonSourceAdapter extends ChapterSource {
       _headersFetched = false;
     }
 
+    if (_headersFetchInFlight) return;
     _headersFetchInFlight = true;
     final future = _fetchHeaders();
     _headersFetchFuture = future;
@@ -205,7 +206,13 @@ class MihonSourceAdapter extends ChapterSource {
     _maybeFetchHeaders();
     final pending = _headersFetchFuture;
     if (pending != null) await pending;
-    final ua = _headers['User-Agent']?.trim();
+    String? ua;
+    for (final entry in _headers.entries) {
+      if (entry.key.toLowerCase() == 'user-agent') {
+        ua = entry.value.trim();
+        break;
+      }
+    }
     return (ua == null || ua.isEmpty) ? null : ua;
   }
 
@@ -265,10 +272,12 @@ class MihonSourceAdapter extends ChapterSource {
             return const SourceFeedPage.empty();
           }
           final latestEntries = latestRaw['entries'] as List? ?? const [];
-          if (latestEntries.isEmpty && page <= 1) {
-            // Only a source whose native host reports `supportsLatest == false`
-            // answers with a clean empty page; those have no Latest feed at
-            // all, so Popular (e.g. AsmHentai, AHottie) keeps the rail alive.
+          final supportsLatestFlag = latestRaw['supportsLatest'];
+          if (supportsLatestFlag == false ||
+              (supportsLatestFlag == null && latestEntries.isEmpty && page <= 1)) {
+            // Only latch `_supportsLatest = false` when the native host
+            // explicitly reports `supportsLatest == false` (or legacy stubs
+            // that omit the flag and return an empty page 1).
             _supportsLatest = false;
             raw = await _service.getPopular(sourceId, page: page);
           } else {
@@ -482,6 +491,18 @@ class MihonSourceAdapter extends ChapterSource {
 
     final pending = _inflightLazyPages[chapter.id];
     if (pending != null) return pending;
+
+    // Deduplicate against an in-flight eager `pages()` prewarm for the same
+    // chapter so we don't fire duplicate native `getPageList` RPCs.
+    final eagerPending = _inflightPages[chapter.id];
+    if (eagerPending != null) {
+      return eagerPending.then(
+        (urls) => [
+          for (var i = 0; i < urls.length; i++)
+            MihonPageRef(index: i, pageUrl: '', imageUrl: urls[i]),
+        ],
+      );
+    }
 
     final future = _fetchLazyPages(chapter).whenComplete(() {
       _inflightLazyPages.remove(chapter.id);

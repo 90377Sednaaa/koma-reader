@@ -14,7 +14,7 @@ class UncaughtExceptionInterceptor : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response =
         try {
             chain.proceed(chain.request())
-        } catch (e: Throwable) {
+        } catch (e: Exception) {
             if (e is IOException) {
                 throw e
             } else {

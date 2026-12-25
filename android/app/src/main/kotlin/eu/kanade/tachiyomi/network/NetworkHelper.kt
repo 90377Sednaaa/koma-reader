@@ -11,15 +11,22 @@ import eu.kanade.tachiyomi.network.interceptor.MangaDexUserAgentInterceptor
 import eu.kanade.tachiyomi.network.interceptor.UncaughtExceptionInterceptor
 import eu.kanade.tachiyomi.network.interceptor.UserAgentInterceptor
 import okhttp3.Cache
+import okhttp3.CompressionInterceptor
+import okhttp3.ConnectionPool
 import okhttp3.Cookie
 import okhttp3.CookieJar
+import okhttp3.Dispatcher
+import okhttp3.Gzip
 import okhttp3.HttpUrl
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Response
+import okhttp3.brotli.Brotli
+import okhttp3.zstd.Zstd
 import java.io.File
 import java.io.InterruptedIOException
-import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -80,8 +87,13 @@ class NetworkHelper {
         }
     }
 
-    val defaultUserAgent =
-        "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+    /** Mihon-compatible cookie jar exposed for login/session extensions. */
+    val cookieJar: AndroidCookieJar by lazy { AndroidCookieJar(cookieManager) }
+
+    val defaultUserAgent: String = DEFAULT_USER_AGENT
+
+    /** Mihon-compatible UA accessor used by `extensions-lib` 1.5/1.6 extensions. */
+    fun defaultUserAgentProvider(): String = defaultUserAgent
 
     /**
      * Compatibility alias for older Keiyoushi/Tachiyomi extensions that access
@@ -100,11 +112,18 @@ class NetworkHelper {
                 }
             }
         }
+        val dispatcher = Dispatcher().apply {
+            maxRequests = 64
+            maxRequestsPerHost = 12
+        }
         val builder = OkHttpClient.Builder()
             .dns(dohDns)
-            .cookieJar(AndroidCookieJar(cookieManager))
+            .cookieJar(cookieJar)
+            .dispatcher(dispatcher)
+            .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
             .callTimeout(60, TimeUnit.SECONDS)
             .addInterceptor(UncaughtExceptionInterceptor())
             .addInterceptor(UserAgentInterceptor(defaultUserAgent))
@@ -114,6 +133,10 @@ class NetworkHelper {
             // the UA that minted it.
             .addInterceptor(ClearanceUserAgentInterceptor())
             .addInterceptor(CloudflareInterceptor())
+            // Registered AFTER CloudflareInterceptor so responses are
+            // transparently decompressed before CloudflareInterceptor peeks
+            // HTML bodies, while advertising Chrome-like `zstd, br, gzip`.
+            .addInterceptor(CompressionInterceptor(Zstd, Brotli, Gzip))
             // Network interceptor so OkHttp disk-cache hits return immediately
             // without paying the per-host 150ms sleep.
             .addNetworkInterceptor(RateLimitInterceptor())
@@ -146,42 +169,110 @@ class NetworkHelper {
     companion object {
         private const val NETWORK_PREFS = "koma_network_prefs"
         private const val KEY_DOH_PROVIDER = "doh_provider"
+        const val DEFAULT_USER_AGENT =
+            "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
         val INSTANCE: NetworkHelper by lazy { NetworkHelper() }
     }
 }
 
 class AndroidCookieJar(private val manager: CookieManager) : CookieJar {
-    override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
-        val urlString = url.toString()
-        for (cookie in cookies) {
-            manager.setCookie(urlString, cookie.toString())
+    private val flushLock = Any()
+    private val flushExecutor = Executors.newSingleThreadScheduledExecutor { r ->
+        Thread(r, "koma-cookie-flush").apply { isDaemon = true }
+    }
+    private var pendingFlush: ScheduledFuture<*>? = null
+
+    private fun scheduleDebouncedFlush() {
+        synchronized(flushLock) {
+            pendingFlush?.cancel(false)
+            pendingFlush = flushExecutor.schedule(
+                {
+                    try {
+                        manager.flush()
+                    } catch (_: Throwable) {
+                        // Best-effort persistence when Chromium cookie DB is unavailable.
+                    }
+                },
+                2L,
+                TimeUnit.SECONDS,
+            )
         }
-        // No manager.flush() here: it is a blocking disk sync that used to run
-        // on every single response. Cookies are persisted by the system and via
-        // the explicit flushCookies channel method.
     }
 
-    override fun loadForRequest(url: HttpUrl): List<Cookie> {
-        val rawCookieHeader = manager.getCookie(url.toString()) ?: return emptyList()
+    override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
+        if (cookies.isEmpty()) return
+        val urlString = url.toString()
+        try {
+            for (cookie in cookies) {
+                manager.setCookie(urlString, cookie.toString())
+            }
+            scheduleDebouncedFlush()
+        } catch (_: Throwable) {
+            // Guard against transient WebView/CookieManager crashes during OS updates.
+        }
+    }
+
+    override fun loadForRequest(url: HttpUrl): List<Cookie> = get(url)
+
+    /** Mihon-compatible cookie read helper. */
+    fun get(url: HttpUrl): List<Cookie> {
+        val rawCookieHeader = try {
+            manager.getCookie(url.toString())
+        } catch (_: Throwable) {
+            null
+        } ?: return emptyList()
         return rawCookieHeader.split(";").mapNotNull { raw ->
             val trimmed = raw.trim()
             if (trimmed.isEmpty()) null else Cookie.parse(url, trimmed)
         }
     }
+
+    /** Mihon-compatible cookie removal helper for logout/session reset. */
+    fun remove(url: HttpUrl, cookieNames: List<String>? = null, maxAge: Int = -1): Int {
+        val urlString = url.toString()
+        val cookies = get(url)
+        var removed = 0
+        try {
+            for (cookie in cookies) {
+                if (cookieNames == null || cookieNames.contains(cookie.name)) {
+                    manager.setCookie(
+                        urlString,
+                        "${cookie.name}=; Max-Age=$maxAge; Path=/",
+                    )
+                    removed++
+                }
+            }
+            if (removed > 0) scheduleDebouncedFlush()
+        } catch (_: Throwable) {}
+        return removed
+    }
+
+    /** Mihon-compatible clear-all helper. */
+    fun removeAll() {
+        try {
+            manager.removeAllCookies(null)
+            scheduleDebouncedFlush()
+        } catch (_: Throwable) {}
+    }
 }
 
 /**
- * Conservative per-host rate limiter: enforces a minimum gap (>=150ms) between
- * requests to the same host. The wait is computed under a short lock and the
- * sleep runs OUTSIDE that lock, so no lock is held while a thread is blocked
- * and callers can never deadlock. The map is capped so it stays small.
+ * Conservative per-host rate limiter: enforces a minimum gap (>=150ms scrapes,
+ * >=35ms images) between requests to the same host. The wait is computed under
+ * a short lock and the sleep runs OUTSIDE that lock. Canceled calls release
+ * their reserved future slot so subsequent fetches aren't delayed.
  */
 private class RateLimitInterceptor : Interceptor {
     private val lock = Any()
-    private val lastRequest = ConcurrentHashMap<String, Long>()
+    private val lastRequest = object : LinkedHashMap<String, Long>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>?): Boolean {
+            return size > 256
+        }
+    }
 
     override fun intercept(chain: Interceptor.Chain): Response {
-        if (chain.call().isCanceled()) {
+        val call = chain.call()
+        if (call.isCanceled()) {
             throw InterruptedIOException("Canceled before rate-limit wait")
         }
         val request = chain.request()
@@ -190,26 +281,42 @@ private class RateLimitInterceptor : Interceptor {
         }
         val host = request.url.host
         val intervalMs = rateLimitIntervalMs(request.url.encodedPath, request.header("Accept"))
+        val previousSlot: Long
+        val reservedSlot: Long
         val waitMs = synchronized(lock) {
             val now = SystemClock.elapsedRealtime()
             val last = lastRequest[host] ?: 0L
+            previousSlot = last
             val wait = (intervalMs - (now - last)).coerceAtLeast(0L)
-            // Reserve the next allowed slot so concurrent calls don't bunch up.
-            lastRequest[host] = now + wait
-            if (lastRequest.size > 128) lastRequest.clear()
+            reservedSlot = now + wait
+            lastRequest[host] = reservedSlot
             wait
         }
         if (waitMs > 0) {
             try {
                 Thread.sleep(waitMs)
             } catch (e: InterruptedException) {
+                rollbackSlot(host, reservedSlot, previousSlot)
                 Thread.currentThread().interrupt()
                 throw InterruptedIOException("Rate-limit sleep interrupted").apply { initCause(e) }
             }
-            if (chain.call().isCanceled()) {
+            if (call.isCanceled()) {
+                rollbackSlot(host, reservedSlot, previousSlot)
                 throw InterruptedIOException("Canceled during rate-limit wait")
             }
         }
-        return chain.proceed(chain.request())
+        return chain.proceed(request)
+    }
+
+    private fun rollbackSlot(host: String, reservedSlot: Long, previousSlot: Long) {
+        synchronized(lock) {
+            if (lastRequest[host] == reservedSlot) {
+                if (previousSlot == 0L) {
+                    lastRequest.remove(host)
+                } else {
+                    lastRequest[host] = previousSlot
+                }
+            }
+        }
     }
 }

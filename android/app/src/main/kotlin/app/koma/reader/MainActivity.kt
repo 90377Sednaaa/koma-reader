@@ -232,9 +232,13 @@ class MainActivity : FlutterActivity() {
             MihonExtensionManager.getInstance(applicationContext)
         }
         mihonHandler = handler
+        val mihonTaskQueue =
+            flutterEngine.dartExecutor.binaryMessenger.makeBackgroundTaskQueue()
         mihonChannel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             "koma/mihon_extension",
+            StandardMethodCodec.INSTANCE,
+            mihonTaskQueue,
         ).apply { setMethodCallHandler(handler) }
 
         clipboardChannel = MethodChannel(

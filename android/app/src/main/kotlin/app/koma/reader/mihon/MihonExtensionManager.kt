@@ -23,7 +23,11 @@ import eu.kanade.tachiyomi.source.model.FilterList
 import eu.kanade.tachiyomi.source.model.SChapter
 import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.online.HttpSource
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.addSingleton
 import uy.kohesive.injekt.api.addSingletonFactory
@@ -76,6 +80,29 @@ class MihonExtensionManager(private val context: Context) {
 
     private val persistLock = Any()
     private val iconCache = ConcurrentHashMap<String, ByteArray>()
+    private val sharedCoordinatorScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /** Shared memo store across foreground handler and headless updater. */
+    val sharedMemoCache: MutableMap<String, JsonObject> = java.util.Collections.synchronizedMap(
+        object : LinkedHashMap<String, JsonObject>(64, 0.75f, true) {
+            override fun removeEldestEntry(
+                eldest: MutableMap.MutableEntry<String, JsonObject>?
+            ): Boolean = size > 64
+        }
+    )
+
+    /** Process-wide [MangaUpdateCoordinator] so foreground reads and headless
+     *  background sweeps share the same per-manga lock table (preserving
+     *  Mihon 1.6's single-flight `getMangaUpdate` invariant). */
+    val sharedUpdateCoordinator: MangaUpdateCoordinator by lazy {
+        MangaUpdateCoordinator(
+            scope = sharedCoordinatorScope,
+            cacheEpochProvider = { cacheEpoch },
+            readMemo = { key -> sharedMemoCache[key] },
+            writeMemo = { key, memo -> sharedMemoCache[key] = memo },
+            onWarn = { msg -> Log.w(tag, msg) },
+        )
+    }
 
     private val classLoaders = ConcurrentHashMap<String, ClassLoader>()
     private val loadedSources = ConcurrentHashMap<Long, Source>()
@@ -119,8 +146,7 @@ class MihonExtensionManager(private val context: Context) {
             }
             Injekt.addSingleton<NetworkHelper>(NetworkHelper.INSTANCE)
             Injekt.addSingleton(NetworkHelper.INSTANCE)
-            Injekt.addSingleton<okhttp3.OkHttpClient>(NetworkHelper.INSTANCE.client)
-            Injekt.addSingleton(NetworkHelper.INSTANCE.client)
+            Injekt.addSingletonFactory<okhttp3.OkHttpClient> { NetworkHelper.INSTANCE.client }
             val prefs = context.getSharedPreferences("extension_preferences", Context.MODE_PRIVATE)
             Injekt.addSingleton<SharedPreferences>(prefs)
             Injekt.addSingletonFactory<SharedPreferences> { prefs }
@@ -377,7 +403,11 @@ class MihonExtensionManager(private val context: Context) {
                 }
                 val apkLastModified = apk.lastModified()
                 val apkSize = apk.length()
-                val indexedIds = sourceIndex.filterValues { it == apk.name }.keys.toList()
+                val indexedIds = sourceIndex.filterValues { it == apk.name }.keys
+                    .sortedWith(
+                        compareBy<Long> { sourceMeta[it]?.name?.lowercase() ?: "" }
+                            .thenBy { it }
+                    )
 
                 // Zero-ZIP cold-boot fast path: when icons are deferred and the
                 // APK stat fingerprint + source_meta are intact, avoid opening
@@ -546,17 +576,38 @@ class MihonExtensionManager(private val context: Context) {
      * @param expectedSignature when supplied, the APK signing certificate's
      *   SHA-256 (hex) must match; a missing/unreadable signature HARD FAILS.
      */
+    /** Structured rejection thrown by [installExtensionOrThrow] so the Flutter
+     *  bridge can surface specific security/validation error codes to users. */
+    class InstallRejectionException(
+        val code: String,
+        override val message: String,
+    ) : IOException(message)
+
     fun installExtension(
         sourceApkPath: String,
         expectedPkg: String? = null,
         expectedSignature: String? = null
     ): Boolean {
+        return try {
+            installExtensionOrThrow(sourceApkPath, expectedPkg, expectedSignature)
+            true
+        } catch (e: Throwable) {
+            Log.e(tag, "Failed to install extension APK: $sourceApkPath (${e.message})", e)
+            false
+        }
+    }
+
+    @Throws(InstallRejectionException::class)
+    fun installExtensionOrThrow(
+        sourceApkPath: String,
+        expectedPkg: String? = null,
+        expectedSignature: String? = null
+    ) {
         var tempFile: File? = null
         try {
             val sourceFile = File(sourceApkPath)
             if (!sourceFile.exists()) {
-                Log.w(tag, "Install source does not exist: $sourceApkPath")
-                return false
+                throw InstallRejectionException("FILE_NOT_FOUND", "APK file does not exist")
             }
             val pm = context.packageManager
 
@@ -568,39 +619,71 @@ class MihonExtensionManager(private val context: Context) {
 
             // 2. Validate the temp APK before touching the installed version.
             val pkgInfo = getPackageArchiveInfo(staged.absolutePath, pm)
-                ?: throw IOException("Not a valid APK (getPackageArchiveInfo failed)")
+                ?: throw InstallRejectionException(
+                    "INVALID_APK",
+                    "Not a valid APK (getPackageArchiveInfo failed)"
+                )
             val manifestPkg = pkgInfo.packageName
-                ?: throw IOException("APK declares no manifest package name")
+                ?: throw InstallRejectionException(
+                    "INVALID_APK",
+                    "APK declares no manifest package name"
+                )
+            val incomingVersionCode = getVersionCode(pkgInfo)
 
             if (expectedPkg != null && manifestPkg != expectedPkg) {
-                throw IOException(
+                throw InstallRejectionException(
+                    "PACKAGE_MISMATCH",
                     "Package mismatch: expected $expectedPkg but APK declares $manifestPkg"
                 )
             }
 
-            // No downgrades: an installed APK for this package must not be
-            // replaced by an older versionCode.
+            // Single scan for existing installed APK(s) of this package: enforce
+            // no-downgrade AND same-signer matching on updates.
+            val existingApks = mutableListOf<File>()
+            var installedSignature: String? = null
             for (f in apkFiles()) {
-                val installed = getPackageArchiveInfo(f.absolutePath, pm) ?: continue
+                val installed = try {
+                    getPackageArchiveInfo(f.absolutePath, pm)
+                } catch (_: Throwable) {
+                    null
+                } ?: continue
                 if (installed.packageName == manifestPkg) {
-                    if (getVersionCode(pkgInfo) < getVersionCode(installed)) {
-                        throw IOException(
-                            "Refusing downgrade of $manifestPkg " +
-                                "(${getVersionCode(pkgInfo)} < ${getVersionCode(installed)})"
+                    existingApks.add(f)
+                    val installedVersionCode = getVersionCode(installed)
+                    if (incomingVersionCode < installedVersionCode) {
+                        throw InstallRejectionException(
+                            "DOWNGRADE_BLOCKED",
+                            "Refusing downgrade of $manifestPkg ($incomingVersionCode < $installedVersionCode)"
                         )
                     }
-                    break
+                    if (installedSignature == null) {
+                        installedSignature = apkSignatureSha256(f.absolutePath, pm)
+                    }
                 }
             }
 
             // Signature trust: HARD BLOCK on mismatch or unreadable signature.
+            val actualSignature = apkSignatureSha256(staged.absolutePath, pm)
             if (expectedSignature != null) {
-                val actual = apkSignatureSha256(staged.absolutePath, pm)
-                    ?: throw IOException(
+                val actual = actualSignature
+                    ?: throw InstallRejectionException(
+                        "SIGNATURE_UNREADABLE",
                         "Signature expected but APK signing certificate could not be read"
                     )
                 if (actual != normalizeHex(expectedSignature)) {
-                    throw IOException("APK signature mismatch for $manifestPkg")
+                    throw InstallRejectionException(
+                        "SIGNATURE_MISMATCH",
+                        "APK signing certificate does not match repository fingerprint for $manifestPkg"
+                    )
+                }
+            } else if (installedSignature != null) {
+                // Even when a repo omits a fingerprint or the user sideloads an
+                // update, never silently replace an extension with a different signer.
+                if (actualSignature == null || actualSignature != installedSignature) {
+                    throw InstallRejectionException(
+                        "SIGNATURE_MISMATCH",
+                        "Update APK for $manifestPkg is signed by a different certificate than the installed version"
+                    )
                 }
             }
 
@@ -608,26 +691,32 @@ class MihonExtensionManager(private val context: Context) {
             val className = pkgInfo.applicationInfo?.metaData
                 ?.getString("tachiyomi.extension.class")
                 ?: extractManifestMetadata(staged).className
-            validateExtensionSources(staged, className)
+            try {
+                validateExtensionSources(staged, className)
+            } catch (e: Throwable) {
+                throw InstallRejectionException(
+                    "SOURCE_LOAD_FAILED",
+                    e.message ?: e.javaClass.simpleName
+                )
+            }
 
-            // 4. Commit under the package lock so concurrent instantiateSources
-            //    cannot re-populate caches with the old APK.
+            // 4. Commit under the package lock using a versioned filename so we
+            //    never mutate a live ART-mapped APK in place (Android 14+ W^X).
             val pkgLock = packageLocks.computeIfAbsent(manifestPkg) { Any() }
             synchronized(pkgLock) {
                 staged.setReadOnly()
-                val destFile = File(extensionsDir, "$manifestPkg.apk")
+                val safePkg = manifestPkg.replace(Regex("[^A-Za-z0-9._-]"), "_")
+                val destFile = File(extensionsDir, "${safePkg}_${incomingVersionCode}.apk")
                 if (destFile.exists()) {
-                    try { destFile.setWritable(true) } catch (_: Throwable) {}
+                    deleteApkFile(destFile)
                 }
                 atomicReplace(staged, destFile)
                 // The temp path no longer exists after a successful move.
                 tempFile = null
 
-                // Remove any older differently-named APK declaring the same package.
-                for (f in apkFiles()) {
-                    if (f.name == destFile.name) continue
-                    val pi = try { getPackageArchiveInfo(f.absolutePath, pm) } catch (_: Throwable) { null }
-                    if (pi?.packageName == manifestPkg) {
+                // Remove any older APK(s) declaring the same package via tombstone.
+                for (f in existingApks) {
+                    if (f.name != destFile.name) {
                         deleteApkFile(f)
                     }
                 }
@@ -639,11 +728,16 @@ class MihonExtensionManager(private val context: Context) {
                     Log.w(tag, "Post-install cache invalidation notice: ${e.message}")
                 }
             }
-            Log.i(tag, "Installed extension $manifestPkg")
-            return true
+            Log.i(tag, "Installed extension $manifestPkg (v$incomingVersionCode)")
+        } catch (e: InstallRejectionException) {
+            Log.w(tag, "Rejected extension APK $sourceApkPath [${e.code}]: ${e.message}")
+            throw e
         } catch (e: Throwable) {
             Log.e(tag, "Failed to install extension APK: $sourceApkPath (${e.message})", e)
-            return false
+            throw InstallRejectionException(
+                "INSTALL_FAILED",
+                e.message ?: e.javaClass.simpleName
+            )
         } finally {
             // Delete the temp on ANY failure; leave the installed APK untouched.
             tempFile?.let { t ->
@@ -655,7 +749,23 @@ class MihonExtensionManager(private val context: Context) {
         }
     }
 
-    /** Validates that the APK's extension class loads and produces sources,
+    /** Parses Mihon's semicolon-delimited `tachiyomi.extension.class` manifest
+     *  attribute into fully qualified class names. */
+    internal fun parseExtensionClassNames(pkg: String, rawClassName: String): List<String> {
+        return rawClassName.split(';')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .map { entry -> if (entry.startsWith(".")) "$pkg$entry" else entry }
+    }
+
+    /** Builds the native library search path inside an APK for JNI `.so` libs. */
+    private fun nativeLibSearchPath(apk: File): String {
+        val abis = Build.SUPPORTED_ABIS ?: emptyArray()
+        if (abis.isEmpty()) return ""
+        return abis.joinToString(File.pathSeparator) { "${apk.absolutePath}!/lib/$it" }
+    }
+
+    /** Validates that the APK's extension class(es) load and produce sources,
      *  using a throwaway classloader so no cache is polluted by the temp path. */
     @Throws(Throwable::class)
     private fun validateExtensionSources(apk: File, rawClassName: String?) {
@@ -663,22 +773,33 @@ class MihonExtensionManager(private val context: Context) {
         val candidate = rawClassName?.takeIf { it.isNotBlank() }
             ?: extractManifestMetadata(apk).className
             ?: throw IllegalStateException("Extension manifest declares no tachiyomi.extension.class")
-        val className = if (candidate.startsWith(".")) "$pkg$candidate" else candidate
+        val classNames = parseExtensionClassNames(pkg, candidate)
+        if (classNames.isEmpty()) {
+            throw IllegalStateException("Extension manifest declares no tachiyomi.extension.class")
+        }
 
         // Android 14+ W^X: a dynamically loaded APK must be read-only first.
         if (apk.canWrite()) {
             apk.setReadOnly()
         }
-        val loader = ChildFirstPathClassLoader(apk.absolutePath, context.classLoader)
-        val loadedClass = loader.loadClass(className)
-        val instance = loadedClass.getDeclaredConstructor().newInstance()
-        val producesSources = instance is Source ||
-            instance is SourceFactory ||
-            hasMethod(loadedClass, "createSources") ||
-            hasMethod(loadedClass, "getSources") ||
-            hasField(loadedClass, "sources")
-        if (!producesSources) {
-            throw IllegalStateException("Extension class $className exposes no sources")
+        val loader = ChildFirstPathClassLoader(
+            dexPath = apk.absolutePath,
+            librarySearchPath = nativeLibSearchPath(apk),
+            parent = context.classLoader,
+        )
+        var anyProduced = false
+        for (className in classNames) {
+            val loadedClass = loader.loadClass(className)
+            val instance = loadedClass.getDeclaredConstructor().newInstance()
+            val producesSources = instance is Source ||
+                instance is SourceFactory ||
+                hasMethod(loadedClass, "createSources") ||
+                hasMethod(loadedClass, "getSources") ||
+                hasField(loadedClass, "sources")
+            if (producesSources) anyProduced = true
+        }
+        if (!anyProduced) {
+            throw IllegalStateException("Extension class(es) ${classNames.joinToString()} expose no sources")
         }
     }
 
@@ -775,13 +896,64 @@ class MihonExtensionManager(private val context: Context) {
                 }
 
                 forgetPackage(pkgName)
-                iconCache.keys.removeIf { it.startsWith("$pkgName.apk:") }
+                val safePkg = pkgName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+                iconCache.keys.removeIf {
+                    it.startsWith("$pkgName.apk:") || it.startsWith("${safePkg}_")
+                }
                 cleanTombstones()
                 return anyDeleted || !directApk.exists()
             } catch (e: Throwable) {
                 Log.e(tag, "Failed to uninstall extension: $pkgName", e)
                 return false
             }
+        }
+    }
+
+    /** Drops live [Source] instances for the package owning [sourceId] so lazy
+     *  properties (`baseUrl`, `headers`, `client`) pick up changed preferences
+     *  on the next request without uninstalling the APK. */
+    fun invalidateSourceInstance(sourceId: Long) {
+        val pkg = sourceToPkg[sourceId] ?: return
+        val lock = packageLocks.computeIfAbsent(pkg) { Any() }
+        synchronized(lock) {
+            sourcesByPkg.remove(pkg)?.forEach { s ->
+                loadedSources.remove(s.id)
+                sourceToPkg.remove(s.id)
+            }
+            loadedSources.remove(sourceId)
+            sourceToPkg.remove(sourceId)
+            classLoaders.remove(pkg)
+            cacheEpoch++
+        }
+    }
+
+    /** Extracts a single installed extension's launcher icon directly to a
+     *  PNG file (capped at 128×128) so Flutter never copies icon blobs across
+     *  `StandardMethodCodec`. */
+    fun extractExtensionIconToFile(pkgName: String, outPath: String): Boolean {
+        val pm = context.packageManager
+        val targetApk = apkFiles().firstOrNull { f ->
+            try {
+                getPackageArchiveInfo(f.absolutePath, pm)?.packageName == pkgName
+            } catch (_: Throwable) {
+                false
+            }
+        } ?: return false
+        return try {
+            val pkgInfo = getPackageArchiveInfo(targetApk.absolutePath, pm) ?: return false
+            val appInfo = pkgInfo.applicationInfo ?: return false
+            appInfo.sourceDir = targetApk.absolutePath
+            appInfo.publicSourceDir = targetApk.absolutePath
+            val bytes = drawableToByteArray(pm.getApplicationIcon(appInfo), maxDimPx = 128)
+            val dest = File(outPath)
+            dest.parentFile?.mkdirs()
+            val tmp = File(dest.parentFile, "${dest.name}.tmp")
+            tmp.writeBytes(bytes)
+            atomicReplace(tmp, dest)
+            true
+        } catch (e: Throwable) {
+            Log.w(tag, "extractExtensionIconToFile($pkgName) failed: ${e.message}")
+            false
         }
     }
 
@@ -944,7 +1116,13 @@ class MihonExtensionManager(private val context: Context) {
                 "Extension manifest declares no tachiyomi.extension.class"
             )
 
-        val className = if (candidateClassName.startsWith(".")) "$pkg$candidateClassName" else candidateClassName
+        val classNames = parseExtensionClassNames(pkg, candidateClassName)
+        if (classNames.isEmpty()) {
+            return LoadedSources(
+                emptyList(),
+                "Extension manifest declares no tachiyomi.extension.class"
+            )
+        }
 
         try {
             // Android 14 (API 34+) strictly requires dynamically loaded code to be read-only (W^X policy).
@@ -953,49 +1131,55 @@ class MihonExtensionManager(private val context: Context) {
                 apk.setReadOnly()
             }
             val classLoader = classLoaders.getOrPut(pkg) {
-                ChildFirstPathClassLoader(apk.absolutePath, context.classLoader)
+                ChildFirstPathClassLoader(
+                    dexPath = apk.absolutePath,
+                    librarySearchPath = nativeLibSearchPath(apk),
+                    parent = context.classLoader,
+                )
             }
-            val loadedClass = classLoader.loadClass(className)
-            val instance = loadedClass.getDeclaredConstructor().newInstance()
 
             val sources = mutableListOf<Source>()
-            if (instance is Source) {
-                sources.add(instance)
-            } else if (instance is SourceFactory) {
-                sources.addAll(instance.createSources())
-            } else {
-                // Check for multi-source extension via reflection
-                try {
-                    val createSourcesMethod = loadedClass.getMethod("createSources")
-                    @Suppress("UNCHECKED_CAST")
-                    val result = createSourcesMethod.invoke(instance) as? List<Source>
-                    if (result != null) {
-                        sources.addAll(result)
-                    }
-                } catch (_: NoSuchMethodException) {
+            for (className in classNames) {
+                val loadedClass = classLoader.loadClass(className)
+                val instance = loadedClass.getDeclaredConstructor().newInstance()
+                if (instance is Source) {
+                    sources.add(instance)
+                } else if (instance is SourceFactory) {
+                    sources.addAll(instance.createSources())
+                } else {
+                    // Check for multi-source extension via reflection
                     try {
-                        val getSourcesMethod = loadedClass.getMethod("getSources")
+                        val createSourcesMethod = loadedClass.getMethod("createSources")
                         @Suppress("UNCHECKED_CAST")
-                        val result = getSourcesMethod.invoke(instance) as? List<Source>
+                        val result = createSourcesMethod.invoke(instance) as? List<Source>
                         if (result != null) {
                             sources.addAll(result)
                         }
                     } catch (_: NoSuchMethodException) {
                         try {
-                            val sourcesField = loadedClass.getDeclaredField("sources")
-                            sourcesField.isAccessible = true
+                            val getSourcesMethod = loadedClass.getMethod("getSources")
                             @Suppress("UNCHECKED_CAST")
-                            val result = sourcesField.get(instance) as? List<Source>
+                            val result = getSourcesMethod.invoke(instance) as? List<Source>
                             if (result != null) {
                                 sources.addAll(result)
                             }
-                        } catch (_: Throwable) {}
+                        } catch (_: NoSuchMethodException) {
+                            try {
+                                val sourcesField = loadedClass.getDeclaredField("sources")
+                                sourcesField.isAccessible = true
+                                @Suppress("UNCHECKED_CAST")
+                                val result = sourcesField.get(instance) as? List<Source>
+                                if (result != null) {
+                                    sources.addAll(result)
+                                }
+                            } catch (_: Throwable) {}
+                        }
                     }
                 }
             }
 
             if (sources.isEmpty()) {
-                return LoadedSources(emptyList(), "No sources produced by $className")
+                return LoadedSources(emptyList(), "No sources produced by ${classNames.joinToString()}")
             }
             for (s in sources) {
                 loadedSources[s.id] = s
@@ -1007,7 +1191,7 @@ class MihonExtensionManager(private val context: Context) {
             rememberSources(sources, apk)
             return LoadedSources(sources, null)
         } catch (e: Throwable) {
-            Log.e(tag, "Failed to load sources from className: $className in ${apk.name}", e)
+            Log.e(tag, "Failed to load sources from className: ${classNames.joinToString()} in ${apk.name}", e)
             MihonBreadcrumb.mark("load ${apk.name} FAILED ${e.javaClass.simpleName}: ${e.message}")
             return LoadedSources(
                 emptyList(),
@@ -1017,91 +1201,73 @@ class MihonExtensionManager(private val context: Context) {
     }
 
     fun serializeFilters(filterList: FilterList): List<Map<String, Any?>> {
+        return serializeFilterItems(filterList)
+    }
+
+    private fun serializeFilterItems(items: Iterable<Filter<*>>): List<Map<String, Any?>> {
         val result = mutableListOf<Map<String, Any?>>()
-        for (filter in filterList) {
+        var index = 0
+        for (filter in items) {
+            val currentIndex = index++
             try {
-                when (filter) {
-                    is Filter.Header -> {
-                        result.add(mapOf("type" to "header", "name" to (filter.name ?: "")))
-                    }
-                    is Filter.Separator -> {
-                        result.add(mapOf("type" to "separator", "name" to (filter.name ?: "")))
-                    }
-                    is Filter.Select<*> -> {
-                        val vals = filter.values?.map { it?.toString() ?: "" } ?: emptyList<String>()
-                        result.add(mapOf(
-                            "type" to "select",
-                            "name" to (filter.name ?: ""),
-                            "values" to vals,
-                            "state" to filter.state
-                        ))
-                    }
-                    is Filter.Text -> {
-                        result.add(mapOf(
-                            "type" to "text",
-                            "name" to (filter.name ?: ""),
-                            "state" to (filter.state ?: "")
-                        ))
-                    }
-                    is Filter.CheckBox -> {
-                        result.add(mapOf(
-                            "type" to "checkbox",
-                            "name" to (filter.name ?: ""),
-                            "state" to filter.state
-                        ))
-                    }
-                    is Filter.TriState -> {
-                        result.add(mapOf(
-                            "type" to "tristate",
-                            "name" to (filter.name ?: ""),
-                            "state" to filter.state
-                        ))
-                    }
+                val map: Map<String, Any?>? = when (filter) {
+                    is Filter.Header -> mapOf(
+                        "index" to currentIndex,
+                        "type" to "header",
+                        "name" to filter.name,
+                    )
+                    is Filter.Separator -> mapOf(
+                        "index" to currentIndex,
+                        "type" to "separator",
+                        "name" to filter.name,
+                    )
+                    is Filter.Select<*> -> mapOf(
+                        "index" to currentIndex,
+                        "type" to "select",
+                        "name" to filter.name,
+                        "values" to filter.values.map { it?.toString() ?: "" },
+                        "state" to filter.state,
+                    )
+                    is Filter.Text -> mapOf(
+                        "index" to currentIndex,
+                        "type" to "text",
+                        "name" to filter.name,
+                        "state" to filter.state,
+                    )
+                    is Filter.CheckBox -> mapOf(
+                        "index" to currentIndex,
+                        "type" to "checkbox",
+                        "name" to filter.name,
+                        "state" to filter.state,
+                    )
+                    is Filter.TriState -> mapOf(
+                        "index" to currentIndex,
+                        "type" to "tristate",
+                        "name" to filter.name,
+                        "state" to filter.state,
+                    )
                     is Filter.Group<*> -> {
-                        val groupItems = mutableListOf<Map<String, Any?>>()
-                        val stateList = (filter.state as? Iterable<*>) ?: emptyList<Any?>()
-                        for (item in stateList) {
-                            if (item is Filter<*>) {
-                                when (item) {
-                                    is Filter.Header -> groupItems.add(mapOf("type" to "header", "name" to (item.name ?: "")))
-                                    is Filter.Separator -> groupItems.add(mapOf("type" to "separator", "name" to (item.name ?: "")))
-                                    is Filter.Text -> groupItems.add(mapOf("type" to "text", "name" to (item.name ?: ""), "state" to (item.state ?: "")))
-                                    is Filter.TriState -> groupItems.add(mapOf("type" to "tristate", "name" to (item.name ?: ""), "state" to item.state))
-                                    is Filter.CheckBox -> groupItems.add(mapOf("type" to "checkbox", "name" to (item.name ?: ""), "state" to item.state))
-                                    is Filter.Select<*> -> {
-                                        val vals = item.values?.map { it?.toString() ?: "" } ?: emptyList<String>()
-                                        groupItems.add(mapOf("type" to "select", "name" to (item.name ?: ""), "values" to vals, "state" to item.state))
-                                    }
-                                    is Filter.Sort -> {
-                                        val vals = item.values?.map { it?.toString() ?: "" } ?: emptyList<String>()
-                                        groupItems.add(mapOf(
-                                            "type" to "sort",
-                                            "name" to (item.name ?: ""),
-                                            "values" to vals,
-                                            "state" to item.state?.let { mapOf("index" to it.index, "ascending" to it.ascending) }
-                                        ))
-                                    }
-                                    else -> {}
-                                }
-                            }
-                        }
-                        result.add(mapOf(
+                        val children = (filter.state as? Iterable<*>)
+                            ?.filterIsInstance<Filter<*>>()
+                            ?: emptyList()
+                        mapOf(
+                            "index" to currentIndex,
                             "type" to "group",
-                            "name" to (filter.name ?: ""),
-                            "items" to groupItems
-                        ))
+                            "name" to filter.name,
+                            "items" to serializeFilterItems(children),
+                        )
                     }
-                    is Filter.Sort -> {
-                        val vals = filter.values?.map { it?.toString() ?: "" } ?: emptyList<String>()
-                        result.add(mapOf(
-                            "type" to "sort",
-                            "name" to (filter.name ?: ""),
-                            "values" to vals,
-                            "state" to filter.state?.let { mapOf("index" to it.index, "ascending" to it.ascending) }
-                        ))
-                    }
-                    else -> {}
+                    is Filter.Sort -> mapOf(
+                        "index" to currentIndex,
+                        "type" to "sort",
+                        "name" to filter.name,
+                        "values" to filter.values.map { it },
+                        "state" to filter.state?.let {
+                            mapOf("index" to it.index, "ascending" to it.ascending)
+                        },
+                    )
                 }
+                if (map != null) result.add(map)
             } catch (e: Throwable) {
                 Log.w(tag, "Failed to serialize filter item: ${e.message}")
             }
@@ -1118,28 +1284,34 @@ class MihonExtensionManager(private val context: Context) {
         is Filter.TriState -> "tristate"
         is Filter.Group<*> -> "group"
         is Filter.Sort -> "sort"
-        else -> ""
     }
 
     /** Resolve a filter by exact type+index first (disambiguates duplicate
      *  names), then fall back to a name match. */
-    private fun resolveFilter(filterList: FilterList, fState: Map<String, Any?>): Filter<*>? {
+    private fun resolveFilter(filters: List<Filter<*>>, fState: Map<String, Any?>): Filter<*>? {
         val index = (fState["index"] as? Number)?.toInt()
         val type = fState["type"] as? String
-        if (index != null && index in filterList.indices && !type.isNullOrEmpty()) {
-            val candidate = filterList[index]
+        if (index != null && index in filters.indices && !type.isNullOrEmpty()) {
+            val candidate = filters[index]
             if (filterTypeOf(candidate) == type) return candidate
         }
         val name = fState["name"] as? String ?: return null
-        return filterList.firstOrNull { it.name == name }
+        if (!type.isNullOrEmpty()) {
+            filters.firstOrNull { it.name == name && filterTypeOf(it) == type }?.let { return it }
+        }
+        return filters.firstOrNull { it.name == name }
     }
 
     fun applyFilters(filterList: FilterList, rawFilterState: List<Map<String, Any?>>) {
+        applyFilterItems(filterList, rawFilterState)
+    }
+
+    private fun applyFilterItems(filters: List<Filter<*>>, rawFilterState: List<Map<String, Any?>>) {
         for (fState in rawFilterState) {
-            val filter = resolveFilter(filterList, fState) ?: continue
+            val filter = resolveFilter(filters, fState) ?: continue
             when (filter) {
                 is Filter.Select<*> -> {
-                    val maxIdx = (filter.values?.size ?: 0) - 1
+                    val maxIdx = filter.values.size - 1
                     if (maxIdx >= 0) {
                         (fState["state"] as? Number)?.toInt()?.let {
                             filter.state = it.coerceIn(0, maxIdx)
@@ -1158,60 +1330,22 @@ class MihonExtensionManager(private val context: Context) {
                 is Filter.Sort -> {
                     @Suppress("UNCHECKED_CAST")
                     val sortMap = fState["state"] as? Map<String, Any?>
-                    val maxIdx = (filter.values?.size ?: 0) - 1
+                    val maxIdx = filter.values.size - 1
                     if (sortMap != null && maxIdx >= 0) {
                         val index = ((sortMap["index"] as? Number)?.toInt() ?: 0).coerceIn(0, maxIdx)
                         val ascending = sortMap["ascending"] as? Boolean ?: false
                         filter.state = Filter.Sort.Selection(index, ascending)
+                    } else if (fState.containsKey("state") && sortMap == null) {
+                        filter.state = null
                     }
                 }
                 is Filter.Group<*> -> {
                     @Suppress("UNCHECKED_CAST")
                     val items = fState["items"] as? List<Map<String, Any?>> ?: continue
                     val groupFilters = (filter.state as? List<*>)?.filterIsInstance<Filter<*>>() ?: emptyList()
-                    for ((idx, itemState) in items.withIndex()) {
-                        val itemName = itemState["name"] as? String ?: continue
-                        val itemType = itemState["type"] as? String
-                        val groupItem = (if (idx in groupFilters.indices &&
-                            (itemType == null || filterTypeOf(groupFilters[idx]) == itemType) &&
-                            groupFilters[idx].name == itemName
-                        ) groupFilters[idx] else null)
-                            ?: groupFilters.firstOrNull {
-                                it.name == itemName && (itemType == null || filterTypeOf(it) == itemType)
-                            } ?: groupFilters.firstOrNull { it.name == itemName } ?: continue
-                        when (groupItem) {
-                            is Filter.TriState -> (itemState["state"] as? Number)?.toInt()?.let {
-                                groupItem.state = it.coerceIn(0, 2)
-                            }
-                            is Filter.CheckBox -> (itemState["state"] as? Boolean)?.let {
-                                groupItem.state = it
-                            }
-                            is Filter.Text -> (itemState["state"] as? String)?.let {
-                                groupItem.state = it
-                            }
-                            is Filter.Select<*> -> {
-                                val maxIdx = (groupItem.values?.size ?: 0) - 1
-                                if (maxIdx >= 0) {
-                                    (itemState["state"] as? Number)?.toInt()?.let {
-                                        groupItem.state = it.coerceIn(0, maxIdx)
-                                    }
-                                }
-                            }
-                            is Filter.Sort -> {
-                                @Suppress("UNCHECKED_CAST")
-                                val sortMap = itemState["state"] as? Map<String, Any?>
-                                val maxIdx = (groupItem.values?.size ?: 0) - 1
-                                if (sortMap != null && maxIdx >= 0) {
-                                    val index = ((sortMap["index"] as? Number)?.toInt() ?: 0).coerceIn(0, maxIdx)
-                                    val ascending = sortMap["ascending"] as? Boolean ?: false
-                                    groupItem.state = Filter.Sort.Selection(index, ascending)
-                                }
-                            }
-                            else -> {}
-                        }
-                    }
+                    applyFilterItems(groupFilters, items)
                 }
-                else -> {}
+                is Filter.Header, is Filter.Separator -> {}
             }
         }
     }
@@ -1241,13 +1375,14 @@ class MihonExtensionManager(private val context: Context) {
         }
     }
 
-    private fun drawableToByteArray(drawable: Drawable): ByteArray {
+    private fun drawableToByteArray(drawable: Drawable, maxDimPx: Int = 128): ByteArray {
         var createdBitmap: Bitmap? = null
+        var scaledBitmap: Bitmap? = null
         val bitmap = if (drawable is BitmapDrawable && drawable.bitmap != null) {
             drawable.bitmap
         } else {
-            val width = if (drawable.intrinsicWidth > 0) drawable.intrinsicWidth else 96
-            val height = if (drawable.intrinsicHeight > 0) drawable.intrinsicHeight else 96
+            val width = if (drawable.intrinsicWidth > 0) drawable.intrinsicWidth.coerceAtMost(maxDimPx) else 96
+            val height = if (drawable.intrinsicHeight > 0) drawable.intrinsicHeight.coerceAtMost(maxDimPx) else 96
             val bm = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
             createdBitmap = bm
             val canvas = Canvas(bm)
@@ -1255,11 +1390,24 @@ class MihonExtensionManager(private val context: Context) {
             drawable.draw(canvas)
             bm
         }
+        val output = if (bitmap.width > maxDimPx || bitmap.height > maxDimPx) {
+            val scale = maxDimPx.toFloat() / maxOf(bitmap.width, bitmap.height).toFloat()
+            val targetW = (bitmap.width * scale).toInt().coerceAtLeast(1)
+            val targetH = (bitmap.height * scale).toInt().coerceAtLeast(1)
+            Bitmap.createScaledBitmap(bitmap, targetW, targetH, true).also {
+                scaledBitmap = it
+            }
+        } else {
+            bitmap
+        }
         return try {
             val stream = ByteArrayOutputStream()
-            bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)
+            output.compress(Bitmap.CompressFormat.PNG, 90, stream)
             stream.toByteArray()
         } finally {
+            if (scaledBitmap != null && scaledBitmap !== bitmap) {
+                scaledBitmap?.recycle()
+            }
             createdBitmap?.recycle()
         }
     }
@@ -1267,14 +1415,16 @@ class MihonExtensionManager(private val context: Context) {
 
 /**
  * Child-first [PathClassLoader] for Mihon extension APKs so extension-bundled
- * libraries (e.g. newer Jsoup) do not collide with the host app's versions,
- * while shared JDK/Android/host/Mihon ABI packages remain strictly parent-first
- * to prevent `ClassCastException` across the source boundary.
+ * libraries do not collide with the host app's versions, while shared
+ * JDK/Android/host/Mihon ABI packages (including `org.jsoup.`, which
+ * `ParsedHttpSource` exposes across the classloader boundary) remain strictly
+ * parent-first to prevent `LinkageError` / `ClassCastException`.
  */
 internal class ChildFirstPathClassLoader(
     dexPath: String,
     parent: ClassLoader,
-) : PathClassLoader(dexPath, parent) {
+    librarySearchPath: String? = null,
+) : PathClassLoader(dexPath, librarySearchPath, parent) {
     override fun loadClass(name: String, resolve: Boolean): Class<*> {
         if (isParentFirstPackage(name)) {
             return super.loadClass(name, resolve)
@@ -1306,6 +1456,7 @@ internal class ChildFirstPathClassLoader(
             "org.w3c.",
             "org.xml.",
             "org.json.",
+            "org.jsoup.",
             "kotlin.",
             "kotlinx.",
             "eu.kanade.tachiyomi.",

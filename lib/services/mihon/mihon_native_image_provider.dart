@@ -33,6 +33,8 @@ class MihonNativeImageProvider
   const MihonNativeImageProvider({
     required this.sourceId,
     required this.url,
+    this.pageUrl,
+    this.pageIndex = 0,
     this.pool = 'reader',
     this.generation = 0,
     this.maxWidth,
@@ -43,6 +45,12 @@ class MihonNativeImageProvider
 
   final String sourceId;
   final String url;
+
+  /// Original chapter-page HTML URL (when known), forwarded to `HttpSource.imageRequest`.
+  final String? pageUrl;
+
+  /// Original 0-based page index, forwarded to `HttpSource.imageRequest`.
+  final int pageIndex;
 
   /// Cache pool on the native side: `'reader'` (250 MB) or `'cover'` (150 MB).
   final String pool;
@@ -132,13 +140,15 @@ class MihonNativeImageProvider
       }
     }
 
-    Future<File> fetchFromNative() async {
+    Future<File> fetchFromNative({bool forceRefresh = false}) async {
       final extService = key.service ?? MihonExtensionService.instance;
       final path = await extService.fetchImageToFile(
         sourceId: key.sourceId,
         url: key.url,
+        pageUrl: key.pageUrl,
+        pageIndex: key.pageIndex,
         pool: key.pool,
-        forceRefresh: key.generation > 0,
+        forceRefresh: forceRefresh || key.generation > 0,
         tag: key.fetchTag,
       );
       if (path == null || path.isEmpty) {
@@ -153,21 +163,21 @@ class MihonNativeImageProvider
     ui.ImmutableBuffer buffer;
     try {
       buffer = await ui.ImmutableBuffer.fromFilePath(file.path);
-    } on FileSystemException catch (e) {
+    } on FileSystemException catch (_) {
       if (fromDownloadStore && localManager != null) {
         // The cached local path vanished from disk; drop the stale verified
         // entry and fall back to fetching from the native source.
         localManager.invalidateVerifiedPath(file.path);
-        file = await fetchFromNative();
-        try {
-          buffer = await ui.ImmutableBuffer.fromFilePath(file.path);
-        } on FileSystemException catch (e2) {
-          throw StateError(
-            'Native image file does not exist: ${file.path} ($e2)',
-          );
-        }
-      } else {
-        throw StateError('Native image file does not exist: ${file.path} ($e)');
+      }
+      // Also handles the race where async NativeImageCache LRU trimming
+      // evicted the returned file right before ImmutableBuffer opened it.
+      file = await fetchFromNative(forceRefresh: !fromDownloadStore);
+      try {
+        buffer = await ui.ImmutableBuffer.fromFilePath(file.path);
+      } on FileSystemException catch (e2) {
+        throw StateError(
+          'Native image file does not exist: ${file.path} ($e2)',
+        );
       }
     }
     if (buffer.length == 0) {

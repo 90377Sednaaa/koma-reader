@@ -57,6 +57,7 @@ class RestorePlan {
     this.libraryDisplayPrefs = const {},
     this.sourcePreferences = const {},
     this.obsoleteKeys = const [],
+    this.extensionSettings = const {},
   });
 
   final List<Bookmark> savedWrites;
@@ -106,6 +107,7 @@ class RestorePlan {
   /// canonical key during Merge planning and must be deleted so a restore
   /// never leaves two rows for one title.
   final List<String> obsoleteKeys;
+  final Map<String, dynamic> extensionSettings;
 }
 
 /// Monotonic merge: completed chapters union; position latest-wins; pins and
@@ -610,6 +612,7 @@ RestorePlan planRestore(RestoreInput input) {
         ? payload!.sourcePreferences
         : _sourcePreferencesFromMihon(input.mihon.sourcePreferences),
     obsoleteKeys: obsoleteKeys,
+    extensionSettings: payload?.extensionSettings ?? const {},
   );
 }
 

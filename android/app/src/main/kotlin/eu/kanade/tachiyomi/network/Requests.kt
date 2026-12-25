@@ -1,16 +1,16 @@
 package eu.kanade.tachiyomi.network
 
 import okhttp3.CacheControl
+import okhttp3.FormBody
 import okhttp3.Headers
 import okhttp3.HttpUrl
 import okhttp3.Request
 import okhttp3.RequestBody
-import okhttp3.RequestBody.Companion.toRequestBody
 import java.util.concurrent.TimeUnit
 
 private val DEFAULT_CACHE_CONTROL = CacheControl.Builder().maxAge(10, TimeUnit.MINUTES).build()
 private val DEFAULT_HEADERS = Headers.Builder().build()
-private val DEFAULT_BODY: RequestBody = ByteArray(0).toRequestBody(null)
+private val DEFAULT_BODY: RequestBody = FormBody.Builder().build()
 
 fun GET(
     url: String,

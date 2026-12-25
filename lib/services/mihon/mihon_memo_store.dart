@@ -49,8 +49,9 @@ class MihonMemoStore {
 
   /// Coalescing state so a burst of records (one per chapter row of a
   /// memo-heavy extension) collapses into as few disk writes as possible.
-  bool _flushInFlight = false;
+  Future<void>? _flushInFlight;
   bool _dirty = false;
+  bool _clearedDuringFlush = false;
 
   Future<SharedPreferences> _ensurePrefs() async =>
       _prefs ??= _prefsOverride ?? await SharedPreferences.getInstance();
@@ -95,14 +96,20 @@ class MihonMemoStore {
     }
   }
 
-  /// The stored memo for [url], or null. A store that has not finished
-  /// loading simply reports its in-memory view.
+  /// The stored memo for [url], or null. Refreshes LRU recency so actively
+  /// read titles are not evicted by chapter-list bursts.
   String? memoFor({
     required String sourceId,
     required String kind,
     required String url,
-  }) =>
-      _memo[mihonMemoKey(sourceId, kind, url)];
+  }) {
+    final key = mihonMemoKey(sourceId, kind, url);
+    final value = _memo.remove(key);
+    if (value != null) {
+      _memo[key] = value;
+    }
+    return value;
+  }
 
   /// Records [memo] under the native key format and persists best-effort.
   /// Re-recording a key refreshes it against eviction; the oldest-inserted
@@ -138,6 +145,13 @@ class MihonMemoStore {
   Future<void> clear() async {
     await load();
     _memo.clear();
+    _dirty = false;
+    _clearedDuringFlush = true;
+    final inFlight = _flushInFlight;
+    if (inFlight != null) {
+      await inFlight;
+    }
+    if (_memo.isNotEmpty) return;
     try {
       final prefs = await _ensurePrefs();
       await prefs.remove(storageKey);
@@ -155,31 +169,31 @@ class MihonMemoStore {
     }
   }
 
-  /// Single-flight, coalescing persistence. The loop rewrites only while a
-  /// record landed during the previous write; a failed write is swallowed -
-  /// the in-memory map still governs the session.
+  /// Single-flight, coalescing persistence. Awaits initial [load] before the
+  /// first disk write so an early record can never wipe persisted entries.
   void _flush() {
-    if (_flushInFlight) {
-      _dirty = true;
-      return;
-    }
-    _flushInFlight = true;
-    unawaited(() async {
-      try {
-        while (true) {
-          _dirty = false;
-          final prefs = await _ensurePrefs();
-          await prefs.setString(storageKey, jsonEncode(_memo));
-          if (!_dirty) break;
-        }
-      } catch (_) {
-        // Persistence is best-effort; memory governs this session.
-      } finally {
-        _flushInFlight = false;
+    _clearedDuringFlush = false;
+    _dirty = true;
+    if (_flushInFlight != null) return;
+    final future = _drainFlush();
+    _flushInFlight = future;
+    unawaited(future);
+  }
+
+  Future<void> _drainFlush() async {
+    try {
+      if (!_loaded) await load();
+      while (_dirty) {
+        _dirty = false;
+        if (_clearedDuringFlush) break;
+        final prefs = await _ensurePrefs();
+        await prefs.setString(storageKey, jsonEncode(_memo));
       }
-      // A record that landed between the last dirty check and the flag
-      // reset schedules its own flush from here.
-      if (_dirty) _flush();
-    }());
+    } catch (_) {
+      // Persistence is best-effort; memory governs this session.
+    } finally {
+      _flushInFlight = null;
+    }
+    if (_dirty && !_clearedDuringFlush) _flush();
   }
 }

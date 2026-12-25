@@ -96,9 +96,11 @@ interface Source {
     @Deprecated("Use the suspend API instead", ReplaceWith("getPageList"))
     fun fetchPageList(chapter: SChapter): Observable<List<Page>> = throw UnsupportedOperationException()
 
+    @Suppress("DEPRECATION")
     @Deprecated("Use getMangaUpdate instead")
-    fun getMangaDetails(manga: SManga): SManga = manga
+    suspend fun getMangaDetails(manga: SManga): SManga = fetchMangaDetails(manga).awaitSingle()
 
+    @Suppress("DEPRECATION")
     @Deprecated("Use getMangaUpdate instead")
-    fun getChapterList(manga: SManga): List<SChapter> = emptyList()
+    suspend fun getChapterList(manga: SManga): List<SChapter> = fetchChapterList(manga).awaitSingle()
 }

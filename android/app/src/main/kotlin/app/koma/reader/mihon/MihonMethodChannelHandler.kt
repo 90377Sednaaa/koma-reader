@@ -72,14 +72,10 @@ class MihonMethodChannelHandler(
     private val scope =
         CoroutineScope(SupervisorJob() + Dispatchers.IO + nativeExceptionHandler)
 
-    private val memoCache = boundedLru<String, JsonObject>(64)
-    private val updateCoordinator = MangaUpdateCoordinator(
-        scope = scope,
-        cacheEpochProvider = { manager.cacheEpoch },
-        readMemo = { key -> memoCache[key] },
-        writeMemo = { key, memo -> memoCache[key] = memo },
-        onWarn = { msg -> Log.w(tag, msg) },
-    )
+    private val memoCache: MutableMap<String, JsonObject>
+        get() = manager.sharedMemoCache
+    private val updateCoordinator: MangaUpdateCoordinator
+        get() = manager.sharedUpdateCoordinator
     private val searchSemaphore = Semaphore(5)
     private val imageCache by lazy { NativeImageCache(context.cacheDir) }
     private val resolvedPageUrlCache = TimedUrlCache(
@@ -188,8 +184,24 @@ class MihonMethodChannelHandler(
                         // neither - null skips that validation.
                         val expectedPkg = call.argument<String>("expectedPkg")
                         val expectedSignature = call.argument<String>("expectedSignature")
-                        val success = manager.installExtension(path, expectedPkg, expectedSignature)
-                        safeReply.success(success)
+                        try {
+                            manager.installExtensionOrThrow(path, expectedPkg, expectedSignature)
+                            invalidateCachesIfStale()
+                            safeReply.success(true)
+                        } catch (e: MihonExtensionManager.InstallRejectionException) {
+                            safeReply.error(e.code, e.message)
+                        }
+                    }
+
+                    "extractExtensionIconToFile" -> {
+                        val pkg = call.argument<String>("pkg")
+                        val outPath = call.argument<String>("outPath")
+                        if (pkg.isNullOrBlank() || outPath.isNullOrBlank()) {
+                            safeReply.error("INVALID_ARG", "pkg and outPath are required")
+                            return@launch
+                        }
+                        val ok = manager.extractExtensionIconToFile(pkg, outPath)
+                        safeReply.success(ok)
                     }
 
                     "uninstallExtension" -> {
@@ -203,6 +215,7 @@ class MihonMethodChannelHandler(
                     }
 
                     "getPopular" -> {
+                        invalidateCachesIfStale()
                         val sourceId = getSourceId(call)
                         val page = call.argument<Int>("page") ?: 1
                         val source = manager.getSource(sourceId) as? CatalogueSource
@@ -231,6 +244,7 @@ class MihonMethodChannelHandler(
                     }
 
                     "getLatest" -> {
+                        invalidateCachesIfStale()
                         val sourceId = getSourceId(call)
                         val page = call.argument<Int>("page") ?: 1
                         val source = manager.getSource(sourceId) as? CatalogueSource
@@ -241,7 +255,13 @@ class MihonMethodChannelHandler(
                             return@launch
                         }
                         if (!source.supportsLatest) {
-                            safeReply.success(emptyPage())
+                            safeReply.success(
+                                mapOf<String, Any?>(
+                                    "entries" to emptyList<Any>(),
+                                    "hasMore" to false,
+                                    "supportsLatest" to false,
+                                ),
+                            )
                             return@launch
                         }
                         val mangasPage = try {
@@ -256,11 +276,14 @@ class MihonMethodChannelHandler(
                         if (mangasPage == null) {
                             safeReply.success(emptyPage("timed out after 15s"))
                         } else {
-                            safeReply.success(pagePayload(mangasPage, sourceId))
+                            safeReply.success(
+                                pagePayload(mangasPage, sourceId) + ("supportsLatest" to true),
+                            )
                         }
                     }
 
                     "search" -> {
+                        invalidateCachesIfStale()
                         val sourceId = getSourceId(call)
                         val page = call.argument<Int>("page") ?: 1
                         val query = call.argument<String>("query") ?: ""
@@ -275,8 +298,8 @@ class MihonMethodChannelHandler(
                             return@launch
                         }
                         val mangasPage = try {
-                            searchSemaphore.withPermit {
-                                withTimeoutOrNull(15_000L) {
+                            withTimeoutOrNull(15_000L) {
+                                searchSemaphore.withPermit {
                                     val filterList = try { source.getFilterList() } catch (_: Throwable) { FilterList() }
                                     if (filtersRaw.isNotEmpty()) {
                                         try {
@@ -508,9 +531,13 @@ class MihonMethodChannelHandler(
                                                 async {
                                                     pageSem.withPermit {
                                                         if (!isActive) return@withPermit
-                                                        val resolved = runCatching {
+                                                        val resolved = try {
                                                             httpSource.getImageUrl(page)
-                                                        }.getOrNull()
+                                                        } catch (ce: CancellationException) {
+                                                            throw ce
+                                                        } catch (_: Throwable) {
+                                                            null
+                                                        }
                                                         if (!resolved.isNullOrBlank()) {
                                                             page.imageUrl = resolved
                                                             if (page.url.isNotBlank()) {
@@ -565,8 +592,12 @@ class MihonMethodChannelHandler(
                             safeReply.error("SOURCE_ERROR", describeError(e))
                             return@launch
                         }
-                        if (resolved.isNullOrBlank()) {
+                        if (resolved == null) {
                             safeReply.error("TIMEOUT", "page url resolution timed out")
+                            return@launch
+                        }
+                        if (resolved.isBlank()) {
+                            safeReply.error("EMPTY_IMAGE_URL", "extension returned an empty image URL")
                             return@launch
                         }
                         resolvedPageUrlCache[cacheKey] = resolved
@@ -631,11 +662,15 @@ class MihonMethodChannelHandler(
                                         async {
                                             pageSem.withPermit {
                                                 if (!isActive) return@withPermit
-                                                val resolved = runCatching {
+                                                val resolved = try {
                                                     httpSource.getImageUrl(
                                                         Page(pageIndex, pageUrl, null)
                                                     )
-                                                }.getOrNull()?.trim()
+                                                } catch (ce: CancellationException) {
+                                                    throw ce
+                                                } catch (_: Throwable) {
+                                                    null
+                                                }?.trim()
                                                 if (!resolved.isNullOrEmpty()) {
                                                     resolvedPageUrlCache["$sourceId:$pageUrl"] =
                                                         resolved
@@ -651,8 +686,11 @@ class MihonMethodChannelHandler(
                     }
 
                     "fetchImageToFile" -> {
+                        invalidateCachesIfStale()
                         val sourceId = getSourceId(call)
                         val url = call.argument<String>("url")
+                        val pageUrl = call.argument<String>("pageUrl") ?: ""
+                        val pageIndex = call.argument<Int>("pageIndex") ?: 0
                         val pool = call.argument<String>("pool") ?: "reader"
                         val forceRefresh = call.argument<Boolean>("forceRefresh") ?: false
                         val fetchTag = call.argument<String>("tag")
@@ -661,7 +699,7 @@ class MihonMethodChannelHandler(
                             return@launch
                         }
                         NetworkHelper.INSTANCE.attachContext(context)
-                        val httpSource = sourceId?.let { manager.getSource(it) as? HttpSource }
+                        val httpSource = sourceId.takeIf { it > 0L }?.let { manager.getSource(it) as? HttpSource }
                         val client = httpSource?.client ?: NetworkHelper.INSTANCE.client
                         val trimmedUrl = url.trim()
                         val resolvedUrl = when {
@@ -670,7 +708,7 @@ class MihonMethodChannelHandler(
                                 "${httpSource.baseUrl.trimEnd('/')}$trimmedUrl"
                             else -> trimmedUrl
                         }
-                        val request = try {
+                        val baseRequest = try {
                             if (pool == "cover") {
                                 if (httpSource != null) {
                                     Request.Builder().url(resolvedUrl).headers(httpSource.headers).build()
@@ -678,12 +716,22 @@ class MihonMethodChannelHandler(
                                     Request.Builder().url(resolvedUrl).build()
                                 }
                             } else {
-                                httpSource?.buildImageRequest(Page(0, "", resolvedUrl))
+                                httpSource?.buildImageRequest(Page(pageIndex, pageUrl, resolvedUrl))
                                     ?: Request.Builder().url(resolvedUrl).build()
                             }
                         } catch (e: Throwable) {
                             safeReply.error("INVALID_URL", describeError(e))
                             return@launch
+                        }
+                        // Ensure image requests carry an `Accept: image/*` header so
+                        // extensionless CDN URLs hit the 35ms image rate limit rather
+                        // than the 150ms scrape limit.
+                        val request = if (baseRequest.header("Accept") == null) {
+                            baseRequest.newBuilder()
+                                .header("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
+                                .build()
+                        } else {
+                            baseRequest
                         }
                         val file = try {
                             withTimeoutOrNull(30_000L) {
@@ -953,15 +1001,24 @@ class MihonMethodChannelHandler(
                         }
                         val source = manager.getSource(sourceId)
                         if (source == null) {
-                            safeReply.success(emptyList<Map<String, Any?>>())
+                            safeReply.error("NO_SOURCE", "Source $sourceId is not loaded")
                             return@launch
                         }
-                        val prefs = withTimeoutOrNull(10_000L) {
-                            withContext(Dispatchers.Main) {
-                                MihonSourcePreferences.getPreferences(context, source, sourceId)
+                        try {
+                            val prefs = withTimeoutOrNull(10_000L) {
+                                withContext(Dispatchers.Main) {
+                                    MihonSourcePreferences.getPreferencesOrThrow(context, source, sourceId)
+                                }
                             }
-                        } ?: emptyList()
-                        safeReply.success(prefs)
+                            if (prefs == null) {
+                                safeReply.error("TIMEOUT", "Loading extension settings timed out")
+                            } else {
+                                safeReply.success(prefs)
+                            }
+                        } catch (e: Throwable) {
+                            Log.w(tag, "getSourcePreferences($sourceId) failed: ${e.message}")
+                            safeReply.error("PREFS_ERROR", describeError(e))
+                        }
                     }
 
                     "setSourcePreference" -> {
@@ -986,9 +1043,37 @@ class MihonMethodChannelHandler(
                         } ?: false
                         if (saved) {
                             filtersCache.remove(sourceId.toString())
+                            resolvedPageUrlCache.evictByPrefix("$sourceId:")
                             updateCoordinator.clearCache()
+                            manager.invalidateSourceInstance(sourceId)
                         }
                         safeReply.success(saved)
+                    }
+
+                    "clickSourcePreference" -> {
+                        val sourceId = getSourceId(call)
+                        val key = call.argument<String>("key")
+                        if (sourceId <= 0L || key.isNullOrBlank()) {
+                            safeReply.success(false)
+                            return@launch
+                        }
+                        val source = manager.getSource(sourceId)
+                        val clicked = withTimeoutOrNull(10_000L) {
+                            withContext(Dispatchers.Main) {
+                                MihonSourcePreferences.clickPreference(
+                                    context,
+                                    source,
+                                    sourceId,
+                                    key,
+                                )
+                            }
+                        } ?: false
+                        if (clicked) {
+                            filtersCache.remove(sourceId.toString())
+                            resolvedPageUrlCache.evictByPrefix("$sourceId:")
+                            updateCoordinator.clearCache()
+                        }
+                        safeReply.success(clicked)
                     }
 
                     // Dart-side HTTP callers using Dio rather than the native
@@ -1148,6 +1233,7 @@ class MihonMethodChannelHandler(
         if (epoch == handlerCacheEpoch) return
         filtersCache.clear()
         memoCache.clear()
+        resolvedPageUrlCache.clear()
         updateCoordinator.clearCache(clearInFlight = true)
         handlerCacheEpoch = epoch
     }
@@ -1161,7 +1247,7 @@ class MihonMethodChannelHandler(
                 val trimmed = part.trim()
                 val eq = trimmed.indexOf('=')
                 if (eq > 0) {
-                    val name = trimmed.substring(0, eq).trim()
+                    val name = trimmed.substring(0, eq).trim().lowercase()
                     if (name.isNotEmpty()) merged[name] = trimmed
                 }
             }

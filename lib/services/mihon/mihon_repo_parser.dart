@@ -47,23 +47,32 @@ class MihonRepoParser {
   static List<MihonExtension> parse(List<int> rawBytes, {String? repoUrl}) =>
       parseIndex(rawBytes, repoUrl: repoUrl).extensions;
 
+  /// Upper bound on decoded repository index bytes (guards against gzip bombs).
+  static const int maxIndexBytes = 20 * 1024 * 1024;
+
   /// Parses bytes and also exposes the repo-level signing fingerprint and name.
   static MihonRepoIndex parseIndex(List<int> rawBytes, {String? repoUrl}) {
-    if (rawBytes.isEmpty) return const MihonRepoIndex([]);
+    if (rawBytes.isEmpty || rawBytes.length > maxIndexBytes) {
+      return const MihonRepoIndex([]);
+    }
 
     // 1. Decompress if GZIP compressed (magic header 0x1F, 0x8B)
     List<int> data = rawBytes;
     if (rawBytes.length >= 2 && rawBytes[0] == 0x1f && rawBytes[1] == 0x8b) {
       try {
-        data = gzip.decode(rawBytes);
+        final decoded = gzip.decode(rawBytes);
+        if (decoded.length > maxIndexBytes) return const MihonRepoIndex([]);
+        data = decoded;
       } catch (_) {
         data = rawBytes;
       }
     }
 
+    final repoDir = repoDirectoryUrl(repoUrl);
+
     // 2. Try parsing Protobuf (extension repo index.pb contains field 101)
     try {
-      final index = _tryParseProtobufIndex(data);
+      final index = _tryParseProtobufIndex(data, repoDir: repoDir);
       if (index.extensions.isNotEmpty || index.signingFingerprint != null) {
         return index;
       }
@@ -75,7 +84,6 @@ class MihonRepoParser {
     try {
       final text = utf8.decode(data, allowMalformed: true).trim();
       final decoded = jsonDecode(text);
-      final repoDir = repoDirectoryUrl(repoUrl);
       if (decoded is List) {
         final extensions = decoded
             .whereType<Map>()
@@ -285,7 +293,10 @@ class MihonRepoParser {
     return MihonExtension.fromJson(normalized);
   }
 
-  static MihonRepoIndex _tryParseProtobufIndex(List<int> data) {
+  static MihonRepoIndex _tryParseProtobufIndex(
+    List<int> data, {
+    String? repoDir,
+  }) {
     final topFields = _readProtoFields(data);
 
     // extension repo index.pb top level contains field 101 holding repeated
@@ -308,7 +319,7 @@ class MihonRepoParser {
       final rawExtensions = _readProtoFields(wrapper.bytes);
       for (final item in rawExtensions) {
         if (item.wireType != 2) continue;
-        final ext = _parseExtensionRecord(item.bytes);
+        final ext = _parseExtensionRecord(item.bytes, repoDir: repoDir);
         if (ext != null) results.add(ext);
       }
     }
@@ -318,7 +329,10 @@ class MihonRepoParser {
 
   /// Decodes a single extension record (a field-101 submessage) or returns
   /// null when it lacks the name/package identity required to be useful.
-  static MihonExtension? _parseExtensionRecord(Uint8List data) {
+  static MihonExtension? _parseExtensionRecord(
+    Uint8List data, {
+    String? repoDir,
+  }) {
     final fields = _readProtoFields(data);
 
     String name = '';
@@ -392,13 +406,43 @@ class MihonRepoParser {
     }
 
     if (pkg.isNotEmpty && name.isNotEmpty) {
-      // Derive lang: from source or package name
-      String lang = sources.firstOrNull?.lang ?? '';
-      if (lang.isEmpty || lang == 'all') {
-        final parts = pkg.split('.');
-        if (parts.length >= 5) {
-          lang = parts[4];
+      // Resolve relative APK / icon URLs against repo directory (matching JSON).
+      if (repoDir != null) {
+        final rawApk = apkUrl?.trim();
+        if (rawApk != null &&
+            rawApk.isNotEmpty &&
+            !rawApk.startsWith('http://') &&
+            !rawApk.startsWith('https://')) {
+          final cleanApk =
+              rawApk.startsWith('/') ? rawApk.substring(1) : rawApk;
+          apkUrl = cleanApk.startsWith('apk/')
+              ? '$repoDir/$cleanApk'
+              : '$repoDir/apk/$cleanApk';
         }
+        final rawIcon = iconUrl?.trim();
+        if (rawIcon == null || rawIcon.isEmpty) {
+          iconUrl = '$repoDir/icon/$pkg.png';
+        } else if (!rawIcon.startsWith('http://') &&
+            !rawIcon.startsWith('https://')) {
+          final cleanIcon =
+              rawIcon.startsWith('/') ? rawIcon.substring(1) : rawIcon;
+          iconUrl = '$repoDir/$cleanIcon';
+        }
+      }
+
+      // Derive lang across ALL sources (multi-language extensions become 'all').
+      final distinctLangs = sources
+          .map((s) => s.lang.trim().toLowerCase())
+          .where((l) => l.isNotEmpty)
+          .toSet();
+      String lang;
+      if (distinctLangs.length > 1 || distinctLangs.contains('all')) {
+        lang = 'all';
+      } else if (distinctLangs.length == 1) {
+        lang = distinctLangs.first;
+      } else {
+        final parts = pkg.split('.');
+        lang = parts.length >= 5 ? parts[4] : 'en';
       }
       if (lang.isEmpty) lang = 'en';
 
@@ -423,13 +467,14 @@ class MihonRepoParser {
 
   static List<_ProtoField> _readProtoFields(List<int> data) {
     final fields = <_ProtoField>[];
+    final view = data is Uint8List ? data : Uint8List.fromList(data);
     int i = 0;
-    while (i < data.length) {
+    while (i < view.length) {
       int key = 0;
       int shift = 0;
       while (true) {
-        if (i >= data.length) return fields;
-        final b = data[i++];
+        if (i >= view.length || shift > 63) return fields;
+        final b = view[i++];
         key |= (b & 0x7F) << shift;
         if ((b & 0x80) == 0) break;
         shift += 7;
@@ -441,8 +486,8 @@ class MihonRepoParser {
         int val = 0;
         int vshift = 0;
         while (true) {
-          if (i >= data.length) return fields;
-          final b = data[i++];
+          if (i >= view.length || vshift > 63) return fields;
+          final b = view[i++];
           val |= (b & 0x7F) << vshift;
           if ((b & 0x80) == 0) break;
           vshift += 7;
@@ -452,23 +497,23 @@ class MihonRepoParser {
         int len = 0;
         int lshift = 0;
         while (true) {
-          if (i >= data.length) return fields;
-          final b = data[i++];
+          if (i >= view.length || lshift > 28) return fields;
+          final b = view[i++];
           len |= (b & 0x7F) << lshift;
           if ((b & 0x80) == 0) break;
           lshift += 7;
         }
-        if (i + len > data.length) return fields;
-        final sub = Uint8List.fromList(data.sublist(i, i + len));
+        if (len < 0 || len > view.length - i) return fields;
+        final sub = Uint8List.sublistView(view, i, i + len);
         fields.add(_ProtoField(number, wire, 0, sub));
         i += len;
       } else if (wire == 1) {
         // fixed64: skip 8 bytes without truncating the rest of the record.
-        if (i + 8 > data.length) return fields;
+        if (8 > view.length - i) return fields;
         i += 8;
       } else if (wire == 5) {
         // fixed32: skip 4 bytes without truncating the rest of the record.
-        if (i + 4 > data.length) return fields;
+        if (4 > view.length - i) return fields;
         i += 4;
       } else {
         // Unknown or group wire type (3/4) or reserved (6/7): bail safely to

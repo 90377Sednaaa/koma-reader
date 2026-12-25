@@ -175,6 +175,8 @@ class _ExtensionInfoScreenState extends State<ExtensionInfoScreen> {
 
   void _showAppInfoDialog() {
     final colors = context.komaColors;
+    final pinnedRepo = _service.pinnedRepoOriginFor(_ext.pkg);
+    final signature = _service.signatureFor(_ext.pkg);
     showKomaGlassDialog<void>(
       context: context,
       title: 'Package Diagnostics',
@@ -191,6 +193,16 @@ class _ExtensionInfoScreenState extends State<ExtensionInfoScreen> {
           _diagnosticRow('Sources Included', '${_ext.sources.length}', colors),
           if (_ext.extensionLib.isNotEmpty)
             _diagnosticRow('Extension API', _ext.extensionLib, colors),
+          if (pinnedRepo != null && pinnedRepo.isNotEmpty)
+            _diagnosticRow('Pinned Repo', pinnedRepo, colors),
+          if (signature != null && signature.isNotEmpty)
+            _diagnosticRow(
+              'Signing SHA-256',
+              signature.length > 20
+                  ? '${signature.substring(0, 16)}…${signature.substring(signature.length - 8)}'
+                  : signature,
+              colors,
+            ),
           if (_ext.sourcesError != null)
             _diagnosticRow('Load Error', _ext.sourcesError!, colors),
           _diagnosticRow('NSFW Rating', _ext.isMixed ? 'Mixed' : (_ext.isNsfw ? '18+ Adult' : 'Safe for All'), colors),
@@ -202,6 +214,25 @@ class _ExtensionInfoScreenState extends State<ExtensionInfoScreen> {
           child: const Text('Close'),
         ),
       ],
+    );
+  }
+
+  Future<void> _updateExtension() async {
+    final apk = _ext.apk;
+    if (apk == null || apk.isEmpty) return;
+    unawaited(HapticFeedback.lightImpact());
+    final ok = await _service.installFromUrl(apk, _ext.pkg);
+    if (!mounted) return;
+    if (!ok && _service.lastInstallCancelled) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          ok
+              ? 'Updated ${_ext.displayName}'
+              : 'Update failed: ${_service.lastInstallError ?? 'Unknown error'}',
+        ),
+        behavior: SnackBarBehavior.floating,
+      ),
     );
   }
 
@@ -239,10 +270,11 @@ class _ExtensionInfoScreenState extends State<ExtensionInfoScreen> {
   Widget build(BuildContext context) {
     final colors = context.komaColors;
     final isIncognito = _service.isExtensionIncognito(_ext.pkg);
-    final firstSourceUrl = _ext.sources.firstWhere(
+    final firstSource = _ext.sources.firstWhere(
       (s) => s.baseUrl.isNotEmpty,
       orElse: () => const MihonSourceInfo(id: '', name: '', baseUrl: ''),
-    ).baseUrl;
+    );
+    final firstSourceUrl = firstSource.baseUrl;
 
     return Scaffold(
       backgroundColor: colors.background,
@@ -264,7 +296,10 @@ class _ExtensionInfoScreenState extends State<ExtensionInfoScreen> {
                     if (value == 'clear_cookies') {
                       _clearCookies();
                     } else if (value == 'webview' && firstSourceUrl.isNotEmpty) {
-                      _openInWebView(firstSourceUrl);
+                      _openInWebView(
+                        firstSourceUrl,
+                        sourceId: firstSource.id.isNotEmpty ? firstSource.id : null,
+                      );
                     }
                   },
                   itemBuilder: (ctx) => [
@@ -412,6 +447,24 @@ class _ExtensionInfoScreenState extends State<ExtensionInfoScreen> {
                         ),
                       ],
                     ),
+                    if (_ext.hasUpdate && _ext.apk != null) ...[
+                      const SizedBox(height: 12),
+                      SizedBox(
+                        width: double.infinity,
+                        child: FilledButton.icon(
+                          key: const ValueKey('extension_info_update_button'),
+                          onPressed: _service.isInstalling(_ext.pkg)
+                              ? null
+                              : _updateExtension,
+                          icon: const Icon(Icons.system_update_alt_rounded, size: 18),
+                          label: Text(
+                            _service.isInstalling(_ext.pkg)
+                                ? 'Updating…'
+                                : 'Update available',
+                          ),
+                        ),
+                      ),
+                    ],
                     const SizedBox(height: 24),
 
                     // Incognito Mode Tile
@@ -540,7 +593,61 @@ class _ExtensionInfoScreenState extends State<ExtensionInfoScreen> {
                           ],
                         ),
                       )
-                    else
+                    else ...[
+                      if (_effectiveSources.length > 1) ...[
+                        Padding(
+                          padding: const EdgeInsets.only(left: 4, bottom: 6),
+                          child: Row(
+                            children: [
+                              Text(
+                                'SOURCES (${_effectiveSources.length})',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                  letterSpacing: 0.6,
+                                  color: colors.textMuted,
+                                ),
+                              ),
+                              const Spacer(),
+                              TextButton(
+                                onPressed: () {
+                                  unawaited(HapticFeedback.selectionClick());
+                                  for (final s in _effectiveSources) {
+                                    _service.setSourceEnabled(s.id, true);
+                                  }
+                                },
+                                style: TextButton.styleFrom(
+                                  minimumSize: Size.zero,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 4,
+                                  ),
+                                ),
+                                child: const Text('Enable all'),
+                              ),
+                              TextButton(
+                                onPressed: () {
+                                  unawaited(HapticFeedback.selectionClick());
+                                  for (final s in _effectiveSources) {
+                                    _service.setSourceEnabled(s.id, false);
+                                  }
+                                },
+                                style: TextButton.styleFrom(
+                                  minimumSize: Size.zero,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 4,
+                                  ),
+                                ),
+                                child: Text(
+                                  'Disable all',
+                                  style: TextStyle(color: colors.textMuted),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
                       for (int i = 0; i < _effectiveSources.length; i++) ...[
                         _buildSourceRow(_effectiveSources[i], colors),
                         if (i < _effectiveSources.length - 1)
@@ -549,6 +656,7 @@ class _ExtensionInfoScreenState extends State<ExtensionInfoScreen> {
                             color: colors.surfaceHigh.withValues(alpha: 0.15),
                           ),
                       ],
+                    ],
                   ],
                 ),
               ),
@@ -718,13 +826,15 @@ class _ExtensionInfoScreenState extends State<ExtensionInfoScreen> {
       return Image.memory(
         _ext.iconBytes!,
         fit: BoxFit.contain,
+        gaplessPlayback: true,
+        cacheWidth: 256,
         errorBuilder: (_, _, _) => _fallbackIcon(colors),
       );
     }
     if (_ext.iconUrl != null && _ext.iconUrl!.isNotEmpty) {
       return CachedNetworkImage(
         imageUrl: _ext.iconUrl!,
-        cacheManager: KomaImageCaches.covers,
+        cacheManager: KomaImageCaches.icons,
         memCacheWidth: 256,
         memCacheHeight: 256,
         fit: BoxFit.contain,

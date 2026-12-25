@@ -70,6 +70,7 @@ class MihonPreferences {
 
     final repoSourcesByPkg = <String, List<MihonSourceInfo>>{};
     final cachedSourcesJson = prefs.getString(pkgSourcesCachePrefKey);
+    _lastPersistedSourcesCache = cachedSourcesJson;
     if (cachedSourcesJson != null && cachedSourcesJson.isNotEmpty) {
       try {
         final decoded = jsonDecode(cachedSourcesJson);
@@ -91,6 +92,7 @@ class MihonPreferences {
 
     final signaturesByPkg = <String, String>{};
     final cachedSignaturesJson = prefs.getString(pkgSignaturesCachePrefKey);
+    _lastPersistedSignatures = cachedSignaturesJson;
     if (cachedSignaturesJson != null && cachedSignaturesJson.isNotEmpty) {
       try {
         final decoded = jsonDecode(cachedSignaturesJson);
@@ -127,6 +129,7 @@ class MihonPreferences {
 
     final repoNamesByPkg = <String, String>{};
     final cachedRepoNamesJson = prefs.getString(pkgRepoNamesCachePrefKey);
+    _lastPersistedRepoNames = cachedRepoNamesJson;
     if (cachedRepoNamesJson != null && cachedRepoNamesJson.isNotEmpty) {
       try {
         final decoded = jsonDecode(cachedRepoNamesJson);

@@ -285,6 +285,28 @@ class _BackupScreenState extends State<BackupScreen> {
     await memoStore.load();
     final extensionRepos =
         prefs.getStringList(MihonPreferences.reposPrefKey) ?? const <String>[];
+    final extSvc = MihonExtensionService.instance;
+    final extensionSettings = <String, dynamic>{
+      if (extSvc.disabledSources.isNotEmpty)
+        'disabledSources': extSvc.disabledSources.toList(),
+      if (extSvc.incognitoExtensions.isNotEmpty)
+        'incognitoExtensions': extSvc.incognitoExtensions.toList(),
+      if (extSvc.excludedFromGlobalSearch.isNotEmpty)
+        'excludedFromGlobalSearch': extSvc.excludedFromGlobalSearch.toList(),
+      if (extSvc.enabledLanguages.isNotEmpty)
+        'enabledLanguages': extSvc.enabledLanguages.toList(),
+      if (extSvc.installed.isNotEmpty)
+        'installedExtensions': [
+          for (final e in extSvc.installed)
+            {
+              'pkg': e.pkg,
+              'name': e.displayName,
+              'versionCode': e.versionCode,
+              if (extSvc.pinnedRepoOriginFor(e.pkg) != null)
+                'pinnedRepoOrigin': extSvc.pinnedRepoOriginFor(e.pkg),
+            },
+        ],
+    };
     final mutedUpdates =
         prefs.getStringList(MutedUpdatesStore.storageKey) ?? const <String>[];
     final displayPrefs = await LibraryDisplayPrefs.load();
@@ -300,6 +322,7 @@ class _BackupScreenState extends State<BackupScreen> {
       trackerMappings: trackerMappings,
       mihonMemo: memoStore.exportAll(),
       extensionRepos: extensionRepos,
+      extensionSettings: extensionSettings,
       mutedUpdates: mutedUpdates,
       libraryDisplayPrefs: displayPrefs.toMap(),
       chaptersByKey: await _chapters.forBookmarks(saved.map((b) => b.key)),
@@ -1116,6 +1139,9 @@ class _BackupScreenState extends State<BackupScreen> {
       await prefs.setStringList(MihonPreferences.reposPrefKey, merged);
       await MihonExtensionService.instance.reloadRepositories();
     }
+    if (plan.extensionSettings.isNotEmpty) {
+      await _applyExtensionSettings(plan.extensionSettings, replace: plan.wipeFirst);
+    }
     if (plan.mutedUpdates.isNotEmpty) {
       final prefs = await SharedPreferences.getInstance();
       final existing =
@@ -1142,6 +1168,40 @@ class _BackupScreenState extends State<BackupScreen> {
           '${plan.mangaPreferencesJson != null ? ' (reading filters fully apply after restart)' : ''}',
           _NoticeTone.success,
         ));
+  }
+
+  Future<void> _applyExtensionSettings(
+    Map<String, dynamic> settings, {
+    required bool replace,
+  }) async {
+    final prefs = await SharedPreferences.getInstance();
+    Future<void> mergeList(String prefKey, String mapKey) async {
+      final raw = settings[mapKey];
+      if (raw is! List) return;
+      final incoming = [
+        for (final item in raw)
+          if (item is String && item.trim().isNotEmpty) item.trim(),
+      ];
+      if (incoming.isEmpty && !replace) return;
+      final existing = prefs.getStringList(prefKey) ?? const <String>[];
+      final merged =
+          replace ? incoming.toSet().toList() : <String>{...existing, ...incoming}.toList();
+      await prefs.setStringList(prefKey, merged);
+    }
+
+    await mergeList(MihonPreferences.disabledSourcesPrefKey, 'disabledSources');
+    await mergeList(
+      MihonPreferences.incognitoExtensionsPrefKey,
+      'incognitoExtensions',
+    );
+    await mergeList(
+      MihonPreferences.excludedFromGlobalSearchPrefKey,
+      'excludedFromGlobalSearch',
+    );
+    await mergeList(
+      MihonPreferences.enabledLanguagesPrefKey,
+      'enabledLanguages',
+    );
   }
 
   /// Best-effort mapping restore; a tracking-off build simply skips it.

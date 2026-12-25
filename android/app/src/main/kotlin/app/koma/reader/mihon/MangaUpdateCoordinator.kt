@@ -252,31 +252,32 @@ class MangaUpdateCoordinator(
             }
         }
 
-        if (update.manga.memo.isNotEmpty()) {
-            writeMemo(cacheKey, update.manga.memo)
-        }
-
         // Merge whichever halves were actually fetched and succeeded cleanly
         // with any still-fresh complementary half in the cache.
         val now = clockMs()
         val detailsValid = fetchDetails && detailsErr == null
         val chaptersValid = fetchChapters && chaptersErr == null && update.chapters.isNotEmpty()
-        if (cacheEpochProvider() == epochAtStart && (detailsValid || chaptersValid)) {
-            synchronized(updateCache) {
-                val prev = updateCache[cacheKey]
-                val prevDetailsFresh =
-                    prev != null && prev.detailsValid && (now - prev.detailsTimestamp < cacheTtlMs)
-                val prevChaptersFresh =
-                    prev != null && prev.chaptersValid && (now - prev.chaptersTimestamp < cacheTtlMs)
+        if (cacheEpochProvider() == epochAtStart) {
+            if (update.manga.memo.isNotEmpty()) {
+                writeMemo(cacheKey, update.manga.memo)
+            }
+            if (detailsValid || chaptersValid) {
+                synchronized(updateCache) {
+                    val prev = updateCache[cacheKey]
+                    val prevDetailsFresh =
+                        prev != null && prev.detailsValid && (now - prev.detailsTimestamp < cacheTtlMs)
+                    val prevChaptersFresh =
+                        prev != null && prev.chaptersValid && (now - prev.chaptersTimestamp < cacheTtlMs)
 
-                updateCache[cacheKey] = CachedMangaUpdate(
-                    manga = if (detailsValid) update.manga else if (prevDetailsFresh) prev!!.manga else update.manga,
-                    chapters = if (chaptersValid) update.chapters else if (prevChaptersFresh) prev!!.chapters else update.chapters,
-                    detailsValid = detailsValid || prevDetailsFresh,
-                    chaptersValid = chaptersValid || prevChaptersFresh,
-                    detailsTimestamp = if (detailsValid) now else if (prevDetailsFresh) prev!!.detailsTimestamp else 0L,
-                    chaptersTimestamp = if (chaptersValid) now else if (prevChaptersFresh) prev!!.chaptersTimestamp else 0L,
-                )
+                    updateCache[cacheKey] = CachedMangaUpdate(
+                        manga = if (detailsValid) update.manga else if (prevDetailsFresh) prev!!.manga else update.manga,
+                        chapters = if (chaptersValid) update.chapters else if (prevChaptersFresh) prev!!.chapters else update.chapters,
+                        detailsValid = detailsValid || prevDetailsFresh,
+                        chaptersValid = chaptersValid || prevChaptersFresh,
+                        detailsTimestamp = if (detailsValid) now else if (prevDetailsFresh) prev!!.detailsTimestamp else 0L,
+                        chaptersTimestamp = if (chaptersValid) now else if (prevChaptersFresh) prev!!.chaptersTimestamp else 0L,
+                    )
+                }
             }
         }
 

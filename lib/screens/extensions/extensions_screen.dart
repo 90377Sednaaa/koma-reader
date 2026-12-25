@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
@@ -51,21 +52,27 @@ class _ExtensionsScreenState extends State<ExtensionsScreen> with SingleTickerPr
   late final MihonExtensionService _service;
 
   final TextEditingController _searchController = TextEditingController();
-  final FocusNode _searchFocusNode = FocusNode();
+  final TextEditingController _installedSearchController = TextEditingController();
   String _searchQuery = '';
+  String _installedSearchQuery = '';
   String _selectedLang = 'all';
 
   List<MihonExtension> _discoverList = [];
   bool _loadingDiscover = false;
   String? _discoverError;
+  int _discoverRequestGen = 0;
+  bool _repoWarningExpanded = false;
+
+  /// Multi-select set for batch uninstall on the Installed tab.
+  final Set<String> _selectedInstalledPkgs = {};
 
   /// Repositories that failed to load, URL -> reason. Non-empty alongside a
   /// rendered list means partial results (one offline repo must not hide
   /// extensions from healthy repositories).
   Map<String, String> _repoErrors = const {};
 
-  final Map<String, double> _downloadProgress = {};
   bool _updatingAll = false;
+  bool _updateAllCancelled = false;
   int _updateAllDone = 0;
   int _updateAllTotal = 0;
 
@@ -88,59 +95,75 @@ class _ExtensionsScreenState extends State<ExtensionsScreen> with SingleTickerPr
   }
 
   Future<void> _updateAll(List<MihonExtension> updates) async {
-    if (_updatingAll || updates.isEmpty) return;
+    final eligible = updates
+        .where((e) => e.apk != null && !_service.isInstalling(e.pkg))
+        .toList();
+    if (_updatingAll || eligible.isEmpty) return;
     setState(() {
       _updatingAll = true;
+      _updateAllCancelled = false;
       _updateAllDone = 0;
-      _updateAllTotal = updates.length;
+      _updateAllTotal = eligible.length;
     });
     unawaited(HapticFeedback.lightImpact());
 
     int successCount = 0;
-    for (int i = 0; i < updates.length; i++) {
-      final ext = updates[i];
-      if (ext.apk == null) continue;
-      if (mounted) {
-        setState(() {
-          _updateAllDone = i + 1;
-          _downloadProgress[ext.pkg] = 0.0;
-        });
+    final failed = <MihonExtension>[];
+    var nextIndex = 0;
+    const maxConcurrency = 3;
+
+    await _service.runBatchInstall(() async {
+      Future<void> worker() async {
+        while (true) {
+          if (_updateAllCancelled || !mounted) return;
+          final idx = nextIndex++;
+          if (idx >= eligible.length) return;
+          final ext = eligible[idx];
+          final ok = await _service.installFromUrl(ext.apk!, ext.pkg);
+          if (ok) {
+            successCount++;
+          } else if (!_updateAllCancelled) {
+            failed.add(ext);
+          }
+          if (mounted) {
+            setState(() => _updateAllDone++);
+          }
+        }
       }
-      final ok = await _service.installFromUrl(
-        ext.apk!,
-        ext.pkg,
-        onProgress: (p) {
-          if (mounted) setState(() => _downloadProgress[ext.pkg] = p);
-        },
-      );
-      if (ok) successCount++;
-      if (mounted) setState(() => _downloadProgress.remove(ext.pkg));
-    }
+
+      await Future.wait([
+        for (var i = 0; i < maxConcurrency && i < eligible.length; i++) worker(),
+      ]);
+    });
 
     if (mounted) {
+      final wasCancelled = _updateAllCancelled;
       setState(() {
         _updatingAll = false;
+        _updateAllCancelled = false;
         _updateAllDone = 0;
         _updateAllTotal = 0;
       });
-      unawaited(
-        _service.fetchRepository().then((result) {
-          if (!mounted) return;
-          setState(() {
-            _discoverList = result.extensions;
-            _repoErrors = result.errors;
-          });
-        }).catchError((_) {}),
-      );
       if (_service.pendingUpdateCount == 0) {
         unawaited(UpdateNotificationService.instance.cancelExtensionUpdates());
       }
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Updated $successCount of ${updates.length} extensions'),
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
+      final message = wasCancelled
+          ? 'Cancelled ($successCount of ${eligible.length} updated)'
+          : 'Updated $successCount of ${eligible.length} extensions';
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(message),
+            behavior: SnackBarBehavior.floating,
+            action: (!wasCancelled && failed.isNotEmpty)
+                ? SnackBarAction(
+                    label: 'Retry failed',
+                    onPressed: () => unawaited(_updateAll(failed)),
+                  )
+                : null,
+          ),
+        );
     }
   }
 
@@ -148,13 +171,15 @@ class _ExtensionsScreenState extends State<ExtensionsScreen> with SingleTickerPr
   void initState() {
     super.initState();
     _service = widget.service ?? MihonExtensionService.instance;
+    if (_service.enabledLanguages.length == 1) {
+      _selectedLang = _service.enabledLanguages.first;
+    }
     _tabController = TabController(
       length: 2,
       vsync: this,
       initialIndex: widget.initialTab.clamp(0, 1).toInt(),
     );
     _service.addListener(_onServiceChanged);
-    _searchFocusNode.addListener(_onFocusChanged);
     unawaited(UpdateNotificationService.instance.cancelExtensionUpdates());
     // Cold boot skips local-APK icon decoding; load icons lazily when this
     // screen opens if any installed extension still lacks decoded icon bytes.
@@ -164,46 +189,44 @@ class _ExtensionsScreenState extends State<ExtensionsScreen> with SingleTickerPr
     _loadDiscover();
   }
 
-  void _onFocusChanged() {
-    if (mounted) setState(() {});
-  }
-
   @override
   void dispose() {
     _service.removeListener(_onServiceChanged);
-    _searchFocusNode.removeListener(_onFocusChanged);
-    _searchFocusNode.dispose();
     _tabController.dispose();
     _searchController.dispose();
+    _installedSearchController.dispose();
     super.dispose();
   }
 
   void _onServiceChanged() {
     if (mounted) {
       final installedPkgs = _service.installed.map((e) => e.pkg).toSet();
+      _selectedInstalledPkgs.removeWhere((p) => !installedPkgs.contains(p));
       if (_discoverList.isNotEmpty) {
         _discoverList = _discoverList.map((e) {
           final isInst = installedPkgs.contains(e.pkg);
-          return e.copyWith(isInstalled: isInst);
+          return e.isInstalled == isInst ? e : e.copyWith(isInstalled: isInst);
         }).toList();
       }
       setState(() {});
     }
   }
 
-  Future<void> _loadDiscover() async {
+  Future<void> _loadDiscover({bool forceRefresh = false}) async {
+    final gen = ++_discoverRequestGen;
+    if (forceRefresh) {
+      _service.invalidateRepositoryCache();
+    }
     setState(() {
-      _loadingDiscover = true;
+      _loadingDiscover = _discoverList.isEmpty;
       _discoverError = null;
     });
     try {
       final result = await _service.fetchRepository();
-      if (!mounted) return;
+      if (!mounted || gen != _discoverRequestGen) return;
       setState(() {
         _discoverList = result.extensions;
         _repoErrors = result.errors;
-        // Partial results render normally; the banner below the tabs names the
-        // repo that failed. Only "nothing at all" takes over the whole tab.
         _discoverError = result.extensions.isEmpty && result.errors.isNotEmpty
             ? 'Could not load any extension repository.\n'
                 '${_describeRepoErrors(result.errors)}'
@@ -211,7 +234,7 @@ class _ExtensionsScreenState extends State<ExtensionsScreen> with SingleTickerPr
         _loadingDiscover = false;
       });
     } catch (e) {
-      if (mounted) {
+      if (mounted && gen == _discoverRequestGen) {
         setState(() {
           _discoverError = 'Could not load extensions repository: $e';
           _loadingDiscover = false;
@@ -460,6 +483,12 @@ class _ExtensionsScreenState extends State<ExtensionsScreen> with SingleTickerPr
                                 final displayName =
                                     _service.repoDisplayName(url);
                                 final iconUrl = _service.repoIconUrl(url);
+                                final normalized =
+                                    normalizeRepoUrl(url) ?? url.trim();
+                                final extCount =
+                                    _service.repoExtensionCounts[normalized];
+                                final repoError =
+                                    _service.repoLastErrors[normalized];
                                 return Container(
                                   padding: const EdgeInsets.symmetric(
                                     horizontal: 12,
@@ -499,8 +528,121 @@ class _ExtensionsScreenState extends State<ExtensionsScreen> with SingleTickerPr
                                                 color: colors.textMuted,
                                               ),
                                             ),
+                                            if (repoError != null) ...[
+                                              const SizedBox(height: 2),
+                                              Text(
+                                                repoError,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: context.komaText.meta
+                                                    .copyWith(
+                                                  color: AppColors.danger,
+                                                ),
+                                              ),
+                                            ] else if (extCount != null) ...[
+                                              const SizedBox(height: 2),
+                                              Text(
+                                                '$extCount extensions',
+                                                style: context.komaText.meta
+                                                    .copyWith(
+                                                  color: colors.textMuted,
+                                                ),
+                                              ),
+                                            ],
                                           ],
                                         ),
+                                      ),
+                                      if (repos.length > 1) ...[
+                                        IconButton(
+                                          icon: Icon(
+                                            Icons.arrow_upward_rounded,
+                                            size: 17,
+                                            color: index == 0
+                                                ? colors.textMuted
+                                                    .withValues(alpha: 0.3)
+                                                : colors.textMuted,
+                                          ),
+                                          tooltip: 'Move up',
+                                          constraints:
+                                              const BoxConstraints.tightFor(
+                                            width: 32,
+                                            height: 32,
+                                          ),
+                                          padding: EdgeInsets.zero,
+                                          onPressed: index == 0
+                                              ? null
+                                              : () async {
+                                                  await _service
+                                                      .reorderRepositories(
+                                                    index,
+                                                    index - 1,
+                                                  );
+                                                  if (!ctx.mounted) return;
+                                                  changed = true;
+                                                  setSheetState(() {});
+                                                },
+                                        ),
+                                        IconButton(
+                                          icon: Icon(
+                                            Icons.arrow_downward_rounded,
+                                            size: 17,
+                                            color: index == repos.length - 1
+                                                ? colors.textMuted
+                                                    .withValues(alpha: 0.3)
+                                                : colors.textMuted,
+                                          ),
+                                          tooltip: 'Move down',
+                                          constraints:
+                                              const BoxConstraints.tightFor(
+                                            width: 32,
+                                            height: 32,
+                                          ),
+                                          padding: EdgeInsets.zero,
+                                          onPressed: index == repos.length - 1
+                                              ? null
+                                              : () async {
+                                                  await _service
+                                                      .reorderRepositories(
+                                                    index,
+                                                    index + 2,
+                                                  );
+                                                  if (!ctx.mounted) return;
+                                                  changed = true;
+                                                  setSheetState(() {});
+                                                },
+                                        ),
+                                      ],
+                                      IconButton(
+                                        icon: Icon(
+                                          Icons.copy_rounded,
+                                          size: 17,
+                                          color: colors.textMuted,
+                                        ),
+                                        tooltip: 'Copy repository URL',
+                                        constraints:
+                                            const BoxConstraints.tightFor(
+                                          width: 32,
+                                          height: 32,
+                                        ),
+                                        padding: EdgeInsets.zero,
+                                        onPressed: () {
+                                          unawaited(
+                                            Clipboard.setData(
+                                              ClipboardData(text: url),
+                                            ),
+                                          );
+                                          ScaffoldMessenger.of(context)
+                                            ..hideCurrentSnackBar()
+                                            ..showSnackBar(
+                                              const SnackBar(
+                                                content: Text(
+                                                  'Copied repository URL',
+                                                ),
+                                                behavior:
+                                                    SnackBarBehavior.floating,
+                                              ),
+                                            );
+                                        },
                                       ),
                                       IconButton(
                                         icon: const Icon(
@@ -509,7 +651,46 @@ class _ExtensionsScreenState extends State<ExtensionsScreen> with SingleTickerPr
                                           color: AppColors.danger,
                                         ),
                                         tooltip: 'Remove repository',
+                                        constraints:
+                                            const BoxConstraints.tightFor(
+                                          width: 34,
+                                          height: 34,
+                                        ),
+                                        padding: EdgeInsets.zero,
                                         onPressed: () async {
+                                          final confirmed =
+                                              await showKomaGlassDialog<bool>(
+                                            context: ctx,
+                                            title: 'Remove repository?',
+                                            content: Text(
+                                              'Remove $displayName? Already installed extensions stay installed.',
+                                              style: context.komaText.bodySmall
+                                                  .copyWith(
+                                                color: colors.textMuted,
+                                              ),
+                                            ),
+                                            actions: [
+                                              TextButton(
+                                                onPressed: () =>
+                                                    Navigator.pop(ctx, false),
+                                                child: const Text('Cancel'),
+                                              ),
+                                              FilledButton(
+                                                style: FilledButton.styleFrom(
+                                                  backgroundColor:
+                                                      AppColors.danger,
+                                                  foregroundColor: Colors.white,
+                                                ),
+                                                onPressed: () =>
+                                                    Navigator.pop(ctx, true),
+                                                child: const Text('Remove'),
+                                              ),
+                                            ],
+                                          );
+                                          if (confirmed != true ||
+                                              !ctx.mounted) {
+                                            return;
+                                          }
                                           await _service.removeRepository(url);
                                           if (!ctx.mounted) return;
                                           changed = true;
@@ -537,7 +718,7 @@ class _ExtensionsScreenState extends State<ExtensionsScreen> with SingleTickerPr
     }
 
     if (changed && mounted) {
-      unawaited(_loadDiscover());
+      unawaited(_loadDiscover(forceRefresh: true));
     }
   }
 
@@ -727,50 +908,205 @@ class _ExtensionsScreenState extends State<ExtensionsScreen> with SingleTickerPr
       );
     }
 
-    final pendingUpdates = installed.where((e) => e.hasUpdate && e.apk != null).toList();
-    final upToDate = installed.where((e) => !(e.hasUpdate && e.apk != null)).toList();
+    final q = _installedSearchQuery.trim().toLowerCase();
+    final filteredInstalled = q.isEmpty
+        ? installed
+        : installed.where((ext) {
+            return ext.displayName.toLowerCase().contains(q) ||
+                ext.pkg.toLowerCase().contains(q) ||
+                ext.sources.any((s) => s.name.toLowerCase().contains(q));
+          }).toList();
+    final pendingUpdates =
+        filteredInstalled.where((e) => e.hasUpdate && e.apk != null).toList();
+    final upToDate =
+        filteredInstalled.where((e) => !(e.hasUpdate && e.apk != null)).toList();
 
-    return RefreshIndicator(
-      onRefresh: () async {
-        await _service.loadInstalled();
-        await _loadDiscover();
-      },
-      child: ListView(
-        physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
-        children: [
-        if (pendingUpdates.isNotEmpty) ...[
-          _buildUpdateNotificationBanner(pendingUpdates, colors),
-          const SizedBox(height: 14),
-          if (upToDate.isNotEmpty) ...[
-            Padding(
-              padding: const EdgeInsets.only(left: 2, bottom: 8),
-              child: Text(
-                'UPDATES AVAILABLE',
-                style: context.komaText.eyebrow,
+    final rows = <Widget>[];
+    if (pendingUpdates.isNotEmpty) {
+      rows.add(_buildUpdateNotificationBanner(pendingUpdates, colors));
+      rows.add(const SizedBox(height: 14));
+      if (upToDate.isNotEmpty) {
+        rows.add(
+          Padding(
+            padding: const EdgeInsets.only(left: 2, bottom: 8),
+            child: Text('UPDATES AVAILABLE', style: context.komaText.eyebrow),
+          ),
+        );
+      }
+      for (int i = 0; i < pendingUpdates.length; i++) {
+        rows.add(_buildInstalledCard(pendingUpdates[i], colors));
+        if (i < pendingUpdates.length - 1) rows.add(const SizedBox(height: 12));
+      }
+      if (upToDate.isNotEmpty) {
+        rows.add(const SizedBox(height: 18));
+        rows.add(
+          Padding(
+            padding: const EdgeInsets.only(left: 2, bottom: 8),
+            child: Text('INSTALLED', style: context.komaText.eyebrow),
+          ),
+        );
+      }
+    }
+    for (int i = 0; i < upToDate.length; i++) {
+      rows.add(_buildInstalledCard(upToDate[i], colors));
+      if (i < upToDate.length - 1) rows.add(const SizedBox(height: 12));
+    }
+
+    return Column(
+      children: [
+        if (_selectedInstalledPkgs.isNotEmpty)
+          Container(
+            margin: const EdgeInsets.fromLTRB(20, 8, 20, 4),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            decoration: BoxDecoration(
+              color: colors.surfaceHigh.withValues(alpha: 0.65),
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: Row(
+              children: [
+                Text(
+                  '${_selectedInstalledPkgs.length} selected',
+                  style: context.komaText.bodySmallStrong,
+                ),
+                const Spacer(),
+                TextButton(
+                  onPressed: () =>
+                      setState(() => _selectedInstalledPkgs.clear()),
+                  child: const Text('Cancel'),
+                ),
+                const SizedBox(width: 4),
+                FilledButton(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: AppColors.danger,
+                    foregroundColor: Colors.white,
+                    minimumSize: const Size(0, 34),
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                  ),
+                  onPressed: _uninstallSelectedBatch,
+                  child: const Text('Uninstall'),
+                ),
+              ],
+            ),
+          )
+        else if (installed.length > 3 || _installedSearchQuery.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 10, 20, 4),
+            child: Container(
+              height: 42,
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              decoration: BoxDecoration(
+                color: colors.surface,
+                borderRadius: BorderRadius.circular(22),
+                border: Border.all(
+                  color: colors.surfaceHigh.withValues(alpha: 0.25),
+                ),
+              ),
+              child: Row(
+                children: [
+                  Icon(Icons.search_rounded, size: 18, color: colors.textMuted),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: TextField(
+                      key: const Key('extensions_installed_search_field'),
+                      controller: _installedSearchController,
+                      style: context.komaText.bodySmall,
+                      decoration: InputDecoration(
+                        hintText: 'Filter installed extensions...',
+                        hintStyle: context.komaText.meta,
+                        border: InputBorder.none,
+                        enabledBorder: InputBorder.none,
+                        focusedBorder: InputBorder.none,
+                        isDense: true,
+                        contentPadding: const EdgeInsets.symmetric(vertical: 10),
+                      ),
+                      onChanged: (v) =>
+                          setState(() => _installedSearchQuery = v),
+                    ),
+                  ),
+                  if (_installedSearchQuery.isNotEmpty)
+                    GestureDetector(
+                      onTap: () {
+                        _installedSearchController.clear();
+                        setState(() => _installedSearchQuery = '');
+                      },
+                      child: Icon(
+                        Icons.close_rounded,
+                        size: 16,
+                        color: colors.textMuted,
+                      ),
+                    ),
+                ],
               ),
             ),
-          ],
-          for (int i = 0; i < pendingUpdates.length; i++) ...[
-            _buildInstalledCard(pendingUpdates[i], colors),
-            if (i < pendingUpdates.length - 1) const SizedBox(height: 12),
-          ],
-          if (upToDate.isNotEmpty) ...[
-            const SizedBox(height: 18),
-            Padding(
-              padding: const EdgeInsets.only(left: 2, bottom: 8),
-              child: Text(
-                'INSTALLED',
-                style: context.komaText.eyebrow,
-              ),
-            ),
-          ],
-        ],
-        for (int i = 0; i < upToDate.length; i++) ...[
-          _buildInstalledCard(upToDate[i], colors),
-          if (i < upToDate.length - 1) const SizedBox(height: 12),
-        ],
+          ),
+        Expanded(
+          child: RefreshIndicator(
+            onRefresh: () async {
+              await _service.loadInstalled();
+              await _loadDiscover(forceRefresh: true);
+            },
+            child: rows.isEmpty
+                ? ListView(
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    children: [
+                      const SizedBox(height: 100),
+                      Center(
+                        child: Text(
+                          'No installed extensions match "$q"',
+                          style: context.komaText.bodySmall,
+                        ),
+                      ),
+                    ],
+                  )
+                : ListView.builder(
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
+                    itemCount: rows.length,
+                    itemBuilder: (_, index) => rows[index],
+                  ),
+          ),
+        ),
       ],
+    );
+  }
+
+  Future<void> _uninstallSelectedBatch() async {
+    final pkgs = _selectedInstalledPkgs.toList();
+    if (pkgs.isEmpty) return;
+    final colors = context.komaColors;
+    final confirmed = await showKomaGlassDialog<bool>(
+      context: context,
+      title: 'Uninstall ${pkgs.length} extensions?',
+      content: Text(
+        'Selected extensions will be removed. Your library and reading progress stay untouched.',
+        style: context.komaText.bodySmall.copyWith(color: colors.textMuted),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context, false),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          style: FilledButton.styleFrom(
+            backgroundColor: AppColors.danger,
+            foregroundColor: Colors.white,
+          ),
+          onPressed: () => Navigator.pop(context, true),
+          child: const Text('Uninstall'),
+        ),
+      ],
+    );
+    if (confirmed != true || !mounted) return;
+    var removed = 0;
+    for (final pkg in pkgs) {
+      if (await _service.uninstall(pkg)) removed++;
+    }
+    if (!mounted) return;
+    setState(() => _selectedInstalledPkgs.clear());
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('Uninstalled $removed of ${pkgs.length} extensions'),
+        behavior: SnackBarBehavior.floating,
       ),
     );
   }
@@ -821,17 +1157,26 @@ class _ExtensionsScreenState extends State<ExtensionsScreen> with SingleTickerPr
           const SizedBox(width: 8),
           PressableScale(
             key: const Key('extensions_update_all_button'),
-            onTap: _updatingAll ? null : () => _updateAll(pendingUpdates),
+            onTap: _updatingAll
+                ? () {
+                    setState(() => _updateAllCancelled = true);
+                    _service.cancelAllInstalls();
+                  }
+                : () => _updateAll(pendingUpdates),
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
               decoration: BoxDecoration(
-                color: colors.primary,
+                color: _updatingAll ? colors.surfaceHigh : colors.primary,
                 borderRadius: BorderRadius.circular(20),
               ),
               child: _updatingAll
-                  ? KomaMorphingLoader(
-                      size: 14,
-                      color: colors.onPrimary,
+                  ? Text(
+                      'Cancel',
+                      style: TextStyle(
+                        fontSize: KomaText.sizeLabel,
+                        fontWeight: FontWeight.w700,
+                        color: colors.textPrimary,
+                      ),
                     )
                   : Text(
                       'Update all',
@@ -848,7 +1193,7 @@ class _ExtensionsScreenState extends State<ExtensionsScreen> with SingleTickerPr
     );
   }
 
-  List<String> _availableLanguages() {
+  List<String> _allDiscoverLanguages() {
     if (_discoverList.isEmpty) {
       return const ['en', 'es', 'pt-br', 'fr', 'ja'];
     }
@@ -865,7 +1210,49 @@ class _ExtensionsScreenState extends State<ExtensionsScreen> with SingleTickerPr
         final cmp = (counts[b] ?? 0).compareTo(counts[a] ?? 0);
         return cmp != 0 ? cmp : a.compareTo(b);
       });
-    return sorted.take(12).toList();
+    return sorted;
+  }
+
+  Future<void> _showAllLanguagesSheet(List<String> allLangs) async {
+    await showKomaGlassSheet<void>(
+      context: context,
+      title: 'Filter by language',
+      builder: (sheetCtx) {
+        final colors = sheetCtx.komaColors;
+        return ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(sheetCtx).height * 0.55,
+          ),
+          child: ListView(
+            shrinkWrap: true,
+            children: [
+              ListTile(
+                title: const Text('All languages'),
+                trailing: _selectedLang == 'all'
+                    ? Icon(Icons.check_rounded, color: colors.primary)
+                    : null,
+                onTap: () {
+                  setState(() => _selectedLang = 'all');
+                  Navigator.of(sheetCtx).pop();
+                },
+              ),
+              for (final code in allLangs)
+                ListTile(
+                  title: Text(_formatLang(code)),
+                  subtitle: Text(code.toUpperCase()),
+                  trailing: _selectedLang == code
+                      ? Icon(Icons.check_rounded, color: colors.primary)
+                      : null,
+                  onTap: () {
+                    setState(() => _selectedLang = code);
+                    Navigator.of(sheetCtx).pop();
+                  },
+                ),
+            ],
+          ),
+        );
+      },
+    );
   }
 
   static String _formatLang(String lang) {
@@ -893,126 +1280,226 @@ class _ExtensionsScreenState extends State<ExtensionsScreen> with SingleTickerPr
   }
 
   Widget _buildInstalledCard(MihonExtension ext, KomaColors colors) {
-    final progress = _downloadProgress[ext.pkg];
-    return PressableScale(
-      onTap: () => _openExtensionInfo(ext),
-      child: Container(
-        padding: const EdgeInsets.all(14),
-        decoration: BoxDecoration(
-          color: colors.surface.withValues(alpha: 0.8),
-          borderRadius: BorderRadius.circular(18),
-          border: Border.all(color: colors.surfaceHigh.withValues(alpha: 0.25)),
-        ),
-        child: Row(
-          children: [
-            _buildExtensionIcon(ext, colors),
-            const SizedBox(width: 14),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    ext.displayName,
-                    style: const TextStyle(
-                      fontSize: KomaText.sizeSubtitle,
-                      fontWeight: FontWeight.w700,
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    _service.repoLabelForExtension(ext),
-                    style: context.komaText.meta,
-                  ),
-                  const SizedBox(height: 3),
-                  Row(
-                    children: [
-                      Flexible(
-                        child: Text(
-                          ext.apkSize != null && ext.apkSize! > 0
-                              ? '${_formatLang(ext.lang)} • ${ext.versionName} • ${_formatBytes(ext.apkSize!)}'
-                              : '${_formatLang(ext.lang)} • ${ext.versionName}',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: context.komaText.meta,
-                        ),
+    final progressListenable = _service.downloadProgressFor(ext.pkg);
+    final isSelected = _selectedInstalledPkgs.contains(ext.pkg);
+    final inSelectionMode = _selectedInstalledPkgs.isNotEmpty;
+    final isObsolete = _service.isObsolete(ext.pkg);
+    return GestureDetector(
+      onLongPress: () {
+        unawaited(HapticFeedback.mediumImpact());
+        setState(() {
+          if (isSelected) {
+            _selectedInstalledPkgs.remove(ext.pkg);
+          } else {
+            _selectedInstalledPkgs.add(ext.pkg);
+          }
+        });
+      },
+      child: PressableScale(
+        onTap: inSelectionMode
+            ? () {
+                unawaited(HapticFeedback.selectionClick());
+                setState(() {
+                  if (isSelected) {
+                    _selectedInstalledPkgs.remove(ext.pkg);
+                  } else {
+                    _selectedInstalledPkgs.add(ext.pkg);
+                  }
+                });
+              }
+            : () => _openExtensionInfo(ext),
+        child: Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: isSelected
+                ? colors.primary.withValues(alpha: 0.14)
+                : colors.surface.withValues(alpha: 0.8),
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(
+              color: isSelected
+                  ? colors.primary.withValues(alpha: 0.6)
+                  : colors.surfaceHigh.withValues(alpha: 0.25),
+            ),
+          ),
+          child: Row(
+            children: [
+              _buildExtensionIcon(ext, colors),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      ext.displayName,
+                      style: const TextStyle(
+                        fontSize: KomaText.sizeSubtitle,
+                        fontWeight: FontWeight.w700,
                       ),
-                      if (_buildWarningBadge(ext, colors) != null) ...[
-                        const SizedBox(width: 6),
-                        _buildWarningBadge(ext, colors)!,
-                      ],
-                    ],
-                  ),
-                  if (ext.hasLoadFailure || ext.sources.isEmpty) ...[
-                    const SizedBox(height: 4),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      _service.repoLabelForExtension(ext),
+                      style: context.komaText.meta,
+                    ),
+                    const SizedBox(height: 3),
                     Row(
                       children: [
-                        const Icon(Icons.error_outline_rounded,
-                            size: 12, color: AppColors.danger),
-                        const SizedBox(width: 4),
-                        Expanded(
+                        Flexible(
                           child: Text(
-                            ext.hasLoadFailure
-                                ? 'Failed to load sources'
-                                : 'No sources available',
+                            ext.apkSize != null && ext.apkSize! > 0
+                                ? '${_formatLang(ext.lang)} • ${ext.versionName} • ${_formatBytes(ext.apkSize!)}'
+                                : '${_formatLang(ext.lang)} • ${ext.versionName}',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: KomaText.sizeBodySmall,
-                              fontWeight: FontWeight.w600,
-                              color: AppColors.danger,
-                            ),
+                            style: context.komaText.meta,
                           ),
                         ),
+                        if (isObsolete) ...[
+                          const SizedBox(width: 6),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 5,
+                              vertical: 1.5,
+                            ),
+                            decoration: BoxDecoration(
+                              color: colors.surfaceHigh,
+                              borderRadius: BorderRadius.circular(5),
+                            ),
+                            child: Text(
+                              'Obsolete',
+                              style: TextStyle(
+                                fontSize: KomaText.sizeEyebrow,
+                                fontWeight: FontWeight.w700,
+                                color: colors.textMuted,
+                              ),
+                            ),
+                          ),
+                        ],
+                        if (_buildWarningBadge(ext, colors) != null) ...[
+                          const SizedBox(width: 6),
+                          _buildWarningBadge(ext, colors)!,
+                        ],
                       ],
                     ),
-                  ],
-                ],
-              ),
-            ),
-            if (ext.hasUpdate && ext.apk != null) ...[
-              const SizedBox(width: 8),
-              if (progress != null)
-                SizedBox(
-                  width: 32,
-                  height: 32,
-                  child: Padding(
-                    padding: const EdgeInsets.all(6),
-                    child: progress > 0
-                        ? KomaCircularProgressIndicator(
-                            value: progress,
-                            size: 20,
-                            strokeWidth: 2.2,
-                            color: colors.primary,
-                          )
-                        : KomaMorphingLoader(
-                            size: 20,
-                            color: colors.primary,
+                    if (ext.hasLoadFailure || ext.sources.isEmpty) ...[
+                      const SizedBox(height: 4),
+                      Row(
+                        children: [
+                          const Icon(Icons.error_outline_rounded,
+                              size: 12, color: AppColors.danger),
+                          const SizedBox(width: 4),
+                          Expanded(
+                            child: Text(
+                              ext.hasLoadFailure
+                                  ? 'Failed to load sources'
+                                  : 'No sources available',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: KomaText.sizeBodySmall,
+                                fontWeight: FontWeight.w600,
+                                color: AppColors.danger,
+                              ),
+                            ),
                           ),
-                  ),
-                )
-              else
-                PressableScale(
-                  onTap: () => _installOrUpdate(ext),
-                  child: Container(
-                    padding: const EdgeInsets.all(7),
-                    decoration: BoxDecoration(
-                      color: colors.primary.withValues(alpha: 0.15),
-                      shape: BoxShape.circle,
-                      border: Border.all(color: colors.primary.withValues(alpha: 0.4)),
-                    ),
-                    child: Icon(Icons.download_rounded, size: 17, color: colors.primary),
-                  ),
+                        ],
+                      ),
+                    ],
+                  ],
                 ),
+              ),
+              if (ext.hasUpdate && ext.apk != null) ...[
+                const SizedBox(width: 8),
+                if (progressListenable != null)
+                  _buildCancellableProgress(ext.pkg, progressListenable, colors)
+                else
+                  PressableScale(
+                    onTap: () => _installOrUpdate(ext),
+                    child: Container(
+                      padding: const EdgeInsets.all(7),
+                      decoration: BoxDecoration(
+                        color: colors.primary.withValues(alpha: 0.15),
+                        shape: BoxShape.circle,
+                        border: Border.all(
+                            color: colors.primary.withValues(alpha: 0.4)),
+                      ),
+                      child: Icon(Icons.download_rounded,
+                          size: 17, color: colors.primary),
+                    ),
+                  ),
+              ],
+              const SizedBox(width: 4),
+              IconButton(
+                icon: Icon(
+                  inSelectionMode
+                      ? (isSelected
+                          ? Icons.check_circle_rounded
+                          : Icons.radio_button_unchecked_rounded)
+                      : Icons.settings_outlined,
+                  size: 20,
+                  color: isSelected ? colors.primary : colors.textMuted,
+                ),
+                tooltip: inSelectionMode ? 'Select' : 'Settings',
+                onPressed: inSelectionMode
+                    ? () => setState(() {
+                          if (isSelected) {
+                            _selectedInstalledPkgs.remove(ext.pkg);
+                          } else {
+                            _selectedInstalledPkgs.add(ext.pkg);
+                          }
+                        })
+                    : () => _openExtensionInfo(ext),
+              ),
             ],
-            const SizedBox(width: 4),
-            IconButton(
-              icon: Icon(Icons.settings_outlined, size: 20, color: colors.textMuted),
-              tooltip: 'Settings',
-              onPressed: () => _openExtensionInfo(ext),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildCancellableProgress(
+    String pkg,
+    ValueListenable<double> listenable,
+    KomaColors colors,
+  ) {
+    return Tooltip(
+      message: 'Tap to cancel download',
+      child: InkWell(
+        borderRadius: BorderRadius.circular(18),
+        onTap: () {
+          unawaited(HapticFeedback.selectionClick());
+          _service.cancelInstall(pkg);
+        },
+        child: SizedBox(
+          width: 36,
+          height: 36,
+          child: ValueListenableBuilder<double>(
+            valueListenable: listenable,
+            builder: (_, progress, _) => Stack(
+              alignment: Alignment.center,
+              children: [
+                if (progress > 0)
+                  KomaCircularProgressIndicator(
+                    value: progress,
+                    size: 26,
+                    strokeWidth: 2.4,
+                    color: colors.primary,
+                  )
+                else
+                  KomaMorphingLoader(
+                    size: 24,
+                    color: colors.primary,
+                  ),
+                Icon(
+                  Icons.close_rounded,
+                  size: 12,
+                  color: colors.textMuted,
+                ),
+              ],
             ),
-          ],
+          ),
         ),
       ),
     );
@@ -1065,7 +1552,9 @@ class _ExtensionsScreenState extends State<ExtensionsScreen> with SingleTickerPr
 
     final query = _searchQuery.toLowerCase().trim();
     final filtered = _discoverList.where((ext) {
-      if (!_service.showNsfw && ext.isNsfw && query.isEmpty) return false;
+      // Enforce NSFW gate even when searching so 18+ extensions never leak
+      // while "Show NSFW" is disabled.
+      if (!_service.showNsfw && ext.isNsfw) return false;
       if (_selectedLang != 'all') {
         final extLang = ext.lang.toLowerCase();
         final matchesExt = extLang == _selectedLang || extLang == 'all' || extLang == 'multi' || extLang.isEmpty;
@@ -1083,6 +1572,17 @@ class _ExtensionsScreenState extends State<ExtensionsScreen> with SingleTickerPr
       }
       return true;
     }).toList();
+
+    final installedByPkg = <String, MihonExtension>{
+      for (final e in _service.installed) e.pkg: e,
+    };
+    final allLangs = _allDiscoverLanguages();
+    final topLangs = allLangs.take(12).toList();
+    if (_selectedLang != 'all' &&
+        !topLangs.contains(_selectedLang) &&
+        allLangs.contains(_selectedLang)) {
+      topLangs.insert(0, _selectedLang);
+    }
 
     final pendingUpdates = _service.installed
         .where((e) => e.hasUpdate && e.apk != null)
@@ -1130,7 +1630,6 @@ class _ExtensionsScreenState extends State<ExtensionsScreen> with SingleTickerPr
                     Expanded(
                       child: TextField(
                         controller: _searchController,
-                        focusNode: _searchFocusNode,
                         style: context.komaText.body,
                         decoration: InputDecoration(
                           hintText: 'Search community extensions...',
@@ -1163,9 +1662,36 @@ class _ExtensionsScreenState extends State<ExtensionsScreen> with SingleTickerPr
                 child: Row(
                   children: [
                     _buildLangChip('all', 'All', colors),
-                    for (final code in _availableLanguages()) ...[
+                    for (final code in topLangs) ...[
                       const SizedBox(width: 8),
                       _buildLangChip(code, _formatLang(code), colors),
+                    ],
+                    if (allLangs.length > 12) ...[
+                      const SizedBox(width: 8),
+                      PressableScale(
+                        onTap: () => _showAllLanguagesSheet(allLangs),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: colors.surface.withValues(alpha: 0.8),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(
+                              color: colors.surfaceHigh.withValues(alpha: 0.25),
+                            ),
+                          ),
+                          child: Text(
+                            'More…',
+                            style: TextStyle(
+                              fontSize: KomaText.sizeLabel,
+                              fontWeight: FontWeight.w500,
+                              color: colors.textMuted,
+                            ),
+                          ),
+                        ),
+                      ),
                     ],
                     const SizedBox(width: 8),
                     _buildNsfwChip(colors),
@@ -1180,7 +1706,7 @@ class _ExtensionsScreenState extends State<ExtensionsScreen> with SingleTickerPr
 
         Expanded(
           child: RefreshIndicator(
-            onRefresh: _loadDiscover,
+            onRefresh: () => _loadDiscover(forceRefresh: true),
             child: filtered.isEmpty
                 ? ListView(
                     physics: const AlwaysScrollableScrollPhysics(),
@@ -1201,8 +1727,9 @@ class _ExtensionsScreenState extends State<ExtensionsScreen> with SingleTickerPr
                     separatorBuilder: (_, _) => const SizedBox(height: 10),
                   itemBuilder: (context, index) {
                     final ext = filtered[index];
-                    final progress = _downloadProgress[ext.pkg];
-                    final installedMatch = _service.installed.where((e) => e.pkg == ext.pkg).firstOrNull;
+                    final progressListenable =
+                        _service.downloadProgressFor(ext.pkg);
+                    final installedMatch = installedByPkg[ext.pkg];
                     final isInstalled = installedMatch != null;
 
                     return PressableScale(
@@ -1253,7 +1780,12 @@ class _ExtensionsScreenState extends State<ExtensionsScreen> with SingleTickerPr
                               ),
                             ),
                             const SizedBox(width: 10),
-                            _buildActionButton(ext, progress, colors),
+                            _buildActionButton(
+                              ext,
+                              installedMatch,
+                              progressListenable,
+                              colors,
+                            ),
                           ],
                         ),
                       ),
@@ -1300,17 +1832,27 @@ class _ExtensionsScreenState extends State<ExtensionsScreen> with SingleTickerPr
                   ),
                 ),
                 const SizedBox(height: 2),
-                Text(
-                  _describeRepoErrors(_repoErrors).replaceAll('\n', '  -  '),
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: context.komaText.meta,
+                GestureDetector(
+                  onTap: () => setState(
+                    () => _repoWarningExpanded = !_repoWarningExpanded,
+                  ),
+                  child: Text(
+                    _repoWarningExpanded
+                        ? _describeRepoErrors(_repoErrors)
+                        : _describeRepoErrors(_repoErrors)
+                            .replaceAll('\n', '  -  '),
+                    maxLines: _repoWarningExpanded ? null : 2,
+                    overflow: _repoWarningExpanded
+                        ? TextOverflow.visible
+                        : TextOverflow.ellipsis,
+                    style: context.komaText.meta,
+                  ),
                 ),
               ],
             ),
           ),
           TextButton(
-            onPressed: _loadDiscover,
+            onPressed: () => _loadDiscover(forceRefresh: true),
             style: TextButton.styleFrom(
               minimumSize: Size.zero,
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
@@ -1330,29 +1872,16 @@ class _ExtensionsScreenState extends State<ExtensionsScreen> with SingleTickerPr
     );
   }
 
-  Widget _buildActionButton(MihonExtension ext, double? progress, KomaColors colors) {
-    if (progress != null) {
-      return SizedBox(
-        width: 36,
-        height: 36,
-        child: Padding(
-          padding: const EdgeInsets.all(6),
-          child: progress > 0
-              ? KomaCircularProgressIndicator(
-                  value: progress,
-                  size: 24,
-                  strokeWidth: 2.5,
-                  color: colors.primary,
-                )
-              : KomaMorphingLoader(
-                  size: 22,
-                  color: colors.primary,
-                ),
-        ),
-      );
+  Widget _buildActionButton(
+    MihonExtension ext,
+    MihonExtension? installedMatch,
+    ValueListenable<double>? progressListenable,
+    KomaColors colors,
+  ) {
+    if (progressListenable != null) {
+      return _buildCancellableProgress(ext.pkg, progressListenable, colors);
     }
 
-    final installedMatch = _service.installed.where((e) => e.pkg == ext.pkg).firstOrNull;
     final isInstalled = installedMatch != null;
     final hasUpdate = isInstalled &&
         (ext.versionCode > installedMatch.versionCode) &&
@@ -1531,20 +2060,21 @@ class _ExtensionsScreenState extends State<ExtensionsScreen> with SingleTickerPr
   }
 
   Future<void> _installOrUpdate(MihonExtension ext) async {
-    if (ext.apk == null) return;
+    if (ext.apk == null || _service.isInstalling(ext.pkg)) return;
     unawaited(HapticFeedback.lightImpact());
-    setState(() => _downloadProgress[ext.pkg] = 0.0);
 
-    final success = await _service.installFromUrl(
-      ext.apk!,
-      ext.pkg,
-      onProgress: (p) {
-        if (mounted) setState(() => _downloadProgress[ext.pkg] = p);
-      },
-    );
+    final success = await _service.installFromUrl(ext.apk!, ext.pkg);
 
     if (mounted) {
-      setState(() => _downloadProgress.remove(ext.pkg));
+      if (!success && _service.lastInstallCancelled) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Cancelled ${ext.displayName}'),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+        return;
+      }
       final reason = _service.lastInstallError;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -1558,8 +2088,6 @@ class _ExtensionsScreenState extends State<ExtensionsScreen> with SingleTickerPr
           behavior: SnackBarBehavior.floating,
         ),
       );
-      // Removed _loadDiscover() here. It previously wiped the list with a black loading spinner (_loadingDiscover = true).
-      // _service already notifies listeners, which invokes _onServiceChanged() to update card state smoothly in-place.
     }
   }
 
@@ -1669,6 +2197,8 @@ class _ExtensionsScreenState extends State<ExtensionsScreen> with SingleTickerPr
           ext.iconBytes!,
           width: 40,
           height: 40,
+          cacheWidth: 128,
+          gaplessPlayback: true,
           fit: BoxFit.contain,
           errorBuilder: (_, _, _) => _buildFallbackIcon(colors),
         ),
@@ -1678,7 +2208,7 @@ class _ExtensionsScreenState extends State<ExtensionsScreen> with SingleTickerPr
       borderRadius: BorderRadius.circular(10),
       child: CachedNetworkImage(
         imageUrl: ext.defaultIconUrl,
-        cacheManager: KomaImageCaches.covers,
+        cacheManager: KomaImageCaches.icons,
         memCacheWidth: 128,
         memCacheHeight: 128,
         width: 40,
@@ -1773,7 +2303,7 @@ class _RepoLogoAvatar extends StatelessWidget {
           ? _buildMonogramContent(colors)
           : CachedNetworkImage(
               imageUrl: url,
-              cacheManager: KomaImageCaches.covers,
+              cacheManager: KomaImageCaches.icons,
               width: 36,
               height: 36,
               fit: BoxFit.cover,

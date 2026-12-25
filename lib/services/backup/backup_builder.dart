@@ -29,6 +29,7 @@ class BackupBuildInput {
     this.libraryDisplayPrefs = const {},
     this.chaptersByKey = const {},
     this.sourcePreferences = const {},
+    this.extensionSettings = const {},
   });
 
   final List<Bookmark> saved;
@@ -63,6 +64,9 @@ class BackupBuildInput {
   /// Per-extension settings, `sourceId -> {key: value}`, read from the native
   /// host. Empty on platforms without extensions.
   final Map<String, Map<String, Object?>> sourcePreferences;
+
+  /// Extension toggle preferences & installed extension list for migration.
+  final Map<String, dynamic> extensionSettings;
 }
 
 KomaBackup buildKomaBackup(BackupBuildInput input) => KomaBackup(
@@ -82,6 +86,7 @@ KomaBackup buildKomaBackup(BackupBuildInput input) => KomaBackup(
       mutedUpdates: input.mutedUpdates,
       libraryDisplayPrefs: input.libraryDisplayPrefs,
       sourcePreferences: input.sourcePreferences,
+      extensionSettings: input.extensionSettings,
       chapters: [
         for (final list in input.chaptersByKey.values) ...list,
       ],

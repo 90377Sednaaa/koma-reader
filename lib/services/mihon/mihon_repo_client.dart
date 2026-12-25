@@ -14,6 +14,8 @@ class MihonRepoFetchRaw {
     required this.signaturesByPkg,
     required this.errors,
     this.metadataByRepoUrl = const {},
+    this.extensionsByRepoUrl = const {},
+    this.signaturesByRepoUrl = const {},
   });
 
   /// Merged extensions in read order (earlier repositories win duplicates).
@@ -29,6 +31,25 @@ class MihonRepoFetchRaw {
   /// Resolved display metadata (`repo.json` / index name) keyed by configured
   /// repository URL.
   final Map<String, MihonRepoMetadata> metadataByRepoUrl;
+
+  /// Raw extensions per configured repository URL so pinned updates match their
+  /// pinned repository even when an earlier repository lists the same package.
+  final Map<String, List<MihonExtension>> extensionsByRepoUrl;
+
+  /// Signing fingerprint per configured repository URL.
+  final Map<String, String?> signaturesByRepoUrl;
+}
+
+class _CachedRepoIndex {
+  const _CachedRepoIndex({
+    required this.index,
+    required this.fetchedAt,
+    this.etag,
+  });
+
+  final MihonRepoIndex index;
+  final DateTime fetchedAt;
+  final String? etag;
 }
 
 /// Downloads and decodes Mihon extension repository indexes (`index.pb` /
@@ -37,10 +58,23 @@ class MihonRepoClient {
   MihonRepoClient({
     required this.dio,
     required this.fallbackFailureFormatter,
+    this.cacheTtl = const Duration(minutes: 2),
   });
 
   final Dio dio;
   final String Function(Object error) fallbackFailureFormatter;
+  final Duration cacheTtl;
+  final Map<String, _CachedRepoIndex> _indexCache = {};
+
+  /// Clears cached repository indexes (all or a specific repository URL).
+  void clearCache([String? repoUrl]) {
+    if (repoUrl == null) {
+      _indexCache.clear();
+      return;
+    }
+    final normalized = normalizeRepoUrl(repoUrl);
+    _indexCache.remove(normalized);
+  }
 
   /// Repository URLs in read order: every user-configured repository in the
   /// order added.
@@ -61,12 +95,16 @@ class MihonRepoClient {
     List<String> configuredRepos, {
     String? onlyRepoUrl,
     CancelToken? cancelToken,
+    bool forceRefresh = false,
+    Map<String, MihonRepoMetadata> knownMetadata = const {},
   }) async {
     final byPkg = <String, MihonExtension>{};
     final order = <String>[];
     final signaturesByPkg = <String, String?>{};
     final errors = <String, String>{};
     final metadataByRepoUrl = <String, MihonRepoMetadata>{};
+    final extensionsByRepoUrl = <String, List<MihonExtension>>{};
+    final signaturesByRepoUrl = <String, String?>{};
 
     final urls = repositoryOrder(configuredRepos, only: onlyRepoUrl);
     if (cancelToken?.isCancelled != true && urls.isNotEmpty) {
@@ -76,7 +114,13 @@ class MihonRepoClient {
         for (final url in urls)
           () async {
             try {
-              final parsed = await fetchOne(url, cancelToken: cancelToken);
+              final parsed = await fetchOne(
+                url,
+                cancelToken: cancelToken,
+                forceRefresh: forceRefresh,
+                knownMetadata: knownMetadata[url] ??
+                    knownMetadata[normalizeRepoUrl(url)],
+              );
               return (url: url, parsed: parsed, error: null);
             } catch (e) {
               return (url: url, parsed: null, error: e);
@@ -96,6 +140,8 @@ class MihonRepoClient {
         if (meta != null && !meta.isEmpty) {
           metadataByRepoUrl[result.url] = meta;
         }
+        extensionsByRepoUrl[result.url] = parsed.extensions;
+        signaturesByRepoUrl[result.url] = parsed.signingFingerprint;
         for (final ext in parsed.extensions) {
           if (byPkg.containsKey(ext.pkg)) continue;
           byPkg[ext.pkg] = ext;
@@ -110,6 +156,8 @@ class MihonRepoClient {
       signaturesByPkg: signaturesByPkg,
       errors: errors,
       metadataByRepoUrl: metadataByRepoUrl,
+      extensionsByRepoUrl: extensionsByRepoUrl,
+      signaturesByRepoUrl: signaturesByRepoUrl,
     );
   }
 
@@ -148,8 +196,22 @@ class MihonRepoClient {
     return [normalized];
   }
 
-  /// Downloads and decodes one repository index in a background isolate.
-  Future<MihonRepoIndex> fetchOne(String url, {CancelToken? cancelToken}) async {
+  /// Downloads and decodes one repository index in a background isolate,
+  /// using in-memory TTL + ETag caching to avoid redundant downloads.
+  Future<MihonRepoIndex> fetchOne(
+    String url, {
+    CancelToken? cancelToken,
+    bool forceRefresh = false,
+    MihonRepoMetadata? knownMetadata,
+  }) async {
+    final cacheKey = normalizeRepoUrl(url);
+    final cached = _indexCache[cacheKey];
+    if (!forceRefresh &&
+        cached != null &&
+        DateTime.now().difference(cached.fetchedAt) < cacheTtl) {
+      return cached.index;
+    }
+
     final candidates = candidateIndexUrls(url);
     Object? lastError;
     bool saw404 = false;
@@ -157,11 +219,28 @@ class MihonRepoClient {
     for (var i = 0; i < candidates.length; i++) {
       final candidateUrl = candidates[i];
       try {
+        final headers = <String, dynamic>{};
+        if (cached?.etag != null && cached!.etag!.isNotEmpty) {
+          headers['If-None-Match'] = cached.etag;
+        }
         final response = await dio.get<List<int>>(
           candidateUrl,
           cancelToken: cancelToken,
-          options: Options(responseType: ResponseType.bytes),
+          options: Options(
+            responseType: ResponseType.bytes,
+            headers: headers.isEmpty ? null : headers,
+            validateStatus: (status) =>
+                status != null && ((status >= 200 && status < 300) || status == 304),
+          ),
         );
+        if (response.statusCode == 304 && cached != null) {
+          _indexCache[cacheKey] = _CachedRepoIndex(
+            index: cached.index,
+            fetchedAt: DateTime.now(),
+            etag: cached.etag,
+          );
+          return cached.index;
+        }
         final data = response.data;
         if (data == null || data.isEmpty) {
           throw StateError('empty repository index');
@@ -172,12 +251,19 @@ class MihonRepoClient {
           throw StateError('no extensions in the repository index');
         }
 
-        // Best-effort sibling `repo.json` lookup when the index lacked a
-        // signing fingerprint or repository display name.
+        // Best-effort sibling `repo.json` lookup only when fingerprint or
+        // display metadata isn't already known.
         final enriched = await _enrichFromRepoJson(
           parsed,
           candidateUrl,
           cancelToken: cancelToken,
+          knownMetadata: knownMetadata ?? cached?.index.metadata,
+        );
+        final etag = response.headers.value('etag');
+        _indexCache[cacheKey] = _CachedRepoIndex(
+          index: enriched,
+          fetchedAt: DateTime.now(),
+          etag: etag,
         );
         return enriched;
       } on DioException catch (e) {
@@ -234,16 +320,19 @@ class MihonRepoClient {
     MihonRepoIndex parsed,
     String indexUrl, {
     CancelToken? cancelToken,
+    MihonRepoMetadata? knownMetadata,
   }) async {
     final needsFingerprint = parsed.signingFingerprint == null ||
         parsed.signingFingerprint!.trim().isEmpty;
+    final seededMeta = parsed.metadata ?? knownMetadata;
     final needsName =
-        parsed.repoName == null || parsed.repoName!.trim().isEmpty;
-    final needsMetadata = parsed.metadata == null;
+        (parsed.repoName == null || parsed.repoName!.trim().isEmpty) &&
+            (seededMeta?.displayName?.isEmpty ?? true);
+    final needsMetadata = seededMeta == null || seededMeta.isEmpty;
 
-    String? metaName = parsed.repoName;
+    String? metaName = parsed.repoName ?? seededMeta?.displayName;
     String? metaFingerprint = parsed.signingFingerprint;
-    MihonRepoMetadata? repoMetadata = parsed.metadata;
+    MihonRepoMetadata? repoMetadata = seededMeta;
 
     if (needsMetadata || needsFingerprint || needsName) {
       final dir = MihonRepoParser.repoDirectoryUrl(indexUrl);

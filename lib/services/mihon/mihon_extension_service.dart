@@ -157,6 +157,7 @@ class MihonExtensionService extends ChangeNotifier {
   ///   phones) and the other two 20s.
   static const Map<String, Duration> _defaultChannelTimeouts = {
     'listExtensions': Duration(seconds: 20),
+    'extractExtensionIconToFile': Duration(seconds: 15),
     'installExtension': Duration(seconds: 60),
     'uninstallExtension': Duration(seconds: 20),
     'getPopular': Duration(seconds: 25),
@@ -182,6 +183,7 @@ class MihonExtensionService extends ChangeNotifier {
     'setDohProvider': Duration(seconds: 15),
     'getSourcePreferences': Duration(seconds: 20),
     'setSourcePreference': Duration(seconds: 20),
+    'clickSourcePreference': Duration(seconds: 20),
     // native solve guard 25s -> Dart 35s; cookie read is a simple jar lookup.
     'solveCloudflare': Duration(seconds: 35),
     'finalizeWebViewSolve': Duration(seconds: 15),
@@ -295,6 +297,11 @@ class MihonExtensionService extends ChangeNotifier {
       final prefix = '${_sanitizeIconFilePrefix(pkg)}_';
       final targetName = '$prefix$versionCode.png';
       final targetFile = File('${dir.path}${Platform.pathSeparator}$targetName');
+      // Skip redundant flushed writes & directory scans when this version's
+      // icon is already persisted on disk.
+      if (await targetFile.exists() && await targetFile.length() > 0) {
+        return;
+      }
       await targetFile.writeAsBytes(bytes, flush: true);
       // Prune stale versioned icons for the same package.
       await for (final entity in dir.list(followLinks: false)) {
@@ -400,6 +407,40 @@ class MihonExtensionService extends ChangeNotifier {
     if (!kIsWeb && !Platform.isAndroid && !debugMockAndroid) return;
     if (_attemptedFullIconPkgs.contains(pkg)) return;
     _attemptedFullIconPkgs.add(pkg);
+
+    // Fast path: extract only this single extension's icon straight to disk
+    // without bulk-copying every installed APK's PNG across StandardMethodCodec.
+    final dir = await _resolveIconCacheDir(create: true);
+    if (dir != null && match != null) {
+      final outPath =
+          '${dir.path}${Platform.pathSeparator}${_sanitizeIconFilePrefix(pkg)}_${match.versionCode}.png';
+      try {
+        final extracted = await _channel
+            .invokeMethod<bool>('extractExtensionIconToFile', {
+          'pkg': pkg,
+          'outPath': outPath,
+        }).timeout(_timeoutFor('extractExtensionIconToFile'));
+        if (extracted == true) {
+          final file = File(outPath);
+          if (await file.exists()) {
+            final bytes = await file.readAsBytes();
+            if (bytes.isNotEmpty) {
+              _cachedIconBytesByPkg[pkg] = bytes;
+              _missingIconDiskLookups.remove(pkg);
+              final idx = _installed.indexWhere((e) => e.pkg == pkg);
+              if (idx >= 0) {
+                _installed[idx] = _installed[idx].copyWith(iconBytes: bytes);
+                notifyListeners();
+              }
+              return;
+            }
+          }
+        }
+      } on MissingPluginException {
+        // Test mocks / older hosts fall back to loadInstalled(includeIcons: true).
+      } catch (_) {}
+    }
+
     if (_inFlightFullIconLoad != null) {
       await _inFlightFullIconLoad;
       return;
@@ -438,21 +479,79 @@ class MihonExtensionService extends ChangeNotifier {
   final Map<String, String> _pinnedReposByPkg = {};
 
   /// Normalizes a repo base URL or APK URL to a canonical origin+path prefix
-  /// for repo-pinning comparisons.
+  /// for repo-pinning comparisons (preserving non-default ports and only
+  /// stripping known index/APK filenames rather than dotted directory names).
   static String? normalizeRepoOrigin(String? rawUrl) {
     if (rawUrl == null || rawUrl.trim().isEmpty) return null;
-    final uri = Uri.tryParse(rawUrl.trim());
+    final canonical = normalizeRepoUrl(rawUrl) ?? rawUrl.trim();
+    final uri = Uri.tryParse(canonical);
     if (uri == null || !uri.hasScheme || uri.host.isEmpty) return null;
     final segments = uri.pathSegments.where((s) => s.isNotEmpty).toList();
-    // Drop trailing filename (e.g. `index.min.json` or `foo.apk`) and `/apk`.
-    if (segments.isNotEmpty && segments.last.contains('.')) {
-      segments.removeLast();
+    if (segments.isNotEmpty) {
+      final lastLower = segments.last.toLowerCase();
+      if (lastLower.endsWith('.json') ||
+          lastLower.endsWith('.pb') ||
+          lastLower.endsWith('.apk')) {
+        segments.removeLast();
+      }
     }
     if (segments.isNotEmpty && segments.last.toLowerCase() == 'apk') {
       segments.removeLast();
     }
+    final scheme = uri.scheme.toLowerCase();
+    final host = uri.host.toLowerCase();
+    final includePort = uri.hasPort &&
+        !((scheme == 'https' && uri.port == 443) ||
+            (scheme == 'http' && uri.port == 80));
+    final portSuffix = includePort ? ':${uri.port}' : '';
     final basePath = segments.isEmpty ? '' : '/${segments.join('/')}';
-    return '${uri.scheme.toLowerCase()}://${uri.host.toLowerCase()}$basePath';
+    return '$scheme://$host$portSuffix$basePath';
+  }
+
+  /// Pinned repository origin URL for [pkg], if recorded.
+  String? pinnedRepoOriginFor(String pkg) => _pinnedReposByPkg[pkg];
+
+  /// Learned SHA-256 signing fingerprint for [pkg], if recorded.
+  String? signatureFor(String pkg) => _signaturesByPkg[pkg];
+
+  /// Snapshot of pinned repository origins (`pkg -> origin`) for backup export.
+  Map<String, String> get pinnedReposByPkg => Map.unmodifiable(_pinnedReposByPkg);
+
+  /// Snapshot of excluded global-search source IDs for backup export.
+  Set<String> get excludedFromGlobalSearch =>
+      Set.unmodifiable(_excludedFromGlobalSearch);
+
+  /// Installed packages that were not found in any successfully fetched repo.
+  final Set<String> _obsoletePackages = {};
+  bool isObsolete(String pkg) => _obsoletePackages.contains(pkg);
+
+  /// Service-owned active download/install tracking so progress survives
+  /// screen navigation and supports per-package & batch cancellation.
+  final Map<String, ({ValueNotifier<double> progress, CancelToken cancelToken})>
+      _activeDownloads = {};
+
+  /// Live download progress (0.0..1.0) for [pkg], or null if not downloading.
+  ValueListenable<double>? downloadProgressFor(String pkg) =>
+      _activeDownloads[pkg]?.progress;
+
+  /// True while [pkg] is currently being downloaded or installed.
+  bool isInstalling(String pkg) => _activeDownloads.containsKey(pkg);
+
+  /// Cancels an active download for [pkg], if any.
+  void cancelInstall(String pkg) {
+    final active = _activeDownloads[pkg];
+    if (active != null && !active.cancelToken.isCancelled) {
+      active.cancelToken.cancel('Cancelled by user');
+    }
+  }
+
+  /// Cancels every in-flight extension download.
+  void cancelAllInstalls() {
+    for (final active in _activeDownloads.values) {
+      if (!active.cancelToken.isCancelled) {
+        active.cancelToken.cancel('Cancelled by user');
+      }
+    }
   }
 
   /// Returns `true` when [pkg] has no pinned repo yet (pre-existing installs)
@@ -502,9 +601,13 @@ class MihonExtensionService extends ChangeNotifier {
   String? get lastUninstallError => _lastUninstallError;
 
   String? _lastInstallError;
+  bool _lastInstallCancelled = false;
 
   /// Why the last [installFromFile] or [installFromUrl] failed, or null on success.
   String? get lastInstallError => _lastInstallError;
+
+  /// True when the last [installFromUrl] was explicitly cancelled by the user.
+  bool get lastInstallCancelled => _lastInstallCancelled;
 
   List<String> _repos = [];
   List<String> get repositories => List.unmodifiable(_repos);
@@ -839,15 +942,39 @@ class MihonExtensionService extends ChangeNotifier {
 
   Future<void> removeRepository(String url) async {
     final normalized = normalizeRepoUrl(url);
-    _repos.remove(url);
+    final removedOrigin = normalizeRepoOrigin(normalized ?? url);
+    _repos.removeWhere(
+      (r) => r == url || (normalized != null && normalizeRepoUrl(r) == normalized),
+    );
+    _repoClient.clearCache(url);
     var metaRemoved = _repoMetadataByUrl.remove(url) != null;
     if (normalized != null) {
       metaRemoved = (_repoMetadataByUrl.remove(normalized) != null) || metaRemoved;
+    }
+    if (removedOrigin != null) {
+      for (var i = 0; i < _installed.length; i++) {
+        final ext = _installed[i];
+        if (ext.hasUpdate && normalizeRepoOrigin(ext.apk) == removedOrigin) {
+          _installed[i] = ext.copyWith(hasUpdate: false);
+        }
+      }
     }
     await _prefs.setRepositories(_repos);
     if (metaRemoved) {
       unawaited(_prefs.setRepoMetadata(_repoMetadataByUrl));
     }
+    notifyListeners();
+  }
+
+  /// Reorders configured repositories (earlier entries win duplicate packages).
+  Future<void> reorderRepositories(int oldIndex, int newIndex) async {
+    if (oldIndex < 0 || oldIndex >= _repos.length) return;
+    var target = newIndex;
+    if (target > oldIndex) target -= 1;
+    if (target < 0 || target >= _repos.length || target == oldIndex) return;
+    final item = _repos.removeAt(oldIndex);
+    _repos.insert(target, item);
+    await _prefs.setRepositories(_repos);
     notifyListeners();
   }
 
@@ -887,10 +1014,13 @@ class MihonExtensionService extends ChangeNotifier {
     bool included,
   ) async {
     for (final source in extension.sources) {
+      final cleanId =
+          source.id.startsWith('mihon_') ? source.id.substring(6) : source.id;
       if (included) {
-        _excludedFromGlobalSearch.remove(source.id);
+        _excludedFromGlobalSearch.remove(cleanId);
+        _excludedFromGlobalSearch.remove('mihon_$cleanId');
       } else {
-        _excludedFromGlobalSearch.add(source.id);
+        _excludedFromGlobalSearch.add(cleanId);
       }
     }
     await _prefs.setExcludedFromGlobalSearch(_excludedFromGlobalSearch);
@@ -1000,6 +1130,25 @@ class MihonExtensionService extends ChangeNotifier {
   /// install passes NEITHER - no repository vouches for it, and the native
   /// side treats null as "skip that check" so the local-install feature is
   /// preserved.
+  bool _batchReloadDeferred = false;
+  bool _batchNeedsReload = false;
+
+  /// Runs a batch of installs (e.g. "Update all") with `loadInstalled()`
+  /// deferred until the entire batch completes, avoiding O(N²) icon & APK scans.
+  Future<T> runBatchInstall<T>(Future<T> Function() action) async {
+    _batchReloadDeferred = true;
+    _batchNeedsReload = false;
+    try {
+      return await action();
+    } finally {
+      _batchReloadDeferred = false;
+      if (_batchNeedsReload) {
+        _batchNeedsReload = false;
+        await loadInstalled();
+      }
+    }
+  }
+
   Future<bool> installFromFile(
     String filePath, {
     String? expectedPkg,
@@ -1007,6 +1156,7 @@ class MihonExtensionService extends ChangeNotifier {
   }) async {
     if (!kIsWeb && !Platform.isAndroid && !debugMockAndroid) return false;
     _lastInstallError = null;
+    _lastInstallCancelled = false;
     try {
       final success = await _channel
           .invokeMethod<bool>('installExtension', {
@@ -1015,7 +1165,11 @@ class MihonExtensionService extends ChangeNotifier {
         'expectedSignature': ?expectedSignature,
       }).timeout(_timeoutFor('installExtension'));
       if (success == true) {
-        await loadInstalled();
+        if (_batchReloadDeferred) {
+          _batchNeedsReload = true;
+        } else {
+          await loadInstalled();
+        }
         return true;
       }
       _lastInstallError = 'Extension host rejected the APK';
@@ -1041,34 +1195,38 @@ class MihonExtensionService extends ChangeNotifier {
 
   static final Random _tempNameRandom = Random();
 
-  /// Unique per-call temp download target for [pkgName].
-  ///
-  /// The old fixed `temp_$pkgName.apk` collided when an "Update all" batch and
-  /// a manual install ran together: one download overwrote the other's partial
-  /// APK. A timestamp and a short random suffix make concurrent installs safe.
+  /// Unique per-call temp download target for [pkgName] (sanitized so `/` or
+  /// `..` in an untrusted index can never escape the temp directory).
   @visibleForTesting
   static String tempApkFileName(String pkgName, {int? micros, int? random}) {
+    final safePkg = _sanitizeIconFilePrefix(pkgName);
     final stamp = micros ?? DateTime.now().microsecondsSinceEpoch;
     final suffix =
         (random ?? _tempNameRandom.nextInt(0x10000)).toRadixString(16).padLeft(4, '0');
-    return 'temp_${pkgName}_${stamp}_$suffix.apk';
+    return 'temp_${safePkg}_${stamp}_$suffix.apk';
   }
 
   /// Downloads an extension APK and installs it with the repository trust
-  /// chain: the package name is pinned and the repository's signing
-  /// fingerprint (when this service learned one for [pkgName]) is enforced by
-  /// the native installer. A relative [apkFilename] only downloads when an
-  /// explicit [baseUrl] is given - the old hardcoded `repo/apk/` fallback is
-  /// retired, so an entry without a usable APK url fails loudly instead of
-  /// silently 404-ing.
-  Future<bool> installFromUrl(
+  /// chain, returning a typed per-call outcome (safe under concurrent batches).
+  Future<({bool ok, String? error, bool cancelled})> installFromUrlDetailed(
     String apkFilename,
     String pkgName, {
     String? baseUrl,
     void Function(double progress)? onProgress,
+    bool reloadInstalled = true,
   }) async {
-    if (!kIsWeb && !Platform.isAndroid && !debugMockAndroid) return false;
+    if (!kIsWeb && !Platform.isAndroid && !debugMockAndroid) {
+      return (ok: false, error: 'Android host required', cancelled: false);
+    }
+    if (_activeDownloads.containsKey(pkgName)) {
+      return (
+        ok: false,
+        error: 'Download already in progress',
+        cancelled: false,
+      );
+    }
     _lastInstallError = null;
+    _lastInstallCancelled = false;
 
     final bool isAbsoluteUrl = apkFilename.startsWith('http://') ||
         apkFilename.startsWith('https://');
@@ -1078,27 +1236,34 @@ class MihonExtensionService extends ChangeNotifier {
     } else if (baseUrl != null && baseUrl.isNotEmpty) {
       downloadUrl = baseUrl + apkFilename;
     } else {
-      _lastInstallError = 'Extension has no downloadable APK URL';
+      const msg = 'Extension has no downloadable APK URL';
+      _lastInstallError = msg;
       debugPrint(
         'Extension $pkgName has no downloadable APK URL (relative apk name '
         '"$apkFilename" without an explicit base url); refusing to install',
       );
-      return false;
+      return (ok: false, error: msg, cancelled: false);
     }
 
+    final progressNotifier = ValueNotifier<double>(0.0);
+    final cancelToken = CancelToken();
+    _activeDownloads[pkgName] = (
+      progress: progressNotifier,
+      cancelToken: cancelToken,
+    );
+    notifyListeners();
+
     File? tempFile;
+    var lastProgressReportMs = 0;
     try {
       final tempDir = await getTemporaryDirectory();
       tempFile = File('${tempDir.path}/${tempApkFileName(pkgName)}');
-      final cancelToken = CancelToken();
 
       await _dio.download(
         downloadUrl,
         tempFile.path,
         cancelToken: cancelToken,
         onReceiveProgress: (received, total) {
-          // First floor layer: a declared length below the floor is an error
-          // page or an empty stub - stop before more of the body is written.
           if (total > 0 &&
               total < _minApkDownloadBytes &&
               !cancelToken.isCancelled) {
@@ -1107,25 +1272,33 @@ class MihonExtensionService extends ChangeNotifier {
               '$_minApkDownloadBytes-byte floor',
             );
           }
-          if (total > 0 && onProgress != null) {
-            onProgress(received / total);
+          if (total > 0) {
+            final ratio = (received / total).clamp(0.0, 1.0);
+            final nowMs = DateTime.now().millisecondsSinceEpoch;
+            if (ratio >= 1.0 ||
+                (nowMs - lastProgressReportMs) >= 60 ||
+                (ratio - progressNotifier.value).abs() >= 0.03) {
+              lastProgressReportMs = nowMs;
+              progressNotifier.value = ratio;
+              onProgress?.call(ratio);
+            }
           }
         },
       );
 
-      // Second floor layer: a truncated or empty body must never reach the
-      // native installer even when no length was declared up front. A failed
-      // download reports exactly like a failed install: false.
-      final downloadedBytes = await tempFile.exists() ? await tempFile.length() : 0;
+      final downloadedBytes =
+          await tempFile.exists() ? await tempFile.length() : 0;
       if (downloadedBytes < _minApkDownloadBytes) {
-        _lastInstallError = 'Downloaded APK was incomplete ($downloadedBytes bytes)';
+        final msg = 'Downloaded APK was incomplete ($downloadedBytes bytes)';
+        _lastInstallError = msg;
         debugPrint(
           'Downloaded extension APK for $pkgName is only $downloadedBytes bytes '
           '(floor $_minApkDownloadBytes); treating the download as failed',
         );
-        return false;
+        return (ok: false, error: msg, cancelled: false);
       }
 
+      progressNotifier.value = 1.0;
       final installed = await installFromFile(
         tempFile.path,
         expectedPkg: pkgName,
@@ -1155,15 +1328,35 @@ class MihonExtensionService extends ChangeNotifier {
         if (pendingUpdateCount == 0) {
           unawaited(_notificationService.cancelExtensionUpdates());
         }
+        return (ok: true, error: null, cancelled: false);
       }
-      return installed;
-    } catch (e) {
-      _lastInstallError = describeFailure(e);
+      final err = _lastInstallError ?? 'Extension host rejected the APK';
+      return (ok: false, error: err, cancelled: false);
+    } on DioException catch (e) {
+      if (CancelToken.isCancel(e)) {
+        final reason = e.error?.toString() ?? '';
+        final userCancel = reason == 'Cancelled by user';
+        final msg = userCancel ? 'Cancelled' : describeFailure(e);
+        if (!userCancel) {
+          _lastInstallError = msg;
+        } else {
+          _lastInstallCancelled = true;
+        }
+        return (ok: false, error: msg, cancelled: userCancel);
+      }
+      final msg = describeFailure(e);
+      _lastInstallError = msg;
       debugPrint('Error downloading extension APK: $e');
-      return false;
+      return (ok: false, error: msg, cancelled: false);
+    } catch (e) {
+      final msg = describeFailure(e);
+      _lastInstallError = msg;
+      debugPrint('Error downloading extension APK: $e');
+      return (ok: false, error: msg, cancelled: false);
     } finally {
-      // The temp APK must never outlive this call: a failed delete is logged
-      // and swallowed so it cannot mask the install result.
+      _activeDownloads.remove(pkgName);
+      progressNotifier.dispose();
+      notifyListeners();
       if (tempFile != null) {
         try {
           if (await tempFile.exists()) {
@@ -1174,6 +1367,23 @@ class MihonExtensionService extends ChangeNotifier {
         }
       }
     }
+  }
+
+  /// Downloads an extension APK and installs it with the repository trust
+  /// chain.
+  Future<bool> installFromUrl(
+    String apkFilename,
+    String pkgName, {
+    String? baseUrl,
+    void Function(double progress)? onProgress,
+  }) async {
+    final result = await installFromUrlDetailed(
+      apkFilename,
+      pkgName,
+      baseUrl: baseUrl,
+      onProgress: onProgress,
+    );
+    return result.ok;
   }
 
   /// Deletes an installed extension package.
@@ -1266,25 +1476,45 @@ class MihonExtensionService extends ChangeNotifier {
     }
   }
 
-  /// Reads preference definitions for a `ConfigurableSource`.
-  Future<List<Map<String, dynamic>>> getSourcePreferences(String sourceId) async {
-    if (kIsWeb || (!Platform.isAndroid && !debugMockAndroid)) return const [];
+  /// Reads preference definitions for a `ConfigurableSource`, returning both
+  /// the parsed items and any load error so the UI can offer a Retry state.
+  Future<({List<Map<String, dynamic>> items, String? error})>
+      getSourcePreferencesDetailed(String sourceId) async {
+    if (kIsWeb || (!Platform.isAndroid && !debugMockAndroid)) {
+      return (items: const <Map<String, dynamic>>[], error: null);
+    }
     try {
       final result = await _channel
-          .invokeMethod<List<dynamic>>('getSourcePreferences', {'sourceId': sourceId})
+          .invokeMethod<List<dynamic>>(
+              'getSourcePreferences', {'sourceId': sourceId})
           .timeout(_timeoutFor('getSourcePreferences'));
-      if (result == null) return const [];
-      return result
-          .whereType<Map>()
-          .map((m) => Map<String, dynamic>.from(m))
-          .toList();
+      if (result == null) {
+        return (items: const <Map<String, dynamic>>[], error: null);
+      }
+      return (
+        items: result
+            .whereType<Map>()
+            .map((m) => Map<String, dynamic>.from(m))
+            .toList(),
+        error: null,
+      );
     } catch (e) {
       debugPrint('Error reading source preferences for $sourceId: $e');
-      return const [];
+      return (
+        items: const <Map<String, dynamic>>[],
+        error: describeFailure(e),
+      );
     }
   }
 
-  /// Updates a single preference value for a `ConfigurableSource`.
+  /// Reads preference definitions for a `ConfigurableSource`.
+  Future<List<Map<String, dynamic>>> getSourcePreferences(String sourceId) async {
+    final res = await getSourcePreferencesDetailed(sourceId);
+    return res.items;
+  }
+
+  /// Updates a single preference value for a `ConfigurableSource` and
+  /// invalidates cached page lists for that source.
   Future<bool> setSourcePreference(
     String sourceId,
     String key,
@@ -1298,9 +1528,28 @@ class MihonExtensionService extends ChangeNotifier {
         'key': key,
         'value': value,
       }).timeout(_timeoutFor('setSourcePreference'));
+      if (ok == true) {
+        unawaited(MihonPageListCache.instance.invalidateSource(sourceId));
+      }
       return ok == true;
     } catch (e) {
       debugPrint('Error saving source preference $key for $sourceId: $e');
+      return false;
+    }
+  }
+
+  /// Triggers an `onPreferenceClickListener` on a clickable `Preference`.
+  Future<bool> clickSourcePreference(String sourceId, String key) async {
+    if (kIsWeb || (!Platform.isAndroid && !debugMockAndroid)) return false;
+    try {
+      final ok = await _channel
+          .invokeMethod<bool>('clickSourcePreference', {
+        'sourceId': sourceId,
+        'key': key,
+      }).timeout(_timeoutFor('clickSourcePreference'));
+      return ok == true;
+    } catch (e) {
+      debugPrint('Error clicking source preference $key for $sourceId: $e');
       return false;
     }
   }
@@ -1414,17 +1663,51 @@ class MihonExtensionService extends ChangeNotifier {
   Future<MihonRepositoryFetch> fetchRepository({String? repoUrl}) =>
       _fetchRepository(repoUrl: repoUrl);
 
+  /// Clears cached repository indexes so the next [fetchRepository] hits the
+  /// network with conditional `If-None-Match` (ETag) validation.
+  void invalidateRepositoryCache([String? repoUrl]) =>
+      _repoClient.clearCache(repoUrl);
+
+  /// Last per-repository fetch stats (`repoUrl -> extensionCount`) and errors,
+  /// surfaced in the Manage Repositories sheet.
+  final Map<String, int> _repoExtensionCounts = {};
+  final Map<String, String> _repoLastErrors = {};
+  Map<String, int> get repoExtensionCounts => Map.unmodifiable(_repoExtensionCounts);
+  Map<String, String> get repoLastErrors => Map.unmodifiable(_repoLastErrors);
+
   Future<MihonRepositoryFetch> _fetchRepository({
     String? repoUrl,
+    bool forceRefresh = false,
     CancelToken? cancelToken,
   }) async {
     final fetched = await _repoClient.fetchAll(
       _repos,
       onlyRepoUrl: repoUrl,
       cancelToken: cancelToken,
+      forceRefresh: forceRefresh,
+      knownMetadata: _repoMetadataByUrl,
     );
+    final installedPkgs = {for (final e in _installed) e.pkg};
     for (final entry in fetched.signaturesByPkg.entries) {
-      _claimRepoSignature(entry.key, entry.value);
+      _claimRepoSignature(
+        entry.key,
+        entry.value,
+        isInstalled: installedPkgs.contains(entry.key),
+      );
+    }
+    if (repoUrl == null) {
+      _repoExtensionCounts
+        ..clear()
+        ..addAll({
+          for (final e in fetched.extensionsByRepoUrl.entries)
+            (normalizeRepoUrl(e.key) ?? e.key.trim()): e.value.length,
+        });
+      _repoLastErrors
+        ..clear()
+        ..addAll({
+          for (final e in fetched.errors.entries)
+            (normalizeRepoUrl(e.key) ?? e.key.trim()): e.value,
+        });
     }
     if (fetched.metadataByRepoUrl.isNotEmpty) {
       var metaChanged = false;
@@ -1451,9 +1734,13 @@ class MihonExtensionService extends ChangeNotifier {
     final parsed = fetched.extensions;
     final errors = fetched.errors;
 
+    // Only keep `_repoSourcesByPkg` / `_repoNamesByPkg` in memory for installed
+    // packages (plus backfill newly discovered ones) so 1,500+ Discover entries
+    // do not accumulate unboundedly.
     bool hasNewSources = false;
     bool hasNewRepoNames = false;
     for (final ext in parsed) {
+      if (!installedPkgs.contains(ext.pkg)) continue;
       if (ext.sources.isNotEmpty) {
         _repoSourcesByPkg[ext.pkg] = ext.sources;
         hasNewSources = true;
@@ -1471,52 +1758,105 @@ class MihonExtensionService extends ChangeNotifier {
       _persistSourcesCache();
     }
 
-    final list = <MihonExtension>[];
-    for (final ext in parsed) {
-      final installedMatch = _installed.firstOrNullWhere((i) => i.pkg == ext.pkg);
-      final isInstalled = installedMatch != null;
-      final hasUpdate = isInstalled &&
-          (ext.versionCode > installedMatch.versionCode) &&
-          isUpdateAllowedFromRepo(ext.pkg, ext.apk);
+    final installedByPkg = <String, MihonExtension>{
+      for (final e in _installed) e.pkg: e,
+    };
 
-      list.add(ext.copyWith(
+    // Index per-repo entries by origin so pinned packages always check their
+    // pinned repository first (preventing earlier repos from shadowing updates).
+    final perOriginByPkg = <String, Map<String, ({MihonExtension ext, String? sig})>>{};
+    for (final repoEntry in fetched.extensionsByRepoUrl.entries) {
+      final origin = normalizeRepoOrigin(repoEntry.key);
+      if (origin == null) continue;
+      final sig = fetched.signaturesByRepoUrl[repoEntry.key];
+      final bucket = perOriginByPkg.putIfAbsent(origin, () => {});
+      for (final ext in repoEntry.value) {
+        bucket.putIfAbsent(ext.pkg, () => (ext: ext, sig: sig));
+      }
+    }
+
+    final list = <MihonExtension>[];
+    final discoverByPkg = <String, MihonExtension>{};
+    for (final ext in parsed) {
+      final installedMatch = installedByPkg[ext.pkg];
+      final isInstalled = installedMatch != null;
+      final pinnedOrigin = _pinnedReposByPkg[ext.pkg];
+      final pinnedHit = pinnedOrigin != null
+          ? (perOriginByPkg[pinnedOrigin]?[ext.pkg])
+          : null;
+      final candidate = pinnedHit?.ext ?? ext;
+      if (pinnedHit != null &&
+          pinnedHit.sig != null &&
+          pinnedHit.sig!.isNotEmpty) {
+        _signaturesByPkg[ext.pkg] = pinnedHit.sig!;
+      }
+      final hasUpdate = isInstalled &&
+          (candidate.versionCode > installedMatch.versionCode) &&
+          isUpdateAllowedFromRepo(ext.pkg, candidate.apk);
+
+      final annotated = candidate.copyWith(
         isInstalled: isInstalled,
         hasUpdate: hasUpdate,
         iconBytes: installedMatch?.iconBytes,
-      ));
+      );
+      list.add(annotated);
+      discoverByPkg[ext.pkg] = annotated;
     }
 
-    // Annotate installed extensions if repo has a newer version available
-    // and backfill any missing sources or repository metadata
+    // Annotate installed extensions if repo has a newer version available,
+    // clear stale `hasUpdate` flags, track obsolete packages, and avoid
+    // spurious `notifyListeners()` when nothing changed.
     var installedChanged = false;
     var installedRepoNameChanged = false;
+    final allReposSucceeded = errors.isEmpty && _repos.isNotEmpty && repoUrl == null;
+    if (allReposSucceeded) {
+      _obsoletePackages.clear();
+    }
     for (int i = 0; i < _installed.length; i++) {
-      final repoMatch = list.firstOrNullWhere((r) => r.pkg == _installed[i].pkg);
+      final current = _installed[i];
+      final pinnedOrigin = _pinnedReposByPkg[current.pkg];
+      final pinnedHit = pinnedOrigin != null
+          ? (perOriginByPkg[pinnedOrigin]?[current.pkg])
+          : null;
+      final repoMatch = pinnedHit?.ext ?? discoverByPkg[current.pkg];
       if (repoMatch != null) {
-        var updated = _installed[i];
-        if (repoMatch.versionCode > updated.versionCode &&
-            isUpdateAllowedFromRepo(updated.pkg, repoMatch.apk)) {
-          updated = updated.copyWith(
-            hasUpdate: true,
-            apk: repoMatch.apk,
-          );
-        }
+        final nextHasUpdate = repoMatch.versionCode > current.versionCode &&
+            isUpdateAllowedFromRepo(current.pkg, repoMatch.apk);
+        final nextApk = nextHasUpdate ? repoMatch.apk : current.apk;
         final incomingRepoName = repoMatch.repoName?.trim() ?? '';
-        final currentRepoName = updated.repoName?.trim() ?? '';
+        final currentRepoName = current.repoName?.trim() ?? '';
         final shouldAdoptRepoName = incomingRepoName.isNotEmpty &&
             (currentRepoName.isEmpty ||
                 (currentRepoName.contains('.') &&
                     !incomingRepoName.contains('.')));
+        final nextRepoName =
+            shouldAdoptRepoName ? incomingRepoName : current.repoName;
+        final shouldAdoptSources =
+            current.sources.isEmpty && repoMatch.sources.isNotEmpty;
+        final nextSources =
+            shouldAdoptSources ? repoMatch.sources : current.sources;
+
+        final changed = nextHasUpdate != current.hasUpdate ||
+            nextApk != current.apk ||
+            shouldAdoptRepoName ||
+            shouldAdoptSources;
         if (shouldAdoptRepoName) {
-          updated = updated.copyWith(repoName: incomingRepoName);
-          _repoNamesByPkg[updated.pkg] = incomingRepoName;
+          _repoNamesByPkg[current.pkg] = incomingRepoName;
           installedRepoNameChanged = true;
         }
-        if (updated.sources.isEmpty && repoMatch.sources.isNotEmpty) {
-          updated = updated.copyWith(sources: repoMatch.sources);
+        if (changed) {
+          _installed[i] = current.copyWith(
+            hasUpdate: nextHasUpdate,
+            apk: nextApk,
+            repoName: nextRepoName,
+            sources: nextSources,
+          );
+          installedChanged = true;
         }
-        if (updated != _installed[i]) {
-          _installed[i] = updated;
+      } else if (allReposSucceeded) {
+        _obsoletePackages.add(current.pkg);
+        if (current.hasUpdate) {
+          _installed[i] = current.copyWith(hasUpdate: false);
           installedChanged = true;
         }
       }
@@ -1524,7 +1864,7 @@ class MihonExtensionService extends ChangeNotifier {
     if (installedRepoNameChanged) {
       _persistSourcesCache();
     }
-    if (installedChanged) {
+    if (installedChanged || allReposSucceeded) {
       notifyListeners();
     }
 
@@ -1533,14 +1873,19 @@ class MihonExtensionService extends ChangeNotifier {
 
   /// Records which repository fingerprint governs [pkg].
   ///
-  /// Only the WINNING repository's fingerprint may vouch for a package (the
-  /// same precedence as the extension merge: the default repo is read first
-  /// and wins). A winning repo without a fingerprint clears any previous
-  /// value, so a stale fingerprint from an earlier fetch can never vouch for
-  /// a package its repo no longer signs.
-  void _claimRepoSignature(String pkg, String? fingerprint) {
+  /// For already-installed packages that previously had a verified fingerprint,
+  /// an unsigned response (e.g. missing `repo.json` or 404 downgrade from
+  /// `index.pb` to `index.min.json`) is NOT allowed to silently strip the
+  /// trusted fingerprint.
+  void _claimRepoSignature(
+    String pkg,
+    String? fingerprint, {
+    bool isInstalled = false,
+  }) {
     if (fingerprint == null || fingerprint.isEmpty) {
-      _signaturesByPkg.remove(pkg);
+      if (!isInstalled) {
+        _signaturesByPkg.remove(pkg);
+      }
     } else {
       _signaturesByPkg[pkg] = fingerprint;
     }
@@ -1608,7 +1953,7 @@ class MihonExtensionService extends ChangeNotifier {
     } catch (_) {
       // Best-effort throttle persistence; still proceed on prefs error.
     }
-    await _backgroundBackfillFromRepo();
+    await _backgroundBackfillFromRepo(forceRefresh: true);
     await _notifyPendingUpdatesIfNeeded();
     return true;
   }
@@ -1637,7 +1982,7 @@ class MihonExtensionService extends ChangeNotifier {
     }
   }
 
-  Future<void> _backgroundBackfillFromRepo() async {
+  Future<void> _backgroundBackfillFromRepo({bool forceRefresh = false}) async {
     final cancelToken = CancelToken();
     final timer = Timer(const Duration(seconds: 15), () {
       if (!cancelToken.isCancelled) {
@@ -1645,7 +1990,10 @@ class MihonExtensionService extends ChangeNotifier {
       }
     });
     try {
-      await _fetchRepository(cancelToken: cancelToken);
+      await _fetchRepository(
+        forceRefresh: forceRefresh,
+        cancelToken: cancelToken,
+      );
     } catch (_) {
     } finally {
       timer.cancel();
@@ -1987,6 +2335,8 @@ class MihonExtensionService extends ChangeNotifier {
   Future<String?> fetchImageToFile({
     required String sourceId,
     required String url,
+    String? pageUrl,
+    int pageIndex = 0,
     String pool = 'reader',
     bool forceRefresh = false,
     String? tag,
@@ -1997,6 +2347,8 @@ class MihonExtensionService extends ChangeNotifier {
           .invokeMethod<String>('fetchImageToFile', {
         'sourceId': sourceId,
         'url': url,
+        if (pageUrl != null && pageUrl.isNotEmpty) 'pageUrl': pageUrl,
+        if (pageIndex > 0) 'pageIndex': pageIndex,
         'pool': pool,
         if (forceRefresh) 'forceRefresh': true,
         'tag': ?tag,
@@ -2308,14 +2660,5 @@ class MihonExtensionService extends ChangeNotifier {
       await prefs.setString(dohProviderPrefKey, applied);
     } catch (_) {}
     return applied;
-  }
-}
-
-extension _FirstOrNull<T> on Iterable<T> {
-  T? firstOrNullWhere(bool Function(T element) test) {
-    for (final element in this) {
-      if (test(element)) return element;
-    }
-    return null;
   }
 }

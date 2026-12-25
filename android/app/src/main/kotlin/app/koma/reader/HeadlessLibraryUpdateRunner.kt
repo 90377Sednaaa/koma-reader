@@ -104,16 +104,8 @@ class HeadlessLibraryUpdateRunner(private val context: Context) {
             return HeadlessSweepSummary(0, 0, 0, 0)
         }
 
-        val coordinatorScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        val coordinator = MangaUpdateCoordinator(
-            scope = coordinatorScope,
-            cacheEpochProvider = { 0L },
-            readMemo = { null },
-            writeMemo = { _, _ -> },
-            onWarn = { msg -> Log.w(TAG, msg) },
-        )
-
         val manager = MihonExtensionManager.getInstance(context)
+        val coordinator = manager.sharedUpdateCoordinator
         val doneCounter = AtomicInteger(0)
         val checkedCounter = AtomicInteger(0)
         val errorCounter = AtomicInteger(0)
@@ -260,7 +252,6 @@ class HeadlessLibraryUpdateRunner(private val context: Context) {
                 }.awaitAll()
             }
         } finally {
-            coordinatorScope.cancel()
             LibraryUpdateNotifier.cancelUpdateProgress(context)
             try {
                 db.close()

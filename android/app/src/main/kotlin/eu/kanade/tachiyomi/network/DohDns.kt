@@ -30,25 +30,25 @@ enum class DohProvider(
         id = "cloudflare",
         endpoint = "https://cloudflare-dns.com/dns-query",
         bootstrapHost = "cloudflare-dns.com",
-        bootstrapIps = listOf("1.1.1.1", "1.0.0.1"),
+        bootstrapIps = listOf("1.1.1.1", "1.0.0.1", "2606:4700:4700::1111", "2606:4700:4700::1001"),
     ),
     QUAD9(
         id = "quad9",
         endpoint = "https://dns.quad9.net/dns-query",
         bootstrapHost = "dns.quad9.net",
-        bootstrapIps = listOf("9.9.9.9", "149.112.112.112"),
+        bootstrapIps = listOf("9.9.9.9", "149.112.112.112", "2620:fe::fe", "2620:fe::9"),
     ),
     ADGUARD(
         id = "adguard",
         endpoint = "https://dns.adguard-dns.com/dns-query",
         bootstrapHost = "dns.adguard-dns.com",
-        bootstrapIps = listOf("94.140.14.14", "94.140.15.15"),
+        bootstrapIps = listOf("94.140.14.14", "94.140.15.15", "2a10:50c0::ad1:ff", "2a10:50c0::ad2:ff"),
     ),
     GOOGLE(
         id = "google",
         endpoint = "https://dns.google/dns-query",
         bootstrapHost = "dns.google",
-        bootstrapIps = listOf("8.8.8.8", "8.8.4.4"),
+        bootstrapIps = listOf("8.8.8.8", "8.8.4.4", "2001:4860:4860::8888", "2001:4860:4860::8844"),
     );
 
     companion object {
@@ -80,12 +80,14 @@ class SwitchableDohDns(
 
     fun setProvider(provider: DohProvider) {
         if (activeProvider == provider) return
+        val previous = activeDelegate
         activeProvider = provider
         activeDelegate = if (provider == DohProvider.OFF) {
             null
         } else {
             DohDns(provider = provider, fallback = fallback)
         }
+        previous?.shutdown()
     }
 
     override fun lookup(hostname: String): List<InetAddress> {
@@ -118,10 +120,21 @@ class DohDns(
         val expiresAtMs: Long,
     )
 
-    private val cache = ConcurrentHashMap<String, CacheEntry>()
-    private val hostLocks = ConcurrentHashMap<String, Any>()
+    private val cacheLock = Any()
+    private val cache = object : LinkedHashMap<String, CacheEntry>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CacheEntry>?): Boolean =
+            size > 256
+    }
+    private val hostLocksGuard = Any()
+    private val hostLocks = object : LinkedHashMap<String, Any>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Any>?): Boolean =
+            size > 256
+    }
+    @Volatile
+    private var clientInitialized = false
 
     private val bootstrapClient: OkHttpClient by lazy {
+        clientInitialized = true
         val bootstrapDns = Dns { host ->
             if (host.equals(provider.bootstrapHost, ignoreCase = true) &&
                 provider.bootstrapIps.isNotEmpty()
@@ -145,6 +158,15 @@ class DohDns(
             .build()
     }
 
+    /** Releases idle connections and worker threads when switching providers. */
+    fun shutdown() {
+        if (!clientInitialized) return
+        try {
+            bootstrapClient.dispatcher.executorService.shutdown()
+            bootstrapClient.connectionPool.evictAll()
+        } catch (_: Throwable) {}
+    }
+
     override fun lookup(hostname: String): List<InetAddress> {
         val cleanHost = hostname.trim().trimEnd('.').lowercase()
         if (shouldBypassDoh(cleanHost)) {
@@ -153,28 +175,37 @@ class DohDns(
         val endpoint = provider.endpoint ?: return fallback.lookup(hostname)
 
         val now = nowMs()
-        val cached = cache[cleanHost]
+        val cached = synchronized(cacheLock) { cache[cleanHost] }
         if (cached != null && cached.expiresAtMs > now) {
             return cached.addresses
         }
 
-        if (hostLocks.size > 256) hostLocks.clear()
-        val lock = hostLocks.computeIfAbsent(cleanHost) { Any() }
+        val lock = synchronized(hostLocksGuard) {
+            hostLocks.getOrPut(cleanHost) { Any() }
+        }
         synchronized(lock) {
             val freshNow = nowMs()
-            val afterLock = cache[cleanHost]
+            val afterLock = synchronized(cacheLock) { cache[cleanHost] }
             if (afterLock != null && afterLock.expiresAtMs > freshNow) {
                 return afterLock.addresses
             }
 
-            val resolved = queryRecord(endpoint, cleanHost, TYPE_A)
-                ?: queryRecord(endpoint, cleanHost, TYPE_AAAA)
+            val aOutcome = queryRecordOutcome(endpoint, cleanHost, TYPE_A)
+            val resolved = when {
+                aOutcome.response != null && aOutcome.response.addresses.isNotEmpty() -> aOutcome.response
+                // Only query AAAA when A succeeded with NOERROR and zero records
+                // (IPv6-only host). On NXDOMAIN or transport timeout, skip AAAA so
+                // we never double the timeout to 12s.
+                aOutcome.canRetryAaaa -> queryRecordOutcome(endpoint, cleanHost, TYPE_AAAA).response
+                else -> null
+            }
             if (resolved != null && resolved.addresses.isNotEmpty()) {
-                if (cache.size > 256) cache.clear()
-                cache[cleanHost] = CacheEntry(
-                    addresses = resolved.addresses,
-                    expiresAtMs = freshNow + resolved.ttlSeconds.coerceIn(60L, 600L) * 1000L,
-                )
+                synchronized(cacheLock) {
+                    cache[cleanHost] = CacheEntry(
+                        addresses = resolved.addresses,
+                        expiresAtMs = freshNow + resolved.ttlSeconds.coerceIn(60L, 600L) * 1000L,
+                    )
+                }
                 return resolved.addresses
             }
         }
@@ -182,12 +213,17 @@ class DohDns(
         return fallback.lookup(hostname)
     }
 
-    private fun queryRecord(
+    private data class QueryOutcome(
+        val response: ParsedDohResponse?,
+        val canRetryAaaa: Boolean,
+    )
+
+    private fun queryRecordOutcome(
         endpoint: String,
         host: String,
         qtype: Int,
-    ): ParsedDohResponse? {
-        val wireQuery = encodeDnsQuery(host, qtype) ?: return null
+    ): QueryOutcome {
+        val wireQuery = encodeDnsQuery(host, qtype) ?: return QueryOutcome(null, false)
         val wireResponse = try {
             if (wireFetcher != null) {
                 wireFetcher.invoke(endpoint, wireQuery)
@@ -203,9 +239,16 @@ class DohDns(
             }
         } catch (_: Throwable) {
             null
-        } ?: return null
+        } ?: return QueryOutcome(null, false)
 
-        return decodeDnsResponse(host, wireResponse)
+        if (wireResponse.size < 12) return QueryOutcome(null, false)
+        val rcode = wireResponse[3].toInt() and 0x0F
+        if (rcode != 0) return QueryOutcome(null, false) // NXDOMAIN/SERVFAIL
+        val parsed = decodeDnsResponse(host, wireResponse)
+        return QueryOutcome(
+            response = parsed,
+            canRetryAaaa = parsed == null || parsed.addresses.isEmpty(),
+        )
     }
 
     companion object {
@@ -303,10 +346,8 @@ class DohDns(
                     val rawAddr = packet.copyOfRange(offset, offset + rdLength)
                     try {
                         addresses.add(InetAddress.getByAddress(hostname, rawAddr))
-                        if (ttl > 0L) {
-                            minTtl = if (!sawTtl) ttl else minOf(minTtl, ttl)
-                            sawTtl = true
-                        }
+                        minTtl = if (!sawTtl) ttl else minOf(minTtl, ttl)
+                        sawTtl = true
                     } catch (_: UnknownHostException) {
                         // Ignore malformed length.
                     }

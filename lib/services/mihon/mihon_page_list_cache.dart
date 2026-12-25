@@ -164,6 +164,19 @@ class MihonPageListCache {
     await _persist();
   }
 
+  /// Drops every cached page list belonging to [sourceId] (e.g. after
+  /// changing extension preferences or upgrading an extension).
+  Future<void> invalidateSource(String sourceId) async {
+    if (!_loaded) await load();
+    final clean =
+        sourceId.startsWith('mihon_') ? sourceId.substring(6) : sourceId;
+    final prefix = '$clean:';
+    final before = _entries.length;
+    _entries.removeWhere((k, _) => k.startsWith(prefix));
+    if (_entries.length == before) return;
+    await _persist();
+  }
+
   /// Drops every cached page list, in memory and on disk.
   Future<void> clear() async {
     await load();

@@ -41,6 +41,11 @@ internal class TimedUrlCache(
     }
 
     @Synchronized
+    fun evictByPrefix(prefix: String) {
+        map.keys.removeIf { it.startsWith(prefix) }
+    }
+
+    @Synchronized
     fun clear() {
         map.clear()
     }

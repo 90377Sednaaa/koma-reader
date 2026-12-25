@@ -18,6 +18,18 @@ String? normalizeRepoUrl(String raw) {
   // `intent:` payload; only a real web address can be fetched.
   if (uri.scheme != 'http' && uri.scheme != 'https') return null;
   if (uri.host.isEmpty) return null;
+  final host = uri.host.toLowerCase();
+  if (host == 'github.com' || host == 'www.github.com') {
+    final seg = uri.pathSegments;
+    if (seg.length >= 4 && seg[2] == 'raw') {
+      final rawPath = [seg[0], seg[1], ...seg.sublist(3)].join('/');
+      var cleaned = rawPath;
+      while (cleaned.endsWith('/')) {
+        cleaned = cleaned.substring(0, cleaned.length - 1);
+      }
+      return 'https://raw.githubusercontent.com/$cleaned';
+    }
+  }
   var path = uri.path;
   while (path.endsWith('/')) {
     path = path.substring(0, path.length - 1);

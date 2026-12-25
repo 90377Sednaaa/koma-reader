@@ -102,6 +102,7 @@ class KomaBackup {
     this.libraryDisplayPrefs = const {},
     this.sourcePreferences = const {},
     this.chapters = const [],
+    this.extensionSettings = const {},
   });
 
   final int schemaVersion;
@@ -143,6 +144,11 @@ class KomaBackup {
   /// Per-chapter reading state (`ChapterStore` rows, purely additive, omitted
   /// when empty). Lets standalone `.json` backups stay lossless too.
   final List<ChapterRecord> chapters;
+
+  /// Extension toggles & installed-extension manifest (`disabledSources`,
+  /// `incognitoExtensions`, `excludedFromGlobalSearch`, `enabledLanguages`,
+  /// `installedExtensions`). Purely additive, omitted when empty.
+  final Map<String, dynamic> extensionSettings;
 }
 
 /// LocalProgressStore idiom: toMap() carries a DateTime, which jsonEncode
@@ -216,6 +222,8 @@ Map<String, dynamic> komaPayloadToMap(KomaBackup backup) => {
         'sourcePrefs': backup.sourcePreferences,
       if (backup.chapters.isNotEmpty)
         'chapters': [for (final c in backup.chapters) c.toMap()],
+      if (backup.extensionSettings.isNotEmpty)
+        'extensionSettings': backup.extensionSettings,
     };
 
 String komaPayloadToJson(KomaBackup backup) =>
@@ -296,6 +304,11 @@ KomaBackup komaPayloadFromJson(String json) {
             row['chapter_id'] is String)
           ChapterRecord.fromMap(row),
   ];
+  final extensionSettings = <String, dynamic>{};
+  final rawExtSettings = decoded['extensionSettings'];
+  if (rawExtSettings is Map) {
+    rawExtSettings.forEach((k, v) => extensionSettings[k.toString()] = v);
+  }
   return KomaBackup(
     schemaVersion: _intOf(decoded['schemaVersion']),
     appVersion: decoded['appVersion']?.toString() ?? '',
@@ -322,6 +335,7 @@ KomaBackup komaPayloadFromJson(String json) {
     libraryDisplayPrefs: libraryDisplayPrefs,
     sourcePreferences: sourcePreferences,
     chapters: chapters,
+    extensionSettings: extensionSettings,
   );
 }
 

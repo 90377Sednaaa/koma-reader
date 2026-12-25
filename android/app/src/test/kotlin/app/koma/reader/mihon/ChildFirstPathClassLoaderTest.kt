@@ -17,14 +17,15 @@ class ChildFirstPathClassLoaderTest {
         assertTrue(ChildFirstPathClassLoader.isParentFirstPackage("app.koma.reader.mihon.Host"))
         assertTrue(ChildFirstPathClassLoader.isParentFirstPackage("okhttp3.OkHttpClient"))
         assertTrue(ChildFirstPathClassLoader.isParentFirstPackage("okio.Buffer"))
+        assertTrue(ChildFirstPathClassLoader.isParentFirstPackage("org.jsoup.Jsoup"))
         assertTrue(ChildFirstPathClassLoader.isParentFirstPackage("rx.Observable"))
         assertTrue(ChildFirstPathClassLoader.isParentFirstPackage("uy.kohesive.injekt.Injekt"))
     }
 
     @Test
     fun routesExtensionBundledLibrariesChildFirst() {
-        assertFalse(ChildFirstPathClassLoader.isParentFirstPackage("org.jsoup.Jsoup"))
         assertFalse(ChildFirstPathClassLoader.isParentFirstPackage("com.google.gson.Gson"))
+        assertFalse(ChildFirstPathClassLoader.isParentFirstPackage("app.cash.quickjs.QuickJs"))
         assertFalse(ChildFirstPathClassLoader.isParentFirstPackage("eu.kanade.tachiyomi.extension.en.example.Example"))
     }
 }

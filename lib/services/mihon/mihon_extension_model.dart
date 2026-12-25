@@ -408,29 +408,31 @@ class MihonExtension {
 
 /// Dynamic filter models mapped 1-to-1 to Tachiyomi's `Filter<T>` hierarchy.
 abstract class MihonFilter {
-  const MihonFilter(this.name);
+  const MihonFilter(this.name, {this.index});
 
   final String name;
+  final int? index;
 
   static MihonFilter fromJson(Map<String, dynamic> json) {
     final type = json['type']?.toString().toLowerCase() ?? '';
     final name = json['name']?.toString() ?? '';
+    final index = (json['index'] as num?)?.toInt();
 
     switch (type) {
       case 'header':
-        return MihonFilterHeader(name);
+        return MihonFilterHeader(name, index: index);
       case 'separator':
-        return MihonFilterSeparator(name);
+        return MihonFilterSeparator(name, index: index);
       case 'select':
         final values = (json['values'] as List?)?.map((v) => v.toString()).toList() ?? [];
         final state = (json['state'] as num?)?.toInt() ?? 0;
-        return MihonFilterSelect(name, values: values, state: state);
+        return MihonFilterSelect(name, values: values, state: state, index: index);
       case 'text':
-        return MihonFilterText(name, state: json['state']?.toString() ?? '');
+        return MihonFilterText(name, state: json['state']?.toString() ?? '', index: index);
       case 'checkbox':
-        return MihonFilterCheckBox(name, state: json['state'] == true);
+        return MihonFilterCheckBox(name, state: json['state'] == true, index: index);
       case 'tristate':
-        return MihonFilterTriState(name, state: (json['state'] as num?)?.toInt() ?? 0);
+        return MihonFilterTriState(name, state: (json['state'] as num?)?.toInt() ?? 0, index: index);
       case 'group':
         final rawItems = json['items'] as List? ?? [];
         final items = <MihonFilter>[];
@@ -439,7 +441,7 @@ abstract class MihonFilter {
             items.add(MihonFilter.fromJson(Map<String, dynamic>.from(item)));
           }
         }
-        return MihonFilterGroup(name, items: items);
+        return MihonFilterGroup(name, items: items, index: index);
       case 'sort':
         final values = (json['values'] as List?)?.map((v) => v.toString()).toList() ?? [];
         final rawState = json['state'];
@@ -454,9 +456,10 @@ abstract class MihonFilter {
           values: values,
           selectedIndex: selectedIndex,
           ascending: ascending,
+          index: index,
         );
       default:
-        return MihonFilterHeader(name);
+        return MihonFilterHeader(name, index: index);
     }
   }
 
@@ -555,27 +558,36 @@ abstract class MihonFilter {
 
 
 class MihonFilterHeader extends MihonFilter {
-  const MihonFilterHeader(super.name);
+  const MihonFilterHeader(super.name, {super.index});
 
   @override
-  Map<String, dynamic> toJson() => {'type': 'header', 'name': name};
+  Map<String, dynamic> toJson() => {
+    if (index != null) 'index': index,
+    'type': 'header',
+    'name': name,
+  };
 }
 
 class MihonFilterSeparator extends MihonFilter {
-  const MihonFilterSeparator(super.name);
+  const MihonFilterSeparator(super.name, {super.index});
 
   @override
-  Map<String, dynamic> toJson() => {'type': 'separator', 'name': name};
+  Map<String, dynamic> toJson() => {
+    if (index != null) 'index': index,
+    'type': 'separator',
+    'name': name,
+  };
 }
 
 class MihonFilterSelect extends MihonFilter {
-  MihonFilterSelect(super.name, {required this.values, this.state = 0});
+  MihonFilterSelect(super.name, {required this.values, this.state = 0, super.index});
 
   final List<String> values;
   int state;
 
   @override
   Map<String, dynamic> toJson() => {
+    if (index != null) 'index': index,
     'type': 'select',
     'name': name,
     'values': values,
@@ -584,12 +596,13 @@ class MihonFilterSelect extends MihonFilter {
 }
 
 class MihonFilterText extends MihonFilter {
-  MihonFilterText(super.name, {this.state = ''});
+  MihonFilterText(super.name, {this.state = '', super.index});
 
   String state;
 
   @override
   Map<String, dynamic> toJson() => {
+    if (index != null) 'index': index,
     'type': 'text',
     'name': name,
     'state': state,
@@ -597,12 +610,13 @@ class MihonFilterText extends MihonFilter {
 }
 
 class MihonFilterCheckBox extends MihonFilter {
-  MihonFilterCheckBox(super.name, {this.state = false});
+  MihonFilterCheckBox(super.name, {this.state = false, super.index});
 
   bool state;
 
   @override
   Map<String, dynamic> toJson() => {
+    if (index != null) 'index': index,
     'type': 'checkbox',
     'name': name,
     'state': state,
@@ -611,7 +625,7 @@ class MihonFilterCheckBox extends MihonFilter {
 
 /// TriState filter: 0 = ignore, 1 = include (+), 2 = exclude (-)
 class MihonFilterTriState extends MihonFilter {
-  MihonFilterTriState(super.name, {this.state = 0});
+  MihonFilterTriState(super.name, {this.state = 0, super.index});
 
   int state;
 
@@ -625,6 +639,7 @@ class MihonFilterTriState extends MihonFilter {
 
   @override
   Map<String, dynamic> toJson() => {
+    if (index != null) 'index': index,
     'type': 'tristate',
     'name': name,
     'state': state,
@@ -632,12 +647,13 @@ class MihonFilterTriState extends MihonFilter {
 }
 
 class MihonFilterGroup extends MihonFilter {
-  MihonFilterGroup(super.name, {required this.items});
+  MihonFilterGroup(super.name, {required this.items, super.index});
 
   final List<MihonFilter> items;
 
   @override
   Map<String, dynamic> toJson() => {
+    if (index != null) 'index': index,
     'type': 'group',
     'name': name,
     'items': items.map((i) => i.toJson()).toList(),
@@ -650,6 +666,7 @@ class MihonFilterSort extends MihonFilter {
     required this.values,
     this.selectedIndex = 0,
     this.ascending = true,
+    super.index,
   });
 
   final List<String> values;
@@ -658,6 +675,7 @@ class MihonFilterSort extends MihonFilter {
 
   @override
   Map<String, dynamic> toJson() => {
+    if (index != null) 'index': index,
     'type': 'sort',
     'name': name,
     'values': values,

@@ -11,7 +11,14 @@ interface SChapter : Serializable {
     var scanlator: String?
     var memo: JsonObject
 
-    fun copy(): SChapter
+    fun copy(): SChapter = SChapterImpl().also {
+        it.url = url
+        it.name = name
+        it.date_upload = date_upload
+        it.chapter_number = chapter_number
+        it.scanlator = scanlator
+        it.memo = memo
+    }
 
     fun copyFrom(other: SChapter) {
         name = other.name
@@ -19,6 +26,7 @@ interface SChapter : Serializable {
         date_upload = other.date_upload
         chapter_number = other.chapter_number
         scanlator = other.scanlator
+        if (other.memo.isNotEmpty()) memo = other.memo
     }
 
     companion object {

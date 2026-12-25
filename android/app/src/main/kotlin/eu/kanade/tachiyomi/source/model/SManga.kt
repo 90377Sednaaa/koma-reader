@@ -16,7 +16,19 @@ interface SManga : Serializable {
     var initialized: Boolean
     var memo: JsonObject
 
-    fun copy(): SManga
+    fun copy(): SManga = SMangaImpl().also {
+        it.url = url
+        it.title = title
+        it.artist = artist
+        it.author = author
+        it.description = description
+        it.genre = genre
+        it.status = status
+        it.thumbnail_url = thumbnail_url
+        it.update_strategy = update_strategy
+        it.initialized = initialized
+        it.memo = memo
+    }
 
     fun getGenres(): List<String>? {
         if (genre.isNullOrBlank()) return null
@@ -30,7 +42,9 @@ interface SManga : Serializable {
         if (other.genre != null) genre = other.genre
         if (other.thumbnail_url != null) thumbnail_url = other.thumbnail_url
         status = other.status
+        update_strategy = other.update_strategy
         if (!initialized) initialized = other.initialized
+        if (other.memo.isNotEmpty()) memo = other.memo
     }
 
     companion object {

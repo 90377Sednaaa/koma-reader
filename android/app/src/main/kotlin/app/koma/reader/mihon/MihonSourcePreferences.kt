@@ -9,6 +9,7 @@ import androidx.preference.EditTextPreference
 import androidx.preference.ListPreference
 import androidx.preference.MultiSelectListPreference
 import androidx.preference.Preference
+import androidx.preference.PreferenceCategory
 import androidx.preference.PreferenceGroup
 import androidx.preference.PreferenceManager
 import androidx.preference.PreferenceScreen
@@ -42,16 +43,21 @@ object MihonSourcePreferences {
 
     /**
      * Collects all configurable preferences from [source] as Flutter-friendly maps.
+     * Throws on error so the UI can distinguish a load failure from an empty screen.
      * Must be called on the main thread (Preference constructors may touch Looper/Theme).
      */
-    fun getPreferences(context: Context, source: Source, sourceId: Long): List<Map<String, Any?>> {
+    fun getPreferencesOrThrow(context: Context, source: Source, sourceId: Long): List<Map<String, Any?>> {
         if (source !is ConfigurableSource) return emptyList()
+        val screen = buildScreen(context, source, sourceId)
+        val prefs = context.getSharedPreferences(prefsName(sourceId), Context.MODE_PRIVATE)
+        val out = mutableListOf<Map<String, Any?>>()
+        collectGroup(screen, prefs, out)
+        return out
+    }
+
+    fun getPreferences(context: Context, source: Source, sourceId: Long): List<Map<String, Any?>> {
         return try {
-            val screen = buildScreen(context, source, sourceId)
-            val prefs = context.getSharedPreferences(prefsName(sourceId), Context.MODE_PRIVATE)
-            val out = mutableListOf<Map<String, Any?>>()
-            collectGroup(screen, prefs, out)
-            out
+            getPreferencesOrThrow(context, source, sourceId)
         } catch (e: Throwable) {
             Log.w(tag, "Failed to read preferences for source $sourceId: ${e.message}")
             emptyList()
@@ -66,6 +72,21 @@ object MihonSourcePreferences {
         for (i in 0 until group.preferenceCount) {
             val pref = group.getPreference(i)
             if (!pref.isVisible) continue
+            if (pref is PreferenceCategory) {
+                val catTitle = pref.title?.toString()?.trim().orEmpty()
+                if (catTitle.isNotEmpty() && pref.preferenceCount > 0) {
+                    out.add(
+                        mapOf(
+                            "type" to "category",
+                            "key" to (pref.key ?: "category_$i"),
+                            "title" to catTitle,
+                            "enabled" to pref.isEnabled,
+                        ),
+                    )
+                }
+                collectGroup(pref, prefs, out)
+                continue
+            }
             if (pref is PreferenceGroup) {
                 collectGroup(pref, prefs, out)
                 continue
@@ -81,13 +102,14 @@ object MihonSourcePreferences {
         pref: Preference,
         prefs: android.content.SharedPreferences,
     ): Map<String, Any?>? {
-        val key = pref.key?.takeIf { it.isNotBlank() } ?: return null
-        val title = pref.title?.toString().orEmpty().ifBlank { key }
+        val key = pref.key?.takeIf { it.isNotBlank() }
+        val title = pref.title?.toString().orEmpty().ifBlank { key ?: "" }
         val summary = pref.summary?.toString()
         val enabled = pref.isEnabled
 
         return when (pref) {
             is SwitchPreferenceCompat, is CheckBoxPreference, is TwoStatePreference -> {
+                if (key == null) return null
                 val checked = if (prefs.contains(key)) {
                     prefs.getBoolean(key, (pref as TwoStatePreference).isChecked)
                 } else {
@@ -103,6 +125,7 @@ object MihonSourcePreferences {
                 )
             }
             is ListPreference -> {
+                if (key == null) return null
                 val entries = pref.entries?.map { it.toString() } ?: emptyList()
                 val entryValues = pref.entryValues?.map { it.toString() } ?: emptyList()
                 val current = if (prefs.contains(key)) {
@@ -122,6 +145,7 @@ object MihonSourcePreferences {
                 )
             }
             is MultiSelectListPreference -> {
+                if (key == null) return null
                 val entries = pref.entries?.map { it.toString() } ?: emptyList()
                 val entryValues = pref.entryValues?.map { it.toString() } ?: emptyList()
                 val current = if (prefs.contains(key)) {
@@ -141,6 +165,7 @@ object MihonSourcePreferences {
                 )
             }
             is EditTextPreference -> {
+                if (key == null) return null
                 val current = if (prefs.contains(key)) {
                     prefs.getString(key, pref.text) ?: ""
                 } else {
@@ -157,8 +182,52 @@ object MihonSourcePreferences {
                     "enabled" to enabled,
                 )
             }
-            else -> null
+            else -> {
+                // Plain clickable Preference (e.g. "Clear cookies", "Reset", info row).
+                if (title.isEmpty() && summary.isNullOrBlank()) return null
+                mapOf(
+                    "type" to "action",
+                    "key" to (key ?: title),
+                    "title" to title,
+                    "summary" to summary,
+                    "clickable" to (pref.onPreferenceClickListener != null),
+                    "enabled" to enabled,
+                )
+            }
         }
+    }
+
+    /**
+     * Triggers `onPreferenceClickListener` on a plain clickable [Preference].
+     */
+    fun clickPreference(
+        context: Context,
+        source: Source?,
+        sourceId: Long,
+        key: String,
+    ): Boolean {
+        if (source !is ConfigurableSource) return false
+        return try {
+            val screen = buildScreen(context, source, sourceId)
+            val target = screen.findPreference<Preference>(key)
+                ?: findPreferenceByTitle(screen, key)
+                ?: return false
+            target.onPreferenceClickListener?.onPreferenceClick(target) ?: false
+        } catch (e: Throwable) {
+            Log.w(tag, "onPreferenceClickListener threw for $sourceId/$key: ${e.message}")
+            false
+        }
+    }
+
+    private fun findPreferenceByTitle(group: PreferenceGroup, title: String): Preference? {
+        for (i in 0 until group.preferenceCount) {
+            val pref = group.getPreference(i)
+            if (pref.title?.toString() == title) return pref
+            if (pref is PreferenceGroup) {
+                findPreferenceByTitle(pref, title)?.let { return it }
+            }
+        }
+        return null
     }
 
     /**
