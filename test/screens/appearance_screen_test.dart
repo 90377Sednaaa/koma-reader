@@ -147,8 +147,13 @@ void main() {
     await tester.pumpAndSettle();
     expect(themeProvider.tintSurfaces, isTrue);
 
-    // Custom Color Studio supports switching roles and resetting overrides.
+    // Custom Color Studio supports collapsing Advanced colors, switching roles, and resetting overrides.
     await tester.tap(find.byKey(const Key('appearance_custom_color_tile')));
+    await tester.pumpAndSettle();
+    expect(find.text('Secondary'), findsNothing);
+    final advToggle = find.byKey(const Key('custom_color_advanced_toggle'));
+    await tester.ensureVisible(advToggle);
+    await tester.tap(advToggle);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Secondary'));
     await tester.pumpAndSettle();

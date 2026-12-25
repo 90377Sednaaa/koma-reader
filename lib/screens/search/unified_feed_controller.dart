@@ -3,9 +3,12 @@ import 'dart:collection';
 
 import 'package:flutter/foundation.dart';
 
+import '../../providers/catalog_provider.dart';
 import '../../services/chapter_source.dart';
 import '../../services/feed_config_store.dart';
 import '../../services/koma_feed_snapshot_store.dart';
+import '../../services/manga_preferences.dart';
+import '../../services/metadata/manga_metadata_service.dart';
 import '../../services/saved_search_store.dart';
 
 /// Live state for one rail in the Unified Feed view.
@@ -50,22 +53,107 @@ class UnifiedFeedController extends ChangeNotifier {
     FeedConfigStore? feedConfigStore,
     SavedSearchStore? savedSearchStore,
     KomaFeedSnapshotStore? snapshotStore,
+    CatalogProvider? catalog,
+    MangaMetadataService? metadataService,
     int maxConcurrency = 4,
   })  : feedConfig = feedConfigStore ?? FeedConfigStore.instance,
         savedSearches = savedSearchStore ?? SavedSearchStore.instance,
         snapshotStore = snapshotStore ?? KomaFeedSnapshotStore(),
-        maxConcurrency = maxConcurrency.clamp(3, 5);
+        _metadataService = metadataService ?? MangaMetadataService.instance,
+        maxConcurrency = maxConcurrency.clamp(3, 5) {
+    _catalog = catalog;
+    _catalog?.addListener(_onFilterContextChanged);
+    _metadataService?.addListener(_onFilterContextChanged);
+  }
 
   final FeedConfigStore feedConfig;
   final SavedSearchStore savedSearches;
   final KomaFeedSnapshotStore snapshotStore;
+  final MangaMetadataService? _metadataService;
   final int maxConcurrency;
 
+  CatalogProvider? _catalog;
   final Map<String, FeedRailState> _states = {};
+  final Map<String, List<SourceEntry>> _rawEntriesByFeedId = {};
   Map<String, KomaSourceSnapshot> _snapshots = const {};
   bool _refreshing = false;
   int _generation = 0;
   bool _disposed = false;
+
+  void attachCatalog(CatalogProvider? catalog) {
+    if (identical(_catalog, catalog)) return;
+    _catalog?.removeListener(_onFilterContextChanged);
+    _catalog = catalog;
+    _catalog?.addListener(_onFilterContextChanged);
+    _onFilterContextChanged();
+  }
+
+  List<SourceEntry> _applyPreferences(List<SourceEntry> entries) {
+    final prefs = _catalog?.mangaPreferences;
+    if (prefs == null ||
+        (prefs.hiddenTypes.isEmpty &&
+            prefs.hiddenGenres.isEmpty &&
+            prefs.showNsfw)) {
+      return entries;
+    }
+    return [
+      for (final entry in entries)
+        if (isEntryVisible(
+          entry,
+          hiddenTypes: prefs.hiddenTypes,
+          hiddenGenres: prefs.hiddenGenres,
+          showNsfw: prefs.showNsfw,
+          sourceIsNsfw: _catalog?.isSourceNsfw(entry.sourceId) ?? false,
+        ))
+          entry,
+    ];
+  }
+
+  void _prefetchUntagged(List<SourceEntry> entries) {
+    final metadata = _metadataService;
+    final prefs = _catalog?.mangaPreferences;
+    if (entries.isEmpty ||
+        metadata == null ||
+        prefs == null ||
+        (prefs.hiddenTypes.isEmpty && prefs.hiddenGenres.isEmpty)) {
+      return;
+    }
+    final needMeta = <SourceEntry>[];
+    for (final e in entries) {
+      if (needMeta.length >= 24) break;
+      final cached = metadata.getCachedForEntry(e);
+      if (cached != null && (cached.id > 0 || cached.format.isNotEmpty)) {
+        continue;
+      }
+      final needsFormat =
+          prefs.hiddenTypes.isNotEmpty && inferEntryFormat(e) == null;
+      final needsGenres = prefs.hiddenGenres.isNotEmpty && e.genres.isEmpty;
+      if (needsFormat || needsGenres) {
+        needMeta.add(e);
+      }
+    }
+    if (needMeta.isNotEmpty) {
+      unawaited(metadata.prefetch(needMeta, limit: 24));
+    }
+  }
+
+  void _onFilterContextChanged() {
+    if (_disposed || _rawEntriesByFeedId.isEmpty) return;
+    var changed = false;
+    final allRaw = <SourceEntry>[];
+    for (final entry in _rawEntriesByFeedId.entries.toList()) {
+      final state = _states[entry.key];
+      if (state == null) continue;
+      allRaw.addAll(entry.value);
+      final filtered = _applyPreferences(entry.value);
+      if (!listEquals(state.entries, filtered)) {
+        _states[entry.key] = state.copyWith(entries: filtered);
+        changed = true;
+      }
+    }
+    _prefetchUntagged(allRaw);
+    if (changed) _safeNotify();
+  }
 
   List<FeedRailState> get rails => [
         for (final cfg in feedConfig.items)
@@ -93,6 +181,7 @@ class UnifiedFeedController extends ChangeNotifier {
     final configs = feedConfig.items;
     if (configs.isEmpty) {
       _states.clear();
+      _rawEntriesByFeedId.clear();
       _refreshing = false;
       _safeNotify();
       return;
@@ -108,26 +197,30 @@ class UnifiedFeedController extends ChangeNotifier {
 
     final validIds = {for (final c in configs) c.id};
     _states.removeWhere((id, _) => !validIds.contains(id));
+    _rawEntriesByFeedId.removeWhere((id, _) => !validIds.contains(id));
 
     for (final cfg in configs) {
       final prev = _states[cfg.id];
-      List<SourceEntry> seedEntries = prev?.entries ?? const [];
+      List<SourceEntry> seedRaw =
+          _rawEntriesByFeedId[cfg.id] ?? prev?.entries ?? const [];
       var seededStale = prev?.isStale ?? false;
-      if (seedEntries.isEmpty) {
+      if (seedRaw.isEmpty) {
         final snap = _snapshots[cfg.sourceId];
         if (snap != null) {
           if (cfg.kind == FeedKind.popular && snap.trending.isNotEmpty) {
-            seedEntries = snap.trending;
+            seedRaw = snap.trending;
             seededStale = true;
           } else if (cfg.kind == FeedKind.latest && snap.newReleases.isNotEmpty) {
-            seedEntries = snap.newReleases;
+            seedRaw = snap.newReleases;
             seededStale = true;
           }
         }
       }
+      _rawEntriesByFeedId[cfg.id] = seedRaw;
+      _prefetchUntagged(seedRaw);
       _states[cfg.id] = FeedRailState(
         config: cfg,
-        entries: seedEntries,
+        entries: _applyPreferences(seedRaw),
         isLoading: true,
         isStale: seededStale,
       );
@@ -226,14 +319,17 @@ class UnifiedFeedController extends ChangeNotifier {
 
       if (_disposed || gen != _generation) return;
       final sourceErr = page.entries.isEmpty ? source.lastError : null;
+      final rawEntries = page.entries.isNotEmpty
+          ? page.entries
+          : (_rawEntriesByFeedId[cfg.id] ?? const []);
+      _rawEntriesByFeedId[cfg.id] = rawEntries;
+      _prefetchUntagged(rawEntries);
+      final filteredEntries = _applyPreferences(rawEntries);
       _states[cfg.id] = FeedRailState(
         config: cfg,
-        entries: page.entries.isNotEmpty
-            ? page.entries
-            : (_states[cfg.id]?.entries ?? const []),
+        entries: filteredEntries,
         isLoading: false,
-        isStale: page.entries.isEmpty &&
-            (_states[cfg.id]?.entries.isNotEmpty ?? false),
+        isStale: page.entries.isEmpty && rawEntries.isNotEmpty,
         error: sourceErr != null && sourceErr.trim().isNotEmpty
             ? sourceErr.trim()
             : null,
@@ -268,6 +364,8 @@ class UnifiedFeedController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _catalog?.removeListener(_onFilterContextChanged);
+    _metadataService?.removeListener(_onFilterContextChanged);
     super.dispose();
   }
 }

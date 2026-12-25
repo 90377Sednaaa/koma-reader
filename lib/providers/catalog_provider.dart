@@ -270,8 +270,33 @@ class CatalogProvider extends ChangeNotifier {
   void _onMetadataUpdated() {
     if (_disposed) return;
     final prefs = _mangaPrefs;
-    if (prefs == null || prefs.isDefault) return;
+    if (prefs == null ||
+        (prefs.hiddenTypes.isEmpty &&
+            prefs.hiddenGenres.isEmpty &&
+            prefs.showNsfw)) {
+      return;
+    }
+    if (_homeTrending.isEmpty &&
+        _homeNewReleases.isEmpty &&
+        _homeRecommended.isEmpty &&
+        _homeRecentlyAdded.isEmpty &&
+        _unifiedResults.isEmpty) {
+      return;
+    }
     notifyListeners();
+  }
+
+  /// Whether [sourceId] belongs to an installed extension flagged as NSFW.
+  bool isSourceNsfw(String sourceId) {
+    if (!sourceId.startsWith('mihon_')) return false;
+    final cleanId = sourceId.substring(6);
+    for (final ext in MihonExtensionService.instance.installed) {
+      if (!ext.isNsfw) continue;
+      for (final s in ext.sources) {
+        if (s.id == cleanId) return true;
+      }
+    }
+    return false;
   }
 
   /// Explicit registration of a resolved fallback source. [fromBuild]
@@ -468,15 +493,20 @@ class CatalogProvider extends ChangeNotifier {
   List<SourceEntry> _applyMangaPrefs(List<SourceEntry> items) {
     final prefs = _mangaPrefs;
     if (prefs == null ||
-        (prefs.hiddenTypes.isEmpty && prefs.hiddenGenres.isEmpty)) {
+        (prefs.hiddenTypes.isEmpty &&
+            prefs.hiddenGenres.isEmpty &&
+            prefs.showNsfw)) {
       return items;
     }
     return [
       for (final entry in items)
         if (isEntryVisible(
-            entry,
-            hiddenTypes: prefs.hiddenTypes,
-            hiddenGenres: prefs.hiddenGenres))
+          entry,
+          hiddenTypes: prefs.hiddenTypes,
+          hiddenGenres: prefs.hiddenGenres,
+          showNsfw: prefs.showNsfw,
+          sourceIsNsfw: isSourceNsfw(entry.sourceId),
+        ))
           entry,
     ];
   }
@@ -496,7 +526,11 @@ class CatalogProvider extends ChangeNotifier {
     int? limit,
   }) {
     final prefs = _mangaPrefs;
-    if (prefs == null || prefs.isDefault || entries.isEmpty) return;
+    if (prefs == null ||
+        (prefs.hiddenTypes.isEmpty && prefs.hiddenGenres.isEmpty) ||
+        entries.isEmpty) {
+      return;
+    }
     final needMeta = <SourceEntry>[];
     for (final e in entries) {
       if (limit != null && needMeta.length >= limit) break;
@@ -588,8 +622,16 @@ class CatalogProvider extends ChangeNotifier {
   }
 
   /// Call after [mangaPreferences] changes so every filtered getter
-  /// re-emits against the raw cached data.
-  void notifyMangaPreferencesChanged() => notifyListeners();
+  /// re-emits against the raw cached data and enriches untagged entries.
+  void notifyMangaPreferencesChanged() {
+    _prefetchUntaggedForPreferences([
+      ..._homeTrending,
+      ..._homeNewReleases,
+      ..._homeRecommended,
+      ..._homeRecentlyAdded,
+    ], limit: 24);
+    notifyListeners();
+  }
 
   /// Best-effort refresh of only the Recommended rail. Heals the cold-start
   /// race where [loadHome] raced Firestore and stored `[]` because

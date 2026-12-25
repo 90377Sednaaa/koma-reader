@@ -401,6 +401,7 @@ class GlobalSearchController extends ChangeNotifier {
           current.status != GlobalRailStatus.filtered) {
         continue;
       }
+      _prefetchUntagged(current.rawEntries);
       final filtered = _applyPreferences(current.rawEntries);
       final nextStatus = current.rawEntries.isEmpty
           ? GlobalRailStatus.empty
@@ -423,7 +424,9 @@ class GlobalSearchController extends ChangeNotifier {
   List<SourceEntry> _applyPreferences(List<SourceEntry> entries) {
     final prefs = _catalog?.mangaPreferences;
     if (prefs == null ||
-        (prefs.hiddenTypes.isEmpty && prefs.hiddenGenres.isEmpty)) {
+        (prefs.hiddenTypes.isEmpty &&
+            prefs.hiddenGenres.isEmpty &&
+            prefs.showNsfw)) {
       return entries;
     }
     return [
@@ -432,6 +435,8 @@ class GlobalSearchController extends ChangeNotifier {
           entry,
           hiddenTypes: prefs.hiddenTypes,
           hiddenGenres: prefs.hiddenGenres,
+          showNsfw: prefs.showNsfw,
+          sourceIsNsfw: _catalog?.isSourceNsfw(entry.sourceId) ?? false,
         ))
           entry,
     ];
@@ -440,7 +445,10 @@ class GlobalSearchController extends ChangeNotifier {
   void _prefetchUntagged(List<SourceEntry> entries) {
     final metadata = _metadataService;
     final prefs = _catalog?.mangaPreferences;
-    if (entries.isEmpty || metadata == null || prefs == null || prefs.isDefault) {
+    if (entries.isEmpty ||
+        metadata == null ||
+        prefs == null ||
+        (prefs.hiddenTypes.isEmpty && prefs.hiddenGenres.isEmpty)) {
       return;
     }
     final needMeta = <SourceEntry>[];

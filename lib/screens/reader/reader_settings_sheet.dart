@@ -1129,7 +1129,8 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet>
                 child: _buildSliderRow(
                   sliderKey: const ValueKey('reader_controls_tap_sensitivity_slider'),
                   icon: Icons.touch_app_outlined,
-                  label: 'Controls zone',
+                  label: 'Bar tap sensitivity',
+                  subtitle: 'Center area & strictness to show top and bottom bars',
                   value: _controlsTapSensitivity,
                   min: kMinControlsTapSensitivity,
                   max: kMaxControlsTapSensitivity,
@@ -1187,6 +1188,7 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet>
     Key? sliderKey,
     required IconData icon,
     required String label,
+    String? subtitle,
     required double value,
     required double min,
     required double max,
@@ -1229,6 +1231,19 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet>
               ),
             ],
           ),
+          if (subtitle != null) ...[
+            const SizedBox(height: 2),
+            Padding(
+              padding: const EdgeInsets.only(left: 28),
+              child: Text(
+                subtitle,
+                style: context.komaText.label.copyWith(
+                  color: colors.textMuted,
+                  fontSize: 11.5,
+                ),
+              ),
+            ),
+          ],
           Slider(
             key: sliderKey,
             padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 2),

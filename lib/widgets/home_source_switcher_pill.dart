@@ -22,6 +22,7 @@ class HomeSourceSwitcherPill extends StatelessWidget {
     super.key,
     this.pinnedFeedCount = 0,
     this.onManageFeeds,
+    this.onSourceSelected,
   });
 
   /// Number of pinned multi-source feeds configured on Home. When > 0, shown
@@ -32,6 +33,11 @@ class HomeSourceSwitcherPill extends StatelessWidget {
   /// Optional callback to open the Home feeds manager from inside the unified
   /// Sources & feeds sheet.
   final VoidCallback? onManageFeeds;
+
+  /// Optional callback invoked after switching primary source (e.g. when
+  /// pinned custom feeds are active on Home and selecting a source should
+  /// jump straight to that source in Discover).
+  final ValueChanged<String>? onSourceSelected;
 
   @override
   Widget build(BuildContext context) {
@@ -54,6 +60,7 @@ class HomeSourceSwitcherPill extends StatelessWidget {
           context,
           pinnedFeedCount: pinnedFeedCount,
           onManageFeeds: onManageFeeds,
+          onSourceSelected: onSourceSelected,
         ),
         semanticLabel:
             '${onManageFeeds != null ? 'Sources and feeds' : 'Switch source'}. ${source.name}${langTag != null ? ' ($langTag)' : ''}$feedsSummary.',
@@ -129,12 +136,14 @@ Future<void> showKomaSourceQuickSheet(
   BuildContext context, {
   int pinnedFeedCount = 0,
   VoidCallback? onManageFeeds,
+  ValueChanged<String>? onSourceSelected,
 }) {
   return showKomaGlassSheet<void>(
     context: context,
     builder: (_) => _SourceQuickSheet(
       pinnedFeedCount: pinnedFeedCount,
       onManageFeeds: onManageFeeds,
+      onSourceSelected: onSourceSelected,
     ),
   );
 }
@@ -143,16 +152,19 @@ class _SourceQuickSheet extends StatelessWidget {
   const _SourceQuickSheet({
     this.pinnedFeedCount = 0,
     this.onManageFeeds,
+    this.onSourceSelected,
   });
 
   final int pinnedFeedCount;
   final VoidCallback? onManageFeeds;
+  final ValueChanged<String>? onSourceSelected;
 
   void _selectSource(BuildContext context, CatalogProvider catalog, String id) {
     HapticFeedback.selectionClick();
     final navigator = Navigator.of(context);
     catalog.setPrimarySource(id);
     if (navigator.mounted) navigator.pop();
+    onSourceSelected?.call(id);
   }
 
   @override

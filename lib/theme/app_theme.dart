@@ -366,6 +366,28 @@ class AppTheme {
         brightness: Brightness.light,
       );
 
+  static final Map<int, ColorScheme> _seedSchemeCache = <int, ColorScheme>{};
+  static final Map<int, KomaColors> _paletteCache = <int, KomaColors>{};
+  static final Map<int, ThemeData> _themeCache = <int, ThemeData>{};
+
+  static ColorScheme _cachedSeedScheme(
+    Color seedColor,
+    Brightness brightness,
+    DynamicSchemeVariant variant,
+  ) {
+    final key = Object.hash(seedColor.toARGB32(), brightness, variant);
+    final hit = _seedSchemeCache[key];
+    if (hit != null) return hit;
+    if (_seedSchemeCache.length >= 96) {
+      _seedSchemeCache.remove(_seedSchemeCache.keys.first);
+    }
+    return _seedSchemeCache[key] = ColorScheme.fromSeed(
+      seedColor: seedColor,
+      brightness: brightness,
+      dynamicSchemeVariant: variant,
+    );
+  }
+
   static double _contrastRatio(Color a, Color b) {
     final la = a.computeLuminance();
     final lb = b.computeLuminance();
@@ -387,6 +409,20 @@ class AppTheme {
     bool tintSurfaces = false,
     CoverPaletteStyle paletteStyle = CoverPaletteStyle.tonalSpot,
   }) {
+    final cacheKey = Object.hash(
+      preset,
+      brightness,
+      pureBlack,
+      customPrimary?.toARGB32(),
+      customSecondary?.toARGB32(),
+      customSurface?.toARGB32(),
+      customBackground?.toARGB32(),
+      tintSurfaces,
+      paletteStyle,
+    );
+    final cached = _paletteCache[cacheKey];
+    if (cached != null) return cached;
+
     final isLight = brightness == Brightness.light;
     final basePalette = isLight
         ? lightPalette
@@ -398,10 +434,10 @@ class AppTheme {
             : preset.primary;
 
     final seedScheme = (preset == AppThemePreset.custom || tintSurfaces)
-        ? ColorScheme.fromSeed(
-            seedColor: effectivePrimary,
-            brightness: brightness,
-            dynamicSchemeVariant: paletteStyle.schemeVariant,
+        ? _cachedSeedScheme(
+            effectivePrimary,
+            brightness,
+            paletteStyle.schemeVariant,
           )
         : null;
 
@@ -487,7 +523,7 @@ class AppTheme {
           surfaceIsLight ? const Color(0xFF424854) : const Color(0xFFB5BBC2);
     }
 
-    return KomaColors(
+    final resolved = KomaColors(
       primary: effectivePrimary,
       secondary: effectiveSecondary,
       background: effectiveBackground,
@@ -496,6 +532,10 @@ class AppTheme {
       textPrimary: textPrimary,
       textMuted: textMuted,
     );
+    if (_paletteCache.length >= 160) {
+      _paletteCache.remove(_paletteCache.keys.first);
+    }
+    return _paletteCache[cacheKey] = resolved;
   }
 
   /// Builds a [ThemeData] tailored to [preset], [brightness], optional
@@ -512,6 +552,20 @@ class AppTheme {
     bool tintSurfaces = false,
     CoverPaletteStyle paletteStyle = CoverPaletteStyle.tonalSpot,
   }) {
+    final themeKey = Object.hash(
+      preset,
+      brightness,
+      pureBlack,
+      customPrimary?.toARGB32(),
+      customSecondary?.toARGB32(),
+      customSurface?.toARGB32(),
+      customBackground?.toARGB32(),
+      tintSurfaces,
+      paletteStyle,
+    );
+    final cachedTheme = _themeCache[themeKey];
+    if (cachedTheme != null) return cachedTheme;
+
     final palette = resolvePalette(
       preset: preset,
       brightness: brightness,
@@ -524,7 +578,10 @@ class AppTheme {
       paletteStyle: paletteStyle,
     );
 
-    return _build(palette, brightness: brightness);
+    if (_themeCache.length >= 48) {
+      _themeCache.remove(_themeCache.keys.first);
+    }
+    return _themeCache[themeKey] = _build(palette, brightness: brightness);
   }
 
   static ThemeData _build(

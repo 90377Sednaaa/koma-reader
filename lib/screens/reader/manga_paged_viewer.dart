@@ -406,9 +406,8 @@ class _MangaPagedViewerState extends State<MangaPagedViewer> {
   int? _activePointer;
   double? _pointerDownX;
   double? _lastPointerTravelX;
-  double? _gestureStartX;
-  double? _gestureLastX;
-  DateTime? _gestureStartAt;
+  final Stopwatch _gestureWatch = Stopwatch();
+  final List<({int micros, double x})> _gestureSamples = [];
   bool _gestureVelocityConsumed = false;
   late ScrollPhysics _effectivePhysics = _bindPhysics(widget.scrollPhysics);
 
@@ -439,12 +438,14 @@ class _MangaPagedViewerState extends State<MangaPagedViewer> {
     }
   }
 
-  /// Wall-clock speed of the active gesture, in scroll-axis pixels/s.
+  /// Wall-clock speed of the active gesture's release window, in scroll-axis
+  /// pixels/s.
   ///
   /// Deliberately ignores `PointerEvent.timeStamp`: with pointer resampling on,
   /// the binding rewrites those stamps to vsync boundaries, and under load the
-  /// resulting samples can yield a near-zero release velocity. `DateTime.now()`
-  /// between the same pointer down/move pair is unaffected by that.
+  /// resulting samples can yield a near-zero release velocity. Measuring over
+  /// a sliding ~120ms monotonic window also prevents resting a thumb on the
+  /// page before a flick from dragging down the average speed.
   double? _gesturePixelVelocity() {
     // Hand the estimate out at most once per gesture: the reader drives the
     // pager from two places while a zoomed panel is pulled past its edge, and
@@ -452,22 +453,33 @@ class _MangaPagedViewerState extends State<MangaPagedViewer> {
     if (_gestureVelocityConsumed) return null;
     // The estimate exists to compensate for pointer resampling, which only runs
     // under the production binding (see `shouldEnableTouchResampling`). A test
-    // binding advances a synthetic clock while `DateTime.now()` keeps ticking,
+    // binding advances a synthetic clock while `Stopwatch` keeps ticking,
     // so a wall-clock speed there is noise, not a gesture.
     if (WidgetsBinding.instance is! WidgetsFlutterBinding) return null;
-    final startAt = _gestureStartAt;
-    final startX = _gestureStartX;
-    final lastX = _gestureLastX;
-    if (startAt == null || startX == null || lastX == null) return null;
-    final micros = DateTime.now().difference(startAt).inMicroseconds;
-    // A real flick lasts tens of milliseconds; anything shorter is a synthetic
-    // or degenerate gesture where a wall-clock estimate would be noise.
-    if (micros < 30000) return null;
-    final screenVelocity = (lastX - startX) / (micros / 1000000.0);
+    if (_gestureSamples.length < 2) return null;
+    final newest = _gestureSamples.last;
+    final oldest = _gestureSamples.first;
+    final micros = newest.micros - oldest.micros;
+    final dx = newest.x - oldest.x;
+    // Require at least 6ms and 4dp of horizontal travel so degenerate/duplicate
+    // pointer frames never produce spurious infinite velocities, while still
+    // rescuing brisk 1-2 frame flicks on 60Hz/120Hz displays.
+    if (micros < 6000 || dx.abs() < 4.0) return null;
+    final screenVelocity = dx / (micros / 1000000.0);
     _gestureVelocityConsumed = true;
     // Screen dx -> scroll-axis pixels: dragging left increases the offset in
     // LTR and decreases it in RTL.
     return widget.reverse ? screenVelocity : -screenVelocity;
+  }
+
+  void _recordGestureSample(double x) {
+    final nowMicros = _gestureWatch.elapsedMicroseconds;
+    _gestureSamples.add((micros: nowMicros, x: x));
+    const windowMicros = 120000;
+    while (_gestureSamples.length > 2 &&
+        nowMicros - _gestureSamples.first.micros > windowMicros) {
+      _gestureSamples.removeAt(0);
+    }
   }
 
   void _onPointerDown(PointerDownEvent event) {
@@ -475,16 +487,18 @@ class _MangaPagedViewerState extends State<MangaPagedViewer> {
     _activePointer = event.pointer;
     _pointerDownX = event.position.dx;
     _lastPointerTravelX = 0.0;
-    _gestureStartX = event.position.dx;
-    _gestureLastX = event.position.dx;
-    _gestureStartAt = DateTime.now();
+    _gestureSamples.clear();
+    _gestureWatch
+      ..reset()
+      ..start();
+    _recordGestureSample(event.position.dx);
     _gestureVelocityConsumed = false;
   }
 
   void _onPointerMove(PointerMoveEvent event) {
     if (event.pointer != _activePointer || _pointerDownX == null) return;
     _lastPointerTravelX = (event.position.dx - _pointerDownX!).abs();
-    _gestureLastX = event.position.dx;
+    _recordGestureSample(event.position.dx);
   }
 
   void _onPointerUpOrCancel(PointerEvent event) {
@@ -492,7 +506,8 @@ class _MangaPagedViewerState extends State<MangaPagedViewer> {
     if (_pointerDownX != null) {
       _lastPointerTravelX = (event.position.dx - _pointerDownX!).abs();
     }
-    _gestureLastX = event.position.dx;
+    _recordGestureSample(event.position.dx);
+    _gestureWatch.stop();
     _activePointer = null;
     _pointerDownX = null;
   }
@@ -505,13 +520,14 @@ class _MangaPagedViewerState extends State<MangaPagedViewer> {
       _dragStartPage =
           width > 0.0 ? (notification.metrics.pixels / width).round() : null;
     } else if (notification is ScrollEndNotification) {
-      _dragStartPage = null;
-      _dragStartPixels = null;
       if (_activePointer == null) {
+        _dragStartPage = null;
+        _dragStartPixels = null;
         _lastPointerTravelX = null;
-        _gestureStartAt = null;
-        _gestureStartX = null;
-        _gestureLastX = null;
+        _gestureSamples.clear();
+        _gestureWatch
+          ..stop()
+          ..reset();
       }
     }
     return false;

@@ -478,7 +478,13 @@ class _SearchScreenState extends State<SearchScreen> {
         filterCounts: _mihonCounts.value,
         onSelect: (scope) {
           if (scope == _scope) return;
-          setState(() => _scope = scope);
+          setState(() {
+            _scope = scope;
+            _inlineSearchOpen = false;
+            if (scope == 'all') {
+              _browseFeed = SourceFeed.trending;
+            }
+          });
           _bumpSearch();
         },
       ),

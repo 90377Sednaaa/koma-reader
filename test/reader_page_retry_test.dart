@@ -345,6 +345,19 @@ void main() {
     }
     expect(_retryButton(0, 1), findsOneWidget);
   });
+
+  testWidgets('tapping Retry does NOT reveal top and bottom bars',
+      (tester) async {
+    await _pump(tester);
+    final state = tester.state<ReaderScreenState>(find.byType(ReaderScreen));
+    expect(state.debugOverlayVisible, isFalse);
+
+    await tester.tap(_retryButton(0, 0));
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pump(const Duration(milliseconds: 100));
+
+    expect(state.debugOverlayVisible, isFalse);
+  });
 }
 
 /// Keeps the retried page in flight long enough to see the loading state, and

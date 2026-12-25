@@ -308,53 +308,75 @@ class TrackerProvider extends ChangeNotifier {
     }
   }
 
+  final Map<String, Completer<void>> _inFlightAutoTrack = {};
+
+  int _resolveLocalProgress(Bookmark? row) =>
+      parseChapterNumber(row?.lastChapterLabel ?? '')?.floor() ?? 0;
+
+  DateTime _defaultStartDate() {
+    final now = DateTime.now();
+    return DateTime(now.year, now.month, now.day);
+  }
+
   Future<void> _onBookmarkSaved(String key) async {
     if (!hasAnyConnectedTracker || !_settings.autoTrackOnSave) return;
     final row = _bookmarks?.progressFor(key);
     if (row == null || row.title.isEmpty) return;
 
-    final tasks = <Future<void>>[];
+    final gate = Completer<void>();
+    _inFlightAutoTrack[key] = gate;
+    try {
+      final tasks = <Future<void>>[];
 
-    if (isConnectedTo(TrackerServiceId.anilist) &&
-        _settings.isAutoTrackEnabledFor(TrackerServiceId.anilist) &&
-        !_mappingsByKey.containsKey(key)) {
-      tasks.add(() async {
-        final mediaId = await _resolveAniListMediaId(
-          row.title,
-          null,
-          sourceId: row.sourceId,
-          sourceKey: row.sourceKey,
-        );
-        if (mediaId == null) return;
-        final created = await _trackBookmark(key, mediaId);
-        if (created != null) _unmappedKeys.remove(key);
-      }().catchError((_) {}));
-    }
-
-    for (final service in _secondaryServices) {
-      if (!isConnectedTo(service) ||
-          !_settings.isAutoTrackEnabledFor(service) ||
-          (_mappingsByTracker[service]?.containsKey(key) ?? false)) {
-        continue;
+      if (isConnectedTo(TrackerServiceId.anilist) &&
+          _settings.isAutoTrackEnabledFor(TrackerServiceId.anilist) &&
+          !_mappingsByKey.containsKey(key)) {
+        tasks.add(() async {
+          final mediaId = await _resolveAniListMediaId(
+            row.title,
+            null,
+            sourceId: row.sourceId,
+            sourceKey: row.sourceKey,
+          );
+          if (mediaId == null) return;
+          if (_mappingsByKey.containsKey(key)) return;
+          final created =
+              await _trackBookmark(key, mediaId, pushInitial: true);
+          if (created != null) _unmappedKeys.remove(key);
+        }().catchError((_) {}));
       }
-      tasks.add(() async {
-        final match = await _resolveSecondaryAutoTrackMatch(
-          service,
-          row.title,
-          sourceId: row.sourceId,
-          sourceKey: row.sourceKey,
-        );
-        if (match == null) return;
-        await bindTrackerToBookmark(
-          service: service,
-          bookmarkKey: key,
-          target: match,
-        );
-      }().catchError((_) {}));
-    }
 
-    if (tasks.isNotEmpty) {
-      await Future.wait(tasks);
+      for (final service in _secondaryServices) {
+        if (!isConnectedTo(service) ||
+            !_settings.isAutoTrackEnabledFor(service) ||
+            (_mappingsByTracker[service]?.containsKey(key) ?? false)) {
+          continue;
+        }
+        tasks.add(() async {
+          final match = await _resolveSecondaryAutoTrackMatch(
+            service,
+            row.title,
+            sourceId: row.sourceId,
+            sourceKey: row.sourceKey,
+          );
+          if (match == null) return;
+          if (_mappingsByTracker[service]?.containsKey(key) ?? false) return;
+          await bindTrackerToBookmark(
+            service: service,
+            bookmarkKey: key,
+            target: match,
+          );
+        }().catchError((_) {}));
+      }
+
+      if (tasks.isNotEmpty) {
+        await Future.wait(tasks);
+      }
+    } finally {
+      if (!gate.isCompleted) gate.complete();
+      if (identical(_inFlightAutoTrack[key], gate)) {
+        _inFlightAutoTrack.remove(key);
+      }
     }
   }
 
@@ -928,6 +950,7 @@ class TrackerProvider extends ChangeNotifier {
       }
     }
 
+    final startDate = _defaultStartDate();
     final mapping = TrackerMangaMapping(
       tracker: service.id,
       trackerMangaId: target.remoteId,
@@ -939,6 +962,7 @@ class TrackerProvider extends ChangeNotifier {
       statusRaw: anilistStatusFor(status),
       progress: progress,
       score100: score100.toDouble(),
+      startedAt: startDate,
       mediaChapters: target.totalChapters,
       remoteEntryId: remoteEntryId,
       lastPushedProgress: progress,
@@ -956,7 +980,18 @@ class TrackerProvider extends ChangeNotifier {
     if (isConnectedTo(service)) {
       if (service == TrackerServiceId.anilist) {
         unawaited(
-          _sync.pushStatus(uid: uid, mapping: mapping, status: status).catchError((_) {}),
+          _sync
+              .pushEntry(
+                uid: uid,
+                mapping: mapping,
+                status: status,
+                progress: progress > 0 ? progress : null,
+                score100: (_settings.syncRatings && score100 > 0)
+                    ? score100
+                    : null,
+                startedAt: startDate,
+              )
+              .catchError((_) => false),
         );
       } else {
         // Await the initial upsert so Kitsu's remoteEntryId and MangaUpdates'
@@ -967,6 +1002,7 @@ class TrackerProvider extends ChangeNotifier {
           status: status,
           progress: progress > 0 ? progress : null,
           score100: (_settings.syncRatings && score100 > 0) ? score100 : null,
+          startedAt: startDate,
         ).catchError((_) => false);
       }
     }
@@ -1025,6 +1061,27 @@ class TrackerProvider extends ChangeNotifier {
     try {
       await _repository.deleteMapping(uid, service.id, existing.trackerMangaId);
     } catch (_) {}
+  }
+
+  /// Optimistically applies a local chapter progress edit immediately so rapid
+  /// `-`/`+` taps or typed chapter numbers update the UI with zero lag while
+  /// remote synchronization runs asynchronously in the background.
+  void updateTrackerProgressOptimistic({
+    required TrackerServiceId service,
+    required String bookmarkKey,
+    required int progress,
+  }) {
+    final mapping = _mappingsByTracker[service]?[bookmarkKey];
+    if (mapping == null) return;
+    final clamped = progress.clamp(0, 99999);
+    if (mapping.progress == clamped) return;
+    final updated = mapping.copyWith(
+      progress: clamped,
+      lastSyncedAt: DateTime.now(),
+    );
+    _mappingsByTracker[service]![bookmarkKey] = updated;
+    notifyListeners();
+    unawaited(_repository.saveMapping(uid, updated).catchError((_) {}));
   }
 
   /// Updates a single linked tracker entry's status, progress, score, dates,
@@ -1410,22 +1467,49 @@ class TrackerProvider extends ChangeNotifier {
     required String bookmarkKey,
     required TrackerStatus status,
   }) async {
+    final row = _bookmarks?.progressFor(bookmarkKey);
+    final localProgress = _resolveLocalProgress(row);
     final tasks = <Future<void>>[];
     final aniListMapping = _mappingsByKey[bookmarkKey];
     if (aniListMapping != null && isConnected) {
+      final pushProgress =
+          localProgress > aniListMapping.progress ? localProgress : null;
+      final pushStartDate =
+          aniListMapping.startedAt == null ? _defaultStartDate() : null;
+      final updated = aniListMapping.copyWith(
+        statusRaw: anilistStatusFor(status),
+        progress: pushProgress ?? aniListMapping.progress,
+        startedAt: aniListMapping.startedAt ?? pushStartDate,
+        lastSyncedAt: DateTime.now(),
+      );
+      _mappingsByKey[bookmarkKey] = updated;
+      notifyListeners();
+      unawaited(_repository.saveMapping(uid, updated).catchError((_) {}));
       tasks.add(
-        _sync.pushStatus(uid: uid, mapping: aniListMapping, status: status),
+        _sync.pushEntry(
+          uid: uid,
+          mapping: updated,
+          status: status,
+          progress: pushProgress,
+          startedAt: pushStartDate,
+        ),
       );
     }
     for (final service in _secondaryServices) {
       if (!isConnectedTo(service)) continue;
       final mapping = _mappingsByTracker[service]?[bookmarkKey];
       if (mapping == null) continue;
+      final pushProgress =
+          localProgress > mapping.progress ? localProgress : null;
+      final pushStartDate =
+          mapping.startedAt == null ? _defaultStartDate() : null;
       tasks.add(
         _pushSecondaryUpdate(
           service: service,
           mapping: mapping,
           status: status,
+          progress: pushProgress,
+          startedAt: pushStartDate,
         ).catchError((_) => false),
       );
     }
@@ -1520,6 +1604,10 @@ class TrackerProvider extends ChangeNotifier {
   }) async {
     if (!hasAnyConnectedTracker) return;
     try {
+      final pendingSaveTrack = _inFlightAutoTrack[bookmarkKey];
+      if (pendingSaveTrack != null) {
+        await pendingSaveTrack.future;
+      }
       await pushStatusFor(bookmarkKey: bookmarkKey, status: status);
       if (!isConnected || _mappingsByKey.containsKey(bookmarkKey)) return;
       final row = _bookmarks?.progressFor(bookmarkKey);
@@ -1530,9 +1618,16 @@ class TrackerProvider extends ChangeNotifier {
         sourceKey: sourceKey ?? row?.sourceKey,
       );
       if (mediaId == null) return;
-      final mapping = await _trackBookmark(bookmarkKey, mediaId);
-      if (mapping == null) return;
-      await _sync.pushStatus(uid: uid, mapping: mapping, status: status);
+      if (_mappingsByKey.containsKey(bookmarkKey)) {
+        await pushStatusFor(bookmarkKey: bookmarkKey, status: status);
+        return;
+      }
+      await _trackBookmark(
+        bookmarkKey,
+        mediaId,
+        initialStatus: status,
+        pushInitial: true,
+      );
     } catch (e) {
       lastError = e.toString();
     }
@@ -1640,12 +1735,19 @@ class TrackerProvider extends ChangeNotifier {
 
   Future<TrackerMangaMapping?> _trackBookmark(
     String bookmarkKey,
-    int mediaId,
-  ) async {
+    int mediaId, {
+    TrackerStatus? initialStatus,
+    bool pushInitial = false,
+  }) async {
     final bookmarks = _bookmarks;
     if (bookmarks == null) return null;
     final row = bookmarks.progressFor(bookmarkKey);
     if (row == null) return null;
+    final localProgress = _resolveLocalProgress(row);
+    final resolvedStatus = initialStatus ??
+        trackerStatusFromLocalName(row.status) ??
+        (localProgress > 0 ? TrackerStatus.reading : TrackerStatus.planToRead);
+    final startDate = _defaultStartDate();
     final mapping = TrackerMangaMapping(
       tracker: trackerId,
       trackerMangaId: mediaId,
@@ -1654,12 +1756,29 @@ class TrackerProvider extends ChangeNotifier {
       sourceKey: row.sourceKey,
       titleSnapshot: row.title,
       coverUrl: row.coverUrl,
+      statusRaw: anilistStatusFor(resolvedStatus),
+      progress: localProgress,
+      score100: row.score100.toDouble(),
+      startedAt: startDate,
+      lastPushedProgress: localProgress,
       state: TrackerMappingState.ok,
       lastSyncedAt: DateTime.now(),
     );
     await _repository.saveMapping(uid, mapping);
     _mappingsByKey[bookmarkKey] = mapping;
     notifyListeners();
+    if (pushInitial && isConnected) {
+      await _sync.pushEntry(
+        uid: uid,
+        mapping: mapping,
+        status: resolvedStatus,
+        progress: localProgress > 0 ? localProgress : null,
+        score100: (_settings.syncRatings && row.score100 > 0)
+            ? row.score100
+            : null,
+        startedAt: startDate,
+      );
+    }
     return mapping;
   }
 

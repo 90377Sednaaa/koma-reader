@@ -521,12 +521,12 @@ class _ReaderSettingsScreenState extends State<ReaderSettingsScreen> {
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
                                     Text(
-                                      'Controls tap sensitivity',
+                                      'Bar tap sensitivity',
                                       style: context.komaText.bodyStrong,
                                     ),
                                     const SizedBox(height: 2),
                                     Text(
-                                      'Size of the center tap area that reveals the top and bottom reader bars',
+                                      'How centered and strict a tap must be to reveal the top and bottom reader bars',
                                       style: context.komaText.bodySmall.copyWith(
                                         color: colors.textMuted,
                                       ),

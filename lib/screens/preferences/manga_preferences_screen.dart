@@ -8,10 +8,13 @@
 /// `catalog.mangaPreferences`) - a private copy would filter nothing.
 library;
 
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../providers/catalog_provider.dart';
 import '../../services/manga_preferences.dart';
+import '../../services/mihon/mihon_extension_service.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/app_top_bar.dart';
 import '../../widgets/glass/glass.dart';
@@ -120,8 +123,16 @@ class _MangaPreferencesScreenState extends State<MangaPreferencesScreen> {
     widget.catalog?.notifyMangaPreferencesChanged();
   }
 
+  void _toggleShowNsfw(bool value) {
+    unawaited(widget.store.setShowNsfw(value));
+    unawaited(MihonExtensionService.instance.setShowNsfw(value));
+    setState(() {});
+    widget.catalog?.notifyMangaPreferencesChanged();
+  }
+
   Future<void> _resetAll() async {
     await widget.store.reset();
+    unawaited(MihonExtensionService.instance.setShowNsfw(false));
     if (!mounted) return;
     setState(() {});
     widget.catalog?.notifyMangaPreferencesChanged();
@@ -146,6 +157,33 @@ class _MangaPreferencesScreenState extends State<MangaPreferencesScreen> {
               child: ListView(
                 padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
                 children: [
+                  KomaGlassCard(
+                    child: SwitchListTile(
+                      key: const Key('manga_prefs_show_nsfw_switch'),
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 4,
+                      ),
+                      title: Text(
+                        'Show NSFW contents',
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                          color: colors.textPrimary,
+                        ),
+                      ),
+                      subtitle: Text(
+                        'Include 18+ titles, suggestions, and NSFW extensions',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: colors.textMuted,
+                        ),
+                      ),
+                      value: widget.store.showNsfw,
+                      onChanged: _toggleShowNsfw,
+                    ),
+                  ),
+                  const SizedBox(height: 14),
                   KomaGlassCard(
                     padding: const EdgeInsets.all(16),
                     child: Column(

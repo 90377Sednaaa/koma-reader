@@ -48,6 +48,7 @@ class InfiniteSourceGrid extends StatefulWidget {
 
 class _InfiniteSourceGridState extends State<InfiniteSourceGrid> {
   final ScrollController _controller = ScrollController();
+  final List<SourceEntry> _rawItems = [];
   final List<SourceEntry> _items = [];
   final Set<String> _seenKeys = {};
 
@@ -93,20 +94,65 @@ class _InfiniteSourceGridState extends State<InfiniteSourceGrid> {
     super.dispose();
   }
 
+  bool _isVisible(SourceEntry entry, MangaPreferencesStore? prefs) {
+    if (prefs == null) return true;
+    return isEntryVisible(
+      entry,
+      hiddenTypes: prefs.hiddenTypes,
+      hiddenGenres: prefs.hiddenGenres,
+      showNsfw: prefs.showNsfw,
+      sourceIsNsfw: _catalog?.isSourceNsfw(entry.sourceId) ?? false,
+    );
+  }
+
+  void _prefetchUntagged(List<SourceEntry> entries, MangaPreferencesStore? prefs) {
+    if (prefs == null ||
+        (prefs.hiddenTypes.isEmpty && prefs.hiddenGenres.isEmpty) ||
+        _metadataService == null ||
+        entries.isEmpty) {
+      return;
+    }
+    final untagged = [
+      for (final e in entries)
+        if ((() {
+              final cached = _metadataService!.getCachedForEntry(e);
+              return cached == null ||
+                  (cached.id <= 0 && cached.format.isEmpty);
+            })() &&
+            ((prefs.hiddenTypes.isNotEmpty && inferEntryFormat(e) == null) ||
+                (prefs.hiddenGenres.isNotEmpty && e.genres.isEmpty)))
+          e,
+    ];
+    if (untagged.isNotEmpty) {
+      unawaited(_metadataService!.prefetch(untagged));
+    }
+  }
+
   void _onFilterContextChanged() {
     if (!mounted) return;
     final prefs = _catalog?.mangaPreferences;
-    if (prefs == null || prefs.isDefault) return;
-    final before = _items.length;
-    _items.removeWhere(
-      (entry) => !isEntryVisible(
-        entry,
-        hiddenTypes: prefs.hiddenTypes,
-        hiddenGenres: prefs.hiddenGenres,
-      ),
-    );
-    if (_items.length != before) {
-      setState(() {});
+    if (prefs == null) return;
+    _prefetchUntagged(_rawItems, prefs);
+    final nextItems = [
+      for (final entry in _rawItems)
+        if (_isVisible(entry, prefs)) entry,
+    ];
+    var changed = nextItems.length != _items.length;
+    if (!changed) {
+      for (var i = 0; i < nextItems.length; i++) {
+        if (nextItems[i].sourceId != _items[i].sourceId ||
+            nextItems[i].key != _items[i].key) {
+          changed = true;
+          break;
+        }
+      }
+    }
+    if (changed) {
+      setState(() {
+        _items
+          ..clear()
+          ..addAll(nextItems);
+      });
     }
     if (_items.length < 6 &&
         _hasMore &&
@@ -156,39 +202,22 @@ class _InfiniteSourceGridState extends State<InfiniteSourceGrid> {
       final result = await widget.loader(page);
       if (!mounted) return;
       final prefs = _catalog?.mangaPreferences;
-      final activePrefs = prefs != null && !prefs.isDefault;
-      if (activePrefs && _metadataService != null) {
-        final untagged = [
-          for (final e in result.entries)
-            if ((() {
-                  final cached = _metadataService!.getCachedForEntry(e);
-                  return cached == null ||
-                      (cached.id <= 0 && cached.format.isEmpty);
-                })() &&
-                ((prefs.hiddenTypes.isNotEmpty && inferEntryFormat(e) == null) ||
-                    (prefs.hiddenGenres.isNotEmpty && e.genres.isEmpty)))
-              e,
-        ];
-        if (untagged.isNotEmpty) {
-          unawaited(_metadataService!.prefetch(untagged));
-        }
-      }
+      final activePrefs = prefs != null &&
+          (prefs.hiddenTypes.isNotEmpty ||
+              prefs.hiddenGenres.isNotEmpty ||
+              !prefs.showNsfw);
+      _prefetchUntagged(result.entries, prefs);
       setState(() {
         var addedAny = false;
         for (final entry in result.entries) {
-          if (activePrefs &&
-              !isEntryVisible(
-                entry,
-                hiddenTypes: prefs.hiddenTypes,
-                hiddenGenres: prefs.hiddenGenres,
-              )) {
+          final key = '${entry.sourceId}:${entry.key}';
+          if (!_seenKeys.add(key)) continue;
+          _rawItems.add(entry);
+          if (activePrefs && !_isVisible(entry, prefs)) {
             continue;
           }
-          final key = '${entry.sourceId}:${entry.key}';
-          if (_seenKeys.add(key)) {
-            _items.add(entry);
-            addedAny = true;
-          }
+          _items.add(entry);
+          addedAny = true;
         }
         if (addedAny) {
           _consecutiveEmptyFilteredPages = 0;

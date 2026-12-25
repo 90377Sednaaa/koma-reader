@@ -523,26 +523,6 @@ class _UpdatesScreenState extends State<UpdatesScreen> {
                             ),
                           ),
                         ),
-                        const SizedBox(width: 2),
-                        IconButton(
-                          key: const ValueKey('updates_refresh_button'),
-                          icon: Icon(
-                            Icons.refresh_rounded,
-                            size: 21,
-                            color: updates.checking
-                                ? context.komaColors.textMuted
-                                : context.komaColors.textPrimary,
-                          ),
-                          tooltip: 'Check for updates',
-                          padding: EdgeInsets.zero,
-                          constraints: const BoxConstraints.tightFor(
-                            width: 42,
-                            height: 42,
-                          ),
-                          onPressed: updates.checking
-                              ? null
-                              : () => unawaited(_triggerManualRefresh(items)),
-                        ),
                         if (hasUnread) ...[
                           const SizedBox(width: 2),
                           IconButton(

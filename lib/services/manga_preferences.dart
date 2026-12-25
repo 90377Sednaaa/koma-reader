@@ -32,10 +32,15 @@ class MangaPreferencesStore {
 
   Set<String> _hiddenTypes = {};
   Set<String> _hiddenGenres = {};
+  bool _showNsfw = false;
+  bool _hasPersistedShowNsfw = false;
 
   Set<String> get hiddenTypes => Set.unmodifiable(_hiddenTypes);
   Set<String> get hiddenGenres => Set.unmodifiable(_hiddenGenres);
-  bool get isDefault => _hiddenTypes.isEmpty && _hiddenGenres.isEmpty;
+  bool get showNsfw => _showNsfw;
+  bool get hasPersistedShowNsfw => _hasPersistedShowNsfw;
+  bool get isDefault =>
+      _hiddenTypes.isEmpty && _hiddenGenres.isEmpty && !_showNsfw;
 
   Future<SharedPreferences> _ensurePrefs() async =>
       _prefs ??= _prefsOverride ?? await SharedPreferences.getInstance();
@@ -55,6 +60,10 @@ class MangaPreferencesStore {
           if (v != null && v.toString().trim().isNotEmpty)
             normalizeGenreKey(v.toString()),
       };
+      if (decoded['showNsfw'] is bool) {
+        _showNsfw = decoded['showNsfw'] as bool;
+        _hasPersistedShowNsfw = true;
+      }
     } catch (_) {
       // Corrupt payloads degrade to defaults; next save re-serializes.
     }
@@ -66,26 +75,38 @@ class MangaPreferencesStore {
   Future<void> setGenreHidden(String genre, {required bool hidden}) =>
       _mutate(_hiddenGenres, normalizeGenreKey(genre), hidden);
 
+  Future<void> setShowNsfw(bool value) async {
+    _hasPersistedShowNsfw = true;
+    if (_showNsfw == value) return;
+    _showNsfw = value;
+    await _persist();
+  }
+
   Future<void> reset() async {
     _hiddenTypes = {};
     _hiddenGenres = {};
+    _showNsfw = false;
     await _persist();
   }
 
   /// Restore path: replace the whole hidden-set state from a backup blob
-  /// ({'types': [...], 'genres': [...]}); anything unparsable is ignored.
+  /// ({'types': [...], 'genres': [...], 'showNsfw': bool}); anything unparsable is ignored.
   Future<void> replaceFromJson(String blob) async {
     try {
       final decoded = jsonDecode(blob);
       if (decoded is! Map) return;
       final types = decoded['types'];
       final genres = decoded['genres'];
+      final showNsfw = decoded['showNsfw'] is bool
+          ? decoded['showNsfw'] as bool
+          : false;
       final prefs = await _ensurePrefs();
       await prefs.setString(
         storageKey,
         jsonEncode({
           'types': types is List ? types : const <String>[],
           'genres': genres is List ? genres : const <String>[],
+          'showNsfw': showNsfw,
         }),
       );
       await load();
@@ -109,6 +130,7 @@ class MangaPreferencesStore {
       await prefs.setString(storageKey, jsonEncode({
         'types': _hiddenTypes.toList(),
         'genres': _hiddenGenres.toList(),
+        'showNsfw': _showNsfw,
       }));
     } catch (_) {
       // Memory keeps serving this session when disk fails.
@@ -319,16 +341,56 @@ bool _pairIn(List<String> words, String first, String second) {
   return false;
 }
 
+const Set<String> _kNsfwGenreKeys = <String>{
+  'hentai',
+  'erotica',
+  'adult',
+  'smut',
+  'pornographic',
+  'nsfw',
+  '18',
+  'r18',
+  'explicit',
+};
+
+/// Returns `true` when [entry] or its cached [metadata] carries explicit NSFW /
+/// 18+ tags or comes from an NSFW-flagged extension ([sourceIsNsfw]).
+bool isEntryNsfw(
+  SourceEntry entry, {
+  UnifiedMangaMetadata? metadata,
+  bool sourceIsNsfw = false,
+}) {
+  if (sourceIsNsfw) return true;
+  final meta = metadata ?? MangaMetadataService.instance.getCachedForEntry(entry);
+  final tags = [
+    for (final raw in entry.genres) ...splitGenreTags(raw),
+    if (meta != null)
+      for (final raw in meta.genres) ...splitGenreTags(raw),
+  ];
+  for (final tag in tags) {
+    if (_kNsfwGenreKeys.contains(MangaPreferencesStore.normalizeGenreKey(tag))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 bool isEntryVisible(
   SourceEntry entry, {
   required Set<String> hiddenTypes,
   required Set<String> hiddenGenres,
+  bool showNsfw = true,
+  bool sourceIsNsfw = false,
   UnifiedMangaMetadata? metadata,
 }) {
+  final meta = metadata ?? MangaMetadataService.instance.getCachedForEntry(entry);
+  if (!showNsfw &&
+      isEntryNsfw(entry, metadata: meta, sourceIsNsfw: sourceIsNsfw)) {
+    return false;
+  }
   if (hiddenTypes.isEmpty && hiddenGenres.isEmpty) return true;
 
   // 1. AniList Canonical Metadata check (0ms Frame-0 L1 memory + title cache lookup)
-  final meta = metadata ?? MangaMetadataService.instance.getCachedForEntry(entry);
   if (meta != null && meta.format.isNotEmpty) {
     final metaFormat = meta.format.trim().toLowerCase();
     if (hiddenTypes.contains(metaFormat)) return false;

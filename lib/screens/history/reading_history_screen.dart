@@ -15,7 +15,6 @@ import '../../theme/koma_typography.dart';
 import '../../widgets/app_top_bar.dart';
 import '../../widgets/cover_image.dart';
 import '../../widgets/glass/glass.dart';
-import '../reader/reader_screen.dart';
 
 /// Day-grouped reading history with instant search, resume, single-chapter vs
 /// full-series removal, and real cumulative session duration.
@@ -100,27 +99,6 @@ class _ReadingHistoryScreenState extends State<ReadingHistoryScreen> {
           key: entry.sourceKey,
           title: entry.title,
           coverUrl: entry.coverUrl,
-        ),
-      ),
-    );
-  }
-
-  void _resumeEntry(ReadingHistoryEntry entry, CatalogProvider? catalog) {
-    final source = catalog?.sourceFor(entry.sourceId);
-    if (source == null) {
-      _openEntry(entry);
-      return;
-    }
-    Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => ReaderScreen(
-          source: source,
-          entry: SourceEntry(
-            sourceId: entry.sourceId,
-            key: entry.sourceKey,
-            title: entry.title,
-            coverUrl: entry.coverUrl,
-          ),
         ),
       ),
     );
@@ -485,15 +463,6 @@ class _ReadingHistoryScreenState extends State<ReadingHistoryScreen> {
                                                 ],
                                               ],
                                             ),
-                                          ),
-                                          IconButton(
-                                            tooltip: 'Resume',
-                                            icon: Icon(
-                                              Icons.play_arrow_rounded,
-                                              color: colors.textPrimary,
-                                            ),
-                                            onPressed: () =>
-                                                _resumeEntry(entry, catalog),
                                           ),
                                           IconButton(
                                             tooltip: 'Remove',

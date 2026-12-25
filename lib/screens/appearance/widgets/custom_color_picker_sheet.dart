@@ -131,6 +131,7 @@ class _CustomColorPickerSheetState extends State<_CustomColorPickerSheet> {
   Color? _background;
   late bool _tintSurfaces;
   late CoverPaletteStyle _paletteStyle;
+  bool _advancedOpen = false;
 
   late HSVColor _hsv;
   late final TextEditingController _hexController;
@@ -145,6 +146,8 @@ class _CustomColorPickerSheetState extends State<_CustomColorPickerSheet> {
     _background = widget.initialBackground?.withValues(alpha: 1.0);
     _tintSurfaces = widget.initialTintSurfaces;
     _paletteStyle = widget.initialPaletteStyle;
+    _advancedOpen =
+        _secondary != null || _surface != null || _background != null;
     _hsv = HSVColor.fromColor(_primary);
     _hexController = TextEditingController(text: formatHexColor(_primary));
   }
@@ -268,10 +271,10 @@ class _CustomColorPickerSheetState extends State<_CustomColorPickerSheet> {
     final isRoleCustom = _isRoleCustom(_role);
 
     return KomaGlassSheet(
-      title: 'Customize colors',
-      subtitle: 'Tune accent, secondary, card surface, and canvas colors.',
+      title: 'Custom theme',
+      subtitle: 'Pick one color to theme Koma, or fine-tune individual roles.',
       avoidKeyboard: true,
-      maxHeight: MediaQuery.sizeOf(context).height * 0.90,
+      maxHeight: MediaQuery.sizeOf(context).height * 0.88,
       footer: Padding(
         padding: const EdgeInsets.fromLTRB(20, 12, 20, 14),
         child: Row(
@@ -332,163 +335,108 @@ class _CustomColorPickerSheetState extends State<_CustomColorPickerSheet> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             // Live multi-element UI preview strip
-            Container(
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: preview.background,
-                borderRadius: BorderRadius.circular(18),
-                border: Border.all(
-                  color: context.komaHairline(const Color(0x1EFFFFFF)),
-                ),
-              ),
+            RepaintBoundary(
               child: Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                padding: const EdgeInsets.all(10),
                 decoration: BoxDecoration(
-                  color: preview.surface,
-                  borderRadius: BorderRadius.circular(12),
+                  color: preview.background,
+                  borderRadius: BorderRadius.circular(18),
                   border: Border.all(
-                    color: context.komaHairline(const Color(0x14FFFFFF)),
+                    color: context.komaHairline(const Color(0x1EFFFFFF)),
                   ),
                 ),
-                child: Row(
-                  children: [
-                    Container(
-                      width: 34,
-                      height: 34,
-                      decoration: BoxDecoration(
-                        color: picked,
-                        shape: BoxShape.circle,
-                        border: Border.all(
-                          color: context.komaHairline(
-                            Colors.white.withValues(alpha: 0.25),
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            formatHexColor(picked),
-                            style: context.komaText.bodyStrong.copyWith(
-                              color: preview.textPrimary,
-                              fontFeatures: const [
-                                FontFeature.tabularFigures(),
-                              ],
-                            ),
-                          ),
-                          Text(
-                            'Live accent preview',
-                            style: context.komaText.meta.copyWith(
-                              color: preview.textMuted,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 5,
-                      ),
-                      decoration: BoxDecoration(
-                        color: preview.secondary,
-                        borderRadius: BorderRadius.circular(999),
-                      ),
-                      child: Text(
-                        'New',
-                        style: context.komaText.badge.copyWith(
-                          color: preview.onSecondary,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 7,
-                      ),
-                      decoration: BoxDecoration(
-                        color: preview.primary,
-                        borderRadius: BorderRadius.circular(999),
-                      ),
-                      child: Text(
-                        'Read',
-                        style: context.komaText.label.copyWith(
-                          color: preview.onPrimary,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-            const SizedBox(height: 12),
-
-            // 4-role selector
-            KomaSegmentedControl<_ColorRole>(
-              key: const Key('custom_color_role_selector'),
-              value: _role,
-              height: 40,
-              showCheckmark: false,
-              onChanged: (role) => _selectRole(role, brightness),
-              segments: [
-                for (final role in _ColorRole.values)
-                  KomaSegment(value: role, label: role.label),
-              ],
-            ),
-            if (_role != _ColorRole.accent) ...[
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      isRoleCustom
-                          ? '${_role.label}: custom override'
-                          : '${_role.label}: auto from accent',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: context.komaText.meta,
+                child: Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  decoration: BoxDecoration(
+                    color: preview.surface,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: context.komaHairline(const Color(0x14FFFFFF)),
                     ),
                   ),
-                  if (isRoleCustom)
-                    TextButton(
-                      key: const Key('custom_color_reset_role_button'),
-                      onPressed: () => _resetActiveRole(brightness),
-                      style: TextButton.styleFrom(
-                        minimumSize: const Size(0, 32),
-                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 34,
+                        height: 34,
+                        decoration: BoxDecoration(
+                          color: picked,
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: context.komaHairline(
+                              Colors.white.withValues(alpha: 0.25),
+                            ),
+                          ),
+                        ),
                       ),
-                      child: const Text('Reset to auto'),
-                    ),
-                ],
-              ),
-            ],
-            const SizedBox(height: 12),
-
-            // 2D Saturation × Value gradient canvas
-            _SaturationValuePad(
-              hsv: _hsv,
-              onChanged: (sat, val) => _updateHsv(
-                _hsv.withSaturation(sat).withValue(val),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              formatHexColor(picked),
+                              style: context.komaText.bodyStrong.copyWith(
+                                color: preview.textPrimary,
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures(),
+                                ],
+                              ),
+                            ),
+                            Text(
+                              'Live accent preview',
+                              style: context.komaText.meta.copyWith(
+                                color: preview.textMuted,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: preview.secondary,
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text(
+                          'New',
+                          style: context.komaText.badge.copyWith(
+                            color: preview.onSecondary,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 7,
+                        ),
+                        decoration: BoxDecoration(
+                          color: preview.primary,
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text(
+                          'Read',
+                          style: context.komaText.label.copyWith(
+                            color: preview.onPrimary,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               ),
             ),
             const SizedBox(height: 14),
 
-            // Full-spectrum Hue slider bar
-            _HueSliderBar(
-              hue: _hsv.hue,
-              onChanged: (hue) => _updateHsv(_hsv.withHue(hue)),
-            ),
-            const SizedBox(height: 16),
-
-            // Curated quick-pick swatches
+            // 1-tap curated swatches right up front
             SizedBox(
-              height: 36,
+              height: 38,
               child: ListView.separated(
                 scrollDirection: Axis.horizontal,
                 itemCount: _kQuickSwatches.length,
@@ -502,9 +450,9 @@ class _CustomColorPickerSheetState extends State<_CustomColorPickerSheet> {
                       _updateHsv(HSVColor.fromColor(swatch));
                     },
                     child: AnimatedContainer(
-                      duration: const Duration(milliseconds: 160),
-                      width: 34,
-                      height: 34,
+                      duration: const Duration(milliseconds: 140),
+                      width: 36,
+                      height: 36,
                       decoration: BoxDecoration(
                         color: swatch,
                         shape: BoxShape.circle,
@@ -531,7 +479,27 @@ class _CustomColorPickerSheetState extends State<_CustomColorPickerSheet> {
                 },
               ),
             ),
-            const SizedBox(height: 16),
+            const SizedBox(height: 14),
+
+            // 2D Saturation × Value gradient canvas
+            RepaintBoundary(
+              child: _SaturationValuePad(
+                hsv: _hsv,
+                onChanged: (sat, val) => _updateHsv(
+                  _hsv.withSaturation(sat).withValue(val),
+                ),
+              ),
+            ),
+            const SizedBox(height: 14),
+
+            // Full-spectrum Hue slider bar
+            RepaintBoundary(
+              child: _HueSliderBar(
+                hue: _hsv.hue,
+                onChanged: (hue) => _updateHsv(_hsv.withHue(hue)),
+              ),
+            ),
+            const SizedBox(height: 14),
 
             // Bidirectional Hex input field
             TextField(
@@ -546,7 +514,9 @@ class _CustomColorPickerSheetState extends State<_CustomColorPickerSheet> {
                 fontFeatures: const [FontFeature.tabularFigures()],
               ),
               decoration: InputDecoration(
-                labelText: 'Hex color (${_role.label})',
+                labelText: _advancedOpen
+                    ? 'Hex color (${_role.label})'
+                    : 'Hex color',
                 hintText: '#7C4DFF',
                 errorText: _hexError,
                 prefixIcon: Padding(
@@ -570,7 +540,7 @@ class _CustomColorPickerSheetState extends State<_CustomColorPickerSheet> {
             ),
             const SizedBox(height: 14),
 
-            // Tint UI surfaces toggle
+            // Simple 1-tap surface tinting toggle
             Material(
               color: colors.surface,
               shape: RoundedRectangleBorder(
@@ -586,11 +556,11 @@ class _CustomColorPickerSheetState extends State<_CustomColorPickerSheet> {
                 contentPadding:
                     const EdgeInsets.symmetric(horizontal: 14, vertical: 0),
                 title: Text(
-                  'Tint UI surfaces',
+                  'Tint cards & background',
                   style: context.komaText.bodyStrong,
                 ),
                 subtitle: Text(
-                  'Harmonize cards, sheets, and canvas with your accent',
+                  'Automatically blend your color across the UI',
                   style: context.komaText.meta,
                 ),
                 value: _tintSurfaces,
@@ -599,23 +569,131 @@ class _CustomColorPickerSheetState extends State<_CustomColorPickerSheet> {
             ),
             const SizedBox(height: 12),
 
-            // Harmony style selector
-            Text(
-              'Harmony style',
-              style: context.komaText.label.copyWith(color: colors.textMuted),
-            ),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                for (final style in _kHarmonyStyles)
-                  ChoiceChip(
-                    label: Text(style.label),
-                    selected: _paletteStyle == style,
-                    onSelected: (_) => setState(() => _paletteStyle = style),
+            // Collapsible Advanced Colors section (collapsed by default)
+            Material(
+              color: colors.surface,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
+                side: BorderSide(
+                  color: context.komaHairline(const Color(0x16FFFFFF)),
+                ),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  ListTile(
+                    key: const Key('custom_color_advanced_toggle'),
+                    dense: true,
+                    contentPadding:
+                        const EdgeInsets.symmetric(horizontal: 14, vertical: 0),
+                    title: Text(
+                      'Advanced colors',
+                      style: context.komaText.bodyStrong,
+                    ),
+                    subtitle: Text(
+                      (_secondary != null ||
+                              _surface != null ||
+                              _background != null)
+                          ? 'Custom overrides active'
+                          : 'Optional: customize secondary, cards, or background',
+                      style: context.komaText.meta,
+                    ),
+                    trailing: Icon(
+                      _advancedOpen
+                          ? Icons.keyboard_arrow_up_rounded
+                          : Icons.keyboard_arrow_down_rounded,
+                      color: colors.textMuted,
+                    ),
+                    onTap: () {
+                      setState(() {
+                        _advancedOpen = !_advancedOpen;
+                        if (!_advancedOpen && _role != _ColorRole.accent) {
+                          _role = _ColorRole.accent;
+                          _hsv = HSVColor.fromColor(_primary);
+                          _hexError = null;
+                          _syncHexField(_primary);
+                        }
+                      });
+                    },
                   ),
-              ],
+                  if (_advancedOpen) ...[
+                    Divider(
+                      height: 1,
+                      color: context.komaHairline(const Color(0x14FFFFFF)),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 12, 12, 14),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          KomaSegmentedControl<_ColorRole>(
+                            key: const Key('custom_color_role_selector'),
+                            value: _role,
+                            height: 40,
+                            showCheckmark: false,
+                            onChanged: (role) => _selectRole(role, brightness),
+                            segments: [
+                              for (final role in _ColorRole.values)
+                                KomaSegment(value: role, label: role.label),
+                            ],
+                          ),
+                          if (_role != _ColorRole.accent) ...[
+                            const SizedBox(height: 8),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    isRoleCustom
+                                        ? '${_role.label}: custom override'
+                                        : '${_role.label}: auto from accent',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: context.komaText.meta,
+                                  ),
+                                ),
+                                if (isRoleCustom)
+                                  TextButton(
+                                    key: const Key(
+                                        'custom_color_reset_role_button'),
+                                    onPressed: () =>
+                                        _resetActiveRole(brightness),
+                                    style: TextButton.styleFrom(
+                                      minimumSize: const Size(0, 32),
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 10),
+                                    ),
+                                    child: const Text('Reset to auto'),
+                                  ),
+                              ],
+                            ),
+                          ],
+                          const SizedBox(height: 12),
+                          Text(
+                            'Color harmony',
+                            style: context.komaText.label
+                                .copyWith(color: colors.textMuted),
+                          ),
+                          const SizedBox(height: 8),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: [
+                              for (final style in _kHarmonyStyles)
+                                ChoiceChip(
+                                  label: Text(style.label),
+                                  selected: _paletteStyle == style,
+                                  onSelected: (_) =>
+                                      setState(() => _paletteStyle = style),
+                                ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ],
+              ),
             ),
           ],
         ),

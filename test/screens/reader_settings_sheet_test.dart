@@ -351,7 +351,7 @@ void main() {
     final sliderFinder =
         find.byKey(const ValueKey('reader_controls_tap_sensitivity_slider'));
     await tester.ensureVisible(sliderFinder);
-    final labelRect = tester.getRect(find.text('Controls zone'));
+    final labelRect = tester.getRect(find.text('Bar tap sensitivity'));
     final sliderRect = tester.getRect(sliderFinder);
     expect(labelRect.bottom, lessThanOrEqualTo(sliderRect.top));
     expect(labelRect.width, greaterThan(80));

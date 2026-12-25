@@ -115,6 +115,14 @@ Future<void> main() async {
     try {
       final extService = MihonExtensionService.instance;
       await extService.initialize();
+      await mangaPrefs.load();
+      if (mangaPrefs.hasPersistedShowNsfw) {
+        if (extService.showNsfw != mangaPrefs.showNsfw) {
+          await extService.setShowNsfw(mangaPrefs.showNsfw);
+        }
+      } else if (extService.showNsfw) {
+        await mangaPrefs.setShowNsfw(true);
+      }
       unawaited(extService.checkForUpdatesIfDue());
       lastEnabledLanguages = Set<String>.of(extService.enabledLanguages);
       final installed = extService.installed;
@@ -165,9 +173,16 @@ Future<void> main() async {
     if (langsChanged) {
       lastEnabledLanguages = Set<String>.of(currentLangs);
     }
+    final nsfwChanged = extService.showNsfw != mangaPrefs.showNsfw;
+    if (nsfwChanged) {
+      unawaited(mangaPrefs.setShowNsfw(extService.showNsfw));
+    }
     unawaited(catalog.registerExtensionSources(adapters).then((_) {
       if (langsChanged) {
         catalog.notifyExtensionFilterChanged();
+      }
+      if (nsfwChanged) {
+        catalog.notifyMangaPreferencesChanged();
       }
     }).catchError((Object e) {
       debugPrint('Extension source resync failed: $e');
@@ -533,6 +548,7 @@ class _KomaAppState extends State<KomaApp> with WidgetsBindingObserver {
             paletteStyle: t.customPaletteStyle,
           ),
           themeMode: t.mode,
+          themeAnimationDuration: Duration.zero,
           builder: (context, child) {
             final scale = t.fontSize.scaleFactor;
             final content = AppLockOverlay(

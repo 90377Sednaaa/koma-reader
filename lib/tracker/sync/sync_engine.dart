@@ -457,6 +457,7 @@ class SyncEngine {
     int? progress,
     TrackerStatus? status,
     int? scoreRaw,
+    DateTime? startedAt,
     bool fromOutbox = false,
     int? outboxTimestampMs,
   }) async {
@@ -488,19 +489,28 @@ class SyncEngine {
           progress: progress,
           status: status,
           scoreRaw: scoreRaw,
+          startedAt: startedAt,
         );
         // Re-read the latest persisted mapping so concurrent pulls or user
         // status/score edits during a 429/retry sleep are not clobbered.
         final latest = await _mappingFor(uid, mapping.bookmarkKey) ?? mapping;
         var next = latest;
-        if (progress != null && progress > latest.lastPushedProgress) {
-          next = next.copyWith(lastPushedProgress: progress);
+        if (progress != null) {
+          next = next.copyWith(
+            progress: progress > latest.progress ? progress : latest.progress,
+            lastPushedProgress: progress > latest.lastPushedProgress
+                ? progress
+                : latest.lastPushedProgress,
+          );
         }
         if (status != null) {
           next = next.copyWith(statusRaw: anilistStatusFor(status));
         }
         if (scoreRaw != null) {
           next = next.copyWith(score100: scoreRaw.clamp(0, 100).toDouble());
+        }
+        if (startedAt != null && latest.startedAt == null) {
+          next = next.copyWith(startedAt: startedAt);
         }
         await repository.saveMapping(
             uid,
@@ -544,6 +554,25 @@ class SyncEngine {
         ));
     return false;
   }
+
+  /// Combined mutation pushing status, chapter progress, score, and/or start
+  /// date in a single AniList request with the engine's retry/outbox policy.
+  Future<bool> pushEntry({
+    required String uid,
+    required TrackerMangaMapping mapping,
+    TrackerStatus? status,
+    int? progress,
+    int? score100,
+    DateTime? startedAt,
+  }) =>
+      _pushToAniList(
+        uid,
+        mapping,
+        status: status,
+        progress: progress,
+        scoreRaw: score100?.clamp(0, 100),
+        startedAt: startedAt,
+      );
 
   /// Status-only mutation for a mapped title. Status is unordered, so the
   /// monotonic progress guard does not apply here, while sharing the same

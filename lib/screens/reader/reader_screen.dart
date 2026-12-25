@@ -337,6 +337,16 @@ class ReaderScreenState extends State<ReaderScreen>
   /// when a user transitions Tap #2 into a one-handed double-tap-and-drag zoom.
   DateTime? _suppressCanvasTapUntil;
 
+  /// Raw pointer tracking over the reader canvas so aborted swipes, diagonal
+  /// micro-drags, pinch-zooms, and active scrolls never slip past Flutter's
+  /// 18dp touch slop and accidentally reveal the top/bottom bars.
+  final Set<int> _canvasActivePointers = {};
+  int? _canvasPrimaryPointer;
+  Offset? _canvasPointerDownPos;
+  double _canvasPointerMaxDrift = 0.0;
+  bool _canvasPointerMultiTouch = false;
+  bool _canvasPointerHadScroll = false;
+
   final Map<(int, int, int), MangaPageController> _pagedControllers = {};
   final ValueNotifier<bool> _pagedZoomActive = ValueNotifier<bool>(false);
   AnimationController? _pagedZoomAnim;
@@ -4827,6 +4837,7 @@ class ReaderScreenState extends State<ReaderScreen>
       _pagerIdle = false;
       if (notification.dragDetails != null) {
         _userDragging = true;
+        _canvasPointerHadScroll = true;
         if (_mode == ReaderMode.vertical) {
           _verticalUserScrolledSinceMount = true;
           _verticalLandingPending = false;
@@ -4835,6 +4846,9 @@ class ReaderScreenState extends State<ReaderScreen>
         }
       }
       _idleDebounceTimer?.cancel();
+    } else if (notification is ScrollUpdateNotification &&
+        notification.dragDetails != null) {
+      _canvasPointerHadScroll = true;
     } else if (notification is ScrollEndNotification) {
       _userDragging = false;
       _edgeOverscroll = 0;
@@ -4843,6 +4857,7 @@ class ReaderScreenState extends State<ReaderScreen>
       if (notification.direction != ScrollDirection.idle) {
         _pagerIdle = false;
         _userDragging = true;
+        _canvasPointerHadScroll = true;
         if (_mode == ReaderMode.vertical) {
           _verticalUserScrolledSinceMount = true;
           _verticalLandingPending = false;
@@ -5736,8 +5751,8 @@ class ReaderScreenState extends State<ReaderScreen>
   ///  - full-screen load error -> reload the chapter list / page list,
   ///    except taps on the 'Open series page' link which open the
   ///    in-app WebView,
-  ///  - failed page image on the visible page -> reload THAT page (chrome
-  ///    stays up so the reader keeps its bearings),
+  ///  - failed page image on the visible page -> reload THAT page silently
+  ///    without popping open the top/bottom reader bars,
   ///  - tap-paging edge zones (when enabled) -> step forward/back,
   ///  - otherwise -> toggle the top/bottom chrome overlay.
   void _onCanvasTapUp(Offset global) {
@@ -5777,12 +5792,11 @@ class ReaderScreenState extends State<ReaderScreen>
       _handlePop();
       return;
     }
-    // Failed page retry:
+    // Failed page retry (never reveals the top/bottom chrome):
     // 1. Exact hit-test on any visible failed page's retry UI bounds
     for (final page in _pageErrors.toList()) {
       if (_keyContains(_pageRetryContainerKeys[page], global)) {
         _pageErrors.remove(page);
-        _showOverlay();
         unawaited(_retryPage(page));
         return;
       }
@@ -5796,14 +5810,24 @@ class ReaderScreenState extends State<ReaderScreen>
       if (tappedItem.isPage &&
           tappedItem.chapterIndex == _chapterIndex &&
           _pageErrors.remove(tappedItem.pageIndex)) {
-        _showOverlay();
         unawaited(_retryPage(tappedItem.pageIndex));
         return;
       }
     } else if (_isDisplayedSlotPage && _pageErrors.remove(_pageIndex)) {
       // 3. Horizontal paged mode fallback
-      _showOverlay();
       unawaited(_retryPage(_pageIndex));
+      return;
+    }
+
+    // Reject accidental taps coming from short/aborted swipes, diagonal drags,
+    // pinch-zooms, or active pager scrolls so swiping never pops open the bars.
+    // Tighter sensitivity shrinks both the allowed finger drift (6.4..12.0dp,
+    // strictly below Flutter's 18dp touch slop) and the center tap zone.
+    final maxTapDrift = 5.0 + 7.0 * _controlsTapSensitivity;
+    if (_canvasPointerHadScroll ||
+        _canvasPointerMultiTouch ||
+        _userDragging ||
+        _canvasPointerMaxDrift > maxTapDrift) {
       return;
     }
 
@@ -6019,41 +6043,91 @@ class ReaderScreenState extends State<ReaderScreen>
             // nothing happening on every single tap. [_ReaderDoubleTapRecognizer]
             // only joins for taps that could actually become a zoom.
             Positioned.fill(
-              child: RawGestureDetector(
-                key: const ValueKey('reader_gesture_catcher'),
+              child: Listener(
                 behavior: HitTestBehavior.translucent,
-                gestures: <Type, GestureRecognizerFactory>{
-                  TapGestureRecognizer:
-                      GestureRecognizerFactoryWithHandlers<TapGestureRecognizer>(
-                    () => TapGestureRecognizer(debugOwner: this),
-                    (instance) {
-                      instance.onTapUp =
-                          (d) => _onCanvasTapUp(d.globalPosition);
-                    },
-                  ),
-                  LongPressGestureRecognizer:
-                      GestureRecognizerFactoryWithHandlers<
-                          LongPressGestureRecognizer>(
-                    () => LongPressGestureRecognizer(debugOwner: this),
-                    (instance) {
-                      instance.onLongPressStart =
-                          (d) => _onReaderLongPress(d.globalPosition);
-                    },
-                  ),
-                  _ReaderDoubleTapRecognizer: GestureRecognizerFactoryWithHandlers<
-                      _ReaderDoubleTapRecognizer>(
-                    () => _ReaderDoubleTapRecognizer(
-                      isAllowedAt: _allowsDoubleTapZoomAt,
-                      debugOwner: this,
-                    ),
-                    (instance) {
-                      instance.isAllowedAt = _allowsDoubleTapZoomAt;
-                      instance.onDoubleTapDown =
-                          (d) => _pendingDoubleTapPosition = d.globalPosition;
-                      instance.onDoubleTap = _onCanvasDoubleTap;
-                    },
-                  ),
+                onPointerDown: (event) {
+                  final wasEmpty = _canvasActivePointers.isEmpty;
+                  _canvasActivePointers.add(event.pointer);
+                  if (wasEmpty) {
+                    _canvasPrimaryPointer = event.pointer;
+                    _canvasPointerDownPos = event.position;
+                    _canvasPointerMaxDrift = 0.0;
+                    _canvasPointerMultiTouch = false;
+                    _canvasPointerHadScroll = false;
+                  } else {
+                    _canvasPointerMultiTouch = true;
+                  }
                 },
+                onPointerMove: (event) {
+                  if (event.pointer == _canvasPrimaryPointer &&
+                      _canvasPointerDownPos != null) {
+                    final drift =
+                        (event.position - _canvasPointerDownPos!).distance;
+                    if (drift > _canvasPointerMaxDrift) {
+                      _canvasPointerMaxDrift = drift;
+                    }
+                  }
+                },
+                onPointerUp: (event) {
+                  if (event.pointer == _canvasPrimaryPointer &&
+                      _canvasPointerDownPos != null) {
+                    final drift =
+                        (event.position - _canvasPointerDownPos!).distance;
+                    if (drift > _canvasPointerMaxDrift) {
+                      _canvasPointerMaxDrift = drift;
+                    }
+                  }
+                  _canvasActivePointers.remove(event.pointer);
+                  if (_canvasActivePointers.isEmpty) {
+                    _canvasPrimaryPointer = null;
+                    _canvasPointerDownPos = null;
+                  }
+                },
+                onPointerCancel: (event) {
+                  _canvasActivePointers.remove(event.pointer);
+                  if (_canvasActivePointers.isEmpty) {
+                    _canvasPrimaryPointer = null;
+                    _canvasPointerDownPos = null;
+                  }
+                },
+                child: RawGestureDetector(
+                  key: const ValueKey('reader_gesture_catcher'),
+                  behavior: HitTestBehavior.translucent,
+                  gestures: <Type, GestureRecognizerFactory>{
+                    TapGestureRecognizer:
+                        GestureRecognizerFactoryWithHandlers<
+                            TapGestureRecognizer>(
+                      () => TapGestureRecognizer(debugOwner: this),
+                      (instance) {
+                        instance.onTapUp =
+                            (d) => _onCanvasTapUp(d.globalPosition);
+                      },
+                    ),
+                    LongPressGestureRecognizer:
+                        GestureRecognizerFactoryWithHandlers<
+                            LongPressGestureRecognizer>(
+                      () => LongPressGestureRecognizer(debugOwner: this),
+                      (instance) {
+                        instance.onLongPressStart =
+                            (d) => _onReaderLongPress(d.globalPosition);
+                      },
+                    ),
+                    _ReaderDoubleTapRecognizer:
+                        GestureRecognizerFactoryWithHandlers<
+                            _ReaderDoubleTapRecognizer>(
+                      () => _ReaderDoubleTapRecognizer(
+                        isAllowedAt: _allowsDoubleTapZoomAt,
+                        debugOwner: this,
+                      ),
+                      (instance) {
+                        instance.isAllowedAt = _allowsDoubleTapZoomAt;
+                        instance.onDoubleTapDown =
+                            (d) => _pendingDoubleTapPosition = d.globalPosition;
+                        instance.onDoubleTap = _onCanvasDoubleTap;
+                      },
+                    ),
+                  },
+                ),
               ),
             ),
             // Page counter: floats bottom-center above the page body and

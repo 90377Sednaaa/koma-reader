@@ -536,6 +536,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final catalog = context.watch<CatalogProvider>();
+    _feedController.attachCatalog(catalog);
     final source = catalog.primarySource;
     final trending = catalog.homeTrending;
     final sources = catalog.visibleOrderedSources;
@@ -609,6 +610,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   child: HomeSourceSwitcherPill(
                     pinnedFeedCount: customRails.length,
                     onManageFeeds: () => _openManageFeeds(catalog),
+                    onSourceSelected: hasCustomFeeds
+                        ? (sourceId) {
+                            _discoverOpenRequest.value = (
+                              sourceId: sourceId,
+                              feed: SourceFeed.trending,
+                            );
+                            _switchToPage(1);
+                          }
+                        : null,
                   ),
                 ),
                 const _ContinueReadingRail(),

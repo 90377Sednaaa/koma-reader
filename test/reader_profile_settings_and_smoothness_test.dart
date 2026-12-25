@@ -373,6 +373,34 @@ void main() {
       expect(state.debugOverlayVisible, isTrue);
     });
 
+    testWidgets(
+        'short aborted horizontal swipe (< 18dp touch slop) does NOT reveal top and bottom bars',
+        (tester) async {
+      await _pumpReader(tester, {
+        'reader_mode': 'ltr',
+        'reader_tap_paging': false,
+        'reader_controls_tap_sensitivity': 1.0,
+      });
+      final state = tester.state<ReaderScreenState>(find.byType(ReaderScreen));
+      await tester.pump(const Duration(seconds: 4));
+      expect(state.debugOverlayVisible, isFalse);
+
+      // Simulate a 14dp horizontal swipe (under Flutter's 18dp touch slop so
+      // TapGestureRecognizer wins the arena) — drift guard must suppress bars.
+      final gesture = await tester.startGesture(const Offset(200, 400));
+      await tester.pump(const Duration(milliseconds: 16));
+      await gesture.moveBy(const Offset(-14, 0));
+      await tester.pump(const Duration(milliseconds: 16));
+      await gesture.up();
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(state.debugOverlayVisible, isFalse);
+
+      // A genuine stationary center tap still reveals the bars.
+      await tester.tapAt(const Offset(200, 400));
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(state.debugOverlayVisible, isTrue);
+    });
+
     testWidgets('double-tap zoom with No animation snaps immediately',
         (tester) async {
       await _pumpReader(tester, {
