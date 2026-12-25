@@ -80,7 +80,17 @@ class _SplashScreenState extends State<SplashScreen>
   late final AnimationController _ambient = AnimationController(
     vsync: this,
     duration: const Duration(milliseconds: 7000),
-  )..repeat();
+  );
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (MediaQuery.disableAnimationsOf(context)) {
+      if (_ambient.isAnimating) _ambient.stop();
+    } else if (!_ambient.isAnimating) {
+      _ambient.repeat();
+    }
+  }
 
   // --- Top-Left Moon Arc Curves ---
   late final Animation<Offset> _arcTlSlide = Tween<Offset>(

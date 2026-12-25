@@ -67,7 +67,18 @@ class _KomaMorphingLoaderState extends State<KomaMorphingLoader>
   late final AnimationController _controller = AnimationController(
     vsync: this,
     duration: widget.period,
-  )..repeat();
+  );
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final reduced = MediaQuery.disableAnimationsOf(context);
+    if (reduced) {
+      if (_controller.isAnimating) _controller.stop();
+    } else if (!_controller.isAnimating) {
+      _controller.repeat();
+    }
+  }
 
   late List<Morph> _morphs = _buildMorphs();
 

@@ -161,7 +161,7 @@ void main() {
     }
   }
 
-  testWidgets('UpdatesScreen renders mark all read action, split actions and formatted timestamps', (tester) async {
+  testWidgets('UpdatesScreen renders date-grouped Mihon rows, last-updated header, and mark-all-read with undo', (tester) async {
     tester.view.physicalSize = const Size(800, 1400);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -183,6 +183,7 @@ void main() {
     final knownStore = FakeKnownStore();
     final updatesStore = InMemoryUpdatesStore();
 
+    final now = DateTime.now();
     final update = TitleUpdate(
       key: 'wc1',
       title: 'Solo Leveling',
@@ -194,9 +195,28 @@ void main() {
       started: false,
       latestLabel: 'Ch. 100',
       latestIndex: 99,
-      checkedAt: DateTime.now().subtract(const Duration(minutes: 15)),
+      checkedAt: now.subtract(const Duration(minutes: 15)),
+      chapters: [
+        ChapterUpdateEntry(
+          chapterId: 'ch-100',
+          label: 'Chapter 100',
+          chapterNumber: 100,
+          chapterIndex: 99,
+          detectedAt: now.subtract(const Duration(minutes: 15)),
+        ),
+        ChapterUpdateEntry(
+          chapterId: 'ch-99',
+          label: 'Chapter 99',
+          chapterNumber: 99,
+          chapterIndex: 98,
+          detectedAt: now.subtract(const Duration(days: 1)),
+        ),
+      ],
     );
-    await updatesStore.save({'wc1': update});
+    await updatesStore.save(
+      {'wc1': update},
+      lastCheck: now.subtract(const Duration(minutes: 15)),
+    );
 
     final updates = UpdatesProvider(
       readStore: readStore,
@@ -215,19 +235,23 @@ void main() {
     ));
     await settleFrames(tester);
 
-    // Verify top bar mark all read button is present
+    // Top bar actions and Mihon-style last-updated + date headers
     final markAllBtn = find.byIcon(Icons.done_all_rounded);
     expect(markAllBtn, findsOneWidget);
+    expect(find.byKey(const ValueKey('updates_last_updated_label')), findsOneWidget);
+    expect(find.text('Today'), findsOneWidget);
+    expect(find.text('Yesterday'), findsOneWidget);
+    expect(find.text('Chapter 100'), findsOneWidget);
+    expect(find.text('Chapter 99'), findsOneWidget);
 
-    // Verify unstarted copy format: 'Ch. 100 • Not started'
-    expect(find.textContaining('Ch. 100 \u2022 Not started'), findsOneWidget);
-
-    // Verify relative timestamp is shown ('15m ago')
-    expect(find.textContaining('15m ago'), findsOneWidget);
-
-    // The row itself is the only read affordance; the old floating play
-    // shortcut was removed to keep the card calm.
-    expect(find.byIcon(Icons.play_circle_outline_rounded), findsNothing);
+    // No rounded ClipRRect box around Dismissible (prevents swipe black corners)
+    expect(
+      find.ancestor(
+        of: find.byType(Dismissible).first,
+        matching: find.byType(ClipRRect),
+      ),
+      findsNothing,
+    );
 
     // Tapping mark all read button dismisses all and shows SnackBar
     await tester.tap(markAllBtn);
@@ -240,17 +264,18 @@ void main() {
     final undoFinder = find.text('Undo');
     expect(undoFinder, findsOneWidget);
 
-    // Tapping Undo restores it and dismisses the SnackBar immediately
+    // Tapping Undo restores both chapter rows and dismisses the SnackBar immediately
     await tester.tap(find.text('Undo'));
     await tester.pump(const Duration(milliseconds: 350));
     await settleFrames(tester);
 
-    expect(find.text('Marked all as read'), findsNothing);
-    expect(find.textContaining('Solo Leveling'), findsOneWidget);
+    expect(find.text('Marked as read'), findsNothing);
+    expect(find.text('Chapter 100'), findsOneWidget);
+    expect(find.text('Chapter 99'), findsOneWidget);
     expect(updates.all.isNotEmpty, isTrue);
   });
 
-  testWidgets('tapping a card marks the update read and opens the title',
+  testWidgets('tapping an update row opens without clearing the update; only swipe or completion clears it',
       (tester) async {
     tester.view.physicalSize = const Size(800, 1400);
     tester.view.devicePixelRatio = 1;
@@ -273,6 +298,7 @@ void main() {
     final knownStore = FakeKnownStore();
     final updatesStore = InMemoryUpdatesStore();
 
+    final now = DateTime.now();
     final update = TitleUpdate(
       key: 'wc1',
       title: 'Solo Leveling',
@@ -284,7 +310,23 @@ void main() {
       started: true,
       latestLabel: 'Ch. 100',
       latestIndex: 99,
-      checkedAt: DateTime.now().subtract(const Duration(minutes: 15)),
+      checkedAt: now.subtract(const Duration(minutes: 15)),
+      chapters: [
+        ChapterUpdateEntry(
+          chapterId: 'c2',
+          label: 'Chapter 100',
+          chapterNumber: 100,
+          chapterIndex: 99,
+          detectedAt: now.subtract(const Duration(minutes: 15)),
+        ),
+        ChapterUpdateEntry(
+          chapterId: 'c1',
+          label: 'Chapter 99',
+          chapterNumber: 99,
+          chapterIndex: 98,
+          detectedAt: now.subtract(const Duration(minutes: 16)),
+        ),
+      ],
     );
     await updatesStore.save({'wc1': update});
 
@@ -305,14 +347,37 @@ void main() {
     ));
     await settleFrames(tester);
 
+    // Opening the Updates screen immediately clears the tab badge while keeping rows intact.
+    expect(updates.unseenBadgeCount, 0);
+    expect(updates.chapterItems.length, 2);
+
+    // Tapping cover opens detail route WITHOUT clearing the update.
+    await tester.tap(
+      find.byKey(ValueKey('update_cover_${updates.chapterItems.first.dismissKey}')),
+    );
+    await settleFrames(tester);
+    expect(find.text('Detail Mock'), findsOneWidget);
     expect(updates.isRead(update), isFalse);
-    await tester.tap(find.text('Solo Leveling'));
+    expect(updates.chapterItems.length, 2);
+
+    // Return to Updates screen.
+    tester.state<NavigatorState>(find.byType(Navigator)).pop();
     await settleFrames(tester);
 
-    expect(updates.isRead(update), isTrue);
-    expect(updates.all, isEmpty);
+    // Swiping a single chapter clears only that chapter, leaving the sibling visible.
+    await tester.drag(find.text('Chapter 100'), const Offset(-600, 0));
+    await tester.pump(const Duration(milliseconds: 350));
+    await settleFrames(tester);
+    expect(updates.chapterItems.length, 1);
+    expect(updates.chapterItems.first.chapterId, 'c1');
+    expect(find.text('Chapter 99'), findsOneWidget);
+
+    // Finishing the remaining chapter from start to finish auto-clears it too.
+    await updates.clearCompletedChapter('wc1', 'c1');
+    await settleFrames(tester);
+    expect(updates.chapterItems, isEmpty);
+    expect(updates.totalNew, 0);
     expect(knownStore.get('wc1'), 99);
-    expect(find.text('Detail Mock'), findsOneWidget);
   });
 
   testWidgets('Dismissing an update card displays SnackBar with visible action and vanishes on undo', (tester) async {

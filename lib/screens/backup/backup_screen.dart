@@ -30,6 +30,7 @@ import '../../widgets/glass/glass.dart';
 import '../../widgets/koma_morphing_loader.dart';
 import '../../providers/bookmark_provider.dart';
 import '../../providers/tracker_provider.dart';
+import '../../providers/updates_provider.dart';
 import '../../services/backup/auto_backup_service.dart';
 import '../../services/backup/backup_builder.dart';
 import '../../services/backup/backup_codec.dart';
@@ -981,6 +982,12 @@ class _BackupScreenState extends State<BackupScreen> {
     BackupSelection selection = const BackupSelection(),
   }) async {
     final bookmarks = context.read<BookmarkProvider>();
+    UpdatesProvider? updates;
+    try {
+      updates = Provider.of<UpdatesProvider>(context, listen: false);
+    } on ProviderNotFoundException {
+      // No updates provider on this harness.
+    }
     TrackerProvider? tracker;
     try {
       tracker = Provider.of<TrackerProvider>(context, listen: false);
@@ -1107,6 +1114,7 @@ class _BackupScreenState extends State<BackupScreen> {
           ? plan.extensionRepos.toSet().toList()
           : <String>{...existing, ...plan.extensionRepos}.toList();
       await prefs.setStringList(MihonPreferences.reposPrefKey, merged);
+      await MihonExtensionService.instance.reloadRepositories();
     }
     if (plan.mutedUpdates.isNotEmpty) {
       final prefs = await SharedPreferences.getInstance();
@@ -1116,6 +1124,7 @@ class _BackupScreenState extends State<BackupScreen> {
           ? plan.mutedUpdates.toSet().toList()
           : <String>{...existing, ...plan.mutedUpdates}.toList();
       await prefs.setStringList(MutedUpdatesStore.storageKey, merged);
+      await updates?.reloadFromDisk();
     }
     if (plan.libraryDisplayPrefs.isNotEmpty) {
       final restoredPrefs =
@@ -1123,7 +1132,7 @@ class _BackupScreenState extends State<BackupScreen> {
       await restoredPrefs.save();
     }
     if (selection.includeTrackers) {
-      await _restoreTrackerMappings(plan);
+      await _restoreTrackerMappings(plan, tracker);
     }
     if (!mounted) return;
     setState(() => _importNotice = _Notice(
@@ -1136,29 +1145,27 @@ class _BackupScreenState extends State<BackupScreen> {
   }
 
   /// Best-effort mapping restore; a tracking-off build simply skips it.
-  Future<void> _restoreTrackerMappings(RestorePlan plan) async {
-    if (plan.trackerMappings.isEmpty) return;
-    try {
-      final tracker = Provider.of<TrackerProvider>(context, listen: false);
-      final byKey = {for (final b in plan.savedWrites) b.key: b};
-      final mappings = <TrackerMangaMapping>[
-        for (final mapping in plan.trackerMappings)
-          if (byKey[mapping.bookmarkKey] case final b?)
-            TrackerMangaMapping(
-              tracker: mapping.tracker,
-              trackerMangaId: mapping.remoteId,
-              bookmarkKey: b.key,
-              sourceId: b.sourceId,
-              sourceKey: b.sourceKey,
-              titleSnapshot: b.title,
-              coverUrl: b.coverUrl,
-              remoteEntryId: mapping.remoteEntryId,
-            ),
-      ];
-      await tracker.restoreMappings(mappings);
-    } on ProviderNotFoundException {
-      // No tracker on this build/harness: nothing to restore.
-    }
+  Future<void> _restoreTrackerMappings(
+    RestorePlan plan,
+    TrackerProvider? tracker,
+  ) async {
+    if (plan.trackerMappings.isEmpty || tracker == null) return;
+    final byKey = {for (final b in plan.savedWrites) b.key: b};
+    final mappings = <TrackerMangaMapping>[
+      for (final mapping in plan.trackerMappings)
+        if (byKey[mapping.bookmarkKey] case final b?)
+          TrackerMangaMapping(
+            tracker: mapping.tracker,
+            trackerMangaId: mapping.remoteId,
+            bookmarkKey: b.key,
+            sourceId: b.sourceId,
+            sourceKey: b.sourceKey,
+            titleSnapshot: b.title,
+            coverUrl: b.coverUrl,
+            remoteEntryId: mapping.remoteEntryId,
+          ),
+    ];
+    await tracker.restoreMappings(mappings);
   }
 
   ReaderMode? _modeNamed(String name) {

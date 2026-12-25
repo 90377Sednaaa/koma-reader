@@ -2687,19 +2687,40 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
     }
     final bottomInset = (_lockedBottomPadding ?? hardwareBottom) + 90;
 
-    ThemeProvider? themeProvider;
+    bool dynamicCoverTheme = false;
+    CoverPaletteStyle coverPaletteStyle = CoverPaletteStyle.tonalSpot;
+    bool pureBlack = false;
     try {
-      themeProvider = context.watch<ThemeProvider?>();
+      final prefs = context.select<
+          ThemeProvider?,
+          ({bool dynamicCover, CoverPaletteStyle style, bool pureBlack})>(
+        (t) => (
+          dynamicCover: t?.dynamicCoverTheme ?? false,
+          style: t?.coverPaletteStyle ?? CoverPaletteStyle.tonalSpot,
+          pureBlack: t?.pureBlack ?? false,
+        ),
+      );
+      dynamicCoverTheme = prefs.dynamicCover;
+      coverPaletteStyle = prefs.style;
+      pureBlack = prefs.pureBlack;
     } catch (_) {}
+
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final headerIconColor = isDark ? Colors.white : colors.textPrimary;
 
     return CoverThemeScope(
       coverUrl: manga?.coverUrl ?? '',
       cacheKey: bookmarkKey,
-      enabled: themeProvider?.dynamicCoverTheme ?? false,
-      style: themeProvider?.coverPaletteStyle ?? CoverPaletteStyle.tonalSpot,
-      pureBlack: themeProvider?.pureBlack ?? false,
+      enabled: dynamicCoverTheme,
+      style: coverPaletteStyle,
+      pureBlack: pureBlack,
       child: RepaintBoundary(
-      child: Scaffold(
+      child: PopScope(
+        canPop: !_chapterSelecting,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop && _chapterSelecting) _endChapterSelection();
+        },
+        child: Scaffold(
         primary: false,
         resizeToAvoidBottomInset: false,
         backgroundColor: colors.background,
@@ -2778,9 +2799,9 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
                   AppTopBar(
                       title: '',
                       // Compact circular glass back disc centered in a 48dp hit
-                      // target; always white over the blurred cover backdrop.
+                      // target; white over dark backdrops, dark ink in Light mode.
                       backVisualSize: 40,
-                      backIconColor: Colors.white,
+                      backIconColor: headerIconColor,
                       // The detail screen owns its download affordances
                       // (per-chapter badges + the bulk action bar), so the
                       // global queue button would only crowd the top bar.
@@ -2806,9 +2827,9 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
                           icon: Stack(
                             clipBehavior: Clip.none,
                             children: [
-                              const Icon(
+                              Icon(
                                 Icons.tune_rounded,
-                                color: Colors.white,
+                                color: headerIconColor,
                               ),
                               if (chapterView.isFiltered)
                                 Positioned(
@@ -2819,8 +2840,10 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
                                         'chapter_view_active_dot'),
                                     width: 7,
                                     height: 7,
-                                    decoration: const BoxDecoration(
-                                      color: Colors.white,
+                                    decoration: BoxDecoration(
+                                      color: isDark
+                                          ? Colors.white
+                                          : colors.primary,
                                       shape: BoxShape.circle,
                                     ),
                                   ),
@@ -2831,9 +2854,9 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
                           onPressed: _openChapterViewSheet,
                         ),
                         PopupMenuButton<String>(
-                          icon: const Icon(
+                          icon: Icon(
                             Icons.more_vert_rounded,
-                            color: Colors.white,
+                            color: headerIconColor,
                           ),
                           tooltip: 'More actions',
                           shape: RoundedRectangleBorder(
@@ -3519,15 +3542,19 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
                   ),
                   child: Row(
                     children: [
-                      PressableScale(
-                        onTap: _endChapterSelection,
-                        child: SizedBox(
-                          key: const ValueKey('selection_close_button'),
-                          width: 40,
-                          height: 40,
-                          child: Center(
-                            child: Icon(Icons.close_rounded,
-                                size: 22, color: colors.textPrimary),
+                      Tooltip(
+                        message: 'Clear selection',
+                        child: PressableScale(
+                          semanticLabel: 'Clear selection',
+                          onTap: _endChapterSelection,
+                          child: SizedBox(
+                            key: const ValueKey('selection_close_button'),
+                            width: 44,
+                            height: 44,
+                            child: Center(
+                              child: Icon(Icons.close_rounded,
+                                  size: 22, color: colors.textPrimary),
+                            ),
                           ),
                         ),
                       ),
@@ -3624,6 +3651,7 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
             ),
         ],
       ),
+    ),
     ),
   ),
   );

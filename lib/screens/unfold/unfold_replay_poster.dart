@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:cached_network_image/cached_network_image.dart';
+import '../../services/koma_image_caches.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:koma/screens/unfold/unfold_models.dart';
 import 'package:koma/widgets/cover_image.dart';
@@ -484,6 +485,8 @@ class _PosterCoverTile extends StatelessWidget {
               child: coverUrl.isNotEmpty
                   ? CachedNetworkImage(
                       imageUrl: coverUrl,
+                      cacheManager: KomaImageCaches.covers,
+                      memCacheWidth: 320,
                       httpHeaders: headersForCoverUrl(coverUrl),
                       fit: BoxFit.cover,
                       errorWidget: (_, _, _) => const Center(

@@ -150,7 +150,24 @@ class _KomaCircularProgressIndicatorState
     _syncAnimations();
   }
 
+  bool _reducedMotion = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final next = MediaQuery.disableAnimationsOf(context);
+    if (next != _reducedMotion) {
+      _reducedMotion = next;
+    }
+    _syncAnimations();
+  }
+
   void _syncAnimations() {
+    if (_reducedMotion) {
+      if (_spinController.isAnimating) _spinController.stop();
+      if (_waveController.isAnimating) _waveController.stop();
+      return;
+    }
     if (_isIndeterminate) {
       if (!_spinController.isAnimating) {
         _spinController.repeat();
@@ -225,16 +242,17 @@ class _KomaCircularProgressIndicatorState
 
         return SizedBox.square(
           dimension: resolvedSize,
-          child: AnimatedBuilder(
-            animation: Listenable.merge([
-              _spinController,
-              _waveController,
-              _valueController,
-            ]),
-            builder: (context, _) {
-              return CustomPaint(
-                size: Size.square(resolvedSize),
-                painter: _M3ExpressiveCircularPainter(
+          child: RepaintBoundary(
+            child: AnimatedBuilder(
+              animation: Listenable.merge([
+                _spinController,
+                _waveController,
+                _valueController,
+              ]),
+              builder: (context, _) {
+                return CustomPaint(
+                  size: Size.square(resolvedSize),
+                  painter: _M3ExpressiveCircularPainter(
                   value: _isIndeterminate ? null : _currentValue,
                   wavy: widget.wavy,
                   spin: reducedMotion ? 0.0 : _spinController.value,
@@ -249,6 +267,7 @@ class _KomaCircularProgressIndicatorState
                 ),
               );
             },
+            ),
           ),
         );
       },
@@ -524,7 +543,26 @@ class _KomaLinearProgressIndicatorState
     _syncAnimations();
   }
 
+  bool _reducedMotion = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final next = MediaQuery.disableAnimationsOf(context);
+    if (next != _reducedMotion) {
+      _reducedMotion = next;
+    }
+    _syncAnimations();
+  }
+
   void _syncAnimations() {
+    if (_reducedMotion) {
+      if (_indeterminateController.isAnimating) {
+        _indeterminateController.stop();
+      }
+      if (_waveController.isAnimating) _waveController.stop();
+      return;
+    }
     if (_isIndeterminate) {
       if (!_indeterminateController.isAnimating) {
         _indeterminateController.repeat();
@@ -581,16 +619,17 @@ class _KomaLinearProgressIndicatorState
     Widget content = SizedBox(
       height: totalHeight,
       width: double.infinity,
-      child: AnimatedBuilder(
-        animation: Listenable.merge([
-          _indeterminateController,
-          _waveController,
-          _valueController,
-        ]),
-        builder: (context, _) {
-          return CustomPaint(
-            size: Size(double.infinity, totalHeight),
-            painter: _M3ExpressiveLinearPainter(
+      child: RepaintBoundary(
+        child: AnimatedBuilder(
+          animation: Listenable.merge([
+            _indeterminateController,
+            _waveController,
+            _valueController,
+          ]),
+          builder: (context, _) {
+            return CustomPaint(
+              size: Size(double.infinity, totalHeight),
+              painter: _M3ExpressiveLinearPainter(
               value: _isIndeterminate ? null : _currentValue,
               wavy: widget.wavy,
               indeterminateT:
@@ -611,6 +650,7 @@ class _KomaLinearProgressIndicatorState
             ),
           );
         },
+        ),
       ),
     );
 

@@ -183,11 +183,14 @@ object BackgroundUpdateScheduler {
 class BackgroundUpdateJobService : JobService() {
     private var jobScope: CoroutineScope? = null
     private var activeJob: Job? = null
+    @Volatile
+    private var stoppedBySystem = false
 
     override fun onStartJob(params: JobParameters?): Boolean {
         val nowMs = System.currentTimeMillis()
         BackgroundUpdateScheduler.recordPendingTrigger(applicationContext, nowMs)
 
+        stoppedBySystem = false
         activeJob?.cancel()
         jobScope?.cancel()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -213,13 +216,16 @@ class BackgroundUpdateJobService : JobService() {
             } catch (t: Throwable) {
                 Log.w("KomaBgUpdates", "Headless background update sweep failed", t)
             } finally {
-                jobFinished(params, false)
+                if (!stoppedBySystem) {
+                    jobFinished(params, false)
+                }
             }
         }
         return true
     }
 
     override fun onStopJob(params: JobParameters?): Boolean {
+        stoppedBySystem = true
         activeJob?.cancel()
         activeJob = null
         jobScope?.cancel()

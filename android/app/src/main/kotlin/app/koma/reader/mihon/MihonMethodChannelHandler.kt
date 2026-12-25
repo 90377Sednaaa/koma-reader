@@ -539,7 +539,7 @@ class MihonMethodChannelHandler(
                             safeReply.success(existingImageUrl)
                             return@launch
                         }
-                        if (sourceId == null || pageUrl.isBlank()) {
+                        if (sourceId <= 0L || pageUrl.isBlank()) {
                             safeReply.error("INVALID_ARGS", "sourceId and url are required")
                             return@launch
                         }
@@ -576,7 +576,7 @@ class MihonMethodChannelHandler(
                     "evictPageUrl" -> {
                         val sourceId = getSourceId(call)
                         val pageUrl = call.argument<String>("url") ?: ""
-                        if (sourceId != null && pageUrl.isNotBlank()) {
+                        if (sourceId > 0L && pageUrl.isNotBlank()) {
                             resolvedPageUrlCache.evict("$sourceId:$pageUrl")
                         }
                         safeReply.success(true)
@@ -587,7 +587,7 @@ class MihonMethodChannelHandler(
                         val forceRefresh = call.argument<Boolean>("forceRefresh") ?: false
                         @Suppress("UNCHECKED_CAST")
                         val rawPages = call.argument<List<Map<String, Any?>>>("pages")
-                        if (sourceId == null) {
+                        if (sourceId <= 0L) {
                             safeReply.error("INVALID_ARGS", "sourceId is required")
                             return@launch
                         }
@@ -932,7 +932,7 @@ class MihonMethodChannelHandler(
 
                     "getSourcePreferences" -> {
                         val sourceId = getSourceId(call)
-                        if (sourceId == null) {
+                        if (sourceId <= 0L) {
                             safeReply.success(emptyList<Map<String, Any?>>())
                             return@launch
                         }
@@ -953,7 +953,7 @@ class MihonMethodChannelHandler(
                         val sourceId = getSourceId(call)
                         val key = call.argument<String>("key")
                         val value = call.argument<Any>("value")
-                        if (sourceId == null || key.isNullOrBlank()) {
+                        if (sourceId <= 0L || key.isNullOrBlank()) {
                             safeReply.success(false)
                             return@launch
                         }

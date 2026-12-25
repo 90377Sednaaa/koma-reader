@@ -116,29 +116,44 @@ class _VerticalSlotTrackerState extends State<_VerticalSlotTracker> {
 }
 
 class _RoundIconButton extends StatelessWidget {
-  const _RoundIconButton({super.key, this.icon, required this.onTap, this.child})
-      : assert(icon != null || child != null,
+  const _RoundIconButton({
+    super.key,
+    this.icon,
+    required this.onTap,
+    this.child,
+    this.semanticLabel,
+  }) : assert(icon != null || child != null,
             'Provide either an icon or a custom child.');
 
   final IconData? icon;
   final VoidCallback onTap;
   final Widget? child;
+  final String? semanticLabel;
 
   @override
   Widget build(BuildContext context) {
-    return Material(
+    final button = Material(
       color: Colors.white.withValues(alpha: 0.14),
       shape: const CircleBorder(),
       child: InkWell(
         customBorder: const CircleBorder(),
         onTap: onTap,
         child: SizedBox(
-          width: 40,
-          height: 40,
+          width: 44,
+          height: 44,
           child: Center(
             child: child ?? Icon(icon, size: 20, color: Colors.white),
           ),
         ),
+      ),
+    );
+    if (semanticLabel == null || semanticLabel!.isEmpty) return button;
+    return Semantics(
+      button: true,
+      label: semanticLabel,
+      child: Tooltip(
+        message: semanticLabel!,
+        child: button,
       ),
     );
   }
@@ -355,8 +370,11 @@ class _ReaderErrorButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      constraints: const BoxConstraints(minHeight: 44),
+    return Semantics(
+      button: true,
+      label: label,
+      child: Container(
+        constraints: const BoxConstraints(minHeight: 44),
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
       decoration: BoxDecoration(
         color: backgroundColor,
@@ -380,6 +398,7 @@ class _ReaderErrorButton extends StatelessWidget {
             ),
           ),
         ],
+      ),
       ),
     );
   }

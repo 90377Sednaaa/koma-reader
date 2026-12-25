@@ -99,6 +99,36 @@ class UpdateNotificationService {
     }
   }
 
+  /// Drains queued "Mark read" and "Download" quick actions tapped on grouped
+  /// Android update notifications while Flutter was paused or terminated.
+  Future<({List<String> markRead, List<String> download})>
+      consumePendingNotificationActions() async {
+    if (!_isSupported) return (markRead: const <String>[], download: const <String>[]);
+    try {
+      final raw = await _channel.invokeMethod<Map<Object?, Object?>>(
+        'consumePendingNotificationActions',
+      );
+      if (raw == null) {
+        return (markRead: const <String>[], download: const <String>[]);
+      }
+      final markRead = (raw['markRead'] as List?)
+              ?.whereType<String>()
+              .where((s) => s.isNotEmpty)
+              .toList(growable: false) ??
+          const <String>[];
+      final download = (raw['download'] as List?)
+              ?.whereType<String>()
+              .where((s) => s.isNotEmpty)
+              .toList(growable: false) ??
+          const <String>[];
+      return (markRead: markRead, download: download);
+    } on MissingPluginException {
+      return (markRead: const <String>[], download: const <String>[]);
+    } on PlatformException {
+      return (markRead: const <String>[], download: const <String>[]);
+    }
+  }
+
   /// Posts a grouped OS notification when installed extensions have updates ready.
   Future<bool> showExtensionUpdates(List<String> extensionNames) async {
     final valid = extensionNames

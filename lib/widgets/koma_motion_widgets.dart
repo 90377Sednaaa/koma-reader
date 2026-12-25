@@ -138,28 +138,27 @@ class _KomaSpringPresenceState extends State<KomaSpringPresence>
     }
     return IgnorePointer(
       ignoring: !widget.visible,
-      child: AnimatedBuilder(
-        animation: Listenable.merge([_spatial, _effects]),
-        builder: (context, child) {
-          final spatial = _spatial.value;
-          final opacity = _effects.value.clamp(0.0, 1.0);
-          final dx = widget.slideOffset.dx * (1.0 - spatial);
-          final dy = widget.slideOffset.dy * (1.0 - spatial);
-          final scale = widget.initialScale +
-              (1.0 - widget.initialScale) * spatial;
+      child: FadeTransition(
+        opacity: _effects,
+        child: AnimatedBuilder(
+          animation: _spatial,
+          builder: (context, child) {
+            final spatial = _spatial.value;
+            final dx = widget.slideOffset.dx * (1.0 - spatial);
+            final dy = widget.slideOffset.dy * (1.0 - spatial);
+            final scale = widget.initialScale +
+                (1.0 - widget.initialScale) * spatial;
 
-          return Opacity(
-            opacity: opacity,
-            child: FractionalTranslation(
+            return FractionalTranslation(
               translation: Offset(dx, dy),
               child: Transform.scale(
                 scale: scale,
                 child: child,
               ),
-            ),
-          );
-        },
-        child: widget.child,
+            );
+          },
+          child: widget.child,
+        ),
       ),
     );
   }

@@ -2,8 +2,8 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:math';
 
-import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/bookmark.dart';
 import '../models/chapter.dart';
@@ -20,6 +20,117 @@ import '../services/update_sweep_cursor.dart';
 import '../services/updates_store.dart';
 import '../services/metadata/manga_metadata_service.dart';
 
+/// A single newly published chapter detected during a library update sweep.
+class ChapterUpdateEntry {
+  const ChapterUpdateEntry({
+    required this.chapterId,
+    required this.label,
+    this.chapterNumber = 0,
+    required this.chapterIndex,
+    required this.detectedAt,
+    this.publishedAt,
+    this.scanlator,
+    this.memo,
+  });
+
+  final String chapterId;
+  final String label;
+  final double chapterNumber;
+  final int chapterIndex;
+  final DateTime detectedAt;
+  final DateTime? publishedAt;
+  final String? scanlator;
+  final String? memo;
+
+  /// Reconstructs a [Chapter] for direct downloading or reader launching.
+  Chapter toChapter() => Chapter(
+        id: chapterId,
+        number: chapterNumber,
+        title: label,
+        publishedAt: publishedAt,
+        scanlator: scanlator,
+        memo: memo,
+      );
+
+  /// Formats a human-readable Mihon-style chapter label (e.g.
+  /// `Chapter 15: Unchanging Feelings` or `Chapter 79.2`).
+  static String formatChapterLabel(Chapter ch) {
+    final trimmed = ch.title?.trim() ?? '';
+    if (trimmed.isNotEmpty) {
+      if (ch.number > 0) {
+        final lower = trimmed.toLowerCase();
+        final numStr = Chapter.formatNumber(ch.number);
+        final startsWithMarker = lower.startsWith('ch') ||
+            lower.startsWith('#') ||
+            lower.startsWith(numStr);
+        if (!startsWithMarker) {
+          return 'Chapter $numStr: $trimmed';
+        }
+      }
+      return trimmed;
+    }
+    if (ch.number > 0) {
+      return 'Chapter ${Chapter.formatNumber(ch.number)}';
+    }
+    return ch.label;
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': chapterId,
+        'label': label,
+        'number': chapterNumber,
+        'index': chapterIndex,
+        'detectedAtMs': detectedAt.millisecondsSinceEpoch,
+        if (publishedAt != null)
+          'publishedAtMs': publishedAt!.millisecondsSinceEpoch,
+        if (scanlator != null && scanlator!.isNotEmpty) 'scanlator': scanlator,
+        if (memo != null && memo!.isNotEmpty) 'memo': memo,
+      };
+
+  factory ChapterUpdateEntry.fromJson(Map<String, dynamic> json) {
+    final detectedMs = (json['detectedAtMs'] as num?)?.toInt() ?? 0;
+    final publishedMs = (json['publishedAtMs'] as num?)?.toInt();
+    return ChapterUpdateEntry(
+      chapterId: json['id'] as String? ?? '',
+      label: json['label'] as String? ?? '',
+      chapterNumber: (json['number'] as num?)?.toDouble() ?? 0,
+      chapterIndex: (json['index'] as num?)?.toInt() ?? 0,
+      detectedAt: detectedMs > 0
+          ? DateTime.fromMillisecondsSinceEpoch(detectedMs)
+          : DateTime.now(),
+      publishedAt: publishedMs != null && publishedMs > 0
+          ? DateTime.fromMillisecondsSinceEpoch(publishedMs)
+          : null,
+      scanlator: json['scanlator'] as String?,
+      memo: json['memo'] as String?,
+    );
+  }
+}
+
+/// One row in the Mihon-style per-chapter Updates feed.
+class ChapterUpdateItem {
+  const ChapterUpdateItem({
+    required this.titleUpdate,
+    required this.chapter,
+    this.isLegacyAggregate = false,
+  });
+
+  final TitleUpdate titleUpdate;
+  final ChapterUpdateEntry chapter;
+
+  /// True when synthesized from a persisted [TitleUpdate] that predates
+  /// per-chapter storage (`titleUpdate.chapters` is empty).
+  final bool isLegacyAggregate;
+
+  String get bookmarkKey => titleUpdate.key;
+  String get chapterId => chapter.chapterId;
+
+  /// Stable dismiss key for [Dismissible] and [NotificationReadStore].
+  String get dismissKey => isLegacyAggregate
+      ? NotificationReadStore.key(titleUpdate.key, titleUpdate.latestIndex)
+      : UpdatesProvider.chapterReadKey(titleUpdate.key, chapter.chapterId);
+}
+
 /// One followed title's update status relative to its publish baseline.
 class TitleUpdate {
   const TitleUpdate({
@@ -34,6 +145,7 @@ class TitleUpdate {
     required this.latestLabel,
     required this.latestIndex,
     required this.checkedAt,
+    this.chapters = const [],
   });
 
   final String key;
@@ -57,6 +169,33 @@ class TitleUpdate {
   final int latestIndex;
   final DateTime checkedAt;
 
+  /// Newly published chapter entries saved for the per-chapter Updates feed
+  /// (newest first). Empty for legacy aggregate rows.
+  final List<ChapterUpdateEntry> chapters;
+
+  TitleUpdate copyWith({
+    int? newCount,
+    bool? started,
+    String? latestLabel,
+    int? latestIndex,
+    DateTime? checkedAt,
+    List<ChapterUpdateEntry>? chapters,
+  }) =>
+      TitleUpdate(
+        key: key,
+        title: title,
+        coverUrl: coverUrl,
+        malId: malId,
+        sourceId: sourceId,
+        sourceKey: sourceKey,
+        newCount: newCount ?? this.newCount,
+        started: started ?? this.started,
+        latestLabel: latestLabel ?? this.latestLabel,
+        latestIndex: latestIndex ?? this.latestIndex,
+        checkedAt: checkedAt ?? this.checkedAt,
+        chapters: chapters ?? this.chapters,
+      );
+
   Map<String, dynamic> toJson() => {
         'key': key,
         'title': title,
@@ -69,23 +208,40 @@ class TitleUpdate {
         'latestLabel': latestLabel,
         'latestIndex': latestIndex,
         'checkedAt': checkedAt.toIso8601String(),
+        if (chapters.isNotEmpty)
+          'chapters': [for (final c in chapters) c.toJson()],
       };
 
-  factory TitleUpdate.fromJson(Map<String, dynamic> json) => TitleUpdate(
-        key: json['key'] as String? ?? '',
-        title: json['title'] as String? ?? '',
-        coverUrl: json['coverUrl'] as String? ?? '',
-        malId: (json['malId'] as num?)?.toInt() ?? 0,
-        sourceId: json['sourceId'] as String? ?? '',
-        sourceKey: json['sourceKey'] as String? ?? '',
-        newCount: (json['newCount'] as num?)?.toInt() ?? 0,
-        started: json['started'] as bool? ?? false,
-        latestLabel: json['latestLabel'] as String? ?? '',
-        latestIndex: (json['latestIndex'] as num?)?.toInt() ?? 0,
-        checkedAt: json['checkedAt'] != null
-            ? DateTime.tryParse(json['checkedAt'] as String) ?? DateTime.now()
-            : DateTime.now(),
-      );
+  factory TitleUpdate.fromJson(Map<String, dynamic> json) {
+    final rawChapters = json['chapters'];
+    final parsedChapters = <ChapterUpdateEntry>[];
+    if (rawChapters is List) {
+      for (final item in rawChapters) {
+        if (item is Map<String, dynamic>) {
+          final entry = ChapterUpdateEntry.fromJson(item);
+          if (entry.chapterId.isNotEmpty) {
+            parsedChapters.add(entry);
+          }
+        }
+      }
+    }
+    return TitleUpdate(
+      key: json['key'] as String? ?? '',
+      title: json['title'] as String? ?? '',
+      coverUrl: json['coverUrl'] as String? ?? '',
+      malId: (json['malId'] as num?)?.toInt() ?? 0,
+      sourceId: json['sourceId'] as String? ?? '',
+      sourceKey: json['sourceKey'] as String? ?? '',
+      newCount: (json['newCount'] as num?)?.toInt() ?? 0,
+      started: json['started'] as bool? ?? false,
+      latestLabel: json['latestLabel'] as String? ?? '',
+      latestIndex: (json['latestIndex'] as num?)?.toInt() ?? 0,
+      checkedAt: json['checkedAt'] != null
+          ? DateTime.tryParse(json['checkedAt'] as String) ?? DateTime.now()
+          : DateTime.now(),
+      chapters: parsedChapters,
+    );
+  }
 }
 
 /// Checks every followed (bookmarked) title against its own stored
@@ -257,9 +413,27 @@ class UpdatesProvider extends ChangeNotifier {
   /// cleared/visited or muted.
   int newCountFor(String key) {
     final update = _updates[key];
-    if (update == null || update.newCount <= 0) return 0;
+    if (update == null) return 0;
     if (isMuted(key) || isRead(update)) return 0;
+    return _activeNewCountOf(update);
+  }
+
+  /// Active unread chapter count for [update] (respecting per-chapter
+  /// dismissals when per-chapter entries are stored).
+  int _activeNewCountOf(TitleUpdate update) {
+    if (isRead(update)) return 0;
+    if (update.chapters.isNotEmpty) {
+      return _visibleChaptersOf(update).length;
+    }
     return update.newCount;
+  }
+
+  List<ChapterUpdateEntry> _visibleChaptersOf(TitleUpdate update) {
+    if (isRead(update) || update.chapters.isEmpty) return const [];
+    return [
+      for (final c in update.chapters)
+        if (!_reads.contains(chapterReadKey(update.key, c.chapterId))) c,
+    ];
   }
 
   /// Timestamp of the last recorded chapter update check for [key].
@@ -275,15 +449,79 @@ class UpdatesProvider extends ChangeNotifier {
   int get totalNewTitlesCount {
     if (_totalNewTitlesRevision != _revision) {
       _totalNewTitlesCache = _updates.values
-          .where((u) => u.newCount > 0 && !isMuted(u.key) && !isRead(u))
+          .where((u) => !isMuted(u.key) && _activeNewCountOf(u) > 0)
           .length;
       _totalNewTitlesRevision = _revision;
     }
     return _totalNewTitlesCache;
   }
 
-  /// Marks any unseen update notification for [key] as read (e.g. when the
-  /// user opens that title's detail page from Library).
+  static const String _lastTabSeenPrefKey = 'last_updates_tab_seen_ms';
+  static const int maxStoredChaptersPerTitle = 50;
+
+  DateTime? _lastTabSeenAt;
+  bool _lastTabSeenLoaded = false;
+
+  int _unseenBadgeRevision = -1;
+  int _unseenBadgeCache = 0;
+
+  /// Badge count for the Updates navigation tab.
+  ///
+  /// Clears immediately to `0` when [markTabVisited] is called (leaving the
+  /// chapter rows intact in the Updates feed), and rises again only when newer
+  /// chapters arrive after that visit.
+  int get unseenBadgeCount {
+    if (_unseenBadgeRevision != _revision) {
+      final seenAt = _lastTabSeenAt;
+      var count = 0;
+      for (final u in _updates.values) {
+        if (isMuted(u.key)) continue;
+        final activeCount = _activeNewCountOf(u);
+        if (activeCount <= 0) continue;
+        if (seenAt == null) {
+          count++;
+          continue;
+        }
+        final newestAt = u.chapters.isNotEmpty
+            ? _visibleChaptersOf(u)
+                .map((c) => c.detectedAt)
+                .reduce((a, b) => a.isAfter(b) ? a : b)
+            : u.checkedAt;
+        if (newestAt.isAfter(seenAt)) {
+          count++;
+        }
+      }
+      _unseenBadgeCache = count;
+      _unseenBadgeRevision = _revision;
+    }
+    return _unseenBadgeCache;
+  }
+
+  /// Marks the Updates tab as visited: clears the nav-bar badge and cancels
+  /// any active Android OS update notifications without removing saved rows.
+  Future<void> markTabVisited() async {
+    var marker = DateTime.now();
+    for (final u in _updates.values) {
+      if (u.checkedAt.isAfter(marker)) marker = u.checkedAt;
+      for (final c in u.chapters) {
+        if (c.detectedAt.isAfter(marker)) marker = c.detectedAt;
+      }
+    }
+    _lastTabSeenAt = marker;
+    _lastTabSeenLoaded = true;
+    notifyListeners();
+    unawaited(_notificationService.cancel());
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setInt(_lastTabSeenPrefKey, marker.millisecondsSinceEpoch);
+    } catch (_) {}
+  }
+
+  /// Per-chapter dismiss key stored in [NotificationReadStore].
+  static String chapterReadKey(String bookmarkKey, String chapterId) =>
+      'ch:$bookmarkKey:$chapterId';
+
+  /// Marks any unseen update notification for [key] as read.
   Future<void> markReadByKey(String key) async {
     final update = _updates[key];
     if (update == null || isRead(update)) return;
@@ -362,6 +600,8 @@ class UpdatesProvider extends ChangeNotifier {
     if (_checking) return;
     await _known.reload();
     _knownLoaded = true;
+    await _muted.reload();
+    _mutedLoaded = true;
     await _updatesStore.load();
     final rows = await _errorStore.loadAll();
     _persistentErrors
@@ -398,6 +638,16 @@ class UpdatesProvider extends ChangeNotifier {
             ..addEntries(rows.map((e) => MapEntry(e.bookmarkKey, e)));
           _errorsLoaded = true;
         }),
+      if (!_lastTabSeenLoaded)
+        SharedPreferences.getInstance().then((prefs) {
+          final ms = prefs.getInt(_lastTabSeenPrefKey);
+          if (ms != null && ms > 0) {
+            _lastTabSeenAt = DateTime.fromMillisecondsSinceEpoch(ms);
+          }
+          _lastTabSeenLoaded = true;
+        }).catchError((Object _) {
+          _lastTabSeenLoaded = true;
+        }),
     ]);
     if (loadUpdates) {
       _lastCheck = _updatesStore.lastCheck;
@@ -424,11 +674,110 @@ class UpdatesProvider extends ChangeNotifier {
   Future<void> markRead(TitleUpdate update) async {
     final readKey = readKeyOf(update);
     if (_reads.contains(readKey)) return;
-    final persisted = _reads.markRead(readKey);
+    final chapterKeys = [
+      for (final c in update.chapters) chapterReadKey(update.key, c.chapterId),
+    ];
+    final persisted = chapterKeys.isEmpty
+        ? _reads.markRead(readKey)
+        : _reads.markAllRead([readKey, ...chapterKeys]);
     final baselinePut = _raiseBaseline(update);
     notifyListeners();
     await persisted;
     await baselinePut;
+  }
+
+  /// Dismisses a single chapter row from the Updates feed (explicit swipe).
+  ///
+  /// When the last visible chapter of a title is dismissed, also acknowledges
+  /// the title-level baseline so subsequent sweeps stay quiet until a newer
+  /// chapter lands.
+  Future<void> dismissChapterUpdate(ChapterUpdateItem item) async {
+    if (item.isLegacyAggregate) {
+      await markRead(item.titleUpdate);
+      return;
+    }
+    final key = item.bookmarkKey;
+    final current = _updates[key] ?? item.titleUpdate;
+    final chKey = chapterReadKey(key, item.chapterId);
+    if (_reads.contains(chKey)) return;
+
+    final persisted = _reads.markRead(chKey);
+    final remaining = _visibleChaptersOf(current);
+    Future<void>? titleReadFut;
+    Future<void>? baselineFut;
+    if (remaining.isEmpty) {
+      titleReadFut = _reads.markRead(readKeyOf(current));
+      baselineFut = _raiseBaseline(current);
+    }
+    notifyListeners();
+    await persisted;
+    if (titleReadFut != null) await titleReadFut;
+    if (baselineFut != null) await baselineFut;
+  }
+
+  /// Restores a previously swiped chapter row (Undo snackbar).
+  Future<void> restoreChapterUpdate(ChapterUpdateItem item) async {
+    if (item.isLegacyAggregate) {
+      await unmarkRead(item.titleUpdate);
+      return;
+    }
+    final key = item.bookmarkKey;
+    final current = _updates[key] ?? item.titleUpdate;
+    final chKey = chapterReadKey(key, item.chapterId);
+    await _reads.unmarkRead(chKey);
+    final titleKey = readKeyOf(current);
+    if (_reads.contains(titleKey)) {
+      await _reads.unmarkRead(titleKey);
+      final prevBaseline = current.latestIndex - current.newCount;
+      if (prevBaseline >= 0) {
+        await _known.put(key, prevBaseline);
+      }
+    }
+    notifyListeners();
+  }
+
+  /// Automatically removes a chapter from the Updates feed once the reader
+  /// finishes reading it from start to finish (or marks it read).
+  Future<void> clearCompletedChapter(
+    String bookmarkKey,
+    String chapterId,
+  ) async {
+    if (bookmarkKey.isEmpty || chapterId.isEmpty) return;
+    await _ensureLoaded();
+    final current = _updates[bookmarkKey];
+    if (current == null || current.chapters.isEmpty) return;
+    final idx = current.chapters.indexWhere((c) => c.chapterId == chapterId);
+    if (idx < 0) return;
+
+    final chKey = chapterReadKey(bookmarkKey, chapterId);
+    final nextChapters = [
+      for (final c in current.chapters)
+        if (c.chapterId != chapterId) c,
+    ];
+    final nextVisibleCount = nextChapters
+        .where((c) => !_reads.contains(chapterReadKey(bookmarkKey, c.chapterId)))
+        .length;
+    final updated = current.copyWith(
+      newCount: nextVisibleCount,
+      chapters: nextChapters,
+    );
+    _updates[bookmarkKey] = updated;
+
+    final readFut = _reads.markRead(chKey);
+    Future<void>? titleReadFut;
+    Future<void>? baselineFut;
+    if (nextVisibleCount == 0) {
+      titleReadFut = _reads.markRead(readKeyOf(updated));
+      baselineFut = _raiseBaseline(updated);
+    }
+    notifyListeners();
+    await readFut;
+    if (titleReadFut != null) await titleReadFut;
+    if (baselineFut != null) await baselineFut;
+    await _updatesStore.upsertOne(updated, lastCheck: _lastCheck);
+    if (totalNew == 0) {
+      unawaited(_notificationService.cancel());
+    }
   }
 
   /// Dismisses all unread update notifications and persists read state immediately.
@@ -441,6 +790,9 @@ class UpdatesProvider extends ChangeNotifier {
     final baselines = <String, int>{};
     for (final u in unread) {
       keys.add(readKeyOf(u));
+      for (final c in u.chapters) {
+        keys.add(chapterReadKey(u.key, c.chapterId));
+      }
       final current = _known.get(u.key);
       if (current == null || current < u.latestIndex) {
         baselines[u.key] = u.latestIndex;
@@ -457,6 +809,9 @@ class UpdatesProvider extends ChangeNotifier {
   Future<void> unmarkRead(TitleUpdate update) async {
     final readKey = readKeyOf(update);
     await _reads.unmarkRead(readKey);
+    for (final c in update.chapters) {
+      await _reads.unmarkRead(chapterReadKey(update.key, c.chapterId));
+    }
     final prevBaseline = update.latestIndex - update.newCount;
     if (prevBaseline >= 0) {
       await _known.put(update.key, prevBaseline);
@@ -503,8 +858,8 @@ class UpdatesProvider extends ChangeNotifier {
   int get totalNew {
     if (_totalNewRevision != _revision) {
       _totalNewCache = _updates.values
-          .where((u) => !isMuted(u.key) && !isRead(u) && u.newCount > 0)
-          .fold(0, (sum, u) => sum + u.newCount);
+          .where((u) => !isMuted(u.key) && !isRead(u))
+          .fold(0, (sum, u) => sum + _activeNewCountOf(u));
       _totalNewRevision = _revision;
     }
     return _totalNewCache;
@@ -515,16 +870,127 @@ class UpdatesProvider extends ChangeNotifier {
       // Muted rows stay listed (bell-off, never counted) so the mute can
       // be undone from this screen; the sweep never refreshes them.
       final list = _updates.values
-          .where((u) => !isRead(u) && (u.newCount > 0 || isMuted(u.key)))
+          .where((u) =>
+              !isRead(u) && (_activeNewCountOf(u) > 0 || isMuted(u.key)))
           .toList()
         ..sort((a, b) {
-          final byCount = b.newCount.compareTo(a.newCount);
+          final byCount =
+              _activeNewCountOf(b).compareTo(_activeNewCountOf(a));
           return byCount != 0 ? byCount : a.title.compareTo(b.title);
         });
       _allCache = _stableList(_allCache, List.unmodifiable(list));
       _allRevision = _revision;
     }
     return _allCache;
+  }
+
+  int _chapterItemsRevision = -1;
+  List<ChapterUpdateItem> _chapterItemsCache = const [];
+
+  /// Per-chapter Mihon-style Updates feed, sorted newest-first by detection
+  /// day/time, then descending chapter index within the same title.
+  List<ChapterUpdateItem> get chapterItems {
+    if (_chapterItemsRevision != _revision) {
+      final list = <ChapterUpdateItem>[];
+      for (final u in _updates.values) {
+        if (isRead(u)) continue;
+        final visible = _visibleChaptersOf(u);
+        if (visible.isNotEmpty) {
+          for (final ch in visible) {
+            list.add(ChapterUpdateItem(titleUpdate: u, chapter: ch));
+          }
+        } else if (u.chapters.isEmpty && (u.newCount > 0 || isMuted(u.key))) {
+          // Legacy pre-v9 aggregate row (or muted row with no chapter entries).
+          list.add(
+            ChapterUpdateItem(
+              titleUpdate: u,
+              chapter: ChapterUpdateEntry(
+                chapterId: '',
+                label: u.latestLabel.isNotEmpty ? u.latestLabel : 'New chapter',
+                chapterIndex: u.latestIndex,
+                detectedAt: u.checkedAt,
+              ),
+              isLegacyAggregate: true,
+            ),
+          );
+        }
+      }
+      list.sort((a, b) {
+        final dayA = DateTime(
+          a.chapter.detectedAt.year,
+          a.chapter.detectedAt.month,
+          a.chapter.detectedAt.day,
+        );
+        final dayB = DateTime(
+          b.chapter.detectedAt.year,
+          b.chapter.detectedAt.month,
+          b.chapter.detectedAt.day,
+        );
+        final byDay = dayB.compareTo(dayA);
+        if (byDay != 0) return byDay;
+        final byTime = b.chapter.detectedAt.compareTo(a.chapter.detectedAt);
+        if (byTime != 0) return byTime;
+        final byTitle = a.titleUpdate.title.compareTo(b.titleUpdate.title);
+        if (byTitle != 0) return byTitle;
+        return b.chapter.chapterIndex.compareTo(a.chapter.chapterIndex);
+      });
+      _chapterItemsCache = List.unmodifiable(list);
+      _chapterItemsRevision = _revision;
+    }
+    return _chapterItemsCache;
+  }
+
+  List<ChapterUpdateEntry> _mergeDiscoveredChapters({
+    required String bookmarkKey,
+    required TitleUpdate? prev,
+    required List<Chapter> chapters,
+    required int? known,
+    required Set<String> completedIds,
+    required DateTime now,
+  }) {
+    final byId = <String, ChapterUpdateEntry>{};
+    if (prev != null && !isRead(prev)) {
+      for (final existing in prev.chapters) {
+        if (existing.chapterId.isEmpty) continue;
+        if (completedIds.contains(existing.chapterId)) continue;
+        if (_reads.contains(chapterReadKey(bookmarkKey, existing.chapterId))) {
+          continue;
+        }
+        byId[existing.chapterId] = existing;
+      }
+    }
+    if (known != null && chapters.length - 1 > known) {
+      final start = (known + 1).clamp(0, chapters.length);
+      for (var i = start; i < chapters.length; i++) {
+        final ch = chapters[i];
+        if (ch.id.isEmpty) continue;
+        if (completedIds.contains(ch.id)) continue;
+        if (_reads.contains(chapterReadKey(bookmarkKey, ch.id))) continue;
+        byId.putIfAbsent(
+          ch.id,
+          () => ChapterUpdateEntry(
+            chapterId: ch.id,
+            label: ChapterUpdateEntry.formatChapterLabel(ch),
+            chapterNumber: ch.number,
+            chapterIndex: i,
+            detectedAt: now,
+            publishedAt: ch.publishedAt,
+            scanlator: ch.scanlator,
+            memo: ch.memo,
+          ),
+        );
+      }
+    }
+    final merged = byId.values.toList()
+      ..sort((a, b) {
+        final byTime = b.detectedAt.compareTo(a.detectedAt);
+        if (byTime != 0) return byTime;
+        return b.chapterIndex.compareTo(a.chapterIndex);
+      });
+    if (merged.length > maxStoredChaptersPerTitle) {
+      return merged.sublist(0, maxStoredChaptersPerTitle);
+    }
+    return merged;
   }
 
   static const int activeBatchSize = 12;
@@ -782,9 +1248,20 @@ class UpdatesProvider extends ChangeNotifier {
     await _ensureLoaded();
     if (chapters.isEmpty) return;
 
+    final now = DateTime.now();
     final latestIndex = chapters.length - 1;
     final known = _known.get(bookmark.key);
-    final newCount = known == null ? 0 : max(0, latestIndex - known);
+    final prev = _updates[bookmark.key];
+    final mergedChapters = _mergeDiscoveredChapters(
+      bookmarkKey: bookmark.key,
+      prev: prev,
+      chapters: chapters,
+      known: known,
+      completedIds: bookmark.completedChapterIds.toSet(),
+      now: now,
+    );
+    final rawDelta = known == null ? 0 : max(0, latestIndex - known);
+    final newCount = mergedChapters.isNotEmpty ? mergedChapters.length : rawDelta;
     final started = bookmark.lastChapterId.isNotEmpty ||
         bookmark.lastChapterIndex > 0 ||
         bookmark.completedChapterIds.isNotEmpty;
@@ -801,7 +1278,8 @@ class UpdatesProvider extends ChangeNotifier {
       started: started,
       latestLabel: chapters[latestIndex].label,
       latestIndex: latestIndex,
-      checkedAt: DateTime.now(),
+      checkedAt: now,
+      chapters: mergedChapters,
     );
     _updates[bookmark.key] = updated;
 
@@ -919,14 +1397,25 @@ class UpdatesProvider extends ChangeNotifier {
       ).timeout(titleTimeout);
       if (chapters.isEmpty) return false;
 
+      final now = DateTime.now();
       final latestIndex = chapters.length - 1;
       final known = _known.get(bookmark.key);
-      final newCount = known == null ? 0 : max(0, latestIndex - known);
+      final prev = _updates[bookmark.key];
+      final mergedChapters = _mergeDiscoveredChapters(
+        bookmarkKey: bookmark.key,
+        prev: prev,
+        chapters: chapters,
+        known: known,
+        completedIds: bookmark.completedChapterIds.toSet(),
+        now: now,
+      );
+      final rawDelta = known == null ? 0 : max(0, latestIndex - known);
+      final newCount =
+          mergedChapters.isNotEmpty ? mergedChapters.length : rawDelta;
       final started = bookmark.lastChapterId.isNotEmpty ||
           bookmark.lastChapterIndex > 0 ||
           bookmark.completedChapterIds.isNotEmpty;
 
-      final prev = _updates[bookmark.key];
       final recoveredFromError = _errors.remove(bookmark.key) != null;
       if (_persistentErrors.remove(bookmark.key) != null) {
         unawaited(_errorStore.remove(bookmark.key));
@@ -943,7 +1432,8 @@ class UpdatesProvider extends ChangeNotifier {
         started: started,
         latestLabel: chapters[latestIndex].label,
         latestIndex: latestIndex,
-        checkedAt: DateTime.now(),
+        checkedAt: now,
+        chapters: mergedChapters,
       );
       _updates[bookmark.key] = updated;
 

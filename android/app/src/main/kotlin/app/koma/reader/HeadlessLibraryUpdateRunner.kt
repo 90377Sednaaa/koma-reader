@@ -12,12 +12,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeout
-import java.time.Instant
 import java.util.Collections
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -76,20 +76,19 @@ class HeadlessLibraryUpdateRunner(private val context: Context) {
             return HeadlessSweepSummary(0, 0, 0, 0)
         }
 
-        val coordinatorScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        val coordinator = MangaUpdateCoordinator(
-            scope = coordinatorScope,
-            cacheEpochProvider = { 0L },
-            readMemo = { null },
-            writeMemo = { _, _ -> },
-            onWarn = { msg -> Log.w(TAG, msg) },
-        )
-
         val eligible: List<BgBookmarkRow>
         val prevNewCountByKey: Map<String, Int>
+        val hasChaptersJsonCol: Boolean
+        val prevChaptersJsonByKey: Map<String, String>
         try {
             eligible = loadEligibleBookmarks(db, config, nowMs, maxTitles)
             prevNewCountByKey = loadPreviousNewCounts(db)
+            hasChaptersJsonCol = hasChaptersJsonColumn(db)
+            prevChaptersJsonByKey = if (hasChaptersJsonCol) {
+                loadPreviousChaptersJson(db)
+            } else {
+                emptyMap()
+            }
         } catch (t: Throwable) {
             Log.w(TAG, "Failed to query bookmarks for headless update sweep", t)
             try {
@@ -104,6 +103,15 @@ class HeadlessLibraryUpdateRunner(private val context: Context) {
             } catch (_: Throwable) {}
             return HeadlessSweepSummary(0, 0, 0, 0)
         }
+
+        val coordinatorScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val coordinator = MangaUpdateCoordinator(
+            scope = coordinatorScope,
+            cacheEpochProvider = { 0L },
+            readMemo = { null },
+            writeMemo = { _, _ -> },
+            onWarn = { msg -> Log.w(TAG, msg) },
+        )
 
         val manager = MihonExtensionManager.getInstance(context)
         val doneCounter = AtomicInteger(0)
@@ -190,8 +198,26 @@ class HeadlessLibraryUpdateRunner(private val context: Context) {
                                         row.lastChapterIndex > 0 ||
                                         row.completedCount > 0
                                     val checkedAtMs = System.currentTimeMillis()
+                                    val mergedChaptersJson = if (hasChaptersJsonCol) {
+                                        BackgroundUpdatePlanner.mergeChaptersJson(
+                                            existingJson = prevChaptersJsonByKey[row.key],
+                                            orderedAsc = orderedAsc,
+                                            knownBaseline = known,
+                                            detectedAtMs = checkedAtMs,
+                                            completedChapterIds = row.completedChapterIds,
+                                        )
+                                    } else {
+                                        null
+                                    }
                                     synchronized(dbLock) {
-                                        upsertUpdateRow(db, row, delta, started, checkedAtMs)
+                                        upsertUpdateRow(
+                                            db = db,
+                                            row = row,
+                                            delta = delta,
+                                            started = started,
+                                            checkedAtMs = checkedAtMs,
+                                            chaptersJson = mergedChaptersJson,
+                                        )
                                         deleteUpdateErrorRow(db, row.key)
                                     }
                                     checkedCounter.incrementAndGet()
@@ -234,6 +260,7 @@ class HeadlessLibraryUpdateRunner(private val context: Context) {
                 }.awaitAll()
             }
         } finally {
+            coordinatorScope.cancel()
             LibraryUpdateNotifier.cancelUpdateProgress(context)
             try {
                 db.close()
@@ -258,7 +285,10 @@ class HeadlessLibraryUpdateRunner(private val context: Context) {
                     BackgroundUpdatePlanner.encodeIntMapJson(merged),
                 )
             }
-            editor.putString("flutter.last_updates_check", Instant.now().toString())
+            editor.putString(
+                "flutter.last_updates_check",
+                BackgroundUpdatePlanner.formatUtcIsoTimestamp(System.currentTimeMillis()),
+            )
             editor.apply()
         } catch (t: Throwable) {
             Log.w(TAG, "Failed to update SharedPreferences after headless sweep", t)
@@ -367,12 +397,44 @@ class HeadlessLibraryUpdateRunner(private val context: Context) {
         }
     }
 
+    private fun hasChaptersJsonColumn(db: SQLiteDatabase): Boolean {
+        return try {
+            val cursor = db.rawQuery("PRAGMA table_info(updates)", null)
+            cursor.use { c ->
+                while (c.moveToNext()) {
+                    if (c.getString(1) == "chapters_json") return true
+                }
+            }
+            false
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun loadPreviousChaptersJson(db: SQLiteDatabase): Map<String, String> {
+        val out = mutableMapOf<String, String>()
+        return try {
+            val cursor = db.rawQuery("SELECT bookmark_key, chapters_json FROM updates", null)
+            cursor.use { c ->
+                while (c.moveToNext()) {
+                    val key = c.getString(0) ?: continue
+                    val raw = c.getString(1) ?: continue
+                    out[key] = raw
+                }
+            }
+            out
+        } catch (_: Throwable) {
+            out
+        }
+    }
+
     private fun upsertUpdateRow(
         db: SQLiteDatabase,
         row: BgBookmarkRow,
         delta: BgDeltaResult,
         started: Boolean,
         checkedAtMs: Long,
+        chaptersJson: String? = null,
     ) {
         val values = ContentValues().apply {
             put("bookmark_key", row.key)
@@ -386,6 +448,9 @@ class HeadlessLibraryUpdateRunner(private val context: Context) {
             put("latest_label", delta.latestLabel)
             put("latest_index", delta.latestIndex)
             put("checked_at_ms", checkedAtMs)
+            if (chaptersJson != null) {
+                put("chapters_json", chaptersJson)
+            }
         }
         db.insertWithOnConflict("updates", null, values, SQLiteDatabase.CONFLICT_REPLACE)
     }

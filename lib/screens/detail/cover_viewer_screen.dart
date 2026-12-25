@@ -330,24 +330,19 @@ class _CoverViewerScreenState extends State<CoverViewerScreen>
                       padding: const EdgeInsets.only(bottom: 24),
                       child: Center(
                         child: RepaintBoundary(
-                          child: ClipRRect(
-                            borderRadius: BorderRadius.circular(28),
-                            child: BackdropFilter(
-                              filter:
-                                  ui.ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 10,
-                                  vertical: 6,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: Colors.black.withValues(alpha: 0.72),
-                                  borderRadius: BorderRadius.circular(28),
-                                  border: Border.all(
-                                    color: Colors.white.withValues(alpha: 0.14),
-                                  ),
-                                ),
-                                child: Row(
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 6,
+                            ),
+                            decoration: BoxDecoration(
+                              color: Colors.black.withValues(alpha: 0.72),
+                              borderRadius: BorderRadius.circular(28),
+                              border: Border.all(
+                                color: Colors.white.withValues(alpha: 0.14),
+                              ),
+                            ),
+                            child: Row(
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
                                     _CoverActionButton(
@@ -384,8 +379,6 @@ class _CoverViewerScreenState extends State<CoverViewerScreen>
                   ),
                 ),
               ),
-            ),
-          ),
         ],
       ),
     );
@@ -406,20 +399,15 @@ class _GlassIconButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ClipOval(
-      child: BackdropFilter(
-        filter: ui.ImageFilter.blur(sigmaX: 14, sigmaY: 14),
-        child: Material(
-          color: Colors.black.withValues(alpha: 0.56),
-          shape: CircleBorder(
-            side: BorderSide(color: Colors.white.withValues(alpha: 0.14)),
-          ),
-          child: IconButton(
-            icon: Icon(icon, color: Colors.white, size: 22),
-            tooltip: tooltip,
-            onPressed: onPressed,
-          ),
-        ),
+    return Material(
+      color: Colors.black.withValues(alpha: 0.62),
+      shape: CircleBorder(
+        side: BorderSide(color: Colors.white.withValues(alpha: 0.14)),
+      ),
+      child: IconButton(
+        icon: Icon(icon, color: Colors.white, size: 22),
+        tooltip: tooltip,
+        onPressed: onPressed,
       ),
     );
   }

@@ -123,4 +123,28 @@ void main() {
 
     expect(find.text('Release origins'), findsNothing);
   });
+
+  testWidgets('ChapterViewSheet height interpolates immediately during tab switch',
+      (tester) async {
+    await tester.pumpWidget(buildTestSheet());
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Open Sheet'));
+    await tester.pumpAndSettle();
+
+    final tabViewFinder = find.byType(TabBarView);
+    final filterHeight = tester.getSize(tabViewFinder).height;
+    expect(filterHeight, greaterThan(250));
+
+    // Switch to Sort tab and sample mid-animation (before settle).
+    await tester.tap(find.text('Sort'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    final midHeight = tester.getSize(tabViewFinder).height;
+    expect(midHeight, lessThan(filterHeight));
+
+    await tester.pumpAndSettle();
+    final sortHeight = tester.getSize(tabViewFinder).height;
+    expect(sortHeight, lessThan(midHeight));
+  });
 }

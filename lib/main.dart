@@ -8,6 +8,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
 
 import 'app_keys.dart';
+import 'models/appearance_settings.dart';
 import 'providers/bookmark_provider.dart';
 import 'providers/catalog_provider.dart';
 import 'providers/theme_provider.dart';
@@ -43,6 +44,7 @@ import 'services/reader_prefs_store.dart';
 import 'services/secure_screen_service.dart';
 import 'services/update_known_store.dart';
 import 'services/update_settings_store.dart';
+import 'theme/cover_theme_service.dart';
 import 'theme/app_theme.dart';
 import 'widgets/app_lock_overlay.dart';
 
@@ -391,6 +393,7 @@ class _KomaAppState extends State<KomaApp> with WidgetsBindingObserver {
       unawaited(_updates.removeByKey(key));
     },
     onChapterCompleted: (key, chapterId, {required bool isPinned}) {
+      unawaited(_updates.clearCompletedChapter(key, chapterId));
       final cleanup = DownloadCleanupPrefs.instance;
       if (!cleanup.shouldDelete(isPinned: isPinned)) {
         return;
@@ -477,27 +480,72 @@ class _KomaAppState extends State<KomaApp> with WidgetsBindingObserver {
           },
         ),
       ],
-      child: Consumer<ThemeProvider>(
-        builder: (context, theme, _) => MaterialApp(
+      child: Selector<
+          ThemeProvider,
+          ({
+            AppThemePreset preset,
+            ThemeMode mode,
+            bool pureBlack,
+            Color? customPrimary,
+            Color? customSecondary,
+            Color? customSurface,
+            Color? customBackground,
+            bool tintSurfaces,
+            CoverPaletteStyle customPaletteStyle,
+            AppFontSize fontSize,
+          })>(
+        selector: (_, theme) => (
+          preset: theme.preset,
+          mode: theme.themeMode,
+          pureBlack: theme.pureBlack,
+          customPrimary: theme.customPrimary,
+          customSecondary: theme.customSecondary,
+          customSurface: theme.customSurface,
+          customBackground: theme.customBackground,
+          tintSurfaces: theme.tintSurfaces,
+          customPaletteStyle: theme.customPaletteStyle,
+          fontSize: theme.fontSize,
+        ),
+        builder: (context, t, _) => MaterialApp(
           navigatorKey: rootNavigatorKey,
           restorationScopeId: 'koma',
           title: 'Koma',
           debugShowCheckedModeBanner: false,
           theme: AppTheme.buildTheme(
-            preset: theme.preset,
+            preset: t.preset,
             brightness: Brightness.light,
-            customPrimary: theme.customPrimary,
+            customPrimary: t.customPrimary,
+            customSecondary: t.customSecondary,
+            customSurface: t.customSurface,
+            customBackground: t.customBackground,
+            tintSurfaces: t.tintSurfaces,
+            paletteStyle: t.customPaletteStyle,
           ),
           darkTheme: AppTheme.buildTheme(
-            preset: theme.preset,
+            preset: t.preset,
             brightness: Brightness.dark,
-            pureBlack: theme.pureBlack,
-            customPrimary: theme.customPrimary,
+            pureBlack: t.pureBlack,
+            customPrimary: t.customPrimary,
+            customSecondary: t.customSecondary,
+            customSurface: t.customSurface,
+            customBackground: t.customBackground,
+            tintSurfaces: t.tintSurfaces,
+            paletteStyle: t.customPaletteStyle,
           ),
-          themeMode: theme.themeMode,
-          builder: (context, child) => AppLockOverlay(
-            child: child ?? const SizedBox.shrink(),
-          ),
+          themeMode: t.mode,
+          builder: (context, child) {
+            final scale = t.fontSize.scaleFactor;
+            final content = AppLockOverlay(
+              child: child ?? const SizedBox.shrink(),
+            );
+            if (scale == null) return content;
+            return MediaQuery(
+              data: MediaQuery.of(context).copyWith(
+                textScaler: TextScaler.linear(scale),
+              ),
+              child: content,
+            );
+          },
           routes: {
             '/detail': (_) => const MangaDetailScreen(),
           },

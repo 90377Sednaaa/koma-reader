@@ -1,3 +1,4 @@
+import 'package:material_ui/material_ui.dart';
 import 'package:intl/intl.dart';
 
 /// Available theme modes for the app.
@@ -11,6 +12,80 @@ enum ThemeModeOption {
         ThemeModeOption.light => 'Light',
         ThemeModeOption.dark => 'Dark',
       };
+}
+
+/// Available app-wide text size presets.
+enum AppFontSize {
+  small,
+  medium,
+  large,
+  system;
+
+  String get label => switch (this) {
+        AppFontSize.small => 'Small',
+        AppFontSize.medium => 'Medium',
+        AppFontSize.large => 'Large',
+        AppFontSize.system => 'System',
+      };
+
+  /// Fixed [TextScaler] factor, or `null` when following OS accessibility scale.
+  double? get scaleFactor => switch (this) {
+        AppFontSize.small => 0.88,
+        AppFontSize.medium => 1.0,
+        AppFontSize.large => 1.15,
+        AppFontSize.system => null,
+      };
+
+  static AppFontSize fromName(String? raw) {
+    for (final candidate in values) {
+      if (candidate.name == raw) return candidate;
+    }
+    return AppFontSize.system;
+  }
+}
+
+/// Optional user-defined color overrides for customizable UI roles.
+@immutable
+class CustomThemeColors {
+  const CustomThemeColors({
+    required this.primary,
+    this.secondary,
+    this.surface,
+    this.background,
+  });
+
+  final Color primary;
+  final Color? secondary;
+  final Color? surface;
+  final Color? background;
+
+  CustomThemeColors copyWith({
+    Color? primary,
+    Color? secondary,
+    bool clearSecondary = false,
+    Color? surface,
+    bool clearSurface = false,
+    Color? background,
+    bool clearBackground = false,
+  }) {
+    return CustomThemeColors(
+      primary: primary ?? this.primary,
+      secondary: clearSecondary ? null : (secondary ?? this.secondary),
+      surface: clearSurface ? null : (surface ?? this.surface),
+      background: clearBackground ? null : (background ?? this.background),
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is CustomThemeColors &&
+      other.primary == primary &&
+      other.secondary == secondary &&
+      other.surface == surface &&
+      other.background == background;
+
+  @override
+  int get hashCode => Object.hash(primary, secondary, surface, background);
 }
 
 /// Date formatting styles for chapter and update timestamps.

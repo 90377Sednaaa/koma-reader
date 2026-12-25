@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:cached_network_image/cached_network_image.dart';
+import '../../services/koma_image_caches.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:koma/screens/unfold/unfold_field.dart';
@@ -146,9 +147,19 @@ class _KomaUnfoldStoryScreenState extends State<KomaUnfoldStoryScreen>
     _ambientDrift = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 7600),
-    )..repeat();
+    );
 
     _progressController.forward();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (KomaMotion.reducedOf(context)) {
+      if (_ambientDrift.isAnimating) _ambientDrift.stop();
+    } else if (!_ambientDrift.isAnimating) {
+      _ambientDrift.repeat();
+    }
   }
 
   void _onTransitionTick() {
@@ -447,13 +458,17 @@ class _KomaUnfoldStoryScreenState extends State<KomaUnfoldStoryScreen>
                   crossAxisAlignment: CrossAxisAlignment.baseline,
                   textBaseline: TextBaseline.alphabetic,
                   children: <Widget>[
-                    Text(
-                      'KOMA UNFOLD',
-                      style: TextStyle(
-                        color: Colors.white.withValues(alpha: 0.92),
-                        fontSize: 11,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: 2.6,
+                    Flexible(
+                      child: Text(
+                        'KOMA UNFOLD',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: Colors.white.withValues(alpha: 0.92),
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: 2.6,
+                        ),
                       ),
                     ),
                     const SizedBox(width: 10),
@@ -477,7 +492,7 @@ class _KomaUnfoldStoryScreenState extends State<KomaUnfoldStoryScreen>
                 duration: const Duration(milliseconds: 180),
                 opacity: _isPaused ? 1.0 : 0.0,
                 child: Container(
-                  margin: const EdgeInsets.only(right: 8),
+                  margin: EdgeInsets.zero,
                   padding: const EdgeInsets.symmetric(
                     horizontal: 8,
                     vertical: 3,
@@ -497,19 +512,30 @@ class _KomaUnfoldStoryScreenState extends State<KomaUnfoldStoryScreen>
                   ),
                 ),
               ),
-              GestureDetector(
-                onTap: () => Navigator.of(context).maybePop(),
-                child: Container(
-                  width: 30,
-                  height: 30,
-                  decoration: BoxDecoration(
-                    color: Colors.white.withValues(alpha: 0.11),
-                    shape: BoxShape.circle,
-                  ),
-                  child: const Icon(
-                    Icons.close,
-                    color: Colors.white,
-                    size: 17,
+              Semantics(
+                button: true,
+                label: 'Close',
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => Navigator.of(context).maybePop(),
+                  child: SizedBox(
+                    width: 44,
+                    height: 44,
+                    child: Center(
+                      child: Container(
+                        width: 30,
+                        height: 30,
+                        decoration: BoxDecoration(
+                          color: Colors.white.withValues(alpha: 0.11),
+                          shape: BoxShape.circle,
+                        ),
+                        child: const Icon(
+                          Icons.close,
+                          color: Colors.white,
+                          size: 17,
+                        ),
+                      ),
+                    ),
                   ),
                 ),
               ),
@@ -2445,6 +2471,8 @@ class _KomaUnfoldStoryScreenState extends State<KomaUnfoldStoryScreen>
     }
     return CachedNetworkImage(
       imageUrl: url,
+      cacheManager: KomaImageCaches.covers,
+      memCacheWidth: 260,
       fit: BoxFit.cover,
       errorWidget: (BuildContext _, String _, Object? _) => Container(
         color: const Color(0xFF141724),

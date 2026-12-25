@@ -6,6 +6,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.Base64
 
 class BackgroundUpdatePlannerTest {
     private fun sampleRow(
@@ -73,10 +74,17 @@ class BackgroundUpdatePlannerTest {
                 now,
             ),
         )
-        // Excluded category rejected
+        // Excluded category only rejects when EVERY category on the title is excluded
         assertFalse(
             BackgroundUpdatePlanner.isEligible(
                 sampleRow(categories = listOf("Paused")),
+                sampleConfig(excludedCategories = setOf("Paused")),
+                now,
+            ),
+        )
+        assertTrue(
+            BackgroundUpdatePlanner.isEligible(
+                sampleRow(categories = listOf("Paused", "Reading")),
                 sampleConfig(excludedCategories = setOf("Paused")),
                 now,
             ),
@@ -223,5 +231,94 @@ class BackgroundUpdatePlannerTest {
         val decoded = BackgroundUpdatePlanner.parseIntMapJson(encoded)
         assertEquals(5, decoded["a:1"])
         assertEquals(42, decoded["b:2"])
+    }
+
+    @Test
+    fun `mergeChaptersJson preserves prior chapters and appends newly published ones`() {
+        val initial = listOf(
+            BgFetchedChapter("c1", "Ch. 1", 1f, 1000L),
+            BgFetchedChapter("c2", "Unchanging Feelings", 2f, 2000L),
+            BgFetchedChapter("c3", "Chapter 3", 3f, 3000L),
+        )
+        val firstJson = BackgroundUpdatePlanner.mergeChaptersJson(
+            existingJson = null,
+            orderedAsc = initial,
+            knownBaseline = 0,
+            detectedAtMs = 10_000L,
+        )
+        assertTrue(firstJson.contains("\"id\":\"c2\""))
+        assertTrue(firstJson.contains("Chapter 2: Unchanging Feelings"))
+        assertTrue(firstJson.contains("\"id\":\"c3\""))
+        assertFalse(firstJson.contains("\"id\":\"c1\""))
+
+        val next = initial + BgFetchedChapter("c4", "", 4f, 4000L)
+        val mergedJson = BackgroundUpdatePlanner.mergeChaptersJson(
+            existingJson = firstJson,
+            orderedAsc = next,
+            knownBaseline = 2,
+            detectedAtMs = 20_000L,
+        )
+        assertTrue(mergedJson.contains("\"id\":\"c4\""))
+        assertTrue(mergedJson.contains("Chapter 4"))
+        assertTrue(mergedJson.contains("\"id\":\"c2\""))
+
+        // Completed chapters are pruned from both existing JSON and newly detected slices
+        val filteredJson = BackgroundUpdatePlanner.mergeChaptersJson(
+            existingJson = mergedJson,
+            orderedAsc = next,
+            knownBaseline = 2,
+            detectedAtMs = 30_000L,
+            completedChapterIds = setOf("c2", "c4"),
+        )
+        assertFalse(filteredJson.contains("\"id\":\"c2\""))
+        assertFalse(filteredJson.contains("\"id\":\"c4\""))
+        assertTrue(filteredJson.contains("\"id\":\"c3\""))
+    }
+
+    @Test
+    fun `formatUtcIsoTimestamp formats epoch millis as UTC ISO-8601 without java time`() {
+        assertEquals(
+            "1970-01-01T00:00:00.000Z",
+            BackgroundUpdatePlanner.formatUtcIsoTimestamp(0L),
+        )
+        assertEquals(
+            "2026-12-25T10:15:30.123Z",
+            BackgroundUpdatePlanner.formatUtcIsoTimestamp(1_798_193_730_123L),
+        )
+    }
+
+    @Test
+    fun `parseIsoTimestampMapJson handles UTC Z, Dart microseconds, offsets, and invalid inputs`() {
+        val raw = """
+            {
+              "utcZ": "1970-01-01T00:00:00Z",
+              "dartMicros": "2026-12-25T10:15:30.123456Z",
+              "plus08": "2026-12-25T18:15:30.123+08:00",
+              "minus05": "2026-12-25T05:15:30.123-05:00",
+              "badMonth": "2026-13-01T00:00:00Z",
+              "garbage": "not-a-timestamp"
+            }
+        """.trimIndent()
+        val parsed = BackgroundUpdatePlanner.parseIsoTimestampMapJson(raw)
+        assertEquals(0L, parsed["utcZ"])
+        val expected = BackgroundUpdatePlanner.parseIsoToEpochMs("2026-12-25T10:15:30.123Z")
+        assertNotNull(expected)
+        assertEquals("2026-12-25T10:15:30.123Z", BackgroundUpdatePlanner.formatUtcIsoTimestamp(expected!!))
+        assertEquals(expected, parsed["dartMicros"])
+        assertEquals(expected, parsed["plus08"])
+        assertEquals(expected, parsed["minus05"])
+        assertFalse(parsed.containsKey("badMonth"))
+        assertFalse(parsed.containsKey("garbage"))
+    }
+
+    @Test
+    fun `parseFlutterStringList decodes legacy Base64-encoded JSON array using pure-Kotlin decoder`() {
+        val jsonPayload = """["Favorites","On Hold"]"""
+        val b64 = Base64.getEncoder().encodeToString(jsonPayload.toByteArray(Charsets.UTF_8))
+        val legacyPref = "VGhpcyBpcyB0aGUgcHJlZml4IGZvciBhIGxpc3Qu$b64"
+        assertEquals(
+            setOf("Favorites", "On Hold"),
+            BackgroundUpdatePlanner.parseFlutterStringList(legacyPref),
+        )
     }
 }

@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:cached_network_image/cached_network_image.dart';
+import '../../services/koma_image_caches.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/rendering.dart';
 import 'package:koma/screens/unfold/unfold_field.dart';
@@ -291,6 +292,8 @@ class _PosterKit {
     }
     return CachedNetworkImage(
       imageUrl: url,
+      cacheManager: KomaImageCaches.covers,
+      memCacheWidth: 280,
       fit: BoxFit.cover,
       errorWidget: (BuildContext _, String _, Object? _) =>
           _coverPlaceholder(iconSize: iconSize),

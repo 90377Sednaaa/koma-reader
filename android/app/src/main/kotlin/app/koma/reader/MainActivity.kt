@@ -92,7 +92,9 @@ class MainActivity : FlutterActivity() {
 
     private fun canAuthenticateDevice(): Boolean {
         return try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val sdk = Build.VERSION.SDK_INT
+            if (sdk < Build.VERSION_CODES.P) return false
+            val biometricManagerSuccess = if (sdk >= Build.VERSION_CODES.R) {
                 val bm = getSystemService(Context.BIOMETRIC_SERVICE) as? BiometricManager
                 val auth = bm?.canAuthenticate(
                     BiometricManager.Authenticators.BIOMETRIC_WEAK or
@@ -100,9 +102,39 @@ class MainActivity : FlutterActivity() {
                 )
                 auth == BiometricManager.BIOMETRIC_SUCCESS
             } else {
+                false
+            }
+            val isDeviceSecure = if (sdk == Build.VERSION_CODES.Q) {
                 val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
                 km?.isDeviceSecure == true
+            } else {
+                false
             }
+            val hasEnrolledFingerprint = if (sdk == Build.VERSION_CODES.P) {
+                try {
+                    val fm = getSystemService("fingerprint")
+                    if (fm != null) {
+                        val cls = fm.javaClass
+                        val detected =
+                            cls.getMethod("isHardwareDetected").invoke(fm) as? Boolean == true
+                        val enrolled =
+                            cls.getMethod("hasEnrolledFingerprints").invoke(fm) as? Boolean == true
+                        detected && enrolled
+                    } else {
+                        false
+                    }
+                } catch (_: Throwable) {
+                    false
+                }
+            } else {
+                false
+            }
+            DeviceAuthSupport.canAuthenticateForSdk(
+                sdkInt = sdk,
+                biometricManagerSuccess = biometricManagerSuccess,
+                isDeviceSecure = isDeviceSecure,
+                hasEnrolledFingerprint = hasEnrolledFingerprint,
+            )
         } catch (e: Throwable) {
             Log.w("KomaSecurity", "canAuthenticateDevice failed", e)
             false
@@ -477,41 +509,61 @@ class MainActivity : FlutterActivity() {
                         val totalNew = call.argument<Int>("totalNewChapters") ?: 0
                         val hideContent = call.argument<Boolean>("hideContent") ?: false
                         val rawItems = call.argument<List<*>>("items")
-                        val shown = if (!rawItems.isNullOrEmpty()) {
-                            val parsed = rawItems.mapNotNull { entry ->
-                                val map = entry as? Map<*, *> ?: return@mapNotNull null
-                                UpdateNotifItem(
-                                    bookmarkKey = map["bookmarkKey"]?.toString() ?: "",
-                                    title = map["title"]?.toString() ?: "",
-                                    latestLabel = map["latestLabel"]?.toString() ?: "",
-                                    newCount = (map["newCount"] as? Number)?.toInt() ?: 0,
-                                    coverPath = map["coverPath"]?.toString(),
-                                )
-                            }
-                            if (parsed.isNotEmpty()) {
+                        val parsed = rawItems?.mapNotNull { entry ->
+                            val map = entry as? Map<*, *> ?: return@mapNotNull null
+                            UpdateNotifItem(
+                                bookmarkKey = map["bookmarkKey"]?.toString() ?: "",
+                                title = map["title"]?.toString() ?: "",
+                                latestLabel = map["latestLabel"]?.toString() ?: "",
+                                newCount = (map["newCount"] as? Number)?.toInt() ?: 0,
+                                coverPath = map["coverPath"]?.toString(),
+                            )
+                        } ?: emptyList()
+                        val ctx = applicationContext
+                        Thread {
+                            val shown = if (parsed.isNotEmpty()) {
                                 LibraryUpdateNotifier.showNewChaptersDetailed(
-                                    context = applicationContext,
+                                    context = ctx,
                                     items = parsed,
                                     totalNewChapters = totalNew,
                                     hideContent = hideContent,
                                 )
                             } else {
                                 LibraryUpdateNotifier.showNewChapters(
-                                    context = applicationContext,
+                                    context = ctx,
                                     titles = titles,
                                     totalNewChapters = totalNew,
                                     hideContent = hideContent,
                                 )
                             }
-                        } else {
-                            LibraryUpdateNotifier.showNewChapters(
-                                context = applicationContext,
-                                titles = titles,
-                                totalNewChapters = totalNew,
-                                hideContent = hideContent,
-                            )
+                            runOnUiThread { result.success(shown) }
+                        }.start()
+                    }
+                    "consumePendingNotificationActions" -> {
+                        val prefs = applicationContext.getSharedPreferences(
+                            NotificationActionReceiver.PREFS_NAME,
+                            Context.MODE_PRIVATE,
+                        )
+                        val markRead = prefs.getStringSet(
+                            NotificationActionReceiver.KEY_PENDING_MARK_READ,
+                            emptySet(),
+                        )?.toList() ?: emptyList()
+                        val download = prefs.getStringSet(
+                            NotificationActionReceiver.KEY_PENDING_DOWNLOAD,
+                            emptySet(),
+                        )?.toList() ?: emptyList()
+                        if (markRead.isNotEmpty() || download.isNotEmpty()) {
+                            prefs.edit()
+                                .remove(NotificationActionReceiver.KEY_PENDING_MARK_READ)
+                                .remove(NotificationActionReceiver.KEY_PENDING_DOWNLOAD)
+                                .apply()
                         }
-                        result.success(shown)
+                        result.success(
+                            mapOf(
+                                "markRead" to markRead,
+                                "download" to download,
+                            ),
+                        )
                     }
                     "cancel" -> {
                         LibraryUpdateNotifier.cancel(applicationContext)
@@ -673,6 +725,10 @@ class MainActivity : FlutterActivity() {
         }
         backgroundUpdatesChannel?.setMethodCallHandler(null)
         backgroundUpdatesChannel = null
+        autoBackupChannel?.setMethodCallHandler(null)
+        autoBackupChannel = null
+        widgetsChannel?.setMethodCallHandler(null)
+        widgetsChannel = null
         updateNotificationsReady = false
         updateNotificationsChannel?.setMethodCallHandler(null)
         updateNotificationsChannel = null

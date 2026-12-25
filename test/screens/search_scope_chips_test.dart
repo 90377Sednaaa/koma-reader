@@ -7,7 +7,6 @@ import 'package:koma/providers/catalog_provider.dart';
 import 'package:koma/screens/search/search_screen.dart';
 import 'package:koma/services/chapter_source.dart';
 import 'package:koma/services/mihon/mihon_source_adapter.dart';
-import 'package:koma/services/saved_search_store.dart';
 
 class _FeedRecordingSource extends MihonSourceAdapter {
   _FeedRecordingSource()
@@ -170,9 +169,8 @@ void main() {
     final catalog = CatalogProvider();
     await catalog.registerExtensionSources([rec]);
 
-    final openReq = ValueNotifier<
-        ({String sourceId, SavedSearch? savedSearch, SourceFeed? feed})?>(
-      (sourceId: rec.id, savedSearch: null, feed: SourceFeed.latest),
+    final openReq = ValueNotifier<({String sourceId, SourceFeed? feed})?>(
+      (sourceId: rec.id, feed: SourceFeed.latest),
     );
     addTearDown(openReq.dispose);
 
@@ -206,5 +204,111 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('discover_layout_toggle')));
     await tester.pump(const Duration(milliseconds: 50));
     expect(find.byIcon(Icons.chevron_right_rounded), findsOneWidget);
+  });
+
+  testWidgets(
+      'Scoped header omits back & overflow menu, shows globe WebView button, and swaps source switcher in-place for search',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final rec = _FeedRecordingSource();
+    final catalog = CatalogProvider();
+    await catalog.registerExtensionSources([rec]);
+
+    final openReq = ValueNotifier<({String sourceId, SourceFeed? feed})?>(
+      (sourceId: rec.id, feed: SourceFeed.trending),
+    );
+    addTearDown(openReq.dispose);
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider<CatalogProvider>.value(value: catalog),
+        ],
+        child: MaterialApp(
+          home: SearchScreen(openRequest: openReq),
+        ),
+      ),
+    );
+    for (var i = 0; i < 6; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+
+    // No redundant back arrow or three-dot overflow menu; globe WebView button shown.
+    expect(find.byTooltip('All sources'), findsNothing);
+    expect(find.byIcon(Icons.more_vert_rounded), findsNothing);
+    expect(find.byKey(const ValueKey('discover_webview_button')), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('discover_webview_button')),
+        matching: find.byIcon(Icons.public_rounded),
+      ),
+      findsOneWidget,
+    );
+    expect(find.byKey(const ValueKey('search_source_dropdown')), findsOneWidget);
+    expect(find.byType(TextField), findsNothing);
+
+    final dropdownY = tester
+        .getCenter(find.byKey(const ValueKey('search_source_dropdown')))
+        .dy;
+
+    // Tapping search icon swaps the source switcher in-place (same row, no extra field below).
+    await tester.tap(find.byKey(const ValueKey('discover_search_toggle')));
+    for (var i = 0; i < 6; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+
+    expect(find.byKey(const ValueKey('search_source_dropdown')), findsNothing);
+    expect(find.byType(TextField), findsOneWidget);
+    expect(
+      (tester.getCenter(find.byType(TextField)).dy - dropdownY).abs(),
+      lessThan(2),
+    );
+
+    // Entering text and tapping clear stays in search mode; Save search chip is removed.
+    await tester.enterText(find.byType(TextField), 'naruto');
+    await tester.pump();
+    expect(find.byKey(const ValueKey('search_save_chip')), findsNothing);
+    expect(find.text('Save search'), findsNothing);
+    await tester.tap(find.byIcon(Icons.close_rounded));
+    await tester.pump();
+    expect(find.byType(TextField), findsOneWidget);
+
+    // Tapping back arrow exits search and restores the source switcher.
+    await tester.tap(find.byKey(const ValueKey('discover_search_toggle')));
+    for (var i = 0; i < 6; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(find.byKey(const ValueKey('search_source_dropdown')), findsOneWidget);
+    expect(find.byType(TextField), findsNothing);
+  });
+
+  testWidgets('Scoped header hides globe WebView button for LocalSource',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final catalog = CatalogProvider();
+    final localId = catalog.visibleOrderedSources.first.id;
+
+    final openReq = ValueNotifier<({String sourceId, SourceFeed? feed})?>(
+      (sourceId: localId, feed: SourceFeed.trending),
+    );
+    addTearDown(openReq.dispose);
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider<CatalogProvider>.value(value: catalog),
+        ],
+        child: MaterialApp(
+          home: SearchScreen(openRequest: openReq),
+        ),
+      ),
+    );
+    for (var i = 0; i < 6; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+
+    expect(find.byKey(const ValueKey('search_source_dropdown')), findsOneWidget);
+    expect(find.byKey(const ValueKey('discover_webview_button')), findsNothing);
+    expect(find.byIcon(Icons.more_vert_rounded), findsNothing);
   });
 }

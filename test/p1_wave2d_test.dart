@@ -813,6 +813,15 @@ void main() {
       expect(find.byKey(const ValueKey('download_grace_slots_slider')), findsNothing);
       expect(find.byKey(const ValueKey('download_queue_settings_button')), findsOneWidget);
 
+      // Storage tab: no broom icon and empty state is vertically centered.
+      await tester.tap(find.text('Storage'));
+      await tester.pumpAndSettle();
+      expect(find.byIcon(Icons.cleaning_services_rounded), findsNothing);
+      expect(find.text('No downloaded chapters'), findsOneWidget);
+      final tabViewBox = tester.getRect(find.byType(TabBarView));
+      final emptyCenter = tester.getCenter(find.text('No downloaded chapters'));
+      expect((emptyCenter.dy - tabViewBox.center.dy).abs(), lessThan(80));
+
       await tester.pumpWidget(
         MultiProvider(
           providers: [

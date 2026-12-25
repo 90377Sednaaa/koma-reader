@@ -97,6 +97,7 @@ class ReaderScreen extends StatefulWidget {
     this.initialChapters,
     this.allChapters,
     this.initialChapterIndex,
+    this.initialChapterId,
     this.resumePage = 0,
     this.hiddenOrigins,
     this.downloadedOnly,
@@ -128,6 +129,10 @@ class ReaderScreen extends StatefulWidget {
   /// any non-null value (including 0) is an explicit deep link that always
   /// wins over resume resolution.
   final int? initialChapterIndex;
+
+  /// Optional explicit chapter ID to open directly (e.g. from the per-chapter
+  /// Updates feed) even when the full chapter list has not been fetched yet.
+  final String? initialChapterId;
 
   /// Logical page inside that chapter to land on.
   final int resumePage;
@@ -797,6 +802,9 @@ class ReaderScreenState extends State<ReaderScreen>
     super.initState();
     _hiddenOrigins = widget.hiddenOrigins ?? const <String>{};
     _downloadedOnly = widget.downloadedOnly ?? false;
+    if (widget.initialChapterId != null && widget.initialChapterId!.isNotEmpty) {
+      _initialTargetChapterId = widget.initialChapterId;
+    }
     if (widget.allChapters != null && widget.allChapters!.isNotEmpty) {
       _allChapters = widget.allChapters;
     }
@@ -2548,6 +2556,10 @@ class ReaderScreenState extends State<ReaderScreen>
   /// table cannot briefly open the wrong chapter before the network list lands).
   bool _canEarlyOpenFromCachedChapters(List<Chapter> cached) {
     if (cached.isEmpty) return false;
+    final explicitId = widget.initialChapterId;
+    if (explicitId != null && explicitId.isNotEmpty) {
+      return cached.any((c) => c.id == explicitId);
+    }
     final explicit = widget.initialChapterIndex;
     if (explicit != null) {
       return explicit >= 0 && explicit < cached.length;
@@ -6541,6 +6553,7 @@ class ReaderScreenState extends State<ReaderScreen>
         children: [
           _RoundIconButton(
             icon: Icons.arrow_back_rounded,
+            semanticLabel: 'Back',
             onTap: () => Navigator.of(context).maybePop(),
           ),
           const SizedBox(width: 8),
@@ -6612,6 +6625,7 @@ class ReaderScreenState extends State<ReaderScreen>
             _RoundIconButton(
               key: const ValueKey('reader_chapters_btn'),
               icon: Icons.format_list_bulleted_rounded,
+              semanticLabel: 'Chapters',
               onTap: _showChapterSheet,
             ),
           ],

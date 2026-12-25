@@ -51,11 +51,16 @@ class _PillNavBarState extends State<PillNavBar>
   void didUpdateWidget(PillNavBar oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.index != oldWidget.index) {
-      _pill.animateTo(
-        widget.index.toDouble(),
-        duration: KomaDurations.short4,
-        curve: Curves.easeOutCubic,
-      );
+      final target = widget.index.toDouble();
+      if (MediaQuery.disableAnimationsOf(context)) {
+        _pill.value = target;
+      } else {
+        _pill.animateTo(
+          target,
+          duration: KomaDurations.short4,
+          curve: Curves.easeOutCubic,
+        );
+      }
     }
   }
 
@@ -94,7 +99,7 @@ class _PillNavBarState extends State<PillNavBar>
             child: ClipRRect(
               borderRadius: BorderRadius.circular(28),
               child: BackdropFilter(
-                filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+                filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
                 child: Container(
                   height: 70,
                   decoration: BoxDecoration(
@@ -220,7 +225,7 @@ class _NavItem extends StatelessWidget {
     if (showUpdatesBadge) {
       try {
         unreadUpdates = context.select<UpdatesProvider?, int>(
-          (u) => u?.totalNewTitlesCount ?? 0,
+          (u) => u?.unseenBadgeCount ?? 0,
         );
       } catch (_) {}
     }
@@ -239,7 +244,19 @@ class _NavItem extends StatelessWidget {
       size: 22,
     );
 
-    return InkWell(
+    final semanticsLabel = showUpdatesBadge && unreadUpdates > 0
+        ? '$label, $unreadUpdates unread'
+        : showUpdateDot &&
+                MihonExtensionService.instance.pendingUpdateCount > 0
+            ? '$label, extension updates available'
+            : label;
+
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: semanticsLabel,
+      excludeSemantics: true,
+      child: InkWell(
       onTap: onTap,
       splashColor: Colors.transparent,
       highlightColor: Colors.transparent,
@@ -325,9 +342,17 @@ class _NavItem extends StatelessWidget {
               fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
               color: selected ? colors.primary : colors.textMuted,
             ),
-            child: Text(label),
+            child: Text(
+              label,
+              maxLines: 1,
+              softWrap: false,
+              overflow: TextOverflow.ellipsis,
+              textScaler: MediaQuery.textScalerOf(context)
+                  .clamp(maxScaleFactor: 1.2),
+            ),
           ),
         ],
+      ),
       ),
     );
   }

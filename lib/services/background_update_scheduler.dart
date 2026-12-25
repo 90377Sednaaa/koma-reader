@@ -29,7 +29,8 @@ class BackgroundUpdateScheduler {
   @visibleForTesting
   bool debugForceAndroid = false;
 
-  VoidCallback? _onBackgroundTick;
+  VoidCallback? _legacyCallback;
+  final List<VoidCallback> _listeners = [];
   bool _handlerInstalled = false;
 
   bool get _isSupported =>
@@ -90,22 +91,45 @@ class BackgroundUpdateScheduler {
     }
   }
 
-  /// Subscribes to live `onBackgroundUpdateTick` nudges from Android when the
-  /// OS fires the scheduled job while the Flutter engine is mounted.
-  void setOnBackgroundTick(VoidCallback? callback) {
-    _onBackgroundTick = callback;
-    if (callback != null && !_handlerInstalled) {
+  void _syncHandler() {
+    final hasAny = _legacyCallback != null || _listeners.isNotEmpty;
+    if (hasAny && !_handlerInstalled) {
       _handlerInstalled = true;
       _channel.setMethodCallHandler(_handleNativeCall);
-    } else if (callback == null && _handlerInstalled) {
+    } else if (!hasAny && _handlerInstalled) {
       _handlerInstalled = false;
       _channel.setMethodCallHandler(null);
     }
   }
 
+  /// Registers a live `onBackgroundUpdateTick` listener without clobbering
+  /// other listeners (e.g. `HomeShell` reloading persisted rows from SQLite).
+  void addOnBackgroundTick(VoidCallback callback) {
+    if (!_listeners.contains(callback)) {
+      _listeners.add(callback);
+    }
+    _syncHandler();
+  }
+
+  /// Unregisters a listener added via [addOnBackgroundTick].
+  void removeOnBackgroundTick(VoidCallback callback) {
+    _listeners.remove(callback);
+    _syncHandler();
+  }
+
+  /// Subscribes to live `onBackgroundUpdateTick` nudges from Android when the
+  /// OS fires the scheduled job while the Flutter engine is mounted.
+  void setOnBackgroundTick(VoidCallback? callback) {
+    _legacyCallback = callback;
+    _syncHandler();
+  }
+
   Future<Object?> _handleNativeCall(MethodCall call) async {
     if (call.method == 'onBackgroundUpdateTick') {
-      _onBackgroundTick?.call();
+      _legacyCallback?.call();
+      for (final listener in List<VoidCallback>.of(_listeners)) {
+        listener();
+      }
     }
     return null;
   }

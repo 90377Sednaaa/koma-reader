@@ -676,7 +676,10 @@ class _ChaptersCardState extends State<_ChaptersCard> {
                         shrinkWrap: true,
                         primary: false,
                         physics: const NeverScrollableScrollPhysics(),
-                        itemExtent: _chapterRowExtent,
+                        itemExtent: _chapterRowExtent *
+                            MediaQuery.textScalerOf(context)
+                                .scale(1.0)
+                                .clamp(1.0, 2.0),
                         padding: EdgeInsets.zero,
                         itemCount: rows.length,
                         itemBuilder: (context, i) {
@@ -1125,16 +1128,25 @@ class _ChapterDownloadBadge extends StatelessWidget {
   Widget build(BuildContext context) {
     final canDelete =
         status == DownloadTaskStatus.downloaded && onDelete != null;
+    final tooltip = switch (status) {
+      DownloadTaskStatus.none => 'Download chapter',
+      DownloadTaskStatus.queued => 'Cancel queued download',
+      DownloadTaskStatus.active => 'Cancel download',
+      DownloadTaskStatus.failed => 'Retry download',
+      DownloadTaskStatus.downloaded =>
+        canDelete ? 'Downloaded chapter options' : 'Downloaded',
+    };
     // Keep one stable widget tree across every download status so
     // ChapterDownloadIndicator preserves its State and morphs seamlessly
     // from wiggly spinner -> smooth ring -> filled checkmark circle.
     return Tooltip(
-      message: canDelete ? 'Downloaded chapter options' : '',
+      message: tooltip,
       child: PressableScale(
+        semanticLabel: tooltip,
         onTap: canDelete ? () => _showDeleteMenu(context) : onTap,
         child: SizedBox(
-          width: 30,
-          height: 30,
+          width: 44,
+          height: 44,
           child: Center(
             child: ChapterDownloadIndicator(
               status: status,
@@ -1182,13 +1194,13 @@ class _CardToggleButton extends StatelessWidget {
                 if (icon != null)
                   Icon(icon,
                       size: 16,
-                      color: active ? Colors.white : colors.textMuted),
+                      color: active ? colors.onPrimary : colors.textMuted),
                 if (label != null)
                   Text(
                     label!,
                     style: KomaText.label.copyWith(
                       fontWeight: FontWeight.w700,
-                      color: active ? Colors.white : colors.textMuted,
+                      color: active ? colors.onPrimary : colors.textMuted,
                     ),
                   ),
               ],
@@ -1301,6 +1313,7 @@ class _PageSelector extends StatelessWidget {
         children: [
           _PagerButton(
             icon: Icons.chevron_left_rounded,
+            tooltip: 'Previous page',
             enabled: page > 1,
             onTap: () => onPage(page - 1),
           ),
@@ -1327,6 +1340,7 @@ class _PageSelector extends StatelessWidget {
           ),
           _PagerButton(
             icon: Icons.chevron_right_rounded,
+            tooltip: 'Next page',
             enabled: page < pageCount,
             onTap: () => onPage(page + 1),
           ),
@@ -1339,17 +1353,20 @@ class _PageSelector extends StatelessWidget {
 class _PagerButton extends StatelessWidget {
   const _PagerButton({
     required this.icon,
+    required this.tooltip,
     required this.enabled,
     required this.onTap,
   });
 
   final IconData icon;
+  final String tooltip;
   final bool enabled;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
     return IconButton(
+      tooltip: tooltip,
       visualDensity: VisualDensity.compact,
       onPressed: enabled ? onTap : null,
       icon: Icon(

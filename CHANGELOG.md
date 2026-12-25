@@ -4,6 +4,27 @@ All notable user-facing changes to Koma are documented in this file.
 
 ## [Unreleased]
 
+## [1.1.3] - 2026-12-25
+
+### Added
+- **Mihon-style per-chapter Updates feed:** Shows each newly detected chapter as its own row (`KomaDatabase` v8 → v9 `updates.chapters_json`), keeps rows until swiped away, auto-clears a chapter only when finished start-to-finish, and clears grouped update notifications when opening the **Updates** tab.
+- **App-wide Font size option:** Added **Small**, **Medium**, **Large**, and **System** text-scale presets with live preview in **Appearance → Display**.
+- **Custom Color Studio & Surface Tinting:** Expanded the custom color picker into a 4-role studio (**Accent**, **Secondary**, **Surface**, **Canvas**) with live multi-element preview, **Reset to auto** per role, **Harmony style** selection, and a **Tint UI surfaces** toggle that harmonizes cards, sheets, and canvas across every theme preset.
+
+### Improved
+- **Discover source-scoped header:** Removed the redundant back button and three-dot overflow menu, replaced them with a monochrome globe WebView action (hidden for local folders), and swapped the source switcher in-place into the search bar when tapping Search.
+- **Reading History header:** Replaced the permanently visible search bar and `"Clear all"` text button with a compact **History** bar carrying monochrome **Search** and **Clear history** icon buttons, in-place search (`PopScope` closes search on Back), a centered empty state, and hairline card borders.
+- **Chapter View bottom sheet:** Replaced delayed height animation with a 1:1 `AnimatedBuilder` tied directly to `_tabController.animation` and the inline scanlator expansion controller so tab taps, swipes, and scanlator toggles resize with zero settle delay.
+- **Download Queue polish:** Removed the broom icon from **Delete read chapters**, vertically and horizontally centered **No downloaded chapters** inside the Storage tab, and removed a duplicate settings button inside queued chapter rows.
+- **Animations, accessibility & GPU efficiency:** Gated infinite tickers on Reduce Motion (`disableAnimations` / `TickerMode`), added `RepaintBoundary` and `memCacheWidth`/`cacheWidth` bounds across Unfold, Detail, and Local Manga, reduced `BackdropFilter` passes and `unfold_field.frag` FBM octaves (`3 → 2`), memoized Reading Stats, narrowed root `ThemeProvider` rebuilds via `Selector`, added tablet `NavigationRail` badges and `SafeArea`, responsive 2/3/4 browse grids, `44×44` touch targets/tooltips, and Light-theme detail header contrast.
+
+### Removed
+- **Save Search UI:** Removed the `Save search` chip bar, filter footer `Save` button, save/pin/delete dialogs, and Saved Searches sections from Manage Feeds (existing stored feed configs remain safely readable).
+
+### Fixed
+- **Android compatibility & background updater:** Fixed API 28–37 biometric/App Lock support (`DeviceAuthSupport`), removed `java.time`/`java.util.Base64` from the background updater to prevent crashes on Android 7.0–7.1 (`minSdk 24`), guarded `BackgroundUpdateJobService.jobFinished` against `onStopJob` races, scoped and cancelled `HeadlessLibraryUpdateRunner` coroutines, and pruned already-completed chapters during background sweeps.
+- **Updates, tracking, downloads & backup:** Fixed the black corner artifact when swiping Updates rows, switched `BackgroundUpdateScheduler` to multi-listener callbacks, drained pending notification actions on startup/resume, enabled secondary tracker outbox flushing without AniList and `event.chapterNumber` fallback, preserved queued `_tmp` directories in `DownloadService.sweepOrphans()` while still deleting unreferenced sibling `_tmp` folders, intercepted Back on `MangaDetailScreen` to clear chapter selection before popping, and reloaded extension repositories & muted updates after backup restore.
+
 ## [1.1.2] - 2026-12-24
 
 ### Added

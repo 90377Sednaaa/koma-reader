@@ -393,7 +393,9 @@ class _ActiveDownloadCard extends StatelessWidget {
       decoration: BoxDecoration(
         color: context.komaColors.surfaceHigh,
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: Colors.white12),
+        border: Border.all(
+          color: context.komaHairline(Colors.white12),
+        ),
       ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.center,
@@ -436,7 +438,8 @@ class _ActiveDownloadCard extends StatelessWidget {
                   value: progress,
                   wavy: !isPaused,
                   minHeight: 4,
-                  trackColor: Colors.white12,
+                  trackColor:
+                      context.komaColors.textMuted.withValues(alpha: 0.14),
                   color: isPaused
                       ? const Color(0xFFFFB74D)
                       : context.komaColors.primary,
@@ -524,7 +527,9 @@ class _QueuedChapterTile extends StatelessWidget {
       decoration: BoxDecoration(
         color: context.komaColors.surface,
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.05)),
+        border: Border.all(
+          color: context.komaHairline(Colors.white.withValues(alpha: 0.05)),
+        ),
       ),
       child: Row(
         children: [
@@ -616,21 +621,6 @@ class _QueuedChapterTile extends StatelessWidget {
               ),
             ],
           ),
-          IconButton(
-            key: const ValueKey('download_queue_settings_button'),
-            icon: Icon(
-              Icons.tune_rounded,
-              color: context.komaColors.textPrimary,
-              size: 21,
-            ),
-            tooltip: 'Download settings',
-            onPressed: () => Navigator.of(context).push(
-              MaterialPageRoute<void>(
-                builder: (_) => const SettingsScreen(),
-              ),
-            ),
-          ),
-          const SizedBox(width: 4),
         ],
       ),
     );
@@ -669,52 +659,56 @@ class _DownloadStorageTab extends StatelessWidget {
         : ReadDownloadsSummary.empty;
 
     if (entries.isEmpty) {
-      return ListView(
-        padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
-        children: [
-          const SizedBox(height: 48),
-          Center(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Container(
-                    padding: const EdgeInsets.all(20),
-                    decoration: BoxDecoration(
-                      color: colors.surface,
-                      shape: BoxShape.circle,
+      return LayoutBuilder(
+        builder: (context, constraints) => SingleChildScrollView(
+          physics: const AlwaysScrollableScrollPhysics(
+            parent: BouncingScrollPhysics(),
+          ),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minHeight: constraints.maxHeight),
+            child: Center(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 32),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(20),
+                      decoration: BoxDecoration(
+                        color: colors.surface,
+                        shape: BoxShape.circle,
+                      ),
+                      child: Icon(
+                        Icons.storage_rounded,
+                        size: 44,
+                        color: colors.textMuted.withValues(alpha: 0.7),
+                      ),
                     ),
-                    child: Icon(
-                      Icons.storage_rounded,
-                      size: 44,
-                      color: colors.textMuted.withValues(alpha: 0.7),
+                    const SizedBox(height: 18),
+                    Text(
+                      'No downloaded chapters',
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w600,
+                        color: colors.textPrimary,
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 18),
-                  Text(
-                    'No downloaded chapters',
-                    style: TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w600,
-                      color: colors.textPrimary,
+                    const SizedBox(height: 8),
+                    Text(
+                      'Downloaded series and per-title storage sizes will appear here.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: colors.textMuted,
+                        height: 1.4,
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    'Downloaded series and per-title storage sizes will appear here.',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontSize: 13,
-                      color: colors.textMuted,
-                      height: 1.4,
-                    ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),
-        ],
+        ),
       );
     }
 
@@ -777,7 +771,7 @@ class _DownloadStorageTab extends StatelessWidget {
                 const SizedBox(height: 14),
                 SizedBox(
                   width: double.infinity,
-                  child: FilledButton.tonalIcon(
+                  child: FilledButton.tonal(
                     key: const ValueKey('delete_read_chapters_button'),
                     style: FilledButton.styleFrom(
                       backgroundColor: readSummary.isEmpty
@@ -802,8 +796,7 @@ class _DownloadStorageTab extends StatelessWidget {
                               bookmarks!,
                               readSummary,
                             ),
-                    icon: const Icon(Icons.cleaning_services_rounded, size: 18),
-                    label: Text(
+                    child: Text(
                       readSummary.isEmpty
                           ? 'No read chapters to delete'
                           : 'Delete read chapters (${readSummary.chapterCount} \u2022 ${formatDownloadBytes(readSummary.totalBytes)})',

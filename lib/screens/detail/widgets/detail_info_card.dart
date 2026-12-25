@@ -79,13 +79,13 @@ class _DetailsCard extends StatelessWidget {
                     width: 36,
                     height: 36,
                     decoration: BoxDecoration(
-                      color: colors.primary.withValues(alpha: 0.12),
+                      color: colors.surfaceHigh,
                       shape: BoxShape.circle,
                     ),
                     child: Icon(
                       Icons.person_rounded,
                       size: 20,
-                      color: colors.primary,
+                      color: colors.textPrimary,
                     ),
                   ),
                   title: Text(
@@ -513,11 +513,17 @@ class _SynopsisState extends State<_Synopsis>
                 children: [
                   // The body expands on a tap too - not only the
                   // "Read more" link below it.
-                  GestureDetector(
-                    onTap: overflows ? widget.onToggle : null,
-                    behavior: HitTestBehavior.opaque,
-                    child: AnimatedBuilder(
-                      animation: _progress,
+                  Semantics(
+                    button: overflows,
+                    expanded: overflows ? widget.expanded : null,
+                    label: overflows
+                        ? (widget.expanded ? 'Collapse synopsis' : 'Expand synopsis')
+                        : null,
+                    child: GestureDetector(
+                      onTap: overflows ? widget.onToggle : null,
+                      behavior: HitTestBehavior.opaque,
+                      child: AnimatedBuilder(
+                        animation: _progress,
                       builder: (context, _) {
                         final t = _progress.value;
                         final height = overflows
@@ -556,6 +562,7 @@ class _SynopsisState extends State<_Synopsis>
                         );
                       },
                     ),
+                  ),
                   ),
                   if (overflows)
                     GestureDetector(
@@ -654,6 +661,7 @@ class _DetailContinueFab extends StatelessWidget {
     return KomaExtendedFab(
       icon: Icons.play_arrow_rounded,
       label: label,
+      tooltip: label,
       expanded: expanded,
       enabled: enabled,
       enter: enter,

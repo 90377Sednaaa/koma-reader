@@ -1,5 +1,7 @@
+import 'dart:async';
 import 'dart:convert';
 
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -9,11 +11,14 @@ import 'package:koma/models/bookmark.dart';
 import 'package:koma/providers/bookmark_provider.dart';
 import 'package:koma/providers/tracker_provider.dart';
 import 'package:koma/services/bookmark_store.dart';
+import 'package:koma/services/connectivity_monitor.dart';
+import 'package:koma/services/koma_database.dart';
 import 'package:koma/services/local_progress_store.dart';
 import 'package:koma/tracker/anilist/anilist_api.dart';
 import 'package:koma/tracker/kitsu/kitsu_tracker_api.dart';
 import 'package:koma/tracker/mal/mal_tracker_api.dart';
 import 'package:koma/tracker/mangaupdates/mangaupdates_tracker_api.dart';
+import 'package:koma/tracker/sync/sync_engine.dart';
 import 'package:koma/tracker/tracker_models.dart';
 import 'package:koma/tracker/tracker_repository.dart';
 import 'package:koma/tracker/tracker_service_id.dart';
@@ -507,5 +512,198 @@ void main() {
     );
     expect(ok, isFalse);
     expect(provider.needsReconnect, isTrue);
+  });
+
+  test('secondary outbox flushes on reconnect when AniList is disconnected', () async {
+    final malPatchedProgress = <int>[];
+    final malMock = MockClient((req) async {
+      if (req.url.path.endsWith('/oauth2/token')) {
+        return http.Response(
+          jsonEncode({'access_token': 'mal_tok', 'refresh_token': 'mal_ref'}),
+          200,
+        );
+      }
+      if (req.url.path.endsWith('/users/@me')) {
+        return http.Response(jsonEncode({'id': 2, 'name': 'MalUser'}), 200);
+      }
+      if (req.url.path.endsWith('/my_list_status') && req.method == 'PATCH') {
+        final params = Uri.splitQueryString(req.body);
+        final numRead = int.tryParse(params['num_chapters_read'] ?? '') ?? 0;
+        malPatchedProgress.add(numRead);
+        return http.Response('{}', 200);
+      }
+      return http.Response('', 404);
+    });
+
+    final tokenMap = <String, String>{};
+    final settings = TrackerSettingsStore();
+    await settings.load();
+    final bookmarks = BookmarkProvider(
+      uid: 'u',
+      store: _FakeBookmarkStore(),
+      localProgress: LocalProgressStore(),
+    );
+    addTearDown(bookmarks.dispose);
+    await bookmarks.toggleEntry(
+      key: 'ext:mal-only',
+      sourceId: 'ext',
+      sourceKey: 'mal-only',
+      title: 'MAL Only',
+      coverUrl: '',
+    );
+
+    final connectivity = StreamController<List<ConnectivityResult>>.broadcast();
+    addTearDown(connectivity.close);
+    final monitor = ConnectivityMonitor(
+      streamOverride: connectivity.stream,
+      checkOverride: () async => [ConnectivityResult.none],
+    );
+
+    final repo = _MemRepo();
+    final engine = SyncEngine(
+      api: AniListApiClient(
+        client: MockClient((_) async => http.Response('{}', 500)),
+        minInterval: Duration.zero,
+      ),
+      repository: repo,
+      tokens: TrackerTokenStore(
+        read: (k) async => tokenMap[k],
+        write: (k, v) async => v == null ? tokenMap.remove(k) : tokenMap[k] = v,
+        delete: (k) async => tokenMap.remove(k),
+      ),
+      settings: settings,
+      outboxDb: KomaDatabase.instance,
+    );
+
+    final provider = TrackerProvider(
+      uid: 'u',
+      bookmarks: bookmarks,
+      malApi: MalTrackerApiClient(client: malMock),
+      repository: repo,
+      tokenStore: TrackerTokenStore(
+        read: (k) async => tokenMap[k],
+        write: (k, v) async => v == null ? tokenMap.remove(k) : tokenMap[k] = v,
+        delete: (k) async => tokenMap.remove(k),
+      ),
+      settings: settings,
+      engine: engine,
+      connectivityMonitor: monitor,
+    );
+    provider.startListening();
+    addTearDown(provider.dispose);
+
+    // Connect MAL only (AniList stays disconnected).
+    expect(
+      await provider.connectMal(code: 'c', codeVerifier: 'v', clientId: 'id'),
+      isTrue,
+    );
+    expect(provider.isConnected, isFalse);
+    await provider.bindTrackerToBookmark(
+      service: TrackerServiceId.mal,
+      bookmarkKey: 'ext:mal-only',
+      target: const TrackerSearchResult(
+        service: TrackerServiceId.mal,
+        remoteId: 999,
+        title: 'MAL Only',
+      ),
+    );
+    await Future<void>.delayed(Duration.zero);
+
+    await engine.enqueueExternalPush(
+      PendingTrackerPush(
+        trackerId: 'mal',
+        uid: 'u',
+        bookmarkKey: 'ext:mal-only',
+        mediaId: 999,
+        progress: 7,
+        updatedAtMs: DateTime.now().millisecondsSinceEpoch,
+      ),
+    );
+
+    // Reconnect triggers secondary outbox flush without AniList.
+    connectivity.add([ConnectivityResult.wifi]);
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+
+    expect(malPatchedProgress, contains(7));
+    expect(await engine.pendingExternalPushes(), isEmpty);
+  });
+
+  test('fanOutSecondaryProgress uses event.chapterNumber when chapterLabel has no number', () async {
+    final malPatchedProgress = <int>[];
+    final malMock = MockClient((req) async {
+      if (req.url.path.endsWith('/oauth2/token')) {
+        return http.Response(
+          jsonEncode({'access_token': 'mal_tok', 'refresh_token': 'mal_ref'}),
+          200,
+        );
+      }
+      if (req.url.path.endsWith('/users/@me')) {
+        return http.Response(jsonEncode({'id': 2, 'name': 'MalUser'}), 200);
+      }
+      if (req.url.path.endsWith('/my_list_status') && req.method == 'PATCH') {
+        final params = Uri.splitQueryString(req.body);
+        final numRead = int.tryParse(params['num_chapters_read'] ?? '') ?? 0;
+        malPatchedProgress.add(numRead);
+        return http.Response('{}', 200);
+      }
+      return http.Response('', 404);
+    });
+
+    final tokenMap = <String, String>{};
+    final settings = TrackerSettingsStore();
+    await settings.load();
+    final bookmarks = BookmarkProvider(
+      uid: 'u',
+      store: _FakeBookmarkStore(),
+      localProgress: LocalProgressStore(),
+    );
+    addTearDown(bookmarks.dispose);
+    await bookmarks.toggleEntry(
+      key: 'ext:num-fallback',
+      sourceId: 'ext',
+      sourceKey: 'num-fallback',
+      title: 'Number Fallback',
+      coverUrl: '',
+    );
+
+    final provider = TrackerProvider(
+      uid: 'u',
+      bookmarks: bookmarks,
+      malApi: MalTrackerApiClient(client: malMock),
+      repository: _MemRepo(),
+      tokenStore: TrackerTokenStore(
+        read: (k) async => tokenMap[k],
+        write: (k, v) async => v == null ? tokenMap.remove(k) : tokenMap[k] = v,
+        delete: (k) async => tokenMap.remove(k),
+      ),
+      settings: settings,
+    );
+    addTearDown(provider.dispose);
+
+    expect(
+      await provider.connectMal(code: 'c', codeVerifier: 'v', clientId: 'id'),
+      isTrue,
+    );
+    await provider.bindTrackerToBookmark(
+      service: TrackerServiceId.mal,
+      bookmarkKey: 'ext:num-fallback',
+      target: const TrackerSearchResult(
+        service: TrackerServiceId.mal,
+        remoteId: 1234,
+        title: 'Number Fallback',
+      ),
+    );
+    await Future<void>.delayed(Duration.zero);
+
+    // Label has no parseable number; chapterNumber 12.5 should floor to 12.
+    await bookmarks.setChaptersRead(
+      key: 'ext:num-fallback',
+      chapterIds: const ['ep-bonus'],
+      read: true,
+      chapterNumbersById: const {'ep-bonus': 12.5},
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 60));
+
+    expect(malPatchedProgress, contains(12));
   });
 }

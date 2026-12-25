@@ -28,6 +28,12 @@ class ThemeProvider extends ChangeNotifier {
   static const themeModeKey = 'theme_mode';
   static const themePresetKey = 'theme_preset';
   static const customPrimaryColorKey = 'custom_primary_color';
+  static const customSecondaryColorKey = 'custom_secondary_color';
+  static const customSurfaceColorKey = 'custom_surface_color';
+  static const customBackgroundColorKey = 'custom_background_color';
+  static const tintSurfacesKey = 'tint_ui_surfaces';
+  static const customPaletteStyleKey = 'custom_palette_style';
+  static const fontSizeKey = 'app_font_size';
   static const pureBlackKey = 'pure_black_dark_mode';
   static const dateFormatKey = 'date_format';
   static const komaExpressionsKey = 'koma_expressions_enabled';
@@ -39,6 +45,12 @@ class ThemeProvider extends ChangeNotifier {
   ThemeModeOption _mode = ThemeModeOption.system;
   AppThemePreset _preset = AppThemePreset.defaultViolet;
   Color _customPrimary = AppColors.primary;
+  Color? _customSecondary;
+  Color? _customSurface;
+  Color? _customBackground;
+  bool _tintSurfaces = false;
+  CoverPaletteStyle _customPaletteStyle = CoverPaletteStyle.tonalSpot;
+  AppFontSize _fontSize = AppFontSize.system;
   bool _pureBlack = false;
   AppDateFormat _dateFormat = AppDateFormat.relative;
   bool _komaExpressions = true;
@@ -53,6 +65,38 @@ class ThemeProvider extends ChangeNotifier {
 
   /// Stored user-chosen custom primary accent color.
   Color get customPrimary => _customPrimary;
+
+  /// Optional user-chosen custom secondary accent color.
+  Color? get customSecondary => _customSecondary;
+
+  /// Optional user-chosen custom card/navigation surface color.
+  Color? get customSurface => _customSurface;
+
+  /// Optional user-chosen custom canvas background color.
+  Color? get customBackground => _customBackground;
+
+  /// Whether cards, sheets, and canvas pick up subtle accent tinting.
+  bool get tintSurfaces => _tintSurfaces;
+
+  /// Harmony variant used when deriving colors from [customPrimary] or tinting.
+  CoverPaletteStyle get customPaletteStyle => _customPaletteStyle;
+
+  /// Selected app-wide font size preset.
+  AppFontSize get fontSize => _fontSize;
+
+  /// Grouped custom color overrides.
+  CustomThemeColors get customColors => CustomThemeColors(
+        primary: _customPrimary,
+        secondary: _customSecondary,
+        surface: _customSurface,
+        background: _customBackground,
+      );
+
+  /// True when any role beyond primary accent has an explicit custom override.
+  bool get hasCustomElementOverrides =>
+      _customSecondary != null ||
+      _customSurface != null ||
+      _customBackground != null;
 
   /// Resolved primary accent color for the currently active preset.
   Color get activePrimary =>
@@ -124,6 +168,93 @@ class ThemeProvider extends ChangeNotifier {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setInt(customPrimaryColorKey, opaque.toARGB32());
     await prefs.setString(themePresetKey, AppThemePreset.custom.name);
+  }
+
+  /// Saves custom per-role theme colors and activates [AppThemePreset.custom].
+  /// Passing `null` for an optional role clears it back to automatic derivation.
+  Future<void> setCustomTheme({
+    required Color primary,
+    Color? secondary,
+    Color? surface,
+    Color? background,
+    bool? tintSurfaces,
+    CoverPaletteStyle? paletteStyle,
+  }) async {
+    await _ready;
+    final opaquePrimary = primary.withValues(alpha: 1.0);
+    final opaqueSecondary = secondary?.withValues(alpha: 1.0);
+    final opaqueSurface = surface?.withValues(alpha: 1.0);
+    final opaqueBackground = background?.withValues(alpha: 1.0);
+    final nextTint = tintSurfaces ?? _tintSurfaces;
+    final nextStyle = paletteStyle ?? _customPaletteStyle;
+    final changed = _preset != AppThemePreset.custom ||
+        _customPrimary.toARGB32() != opaquePrimary.toARGB32() ||
+        _customSecondary?.toARGB32() != opaqueSecondary?.toARGB32() ||
+        _customSurface?.toARGB32() != opaqueSurface?.toARGB32() ||
+        _customBackground?.toARGB32() != opaqueBackground?.toARGB32() ||
+        _tintSurfaces != nextTint ||
+        _customPaletteStyle != nextStyle;
+    if (!changed) return;
+
+    _customPrimary = opaquePrimary;
+    _customSecondary = opaqueSecondary;
+    _customSurface = opaqueSurface;
+    _customBackground = opaqueBackground;
+    _tintSurfaces = nextTint;
+    _customPaletteStyle = nextStyle;
+    _preset = AppThemePreset.custom;
+    notifyListeners();
+
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(themePresetKey, AppThemePreset.custom.name);
+    await prefs.setInt(customPrimaryColorKey, opaquePrimary.toARGB32());
+    if (opaqueSecondary != null) {
+      await prefs.setInt(customSecondaryColorKey, opaqueSecondary.toARGB32());
+    } else {
+      await prefs.remove(customSecondaryColorKey);
+    }
+    if (opaqueSurface != null) {
+      await prefs.setInt(customSurfaceColorKey, opaqueSurface.toARGB32());
+    } else {
+      await prefs.remove(customSurfaceColorKey);
+    }
+    if (opaqueBackground != null) {
+      await prefs.setInt(customBackgroundColorKey, opaqueBackground.toARGB32());
+    } else {
+      await prefs.remove(customBackgroundColorKey);
+    }
+    await prefs.setBool(tintSurfacesKey, nextTint);
+    await prefs.setString(customPaletteStyleKey, nextStyle.name);
+  }
+
+  /// Updates and persists whether UI surfaces adopt subtle accent tinting.
+  Future<void> setTintSurfaces(bool enabled) async {
+    await _ready;
+    if (enabled == _tintSurfaces) return;
+    _tintSurfaces = enabled;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(tintSurfacesKey, enabled);
+  }
+
+  /// Updates and persists the [CoverPaletteStyle] used for custom color harmony.
+  Future<void> setCustomPaletteStyle(CoverPaletteStyle style) async {
+    await _ready;
+    if (style == _customPaletteStyle) return;
+    _customPaletteStyle = style;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(customPaletteStyleKey, style.name);
+  }
+
+  /// Updates and persists the app-wide [AppFontSize].
+  Future<void> setFontSize(AppFontSize size) async {
+    await _ready;
+    if (size == _fontSize) return;
+    _fontSize = size;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(fontSizeKey, size.name);
   }
 
   /// Updates and persists the OLED [pureBlack] setting.
@@ -207,6 +338,12 @@ class ThemeProvider extends ChangeNotifier {
     final storedMode = prefs.getString(themeModeKey);
     final storedPreset = prefs.getString(themePresetKey);
     final storedCustomColor = prefs.getInt(customPrimaryColorKey);
+    final storedCustomSecondary = prefs.getInt(customSecondaryColorKey);
+    final storedCustomSurface = prefs.getInt(customSurfaceColorKey);
+    final storedCustomBackground = prefs.getInt(customBackgroundColorKey);
+    final storedTintSurfaces = prefs.getBool(tintSurfacesKey);
+    final storedCustomPaletteStyle = prefs.getString(customPaletteStyleKey);
+    final storedFontSize = prefs.getString(fontSizeKey);
     final storedPureBlack = prefs.getBool(pureBlackKey);
     final storedDateFormat = prefs.getString(dateFormatKey);
     final storedKomaExpressions = prefs.getBool(komaExpressionsKey);
@@ -243,6 +380,24 @@ class ThemeProvider extends ChangeNotifier {
 
     if (storedCustomColor != null) {
       _customPrimary = Color(storedCustomColor).withValues(alpha: 1.0);
+    }
+    if (storedCustomSecondary != null) {
+      _customSecondary = Color(storedCustomSecondary).withValues(alpha: 1.0);
+    }
+    if (storedCustomSurface != null) {
+      _customSurface = Color(storedCustomSurface).withValues(alpha: 1.0);
+    }
+    if (storedCustomBackground != null) {
+      _customBackground = Color(storedCustomBackground).withValues(alpha: 1.0);
+    }
+    if (storedTintSurfaces != null) {
+      _tintSurfaces = storedTintSurfaces;
+    }
+    if (storedCustomPaletteStyle != null) {
+      _customPaletteStyle = CoverPaletteStyle.fromName(storedCustomPaletteStyle);
+    }
+    if (storedFontSize != null) {
+      _fontSize = AppFontSize.fromName(storedFontSize);
     }
 
     if (storedPreset != null) {

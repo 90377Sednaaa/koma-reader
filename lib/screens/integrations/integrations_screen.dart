@@ -1650,7 +1650,17 @@ class _SyncSpinnerState extends State<_SyncSpinner>
   late final AnimationController _spin = AnimationController(
     vsync: this,
     duration: const Duration(milliseconds: 900),
-  )..repeat();
+  );
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (MediaQuery.disableAnimationsOf(context)) {
+      if (_spin.isAnimating) _spin.stop();
+    } else if (!_spin.isAnimating) {
+      _spin.repeat();
+    }
+  }
 
   @override
   void dispose() {

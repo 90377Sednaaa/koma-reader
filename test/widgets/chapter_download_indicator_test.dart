@@ -83,4 +83,55 @@ void main() {
 
     expect(find.byIcon(Icons.error_outline_rounded), findsOneWidget);
   });
+
+  testWidgets('respects disableAnimations and settles determinate progress',
+      (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.pureDark,
+        home: const MediaQuery(
+          data: MediaQueryData(disableAnimations: true),
+          child: Scaffold(
+            body: Center(
+              child: ChapterDownloadIndicator(
+                status: DownloadTaskStatus.queued,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    // Should settle cleanly with zero ongoing animation ticks under Reduce Motion.
+    await tester.pumpAndSettle();
+    expect(find.byIcon(Icons.arrow_downward_rounded), findsOneWidget);
+
+    // Transitioning queued -> active determinate (with animations enabled)
+    // should settle once the wiggle finishes rather than spinning forever.
+    var status = DownloadTaskStatus.queued;
+    DownloadProgress? progress;
+    late StateSetter setHostState;
+
+    await tester.pumpWidget(
+      wrap(
+        StatefulBuilder(
+          builder: (context, setState) {
+            setHostState = setState;
+            return ChapterDownloadIndicator(
+              status: status,
+              progress: progress,
+            );
+          },
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+
+    setHostState(() {
+      status = DownloadTaskStatus.active;
+      progress = const DownloadProgress(done: 5, total: 10);
+    });
+    await tester.pumpAndSettle();
+    expect(find.byIcon(Icons.arrow_downward_rounded), findsOneWidget);
+  });
 }

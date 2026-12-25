@@ -767,7 +767,6 @@ class _ManageFeedsSheetState extends State<_ManageFeedsSheet> {
         ),
         itemBuilder: (context, index) {
           final source = widget.sources[index];
-          final savedCount = widget.savedSearches.forSource(source.id).length;
           return Material(
             color: Colors.transparent,
             child: ListTile(
@@ -789,14 +788,7 @@ class _ManageFeedsSheetState extends State<_ManageFeedsSheet> {
                   fontWeight: FontWeight.w600,
                 ),
               ),
-              subtitle: savedCount > 0
-                  ? Text(
-                      '$savedCount saved ${savedCount == 1 ? 'search' : 'searches'}',
-                      style: context.komaText.meta.copyWith(
-                        color: colors.textMuted,
-                      ),
-                    )
-                  : null,
+              subtitle: null,
               trailing: Icon(
                 Icons.chevron_right_rounded,
                 size: 20,
@@ -816,7 +808,6 @@ class _ManageFeedsSheetState extends State<_ManageFeedsSheet> {
     Color dividerColor,
   ) {
     final colors = context.komaColors;
-    final saved = widget.savedSearches.forSource(source.id);
     return Flexible(
       child: ListView(
         shrinkWrap: true,
@@ -863,47 +854,6 @@ class _ManageFeedsSheetState extends State<_ManageFeedsSheet> {
               ),
             ),
           ),
-          if (saved.isNotEmpty) ...[
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 18, 20, 6),
-              child: Text(
-                'Saved searches',
-                style: context.komaText.label.copyWith(
-                  color: colors.textMuted,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ),
-            for (final item in saved) ...[
-              Material(
-                color: Colors.transparent,
-                child: ListTile(
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 20),
-                  leading: Icon(
-                    Icons.bookmark_border_rounded,
-                    color: colors.textMuted,
-                  ),
-                  title: Text(item.name),
-                  subtitle: item.query.isNotEmpty
-                      ? Text(
-                          '"${item.query}"',
-                          style: context.komaText.meta.copyWith(
-                            color: colors.textMuted,
-                          ),
-                        )
-                      : null,
-                  onTap: () => unawaited(
-                    _addFeed(
-                      source: source,
-                      kind: FeedKind.savedSearch,
-                      savedSearchId: item.id,
-                      label: item.name,
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ],
         ],
       ),
     );

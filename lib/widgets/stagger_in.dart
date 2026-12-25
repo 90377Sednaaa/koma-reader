@@ -56,9 +56,17 @@ class _StaggerInState extends State<StaggerIn>
 
   Timer? _delay;
 
+  bool _started = false;
+
   @override
-  void initState() {
-    super.initState();
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_started) return;
+    _started = true;
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _c.value = 1.0;
+      return;
+    }
     final Duration delay;
     if (widget.railRise) {
       delay = widget.index <= 3

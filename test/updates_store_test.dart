@@ -90,4 +90,39 @@ void main() {
     await reloaded.load();
     expect(reloaded.all, isEmpty);
   });
+
+  test('save and load round-trip preserves per-chapter update entries', () async {
+    final store = UpdatesStore();
+    final detected = DateTime.utc(2026, 12, 24, 14, 0);
+    final update = _sampleUpdate(newCount: 2, latestIndex: 11).copyWith(
+      chapters: [
+        ChapterUpdateEntry(
+          chapterId: 'ch-12',
+          label: 'Chapter 12: Finale',
+          chapterNumber: 12,
+          chapterIndex: 11,
+          detectedAt: detected,
+          scanlator: 'Official',
+        ),
+        ChapterUpdateEntry(
+          chapterId: 'ch-11',
+          label: 'Chapter 11',
+          chapterNumber: 11,
+          chapterIndex: 10,
+          detectedAt: detected.subtract(const Duration(days: 1)),
+        ),
+      ],
+    );
+
+    await store.save({'wc:black-clover': update});
+
+    final reloaded = UpdatesStore();
+    await reloaded.load();
+    final restored = reloaded.all['wc:black-clover']!;
+    expect(restored.chapters, hasLength(2));
+    expect(restored.chapters.first.chapterId, 'ch-12');
+    expect(restored.chapters.first.label, 'Chapter 12: Finale');
+    expect(restored.chapters.first.scanlator, 'Official');
+    expect(restored.chapters.last.chapterId, 'ch-11');
+  });
 }

@@ -19,7 +19,57 @@ void main() {
         customPrimary: const Color(0xFF06B6D4),
       );
       expect(customTheme.colorScheme.primary, const Color(0xFF06B6D4));
-      expect(customTheme.extension<KomaColors>()!.secondary, AppColors.secondary);
+      final derivedSecondary = customTheme.extension<KomaColors>()!.secondary;
+      expect(derivedSecondary, isNotNull);
+      expect(derivedSecondary, isNot(AppColors.secondary));
+    });
+
+    test('resolvePalette supports tintSurfaces and per-role custom overrides with AA text contrast', () {
+      double contrast(Color a, Color b) {
+        final la = a.computeLuminance();
+        final lb = b.computeLuminance();
+        final hi = la > lb ? la : lb;
+        final lo = la > lb ? lb : la;
+        return (hi + 0.05) / (lo + 0.05);
+      }
+
+      for (final brightness in Brightness.values) {
+        for (final pureBlack in [false, true]) {
+          if (brightness == Brightness.light && pureBlack) continue;
+          final tinted = AppTheme.resolvePalette(
+            preset: AppThemePreset.emerald,
+            brightness: brightness,
+            pureBlack: pureBlack,
+            tintSurfaces: true,
+          );
+          if (brightness == Brightness.dark && pureBlack) {
+            expect(tinted.background, const Color(0xFF000000));
+          } else {
+            final base = brightness == Brightness.light
+                ? AppTheme.lightPalette
+                : AppTheme.pureDarkPalette;
+            expect(tinted.background, isNot(base.background));
+          }
+          expect(contrast(tinted.textPrimary, tinted.surface), greaterThanOrEqualTo(4.5));
+          expect(contrast(tinted.textMuted, tinted.surface), greaterThanOrEqualTo(4.5));
+        }
+      }
+
+      final custom = AppTheme.resolvePalette(
+        preset: AppThemePreset.custom,
+        brightness: Brightness.dark,
+        customPrimary: const Color(0xFF10B981),
+        customSecondary: const Color(0xFFF59E0B),
+        customSurface: const Color(0xFF1E2430),
+        customBackground: const Color(0xFF11151C),
+        tintSurfaces: true,
+      );
+      expect(custom.primary, const Color(0xFF10B981));
+      expect(custom.secondary, const Color(0xFFF59E0B));
+      expect(custom.surface, const Color(0xFF1E2430));
+      expect(custom.background, const Color(0xFF11151C));
+      expect(custom.surfaceHigh, isNot(custom.surface));
+      expect(contrast(custom.textPrimary, custom.surface), greaterThanOrEqualTo(4.5));
     });
 
     test('buildTheme generates valid light and dark ThemeData with preset colors', () {

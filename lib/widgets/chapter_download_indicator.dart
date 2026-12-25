@@ -44,6 +44,8 @@ class _ChapterDownloadIndicatorState extends State<ChapterDownloadIndicator>
   double _progressFrom = 0.0;
   double _progressTo = 0.0;
 
+  bool _reducedMotion = false;
+
   bool get _isSpinning =>
       widget.status == DownloadTaskStatus.queued ||
       widget.status == DownloadTaskStatus.active;
@@ -55,6 +57,18 @@ class _ChapterDownloadIndicatorState extends State<ChapterDownloadIndicator>
       widget.progress!.done > 0;
 
   bool get _shouldWiggle => _isSpinning && !_hasDeterminateProgress;
+
+  void _syncSpin() {
+    final needsSpin =
+        !_reducedMotion && (_shouldWiggle || _wiggleController.value > 0.01);
+    if (needsSpin) {
+      if (!_spinController.isAnimating) {
+        _spinController.repeat();
+      }
+    } else if (_spinController.isAnimating) {
+      _spinController.stop();
+    }
+  }
 
   double get _targetProgress {
     final p = widget.progress;
@@ -76,7 +90,7 @@ class _ChapterDownloadIndicatorState extends State<ChapterDownloadIndicator>
       vsync: this,
       duration: const Duration(milliseconds: 340),
       value: _shouldWiggle ? 1.0 : 0.0,
-    );
+    )..addStatusListener((_) => _syncSpin());
     _completeController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 360),
@@ -89,23 +103,18 @@ class _ChapterDownloadIndicatorState extends State<ChapterDownloadIndicator>
       duration: const Duration(milliseconds: 240),
       value: 1.0,
     );
+  }
 
-    if (_isSpinning) {
-      _spinController.repeat();
-    }
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _reducedMotion = MediaQuery.disableAnimationsOf(context);
+    _syncSpin();
   }
 
   @override
   void didUpdateWidget(ChapterDownloadIndicator oldWidget) {
     super.didUpdateWidget(oldWidget);
-
-    if (_isSpinning) {
-      if (!_spinController.isAnimating) {
-        _spinController.repeat();
-      }
-    } else if (_spinController.isAnimating) {
-      _spinController.stop();
-    }
 
     // Morph smoothly between wiggly expressive spinner (1.0) and smooth
     // non-wiggly circular progress spinner (0.0).
@@ -116,6 +125,7 @@ class _ChapterDownloadIndicatorState extends State<ChapterDownloadIndicator>
         curve: Curves.easeOutCubic,
       );
     }
+    _syncSpin();
 
     // Seamless transition into the filled checkmark circle when downloaded.
     final targetComplete =
@@ -210,17 +220,19 @@ class _ChapterDownloadIndicatorState extends State<ChapterDownloadIndicator>
             child: Stack(
               alignment: Alignment.center,
               children: [
-                CustomPaint(
-                  size: Size.square(widget.size),
-                  painter: _ExpressiveDownloadPainter(
-                    status: widget.status,
-                    spin: _spinController.value,
-                    wiggleAmount: wiggleT,
-                    completeAmount: completeT,
-                    progress: progress,
-                    isDeterminate: _hasDeterminateProgress,
-                    ringColor: ringColor,
-                    trackColor: colors.primary.withValues(alpha: 0.18),
+                RepaintBoundary(
+                  child: CustomPaint(
+                    size: Size.square(widget.size),
+                    painter: _ExpressiveDownloadPainter(
+                      status: widget.status,
+                      spin: _reducedMotion ? 0.0 : _spinController.value,
+                      wiggleAmount: wiggleT,
+                      completeAmount: completeT,
+                      progress: progress,
+                      isDeterminate: _hasDeterminateProgress,
+                      ringColor: ringColor,
+                      trackColor: colors.primary.withValues(alpha: 0.18),
+                    ),
                   ),
                 ),
                 if (arrowOpacity > 0.01)

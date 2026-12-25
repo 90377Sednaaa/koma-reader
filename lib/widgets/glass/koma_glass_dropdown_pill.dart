@@ -21,6 +21,7 @@ class KomaGlassDropdownPill<T> extends StatefulWidget {
     this.tooltip,
     this.onOpened,
     this.onCanceled,
+    this.enableBlur = false,
     this.menuConstraints = const BoxConstraints(minWidth: 184, maxWidth: 260),
     this.offset = const Offset(0, 6),
   });
@@ -31,6 +32,7 @@ class KomaGlassDropdownPill<T> extends StatefulWidget {
   final String? tooltip;
   final VoidCallback? onOpened;
   final VoidCallback? onCanceled;
+  final bool enableBlur;
   final BoxConstraints menuConstraints;
   final Offset offset;
 
@@ -132,8 +134,7 @@ class _KomaGlassDropdownPillState<T> extends State<KomaGlassDropdownPill<T>> {
         ),
         child: ClipRRect(
           borderRadius: BorderRadius.circular(999),
-          child: BackdropFilter(
-            filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+          child: _maybeBlur(
             child: Container(
               constraints: const BoxConstraints(minHeight: 38),
               padding: const EdgeInsets.symmetric(
@@ -197,5 +198,13 @@ class _KomaGlassDropdownPillState<T> extends State<KomaGlassDropdownPill<T>> {
     }
 
     return pill;
+  }
+
+  Widget _maybeBlur({required Widget child}) {
+    if (!widget.enableBlur) return child;
+    return BackdropFilter(
+      filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+      child: child,
+    );
   }
 }

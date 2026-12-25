@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:cached_network_image/cached_network_image.dart';
+import '../../services/koma_image_caches.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../theme/koma_motion.dart';
@@ -53,6 +54,8 @@ class _UnfoldM3GraphicShapeState extends State<UnfoldM3GraphicShape>
     with SingleTickerProviderStateMixin {
   late final AnimationController _controller;
 
+  bool _reducedMotion = false;
+
   @override
   void initState() {
     super.initState();
@@ -60,20 +63,32 @@ class _UnfoldM3GraphicShapeState extends State<UnfoldM3GraphicShape>
       vsync: this,
       duration: widget.spinDuration,
     );
-    if (!widget.isPaused && (widget.enableSpin || widget.enableSway)) {
-      _controller.repeat();
+  }
+
+  void _syncTicker() {
+    final shouldRun =
+        !widget.isPaused && !_reducedMotion && (widget.enableSpin || widget.enableSway);
+    if (shouldRun) {
+      if (!_controller.isAnimating) _controller.repeat();
+    } else if (_controller.isAnimating) {
+      _controller.stop();
     }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _reducedMotion = KomaMotion.reducedOf(context);
+    _syncTicker();
   }
 
   @override
   void didUpdateWidget(UnfoldM3GraphicShape oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.isPaused != oldWidget.isPaused) {
-      if (widget.isPaused) {
-        _controller.stop();
-      } else if (widget.enableSpin || widget.enableSway) {
-        _controller.repeat();
-      }
+    if (widget.isPaused != oldWidget.isPaused ||
+        widget.enableSpin != oldWidget.enableSpin ||
+        widget.enableSway != oldWidget.enableSway) {
+      _syncTicker();
     }
   }
 
@@ -299,22 +314,34 @@ class _UnfoldRotatingCrossState extends State<UnfoldRotatingCross>
     with SingleTickerProviderStateMixin {
   late final AnimationController _controller;
 
+  bool _reducedMotion = false;
+
   @override
   void initState() {
     super.initState();
     _controller = AnimationController(vsync: this, duration: widget.duration);
-    if (!widget.isPaused) _controller.repeat();
+  }
+
+  void _syncTicker() {
+    if (!widget.isPaused && !_reducedMotion) {
+      if (!_controller.isAnimating) _controller.repeat();
+    } else if (_controller.isAnimating) {
+      _controller.stop();
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _reducedMotion = KomaMotion.reducedOf(context);
+    _syncTicker();
   }
 
   @override
   void didUpdateWidget(UnfoldRotatingCross oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.isPaused != oldWidget.isPaused) {
-      if (widget.isPaused) {
-        _controller.stop();
-      } else {
-        _controller.repeat();
-      }
+      _syncTicker();
     }
   }
 
@@ -401,6 +428,8 @@ class _UnfoldPersonaCrestState extends State<UnfoldPersonaCrest>
     with SingleTickerProviderStateMixin {
   late final AnimationController _orbit;
 
+  bool _reducedMotion = false;
+
   @override
   void initState() {
     super.initState();
@@ -408,18 +437,28 @@ class _UnfoldPersonaCrestState extends State<UnfoldPersonaCrest>
       vsync: this,
       duration: const Duration(seconds: 26),
     );
-    if (!widget.isPaused) _orbit.repeat();
+  }
+
+  void _syncTicker() {
+    if (!widget.isPaused && !_reducedMotion) {
+      if (!_orbit.isAnimating) _orbit.repeat();
+    } else if (_orbit.isAnimating) {
+      _orbit.stop();
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _reducedMotion = KomaMotion.reducedOf(context);
+    _syncTicker();
   }
 
   @override
   void didUpdateWidget(UnfoldPersonaCrest oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.isPaused != oldWidget.isPaused) {
-      if (widget.isPaused) {
-        _orbit.stop();
-      } else {
-        _orbit.repeat();
-      }
+      _syncTicker();
     }
   }
 
@@ -635,6 +674,8 @@ class _UnfoldSpotlightCover3DState extends State<UnfoldSpotlightCover3D>
   late final AnimationController _ambient;
   Offset _dragTilt = Offset.zero;
 
+  bool _reducedMotion = false;
+
   @override
   void initState() {
     super.initState();
@@ -646,18 +687,28 @@ class _UnfoldSpotlightCover3DState extends State<UnfoldSpotlightCover3D>
       vsync: this,
       duration: const Duration(milliseconds: 5600),
     );
-    if (!widget.isPaused) _ambient.repeat();
+  }
+
+  void _syncAmbientTicker() {
+    if (!widget.isPaused && !_reducedMotion) {
+      if (!_ambient.isAnimating) _ambient.repeat();
+    } else if (_ambient.isAnimating) {
+      _ambient.stop();
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _reducedMotion = KomaMotion.reducedOf(context);
+    _syncAmbientTicker();
   }
 
   @override
   void didUpdateWidget(UnfoldSpotlightCover3D oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.isPaused != oldWidget.isPaused) {
-      if (widget.isPaused) {
-        _ambient.stop();
-      } else {
-        _ambient.repeat();
-      }
+      _syncAmbientTicker();
     }
   }
 
@@ -733,6 +784,8 @@ class _UnfoldSpotlightCover3DState extends State<UnfoldSpotlightCover3D>
           child: widget.coverUrl.isNotEmpty
               ? CachedNetworkImage(
                   imageUrl: widget.coverUrl,
+                  cacheManager: KomaImageCaches.covers,
+                  memCacheWidth: 320,
                   fit: BoxFit.cover,
                   errorWidget: (BuildContext _, String _, Object? _) =>
                       _placeholder(),

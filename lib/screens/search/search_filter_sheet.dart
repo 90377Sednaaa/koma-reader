@@ -13,7 +13,6 @@ class _FilterSheet extends StatefulWidget {
     required this.mihonFilters,
     required this.mihonCounts,
     required this.onApply,
-    this.onSaveSearch,
   });
 
   final String scope;
@@ -25,10 +24,6 @@ class _FilterSheet extends StatefulWidget {
     Map<String, List<Map<String, dynamic>>> mihonFilters,
     Map<String, int> mihonActiveCounts,
   ) onApply;
-  final void Function(
-    String sourceId,
-    List<Map<String, dynamic>> filters,
-  )? onSaveSearch;
 
   @override
   State<_FilterSheet> createState() => _FilterSheetState();
@@ -393,6 +388,7 @@ class _FilterSheetState extends State<_FilterSheet> {
 
     return KomaGlassSheet(
       title: showChooser ? 'Filter by source' : 'Filters',
+      avoidKeyboard: true,
       maxHeight: MediaQuery.sizeOf(context).height * 0.85,
       trailingAction: showChooser
           ? null
@@ -417,32 +413,6 @@ class _FilterSheetState extends State<_FilterSheet> {
               padding: const EdgeInsets.fromLTRB(20, 10, 20, 14),
               child: Row(
                 children: [
-                  if (widget.onSaveSearch != null) ...[
-                    OutlinedButton.icon(
-                      onPressed: () {
-                        final draft = List<Map<String, dynamic>>.from(
-                          _mihonDraft[source.id] ?? const [],
-                        );
-                        Navigator.of(context).pop();
-                        widget.onSaveSearch!(source.id, draft);
-                      },
-                      style: OutlinedButton.styleFrom(
-                        minimumSize: const Size(84, 48),
-                        foregroundColor: colors.textPrimary,
-                        side: BorderSide(
-                          color: context.komaHairline(
-                            Colors.white.withValues(alpha: 0.14),
-                          ),
-                        ),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(14),
-                        ),
-                      ),
-                      icon: const Icon(Icons.bookmark_add_outlined, size: 18),
-                      label: const Text('Save'),
-                    ),
-                    const SizedBox(width: 10),
-                  ],
                   Expanded(
                     child: PressableScale(
                       onTap: () {

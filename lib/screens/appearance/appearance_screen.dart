@@ -11,6 +11,7 @@ import 'package:koma/theme/koma_typography.dart';
 import 'package:koma/widgets/app_top_bar.dart';
 import 'package:koma/widgets/glass/koma_glass_card.dart';
 import 'package:koma/widgets/glass/koma_glass_sheet.dart';
+import 'package:koma/widgets/glass/koma_segmented_control.dart';
 
 /// Full Mihon-style Appearance settings screen featuring segmented theme
 /// mode controls, interactive vector phone preview mockups, AMOLED dark
@@ -69,6 +70,14 @@ class AppearanceScreen extends StatelessWidget {
                             pureBlack: theme.pureBlack,
                             primaryOverride:
                                 isCustom ? theme.customPrimary : null,
+                            secondaryOverride:
+                                isCustom ? theme.customSecondary : null,
+                            surfaceOverride:
+                                isCustom ? theme.customSurface : null,
+                            backgroundOverride:
+                                isCustom ? theme.customBackground : null,
+                            tintSurfaces: theme.tintSurfaces,
+                            paletteStyle: theme.customPaletteStyle,
                             showCustomizeIcon: isCustom,
                             onTap: () {
                               if (isCustom) {
@@ -110,8 +119,10 @@ class AppearanceScreen extends StatelessWidget {
                         ),
                         subtitle: Text(
                           theme.preset == AppThemePreset.custom
-                              ? 'Active • ${formatHexColor(theme.customPrimary)}'
-                              : 'Pick any accent color with color picker',
+                              ? (theme.hasCustomElementOverrides
+                                  ? 'Active • ${formatHexColor(theme.customPrimary)} • Custom palette'
+                                  : 'Active • ${formatHexColor(theme.customPrimary)}')
+                              : 'Customize accent, secondary, surface & canvas',
                           style: context.komaText.bodySmall,
                         ),
                         trailing: Icon(
@@ -122,23 +133,50 @@ class AppearanceScreen extends StatelessWidget {
                       ),
                     ),
                     const SizedBox(height: 12),
-                    // Pure Black Dark Mode (AMOLED)
+                    // Pure Black Dark Mode (AMOLED) & Tint UI Surfaces
                     KomaGlassCard(
-                      child: SwitchListTile(
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 16,
-                          vertical: 2,
-                        ),
-                        title: Text(
-                          'Pure black dark mode',
-                          style: context.komaText.bodyStrong,
-                        ),
-                        subtitle: Text(
-                          'Use pitch black colors in dark mode (AMOLED)',
-                          style: context.komaText.bodySmall,
-                        ),
-                        value: theme.pureBlack,
-                        onChanged: (val) => theme.setPureBlack(val),
+                      child: Column(
+                        children: [
+                          SwitchListTile(
+                            key: const Key('appearance_tint_surfaces_switch'),
+                            contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 16,
+                              vertical: 2,
+                            ),
+                            title: Text(
+                              'Tint UI surfaces',
+                              style: context.komaText.bodyStrong,
+                            ),
+                            subtitle: Text(
+                              'Subtly tint cards, sheets, and canvas with your accent',
+                              style: context.komaText.bodySmall,
+                            ),
+                            value: theme.tintSurfaces,
+                            onChanged: (val) => theme.setTintSurfaces(val),
+                          ),
+                          Divider(
+                            height: 1,
+                            color: context.komaHairline(
+                              Colors.white.withValues(alpha: 0.08),
+                            ),
+                          ),
+                          SwitchListTile(
+                            contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 16,
+                              vertical: 2,
+                            ),
+                            title: Text(
+                              'Pure black dark mode',
+                              style: context.komaText.bodyStrong,
+                            ),
+                            subtitle: Text(
+                              'Use pitch black colors in dark mode (AMOLED)',
+                              style: context.komaText.bodySmall,
+                            ),
+                            value: theme.pureBlack,
+                            onChanged: (val) => theme.setPureBlack(val),
+                          ),
+                        ],
                       ),
                     ),
                     const SizedBox(height: 12),
@@ -196,6 +234,50 @@ class AppearanceScreen extends StatelessWidget {
                     const SizedBox(height: 26),
                     // Display Section Header
                     _SectionHeader(title: 'Display', color: colors.primary),
+                    const SizedBox(height: 12),
+                    // App-wide Font Size Selector
+                    KomaGlassCard(
+                      key: const Key('appearance_font_size_card'),
+                      padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  'Font size',
+                                  style: context.komaText.bodyStrong,
+                                ),
+                              ),
+                              Text(
+                                theme.fontSize.label,
+                                style: context.komaText.label.copyWith(
+                                  color: colors.primary,
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 10),
+                          KomaSegmentedControl<AppFontSize>(
+                            key: const Key('appearance_font_size_control'),
+                            value: theme.fontSize,
+                            height: 44,
+                            showCheckmark: false,
+                            onChanged: (size) => theme.setFontSize(size),
+                            segments: [
+                              for (final size in AppFontSize.values)
+                                KomaSegment(value: size, label: size.label),
+                            ],
+                          ),
+                          const SizedBox(height: 10),
+                          Text(
+                            'Chapter 12 • Preview text scales across Koma',
+                            style: context.komaText.bodySmall,
+                          ),
+                        ],
+                      ),
+                    ),
                     const SizedBox(height: 12),
                     // Date Format Picker Tile
                     KomaGlassCard(
@@ -260,9 +342,24 @@ class AppearanceScreen extends StatelessWidget {
     final picked = await showCustomColorPickerSheet(
       context,
       initialColor: theme.activePrimary,
+      initialSecondary:
+          theme.preset == AppThemePreset.custom ? theme.customSecondary : null,
+      initialSurface:
+          theme.preset == AppThemePreset.custom ? theme.customSurface : null,
+      initialBackground:
+          theme.preset == AppThemePreset.custom ? theme.customBackground : null,
+      initialTintSurfaces: theme.tintSurfaces,
+      initialPaletteStyle: theme.customPaletteStyle,
     );
     if (picked != null) {
-      await theme.setCustomPrimary(picked);
+      await theme.setCustomTheme(
+        primary: picked.primary,
+        secondary: picked.secondary,
+        surface: picked.surface,
+        background: picked.background,
+        tintSurfaces: picked.tintSurfaces,
+        paletteStyle: picked.paletteStyle,
+      );
     }
   }
 

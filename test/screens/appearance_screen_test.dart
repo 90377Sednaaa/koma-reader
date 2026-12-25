@@ -32,11 +32,15 @@ void main() {
     expect(find.text('Date format'), findsOneWidget);
 
     // Tapping Pure black dark mode switch toggles state
+    await tester.ensureVisible(find.text('Pure black dark mode'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Pure black dark mode'));
     await tester.pumpAndSettle();
     expect(themeProvider.pureBlack, isTrue);
 
     // Tapping a preset in the carousel updates the preset
+    await tester.ensureVisible(find.text('Nord'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Nord'));
     await tester.pumpAndSettle();
     expect(themeProvider.preset, AppThemePreset.nord);
@@ -108,5 +112,55 @@ void main() {
     await reloaded.load();
     expect(reloaded.preset, AppThemePreset.custom);
     expect(reloaded.customPrimary, const Color(0xFF10B981));
+  });
+
+  testWidgets('AppearanceScreen font size selector and tint surfaces toggle update ThemeProvider',
+      (tester) async {
+    tester.view.physicalSize = const Size(800, 1600);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final themeProvider = ThemeProvider();
+    await themeProvider.load();
+
+    await tester.pumpWidget(
+      ChangeNotifierProvider.value(
+        value: themeProvider,
+        child: MaterialApp(
+          theme: AppTheme.pureDark,
+          home: const AppearanceScreen(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('appearance_font_size_card')), findsOneWidget);
+    expect(find.text('Small'), findsOneWidget);
+    expect(find.text('Medium'), findsOneWidget);
+    expect(find.text('Large'), findsOneWidget);
+
+    await tester.tap(find.text('Large'));
+    await tester.pumpAndSettle();
+    expect(themeProvider.fontSize, AppFontSize.large);
+
+    await tester.tap(find.byKey(const Key('appearance_tint_surfaces_switch')));
+    await tester.pumpAndSettle();
+    expect(themeProvider.tintSurfaces, isTrue);
+
+    // Custom Color Studio supports switching roles and resetting overrides.
+    await tester.tap(find.byKey(const Key('appearance_custom_color_tile')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Secondary'));
+    await tester.pumpAndSettle();
+    expect(find.text('Secondary: auto from accent'), findsOneWidget);
+    await tester.enterText(
+      find.byKey(const Key('custom_color_hex_field')),
+      '#F59E0B',
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Secondary: custom override'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('custom_color_reset_role_button')));
+    await tester.pumpAndSettle();
+    expect(find.text('Secondary: auto from accent'), findsOneWidget);
   });
 }

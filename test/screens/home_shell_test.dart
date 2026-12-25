@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
@@ -16,10 +18,17 @@ import 'package:koma/screens/updates/updates_screen.dart';
 import 'package:koma/services/chapter_source.dart';
 import 'package:koma/services/bookmark_store.dart';
 import 'package:koma/services/local_progress_store.dart';
+import 'package:koma/services/mihon/mihon_extension_service.dart';
+import 'package:koma/services/updates_store.dart';
 import 'package:koma/tracker/tracker_models.dart';
 import 'package:koma/tracker/tracker_repository.dart';
 import 'package:koma/tracker/tracker_token_store.dart';
 import 'package:koma/widgets/pill_nav_bar.dart';
+
+class _FakePendingUpdateExtService extends MihonExtensionService {
+  @override
+  int get pendingUpdateCount => 1;
+}
 
 class _MemRepo implements TrackerRepository {
   final accounts = <String, TrackerAccount>{};
@@ -233,5 +242,79 @@ void main() {
     await tester.tap(find.text('Home'));
     await _settleFrames(tester);
     expect(find.byType(LibraryScreen, skipOffstage: false), findsOneWidget);
+  });
+
+  testWidgets(
+      'HomeShell tablet NavigationRail shows Updates badge and Profile update dot',
+      (tester) async {
+    tester.view.physicalSize = const Size(1024, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    final prevExt = MihonExtensionService.instance;
+    MihonExtensionService.setInstanceForTesting(_FakePendingUpdateExtService());
+    addTearDown(() => MihonExtensionService.setInstanceForTesting(prevExt));
+
+    final now = DateTime.now();
+    SharedPreferences.setMockInitialValues({
+      UpdatesStore.storageKey: jsonEncode({
+        'extA': TitleUpdate(
+          key: 'extA',
+          title: 'Solo Leveling',
+          coverUrl: '',
+          malId: 0,
+          sourceId: 'sample_ext',
+          sourceKey: 'solo-leveling',
+          newCount: 1,
+          started: false,
+          latestLabel: 'Ch. 2',
+          latestIndex: 1,
+          checkedAt: now,
+          chapters: [
+            ChapterUpdateEntry(
+              chapterId: 'ch2',
+              label: 'Ch. 2',
+              chapterNumber: 2,
+              chapterIndex: 1,
+              detectedAt: now,
+            ),
+          ],
+        ).toJson(),
+      }),
+    });
+
+    final fakeSource = _FakeSource('sample_ext');
+    final catalog = CatalogProvider(chapterSources: [fakeSource]);
+    final bookmarks = BookmarkProvider(
+      store: BookmarkStore.inMemory(),
+      localProgress: LocalProgressStore(),
+    );
+    final tracker = TrackerProvider(
+      bookmarks: bookmarks,
+      repository: _MemRepo(),
+      tokenStore: TrackerTokenStore(read: (_) async => null),
+    );
+    final updates = UpdatesProvider();
+    await updates.loadPersisted();
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider<CatalogProvider>.value(value: catalog),
+          ChangeNotifierProvider<BookmarkProvider>.value(value: bookmarks),
+          ChangeNotifierProvider<TrackerProvider>.value(value: tracker),
+          ChangeNotifierProvider<UpdatesProvider>.value(value: updates),
+          ChangeNotifierProvider(create: (_) => ThemeProvider()),
+        ],
+        child: const MaterialApp(
+          home: HomeShell(),
+        ),
+      ),
+    );
+    await _settleFrames(tester);
+
+    expect(find.byType(NavigationRail), findsOneWidget);
+    expect(find.byKey(const Key('rail_updates_badge')), findsOneWidget);
+    expect(find.byKey(const Key('rail_profile_update_dot')), findsOneWidget);
   });
 }

@@ -356,7 +356,17 @@ object LibraryUpdateNotifier {
 
     fun cancel(context: Context) {
         try {
-            NotificationManagerCompat.from(context).cancel(SUMMARY_NOTIFICATION_ID)
+            val compat = NotificationManagerCompat.from(context)
+            compat.cancel(SUMMARY_NOTIFICATION_ID)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val sysManager =
+                    context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                sysManager?.activeNotifications?.forEach { active ->
+                    if (active.notification?.group == GROUP_KEY) {
+                        compat.cancel(active.id)
+                    }
+                }
+            }
         } catch (t: Throwable) {
             Log.w(TAG, "Failed to cancel library update notification", t)
         }

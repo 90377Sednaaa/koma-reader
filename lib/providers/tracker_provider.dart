@@ -226,9 +226,13 @@ class TrackerProvider extends ChangeNotifier {
         (_ownedConnectivity ??= ConnectivityMonitor());
     monitor.start();
     _onlineSub = monitor.onOnline.listen((online) {
-      if (!online || _disposed || !isConnected) return;
-      unawaited(_sync.flushOutbox(uid: uid).catchError((_) {}));
-      unawaited(flushSecondaryOutbox().catchError((_) {}));
+      if (!online || _disposed || !hasAnyConnectedTracker) return;
+      if (isConnected) {
+        unawaited(_sync.flushOutbox(uid: uid).catchError((_) {}));
+      }
+      if (_secondaryServices.any(isConnectedTo)) {
+        unawaited(flushSecondaryOutbox().catchError((_) {}));
+      }
     });
   }
 
@@ -280,7 +284,10 @@ class TrackerProvider extends ChangeNotifier {
   }
 
   Future<void> _fanOutSecondaryProgress(BookmarkProgressEvent event) async {
-    final chapterNum = parseChapterNumber(event.chapterLabel)?.floor() ?? 0;
+    final chapterNum =
+        (event.chapterNumber ?? parseChapterNumber(event.chapterLabel))
+                ?.floor() ??
+            0;
     if (chapterNum <= 0) return;
 
     final tasks = <Future<void>>[];
@@ -424,6 +431,8 @@ class TrackerProvider extends ChangeNotifier {
       notifyListeners();
       if (isConnected) {
         unawaited(_sync.flushOutbox(uid: uid).catchError((_) {}));
+      }
+      if (_secondaryServices.any(isConnectedTo)) {
         unawaited(flushSecondaryOutbox().catchError((_) {}));
       }
     } catch (_) {/* offline: watchers will fill in */}

@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'cover_theme_service.dart';
 import 'koma_typography.dart';
 
 /// Fixed brand accents shared by default Koma themes. The neutral surfaces and
@@ -340,7 +341,7 @@ class AppTheme {
     secondary: AppColors.secondary,
     background: Color(0xFFF6F7FB),
     surface: Color(0xFFFFFFFF),
-    surfaceHigh: Color(0xFFFFFFFF),
+    surfaceHigh: Color(0xFFEEF0F6),
     textPrimary: Color(0xFF14161C),
     textMuted: Color(0xFF5F6673),
   );
@@ -365,29 +366,162 @@ class AppTheme {
         brightness: Brightness.light,
       );
 
-  /// Builds a [ThemeData] tailored to [preset], [brightness], optional
-  /// AMOLED [pureBlack], and optional [customPrimary] when [preset] is
-  /// [AppThemePreset.custom].
-  static ThemeData buildTheme({
+  static double _contrastRatio(Color a, Color b) {
+    final la = a.computeLuminance();
+    final lb = b.computeLuminance();
+    final hi = la > lb ? la : lb;
+    final lo = la > lb ? lb : la;
+    return (hi + 0.05) / (lo + 0.05);
+  }
+
+  /// Resolves the full [KomaColors] palette for the given preset, brightness,
+  /// optional custom per-role overrides, and optional surface tinting.
+  static KomaColors resolvePalette({
     required AppThemePreset preset,
     required Brightness brightness,
     bool pureBlack = false,
     Color? customPrimary,
+    Color? customSecondary,
+    Color? customSurface,
+    Color? customBackground,
+    bool tintSurfaces = false,
+    CoverPaletteStyle paletteStyle = CoverPaletteStyle.tonalSpot,
   }) {
     final isLight = brightness == Brightness.light;
     final basePalette = isLight
         ? lightPalette
         : (pureBlack ? mattBlackPalette : pureDarkPalette);
 
-    final effectivePrimary = (preset == AppThemePreset.custom && customPrimary != null)
-        ? customPrimary
-        : preset.primary;
+    final effectivePrimary =
+        (preset == AppThemePreset.custom && customPrimary != null)
+            ? customPrimary.withValues(alpha: 1.0)
+            : preset.primary;
 
-    final palette = basePalette.copyWith(
+    final seedScheme = (preset == AppThemePreset.custom || tintSurfaces)
+        ? ColorScheme.fromSeed(
+            seedColor: effectivePrimary,
+            brightness: brightness,
+            dynamicSchemeVariant: paletteStyle.schemeVariant,
+          )
+        : null;
+
+    final effectiveSecondary = preset == AppThemePreset.custom
+        ? (customSecondary?.withValues(alpha: 1.0) ?? seedScheme!.secondary)
+        : preset.secondary;
+
+    Color effectiveBackground = basePalette.background;
+    Color effectiveSurface = basePalette.surface;
+    Color effectiveSurfaceHigh = basePalette.surfaceHigh;
+
+    if (tintSurfaces) {
+      if (isLight) {
+        effectiveBackground = Color.alphaBlend(
+          effectivePrimary.withValues(alpha: 0.03),
+          lightPalette.background,
+        );
+        effectiveSurface = Color.alphaBlend(
+          effectivePrimary.withValues(alpha: 0.02),
+          lightPalette.surface,
+        );
+        effectiveSurfaceHigh = Color.alphaBlend(
+          effectivePrimary.withValues(alpha: 0.065),
+          lightPalette.surfaceHigh,
+        );
+      } else if (pureBlack) {
+        effectiveBackground = const Color(0xFF000000);
+        effectiveSurface = Color.alphaBlend(
+          effectivePrimary.withValues(alpha: 0.05),
+          const Color(0xFF0A0A0C),
+        );
+        effectiveSurfaceHigh = Color.alphaBlend(
+          effectivePrimary.withValues(alpha: 0.08),
+          const Color(0xFF141417),
+        );
+      } else {
+        effectiveBackground = Color.alphaBlend(
+          effectivePrimary.withValues(alpha: 0.04),
+          pureDarkPalette.background,
+        );
+        effectiveSurface = Color.alphaBlend(
+          effectivePrimary.withValues(alpha: 0.07),
+          pureDarkPalette.surface,
+        );
+        effectiveSurfaceHigh = Color.alphaBlend(
+          effectivePrimary.withValues(alpha: 0.10),
+          pureDarkPalette.surfaceHigh,
+        );
+      }
+    }
+
+    if (preset == AppThemePreset.custom && customBackground != null) {
+      effectiveBackground = customBackground.withValues(alpha: 1.0);
+    }
+
+    if (preset == AppThemePreset.custom && customSurface != null) {
+      final opaqueSurface = customSurface.withValues(alpha: 1.0);
+      effectiveSurface = opaqueSurface;
+      final hsl = HSLColor.fromColor(opaqueSurface);
+      final surfaceIsLight = opaqueSurface.computeLuminance() > 0.45;
+      final nextL = (hsl.lightness + (surfaceIsLight ? -0.05 : 0.06))
+          .clamp(0.0, 1.0);
+      effectiveSurfaceHigh = hsl.withLightness(nextL).toColor();
+    }
+
+    final surfaceIsLight = effectiveSurface.computeLuminance() > 0.45;
+    final textPrimary =
+        surfaceIsLight ? const Color(0xFF14161C) : const Color(0xFFFFFFFF);
+    final baseMuted =
+        surfaceIsLight ? const Color(0xFF5F6673) : const Color(0xFF9AA0A6);
+    Color textMuted = baseMuted;
+    if (tintSurfaces) {
+      final tintedMuted = Color.alphaBlend(
+        effectivePrimary.withValues(alpha: 0.10),
+        baseMuted,
+      );
+      if (_contrastRatio(tintedMuted, effectiveSurface) >= 4.5 &&
+          _contrastRatio(tintedMuted, effectiveBackground) >= 4.5) {
+        textMuted = tintedMuted;
+      }
+    } else if (_contrastRatio(textMuted, effectiveSurface) < 4.5) {
+      textMuted =
+          surfaceIsLight ? const Color(0xFF424854) : const Color(0xFFB5BBC2);
+    }
+
+    return KomaColors(
       primary: effectivePrimary,
-      secondary: preset == AppThemePreset.custom
-          ? AppColors.secondary
-          : preset.secondary,
+      secondary: effectiveSecondary,
+      background: effectiveBackground,
+      surface: effectiveSurface,
+      surfaceHigh: effectiveSurfaceHigh,
+      textPrimary: textPrimary,
+      textMuted: textMuted,
+    );
+  }
+
+  /// Builds a [ThemeData] tailored to [preset], [brightness], optional
+  /// AMOLED [pureBlack], optional custom per-role overrides when [preset] is
+  /// [AppThemePreset.custom], and optional accent [tintSurfaces].
+  static ThemeData buildTheme({
+    required AppThemePreset preset,
+    required Brightness brightness,
+    bool pureBlack = false,
+    Color? customPrimary,
+    Color? customSecondary,
+    Color? customSurface,
+    Color? customBackground,
+    bool tintSurfaces = false,
+    CoverPaletteStyle paletteStyle = CoverPaletteStyle.tonalSpot,
+  }) {
+    final palette = resolvePalette(
+      preset: preset,
+      brightness: brightness,
+      pureBlack: pureBlack,
+      customPrimary: customPrimary,
+      customSecondary: customSecondary,
+      customSurface: customSurface,
+      customBackground: customBackground,
+      tintSurfaces: tintSurfaces,
+      paletteStyle: paletteStyle,
     );
 
     return _build(palette, brightness: brightness);
@@ -446,12 +580,68 @@ class AppTheme {
       colorScheme: scheme(
         primary: c.primary,
         onPrimary: c.onPrimary,
+        primaryContainer: c.primary.withValues(alpha: isLight ? 0.14 : 0.22),
+        onPrimaryContainer: c.textPrimary,
         secondary: c.secondary,
         onSecondary: c.onSecondary,
+        secondaryContainer: c.secondary.withValues(alpha: isLight ? 0.14 : 0.22),
+        onSecondaryContainer: c.textPrimary,
         error: AppColors.danger,
+        onError: Colors.white,
         surface: c.surface,
+        surfaceContainerLowest: c.background,
+        surfaceContainerLow: c.surface,
+        surfaceContainer: c.surface,
+        surfaceContainerHigh: c.surfaceHigh,
+        surfaceContainerHighest: c.surfaceHigh,
         onSurface: c.textPrimary,
+        onSurfaceVariant: c.textMuted,
+        outline: borderColor,
+        outlineVariant: borderColor,
       ),
+      textSelectionTheme: TextSelectionThemeData(
+        cursorColor: c.primary,
+        selectionColor: c.primary.withValues(alpha: 0.28),
+        selectionHandleColor: c.primary,
+      ),
+      progressIndicatorTheme: ProgressIndicatorThemeData(
+        color: c.primary,
+        linearTrackColor: c.primary.withValues(alpha: 0.18),
+        circularTrackColor: c.primary.withValues(alpha: 0.18),
+      ),
+      checkboxTheme: CheckboxThemeData(
+        fillColor: WidgetStateProperty.resolveWith((states) {
+          if (states.contains(WidgetState.selected)) return c.primary;
+          return Colors.transparent;
+        }),
+        checkColor: WidgetStatePropertyAll(c.onPrimary),
+        side: BorderSide(color: c.textMuted, width: 1.5),
+      ),
+      radioTheme: RadioThemeData(
+        fillColor: WidgetStateProperty.resolveWith((states) {
+          if (states.contains(WidgetState.selected)) return c.primary;
+          return c.textMuted;
+        }),
+      ),
+      floatingActionButtonTheme: FloatingActionButtonThemeData(
+        backgroundColor: c.primary,
+        foregroundColor: c.onPrimary,
+      ),
+      textButtonTheme: TextButtonThemeData(
+        style: TextButton.styleFrom(foregroundColor: c.primary),
+      ),
+      tabBarTheme: TabBarThemeData(
+        labelColor: c.primary,
+        unselectedLabelColor: c.textMuted,
+        indicatorColor: c.primary,
+        dividerColor: borderColor,
+      ),
+      dividerTheme: DividerThemeData(
+        color: borderColor,
+        thickness: 1,
+        space: 1,
+      ),
+      iconTheme: IconThemeData(color: c.textPrimary),
       switchTheme: SwitchThemeData(
         thumbColor: WidgetStateProperty.resolveWith((states) {
           if (states.contains(WidgetState.selected)) {

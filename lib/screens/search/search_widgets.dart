@@ -16,21 +16,28 @@ class _Trending extends StatelessWidget {
     try {
       catalog = context.read<CatalogProvider?>();
     } catch (_) {}
-    return GridView.builder(
-      physics: const BouncingScrollPhysics(),
-      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-      padding: EdgeInsets.fromLTRB(
-        20,
-        16,
-        20,
-        MediaQuery.paddingOf(context).bottom + kShellBottomClearance,
-      ),
-      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: 2,
-        mainAxisSpacing: 20,
-        crossAxisSpacing: 16,
-        childAspectRatio: 0.56,
-      ),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final cols = constraints.maxWidth >= 900
+            ? 4
+            : constraints.maxWidth >= 600
+                ? 3
+                : 2;
+        return GridView.builder(
+          physics: const BouncingScrollPhysics(),
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+          padding: EdgeInsets.fromLTRB(
+            20,
+            16,
+            20,
+            MediaQuery.paddingOf(context).bottom + kShellBottomClearance,
+          ),
+          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: cols,
+            mainAxisSpacing: 20,
+            crossAxisSpacing: 16,
+            childAspectRatio: 0.56,
+          ),
       itemCount: items.length,
       itemBuilder: (context, i) {
         final entry = items[i];
@@ -56,6 +63,8 @@ class _Trending extends StatelessWidget {
               arguments: DetailArgs(entry: entry, heroTag: tag),
             ),
           ),
+        );
+      },
         );
       },
     );

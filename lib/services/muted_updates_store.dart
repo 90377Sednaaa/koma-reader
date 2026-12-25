@@ -31,6 +31,12 @@ class MutedUpdatesStore {
   Future<void> load() =>
       _loading ??= _load().whenComplete(() => _loading = null);
 
+  /// Forces a fresh read from disk (e.g. after a backup restore).
+  Future<void> reload() async {
+    _loaded = false;
+    await load();
+  }
+
   Future<void> _load() async {
     if (_loaded) return;
     final prefs = await _ensurePrefs();

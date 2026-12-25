@@ -129,7 +129,7 @@ class _ShimmerBoxState extends State<ShimmerBox> {
     final isAmoled = colors.background == Colors.black ||
         colors.background.toARGB32() == 0xFF000000;
     final baseColor = isLight
-        ? const Color(0xFFE6E6EE)
+        ? colors.surfaceHigh
         : (isAmoled ? const Color(0xFF000000) : colors.surface);
     final highlightBand = isLight
         ? const Color(0xB8FFFFFF)

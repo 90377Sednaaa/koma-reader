@@ -3,6 +3,7 @@ import 'dart:ui' as ui;
 import 'package:material_ui/material_ui.dart';
 
 import 'package:koma/screens/unfold/unfold_visuals.dart';
+import 'package:koma/theme/koma_motion.dart';
 
 /// Per-slide shader algorithm. The order maps 1:1 onto the `uStyleA` /
 /// `uStyleB` float selectors in `shaders/unfold_field.frag`:
@@ -217,6 +218,8 @@ class _UnfoldFieldBackgroundState extends State<UnfoldFieldBackground>
   ui.FragmentProgram? _program;
   ui.FragmentShader? _shader;
 
+  bool _reducedMotion = false;
+
   @override
   void initState() {
     super.initState();
@@ -224,9 +227,6 @@ class _UnfoldFieldBackgroundState extends State<UnfoldFieldBackground>
       vsync: this,
       duration: const Duration(seconds: 15),
     );
-    if (widget.fixedTime == null && !widget.isPaused) {
-      _controller.repeat();
-    }
     _syncProgram(UnfoldFieldStore.program);
     if (_program == null) {
       UnfoldFieldStore.preload().then((ui.FragmentProgram? program) {
@@ -235,6 +235,23 @@ class _UnfoldFieldBackgroundState extends State<UnfoldFieldBackground>
         }
       });
     }
+  }
+
+  void _syncTicker() {
+    final shouldRun =
+        widget.fixedTime == null && !widget.isPaused && !_reducedMotion;
+    if (shouldRun) {
+      if (!_controller.isAnimating) _controller.repeat();
+    } else if (_controller.isAnimating) {
+      _controller.stop();
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _reducedMotion = KomaMotion.reducedOf(context);
+    _syncTicker();
   }
 
   void _syncProgram(ui.FragmentProgram? program) {
@@ -250,13 +267,9 @@ class _UnfoldFieldBackgroundState extends State<UnfoldFieldBackground>
   @override
   void didUpdateWidget(covariant UnfoldFieldBackground oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.fixedTime == null &&
+    if (widget.fixedTime != oldWidget.fixedTime ||
         widget.isPaused != oldWidget.isPaused) {
-      if (widget.isPaused) {
-        _controller.stop();
-      } else {
-        _controller.repeat();
-      }
+      _syncTicker();
     }
   }
 

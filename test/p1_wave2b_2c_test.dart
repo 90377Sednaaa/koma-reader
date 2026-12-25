@@ -198,6 +198,12 @@ void main() {
 
       expect(find.text('Solo Leveling'), findsOneWidget);
       expect(find.text('Frieren'), findsOneWidget);
+      expect(find.text('Clear all'), findsNothing);
+      expect(find.byIcon(Icons.delete_sweep_outlined), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('history_search_toggle')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
 
       await tester.enterText(
         find.byKey(const ValueKey('history_search_field')),
@@ -205,6 +211,12 @@ void main() {
       );
       await tester.pump();
       expect(find.text('Solo Leveling'), findsNothing);
+      expect(find.text('Frieren'), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('history_search_close')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(find.text('Solo Leveling'), findsOneWidget);
       expect(find.text('Frieren'), findsOneWidget);
     });
   });

@@ -4,15 +4,21 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
-import java.time.Instant
-import java.time.OffsetDateTime
-import java.util.Base64
+import kotlinx.serialization.json.put
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.GregorianCalendar
+import java.util.Locale
+import java.util.TimeZone
 
 data class BgBookmarkRow(
     val key: String,
@@ -29,6 +35,7 @@ data class BgBookmarkRow(
     val updateStrategy: Int,
     val malId: Int,
     val updatedAtMs: Long,
+    val completedChapterIds: Set<String> = emptySet(),
 )
 
 data class BgUpdateConfig(
@@ -97,7 +104,12 @@ object BackgroundUpdatePlanner {
         // UpdateStrategy.ONLY_FETCH_ONCE == 1
         if (row.updateStrategy == 1 && row.chapterCount > 0) return false
         if (normalizeStatus(row.status) !in config.includedStatuses) return false
-        if (row.categories.any { it in config.excludedCategories }) return false
+        if (config.excludedCategories.isNotEmpty() &&
+            row.categories.isNotEmpty() &&
+            row.categories.all { it in config.excludedCategories }
+        ) {
+            return false
+        }
         if (config.skipNotStarted) {
             val started = row.lastChapterId.isNotEmpty() ||
                 row.lastChapterIndex > 0 ||
@@ -164,6 +176,10 @@ object BackgroundUpdatePlanner {
         return try {
             val obj = json.parseToJsonElement(payloadJson).jsonObject
             val completedIds = obj["completedChapterIds"] as? JsonArray
+            val completedIdSet = completedIds
+                ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank) }
+                ?.toSet()
+                ?: emptySet()
             val categoriesArr = obj["categories"] as? JsonArray
             val categories = categoriesArr
                 ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank) }
@@ -183,6 +199,7 @@ object BackgroundUpdatePlanner {
                 updateStrategy = obj.int("updateStrategy"),
                 malId = obj.int("malId"),
                 updatedAtMs = updatedAtMs,
+                completedChapterIds = completedIdSet,
             )
         } catch (_: Throwable) {
             null
@@ -213,7 +230,7 @@ object BackgroundUpdatePlanner {
                 } else {
                     // Legacy Java ObjectOutputStream base64 list — try UTF-8 JSON extraction only if present.
                     try {
-                        val decoded = String(Base64.getDecoder().decode(remainder), Charsets.UTF_8)
+                        val decoded = String(decodeBase64Bytes(remainder), Charsets.UTF_8)
                         val start = decoded.indexOf('[')
                         val end = decoded.lastIndexOf(']')
                         if (start >= 0 && end > start) decoded.substring(start, end + 1) else return emptySet()
@@ -276,16 +293,185 @@ object BackgroundUpdatePlanner {
         }
     }
 
-    private fun parseIsoToEpochMs(raw: String): Long? {
-        return try {
-            Instant.parse(raw).toEpochMilli()
-        } catch (_: Throwable) {
-            try {
-                OffsetDateTime.parse(raw).toInstant().toEpochMilli()
-            } catch (_: Throwable) {
-                null
+    private val isoTimestampRegex = Regex(
+        """^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(Z|z|([+-])(\d{2}):?(\d{2}))?$""",
+    )
+
+    private fun base64Value(ch: Char): Int = when (ch) {
+        in 'A'..'Z' -> ch - 'A'
+        in 'a'..'z' -> ch - 'a' + 26
+        in '0'..'9' -> ch - '0' + 52
+        '+' -> 62
+        '/' -> 63
+        else -> -1
+    }
+
+    /** Pure-Kotlin RFC-4648 Base64 decoder (API 24+ safe without java.util.Base64). */
+    internal fun decodeBase64Bytes(input: String): ByteArray {
+        val cleaned = buildString(input.length) {
+            for (ch in input) {
+                if (!ch.isWhitespace()) append(ch)
             }
         }
+        if (cleaned.isEmpty()) return ByteArray(0)
+        if (cleaned.length % 4 != 0) {
+            throw IllegalArgumentException("Invalid Base64 length")
+        }
+        var padding = 0
+        if (cleaned.endsWith("==")) padding = 2 else if (cleaned.endsWith("=")) padding = 1
+        val out = ByteArray((cleaned.length / 4) * 3 - padding)
+        var outIndex = 0
+        var i = 0
+        while (i < cleaned.length) {
+            val c0 = base64Value(cleaned[i])
+            val c1 = base64Value(cleaned[i + 1])
+            val ch2 = cleaned[i + 2]
+            val ch3 = cleaned[i + 3]
+            val isLastBlock = i + 4 == cleaned.length
+            val pad2 = ch2 == '='
+            val pad3 = ch3 == '='
+            if (c0 < 0 || c1 < 0) throw IllegalArgumentException("Invalid Base64 character")
+            if (pad2 && (!isLastBlock || !pad3)) throw IllegalArgumentException("Invalid Base64 padding")
+            if (pad3 && !isLastBlock) throw IllegalArgumentException("Invalid Base64 padding")
+            val c2 = if (pad2) 0 else base64Value(ch2)
+            val c3 = if (pad3) 0 else base64Value(ch3)
+            if (c2 < 0 || c3 < 0) throw IllegalArgumentException("Invalid Base64 character")
+            val triple = (c0 shl 18) or (c1 shl 12) or (c2 shl 6) or c3
+            out[outIndex++] = ((triple shr 16) and 0xFF).toByte()
+            if (!pad2) out[outIndex++] = ((triple shr 8) and 0xFF).toByte()
+            if (!pad3) out[outIndex++] = (triple and 0xFF).toByte()
+            i += 4
+        }
+        return out
+    }
+
+    /** Formats [epochMs] as a UTC ISO-8601 string (API 24+ safe without java.time). */
+    fun formatUtcIsoTimestamp(epochMs: Long): String {
+        val sdf = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
+        sdf.timeZone = TimeZone.getTimeZone("UTC")
+        return sdf.format(Date(epochMs))
+    }
+
+    /** Parses ISO-8601 UTC / offset / Dart microsecond timestamps without java.time. */
+    internal fun parseIsoToEpochMs(raw: String): Long? {
+        val match = isoTimestampRegex.matchEntire(raw.trim()) ?: return null
+        return try {
+            val year = match.groupValues[1].toInt()
+            val month = match.groupValues[2].toInt()
+            val day = match.groupValues[3].toInt()
+            val hour = match.groupValues[4].toInt()
+            val minute = match.groupValues[5].toInt()
+            val second = match.groupValues[6].toInt()
+            val fraction = match.groupValues[7]
+            val millis = if (fraction.isEmpty()) {
+                0
+            } else {
+                fraction.take(3).padEnd(3, '0').toInt()
+            }
+            val cal = GregorianCalendar(TimeZone.getTimeZone("UTC")).apply {
+                isLenient = false
+                clear()
+                set(year, month - 1, day, hour, minute, second)
+                set(Calendar.MILLISECOND, millis)
+            }
+            var epochMs = cal.timeInMillis
+            val sign = match.groupValues[9]
+            if (sign.isNotEmpty()) {
+                val offsetHours = match.groupValues[10].toInt()
+                val offsetMinutes = match.groupValues[11].toInt()
+                if (offsetHours > 23 || offsetMinutes > 59) return null
+                val offsetMs = (offsetHours * 60L + offsetMinutes) * 60_000L
+                epochMs = if (sign == "+") epochMs - offsetMs else epochMs + offsetMs
+            }
+            epochMs
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    fun formatChapterLabel(ch: BgFetchedChapter): String {
+        val trimmed = ch.name.trim()
+        if (trimmed.isNotEmpty()) {
+            if (ch.number > 0f) {
+                val lower = trimmed.lowercase()
+                val numStr = if (ch.number == ch.number.toInt().toFloat()) {
+                    ch.number.toInt().toString()
+                } else {
+                    String.format(java.util.Locale.US, "%.1f", ch.number)
+                }
+                val startsWithMarker = lower.startsWith("ch") ||
+                    lower.startsWith("#") ||
+                    lower.startsWith(numStr)
+                if (!startsWithMarker) {
+                    return "Chapter $numStr: $trimmed"
+                }
+            }
+            return trimmed
+        }
+        if (ch.number > 0f) {
+            val numStr = if (ch.number == ch.number.toInt().toFloat()) {
+                ch.number.toInt().toString()
+            } else {
+                String.format(java.util.Locale.US, "%.1f", ch.number)
+            }
+            return "Chapter $numStr"
+        }
+        return "Chapter"
+    }
+
+    /**
+     * Merges previously persisted per-chapter JSON entries with newly detected
+     * chapters (`orderedAsc[known+1..latestIndex]`), matching Dart's
+     * `ChapterUpdateEntry.fromJson` schema and capping at 50 entries.
+     */
+    fun mergeChaptersJson(
+        existingJson: String?,
+        orderedAsc: List<BgFetchedChapter>,
+        knownBaseline: Int?,
+        detectedAtMs: Long,
+        maxEntries: Int = 50,
+        completedChapterIds: Set<String> = emptySet(),
+    ): String {
+        val byId = LinkedHashMap<String, JsonObject>()
+        if (!existingJson.isNullOrBlank() && existingJson != "[]") {
+            try {
+                val arr = json.parseToJsonElement(existingJson).jsonArray
+                for (el in arr) {
+                    val obj = el as? JsonObject ?: continue
+                    val id = obj.str("id")
+                    if (id.isNotEmpty() && id !in completedChapterIds) byId[id] = obj
+                }
+            } catch (_: Throwable) {}
+        }
+        if (knownBaseline != null && orderedAsc.size - 1 > knownBaseline) {
+            val start = (knownBaseline + 1).coerceIn(0, orderedAsc.size)
+            for (i in start until orderedAsc.size) {
+                val ch = orderedAsc[i]
+                if (ch.id.isBlank() || ch.id in completedChapterIds || byId.containsKey(ch.id)) continue
+                byId[ch.id] = buildJsonObject {
+                    put("id", ch.id)
+                    put("label", formatChapterLabel(ch))
+                    put("number", ch.number.toDouble())
+                    put("index", i)
+                    put("detectedAtMs", detectedAtMs)
+                    if (ch.dateUploadMs > 0L) {
+                        put("publishedAtMs", ch.dateUploadMs)
+                    }
+                }
+            }
+        }
+        val sorted = byId.values.sortedWith(
+            compareByDescending<JsonObject> {
+                try {
+                    it["detectedAtMs"]?.jsonPrimitive?.longOrNull ?: 0L
+                } catch (_: Throwable) {
+                    0L
+                }
+            }.thenByDescending { it.int("index") },
+        ).take(maxEntries)
+        return buildJsonArray {
+            for (obj in sorted) add(obj)
+        }.toString()
     }
 
     fun classifyErrorType(message: String?): String {

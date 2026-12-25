@@ -89,6 +89,10 @@ class _MarqueeTextState extends State<MarqueeText> {
 
   void _checkOverflowAndAnimate() {
     if (_disposed || !mounted || _isAnimating || !widget.animate) return;
+    if (!TickerMode.valuesOf(context).enabled ||
+        MediaQuery.disableAnimationsOf(context)) {
+      return;
+    }
     if (!_scrollController.hasClients) return;
 
     final maxScroll = _scrollController.position.maxScrollExtent;

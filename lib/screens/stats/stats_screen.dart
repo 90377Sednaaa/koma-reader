@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
+import '../../models/bookmark.dart';
 import '../../providers/bookmark_provider.dart';
 import '../../providers/catalog_provider.dart';
 import '../../services/mihon/mihon_extension_service.dart';
@@ -49,6 +50,13 @@ class _StatsScreenState extends State<StatsScreen> {
   bool _loaded = false;
   int? _selectedYear;
 
+  List<Bookmark>? _cachedSaved;
+  List<Bookmark>? _cachedLocal;
+  int _cachedEventCount = -1;
+  int? _cachedYear;
+  ReadingStats? _cachedStats;
+  List<int>? _cachedYears;
+
   DateTime get _now => widget.now ?? DateTime.now();
 
   @override
@@ -77,18 +85,35 @@ class _StatsScreenState extends State<StatsScreen> {
     }
     final now = _now;
     final bookmarks = context.watch<BookmarkProvider>();
+    final saved = bookmarks.all;
+    final local = bookmarks.localEntriesForStats;
     final events = widget.readEvents?.entries ?? const <ReadEventEntry>[];
-    final years = availableStatsYears(events, now: now);
     final selectedYear = _selectedYear;
     final isPastYear = selectedYear != null && selectedYear != now.year;
 
-    final stats = buildReadingStats(
-      saved: bookmarks.all,
-      local: bookmarks.localEntriesForStats,
-      events: events,
-      year: selectedYear,
-      now: now,
-    );
+    final years = (_cachedYears != null && _cachedEventCount == events.length)
+        ? _cachedYears!
+        : (_cachedYears = availableStatsYears(events, now: now));
+
+    final stats = (_cachedStats != null &&
+            identical(_cachedSaved, saved) &&
+            identical(_cachedLocal, local) &&
+            _cachedEventCount == events.length &&
+            _cachedYear == selectedYear)
+        ? _cachedStats!
+        : (() {
+            _cachedSaved = saved;
+            _cachedLocal = local;
+            _cachedEventCount = events.length;
+            _cachedYear = selectedYear;
+            return _cachedStats = buildReadingStats(
+              saved: saved,
+              local: local,
+              events: events,
+              year: selectedYear,
+              now: now,
+            );
+          })();
     // Resolve `mihon_<id>` keys to the extension's real source name.
     // Registered adapters cover this session; the service cache also knows
     // sources whose extension is installed but not (yet) registered.

@@ -54,10 +54,30 @@ class UpdatesStore {
         'latest_label': u.latestLabel,
         'latest_index': u.latestIndex,
         'checked_at_ms': u.checkedAt.millisecondsSinceEpoch,
+        'chapters_json': u.chapters.isEmpty
+            ? '[]'
+            : jsonEncode([for (final c in u.chapters) c.toJson()]),
       };
 
   static TitleUpdate _fromRow(Map<String, Object?> row) {
     final checkedMs = (row['checked_at_ms'] as num?)?.toInt() ?? 0;
+    final rawChapters = row['chapters_json'] as String?;
+    final chapters = <ChapterUpdateEntry>[];
+    if (rawChapters != null && rawChapters.isNotEmpty && rawChapters != '[]') {
+      try {
+        final decoded = jsonDecode(rawChapters);
+        if (decoded is List) {
+          for (final item in decoded) {
+            if (item is Map<String, dynamic>) {
+              final entry = ChapterUpdateEntry.fromJson(item);
+              if (entry.chapterId.isNotEmpty) {
+                chapters.add(entry);
+              }
+            }
+          }
+        }
+      } catch (_) {}
+    }
     return TitleUpdate(
       key: (row['bookmark_key'] as String?) ?? '',
       title: (row['title'] as String?) ?? '',
@@ -72,6 +92,7 @@ class UpdatesStore {
       checkedAt: checkedMs > 0
           ? DateTime.fromMillisecondsSinceEpoch(checkedMs)
           : DateTime.now(),
+      chapters: chapters,
     );
   }
 

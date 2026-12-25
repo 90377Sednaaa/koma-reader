@@ -2,8 +2,10 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
 import '../../../theme/app_theme.dart';
+import '../../../theme/cover_theme_service.dart';
 import '../../../theme/koma_typography.dart';
 import '../../../widgets/glass/koma_glass_sheet.dart';
+import '../../../widgets/glass/koma_segmented_control.dart';
 
 /// Formats a [Color] as an uppercase 6-digit hex string (`#7C4DFF`).
 String formatHexColor(Color color) {
@@ -35,23 +37,86 @@ const List<Color> _kQuickSwatches = <Color>[
   Color(0xFF94A3B8), // Slate
 ];
 
-/// Presents an intuitive, tactile glass bottom sheet allowing the user to pick
-/// any custom primary accent color via 2D Saturation/Value pad, rainbow Hue
-/// slider, curated quick swatches, or direct `#RRGGBB` hex input.
-Future<Color?> showCustomColorPickerSheet(
+/// Result returned by [showCustomColorPickerSheet] with per-role overrides
+/// and surface-harmonization preferences.
+@immutable
+class CustomColorResult {
+  const CustomColorResult({
+    required this.primary,
+    this.secondary,
+    this.surface,
+    this.background,
+    this.tintSurfaces = false,
+    this.paletteStyle = CoverPaletteStyle.tonalSpot,
+  });
+
+  final Color primary;
+  final Color? secondary;
+  final Color? surface;
+  final Color? background;
+  final bool tintSurfaces;
+  final CoverPaletteStyle paletteStyle;
+}
+
+enum _ColorRole {
+  accent('Accent'),
+  secondary('Secondary'),
+  surface('Surface'),
+  canvas('Canvas');
+
+  const _ColorRole(this.label);
+  final String label;
+}
+
+const List<CoverPaletteStyle> _kHarmonyStyles = <CoverPaletteStyle>[
+  CoverPaletteStyle.tonalSpot,
+  CoverPaletteStyle.vibrant,
+  CoverPaletteStyle.expressive,
+  CoverPaletteStyle.fidelity,
+  CoverPaletteStyle.monochrome,
+];
+
+/// Presents an intuitive, tactile glass bottom sheet allowing the user to
+/// customize primary accent, secondary accent, card surface, and canvas colors
+/// plus surface tinting and harmony style.
+Future<CustomColorResult?> showCustomColorPickerSheet(
   BuildContext context, {
   required Color initialColor,
+  Color? initialSecondary,
+  Color? initialSurface,
+  Color? initialBackground,
+  bool initialTintSurfaces = false,
+  CoverPaletteStyle initialPaletteStyle = CoverPaletteStyle.tonalSpot,
 }) {
-  return showKomaSheetModal<Color>(
+  return showKomaSheetModal<CustomColorResult>(
     context: context,
-    builder: (_) => _CustomColorPickerSheet(initialColor: initialColor),
+    builder: (_) => _CustomColorPickerSheet(
+      initialColor: initialColor,
+      initialSecondary: initialSecondary,
+      initialSurface: initialSurface,
+      initialBackground: initialBackground,
+      initialTintSurfaces: initialTintSurfaces,
+      initialPaletteStyle: initialPaletteStyle,
+    ),
   );
 }
 
 class _CustomColorPickerSheet extends StatefulWidget {
-  const _CustomColorPickerSheet({required this.initialColor});
+  const _CustomColorPickerSheet({
+    required this.initialColor,
+    this.initialSecondary,
+    this.initialSurface,
+    this.initialBackground,
+    required this.initialTintSurfaces,
+    required this.initialPaletteStyle,
+  });
 
   final Color initialColor;
+  final Color? initialSecondary;
+  final Color? initialSurface;
+  final Color? initialBackground;
+  final bool initialTintSurfaces;
+  final CoverPaletteStyle initialPaletteStyle;
 
   @override
   State<_CustomColorPickerSheet> createState() =>
@@ -59,21 +124,29 @@ class _CustomColorPickerSheet extends StatefulWidget {
 }
 
 class _CustomColorPickerSheetState extends State<_CustomColorPickerSheet> {
+  _ColorRole _role = _ColorRole.accent;
+  late Color _primary;
+  Color? _secondary;
+  Color? _surface;
+  Color? _background;
+  late bool _tintSurfaces;
+  late CoverPaletteStyle _paletteStyle;
+
   late HSVColor _hsv;
   late final TextEditingController _hexController;
   String? _hexError;
 
-  Color get _currentColor => _hsv.toColor();
-
-  Color get _onCurrentColor => _currentColor.computeLuminance() > 0.5
-      ? const Color(0xFF101216)
-      : Colors.white;
-
   @override
   void initState() {
     super.initState();
-    _hsv = HSVColor.fromColor(widget.initialColor);
-    _hexController = TextEditingController(text: formatHexColor(_currentColor));
+    _primary = widget.initialColor.withValues(alpha: 1.0);
+    _secondary = widget.initialSecondary?.withValues(alpha: 1.0);
+    _surface = widget.initialSurface?.withValues(alpha: 1.0);
+    _background = widget.initialBackground?.withValues(alpha: 1.0);
+    _tintSurfaces = widget.initialTintSurfaces;
+    _paletteStyle = widget.initialPaletteStyle;
+    _hsv = HSVColor.fromColor(_primary);
+    _hexController = TextEditingController(text: formatHexColor(_primary));
   }
 
   @override
@@ -82,17 +155,97 @@ class _CustomColorPickerSheetState extends State<_CustomColorPickerSheet> {
     super.dispose();
   }
 
+  KomaColors _previewPalette(Brightness brightness) {
+    return AppTheme.resolvePalette(
+      preset: AppThemePreset.custom,
+      brightness: brightness,
+      customPrimary: _primary,
+      customSecondary: _secondary,
+      customSurface: _surface,
+      customBackground: _background,
+      tintSurfaces: _tintSurfaces,
+      paletteStyle: _paletteStyle,
+    );
+  }
+
+  Color _effectiveColorForRole(_ColorRole role, Brightness brightness) {
+    final p = _previewPalette(brightness);
+    return switch (role) {
+      _ColorRole.accent => _primary,
+      _ColorRole.secondary => _secondary ?? p.secondary,
+      _ColorRole.surface => _surface ?? p.surface,
+      _ColorRole.canvas => _background ?? p.background,
+    };
+  }
+
+  bool _isRoleCustom(_ColorRole role) => switch (role) {
+        _ColorRole.accent => true,
+        _ColorRole.secondary => _secondary != null,
+        _ColorRole.surface => _surface != null,
+        _ColorRole.canvas => _background != null,
+      };
+
+  void _syncHexField(Color color) {
+    final hex = formatHexColor(color);
+    _hexController.value = TextEditingValue(
+      text: hex,
+      selection: TextSelection.collapsed(offset: hex.length),
+    );
+  }
+
+  void _selectRole(_ColorRole role, Brightness brightness) {
+    if (_role == role) return;
+    final nextColor = _effectiveColorForRole(role, brightness);
+    setState(() {
+      _role = role;
+      _hsv = HSVColor.fromColor(nextColor);
+      _hexError = null;
+    });
+    _syncHexField(nextColor);
+  }
+
+  void _applyColorToActiveRole(Color color) {
+    final opaque = color.withValues(alpha: 1.0);
+    switch (_role) {
+      case _ColorRole.accent:
+        _primary = opaque;
+      case _ColorRole.secondary:
+        _secondary = opaque;
+      case _ColorRole.surface:
+        _surface = opaque;
+      case _ColorRole.canvas:
+        _background = opaque;
+    }
+  }
+
+  void _resetActiveRole(Brightness brightness) {
+    setState(() {
+      switch (_role) {
+        case _ColorRole.accent:
+          return;
+        case _ColorRole.secondary:
+          _secondary = null;
+        case _ColorRole.surface:
+          _surface = null;
+        case _ColorRole.canvas:
+          _background = null;
+      }
+      final nextColor = _effectiveColorForRole(_role, brightness);
+      _hsv = HSVColor.fromColor(nextColor);
+      _hexError = null;
+      _syncHexField(nextColor);
+    });
+  }
+
   void _updateHsv(HSVColor next, {bool syncHex = true}) {
+    final nextColor = next.toColor();
     setState(() {
       _hsv = next;
+      _applyColorToActiveRole(nextColor);
       _hexError = null;
     });
     if (syncHex) {
-      final hex = formatHexColor(next.toColor());
-      _hexController.value = TextEditingValue(
-        text: hex,
-        selection: TextSelection.collapsed(offset: hex.length),
-      );
+      _syncHexField(nextColor);
     }
   }
 
@@ -108,14 +261,17 @@ class _CustomColorPickerSheetState extends State<_CustomColorPickerSheet> {
   @override
   Widget build(BuildContext context) {
     final colors = context.komaColors;
-    final picked = _currentColor;
-    final onPicked = _onCurrentColor;
+    final brightness = Theme.of(context).brightness;
+    final preview = _previewPalette(brightness);
+    final picked = _hsv.toColor();
+    final onPicked = preview.onPrimary;
+    final isRoleCustom = _isRoleCustom(_role);
 
     return KomaGlassSheet(
-      title: 'Custom accent color',
-      subtitle: 'Pick any primary accent across buttons, tabs, and highlights.',
+      title: 'Customize colors',
+      subtitle: 'Tune accent, secondary, card surface, and canvas colors.',
       avoidKeyboard: true,
-      maxHeight: MediaQuery.sizeOf(context).height * 0.88,
+      maxHeight: MediaQuery.sizeOf(context).height * 0.90,
       footer: Padding(
         padding: const EdgeInsets.fromLTRB(20, 12, 20, 14),
         child: Row(
@@ -142,10 +298,19 @@ class _CustomColorPickerSheetState extends State<_CustomColorPickerSheet> {
                 key: const Key('custom_color_apply_button'),
                 onPressed: () {
                   HapticFeedback.selectionClick();
-                  Navigator.of(context).pop(picked);
+                  Navigator.of(context).pop(
+                    CustomColorResult(
+                      primary: _primary,
+                      secondary: _secondary,
+                      surface: _surface,
+                      background: _background,
+                      tintSurfaces: _tintSurfaces,
+                      paletteStyle: _paletteStyle,
+                    ),
+                  );
                 },
                 style: FilledButton.styleFrom(
-                  backgroundColor: picked,
+                  backgroundColor: _primary,
                   foregroundColor: onPicked,
                   elevation: 0,
                   shadowColor: Colors.transparent,
@@ -160,74 +325,150 @@ class _CustomColorPickerSheetState extends State<_CustomColorPickerSheet> {
           ],
         ),
       ),
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(20, 4, 20, 16),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            // Live UI mini preview strip
+            // Live multi-element UI preview strip
             Container(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              padding: const EdgeInsets.all(10),
               decoration: BoxDecoration(
-                color: colors.surface,
-                borderRadius: BorderRadius.circular(16),
+                color: preview.background,
+                borderRadius: BorderRadius.circular(18),
                 border: Border.all(
-                  color: context.komaHairline(const Color(0x16FFFFFF)),
+                  color: context.komaHairline(const Color(0x1EFFFFFF)),
                 ),
               ),
-              child: Row(
-                children: [
-                  Container(
-                    width: 34,
-                    height: 34,
-                    decoration: BoxDecoration(
-                      color: picked,
-                      shape: BoxShape.circle,
-                      border: Border.all(
-                        color: Colors.white.withValues(alpha: 0.25),
-                      ),
-                    ),
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                decoration: BoxDecoration(
+                  color: preview.surface,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: context.komaHairline(const Color(0x14FFFFFF)),
                   ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          formatHexColor(picked),
-                          style: context.komaText.bodyStrong.copyWith(
-                            fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 34,
+                      height: 34,
+                      decoration: BoxDecoration(
+                        color: picked,
+                        shape: BoxShape.circle,
+                        border: Border.all(
+                          color: context.komaHairline(
+                            Colors.white.withValues(alpha: 0.25),
                           ),
                         ),
-                        Text(
-                          'Live accent preview',
-                          style: context.komaText.meta,
-                        ),
-                      ],
-                    ),
-                  ),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 7,
-                    ),
-                    decoration: BoxDecoration(
-                      color: picked,
-                      borderRadius: BorderRadius.circular(999),
-                    ),
-                    child: Text(
-                      'Read',
-                      style: context.komaText.label.copyWith(
-                        color: onPicked,
-                        fontWeight: FontWeight.w700,
                       ),
                     ),
-                  ),
-                ],
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            formatHexColor(picked),
+                            style: context.komaText.bodyStrong.copyWith(
+                              color: preview.textPrimary,
+                              fontFeatures: const [
+                                FontFeature.tabularFigures(),
+                              ],
+                            ),
+                          ),
+                          Text(
+                            'Live accent preview',
+                            style: context.komaText.meta.copyWith(
+                              color: preview.textMuted,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: preview.secondary,
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text(
+                        'New',
+                        style: context.komaText.badge.copyWith(
+                          color: preview.onSecondary,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 7,
+                      ),
+                      decoration: BoxDecoration(
+                        color: preview.primary,
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text(
+                        'Read',
+                        style: context.komaText.label.copyWith(
+                          color: preview.onPrimary,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
-            const SizedBox(height: 16),
+            const SizedBox(height: 12),
+
+            // 4-role selector
+            KomaSegmentedControl<_ColorRole>(
+              key: const Key('custom_color_role_selector'),
+              value: _role,
+              height: 40,
+              showCheckmark: false,
+              onChanged: (role) => _selectRole(role, brightness),
+              segments: [
+                for (final role in _ColorRole.values)
+                  KomaSegment(value: role, label: role.label),
+              ],
+            ),
+            if (_role != _ColorRole.accent) ...[
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      isRoleCustom
+                          ? '${_role.label}: custom override'
+                          : '${_role.label}: auto from accent',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: context.komaText.meta,
+                    ),
+                  ),
+                  if (isRoleCustom)
+                    TextButton(
+                      key: const Key('custom_color_reset_role_button'),
+                      onPressed: () => _resetActiveRole(brightness),
+                      style: TextButton.styleFrom(
+                        minimumSize: const Size(0, 32),
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                      ),
+                      child: const Text('Reset to auto'),
+                    ),
+                ],
+              ),
+            ],
+            const SizedBox(height: 12),
 
             // 2D Saturation × Value gradient canvas
             _SaturationValuePad(
@@ -254,8 +495,7 @@ class _CustomColorPickerSheetState extends State<_CustomColorPickerSheet> {
                 separatorBuilder: (_, _) => const SizedBox(width: 10),
                 itemBuilder: (context, index) {
                   final swatch = _kQuickSwatches[index];
-                  final selected =
-                      swatch.toARGB32() == picked.toARGB32();
+                  final selected = swatch.toARGB32() == picked.toARGB32();
                   return GestureDetector(
                     onTap: () {
                       HapticFeedback.selectionClick();
@@ -271,7 +511,9 @@ class _CustomColorPickerSheetState extends State<_CustomColorPickerSheet> {
                         border: Border.all(
                           color: selected
                               ? colors.textPrimary
-                              : Colors.white.withValues(alpha: 0.22),
+                              : context.komaHairline(
+                                  Colors.white.withValues(alpha: 0.22),
+                                ),
                           width: selected ? 2.5 : 1.0,
                         ),
                       ),
@@ -304,7 +546,7 @@ class _CustomColorPickerSheetState extends State<_CustomColorPickerSheet> {
                 fontFeatures: const [FontFeature.tabularFigures()],
               ),
               decoration: InputDecoration(
-                labelText: 'Hex color',
+                labelText: 'Hex color (${_role.label})',
                 hintText: '#7C4DFF',
                 errorText: _hexError,
                 prefixIcon: Padding(
@@ -316,13 +558,64 @@ class _CustomColorPickerSheetState extends State<_CustomColorPickerSheet> {
                       color: picked,
                       shape: BoxShape.circle,
                       border: Border.all(
-                        color: Colors.white.withValues(alpha: 0.24),
+                        color: context.komaHairline(
+                          Colors.white.withValues(alpha: 0.24),
+                        ),
                       ),
                     ),
                   ),
                 ),
               ),
               onChanged: _onHexChanged,
+            ),
+            const SizedBox(height: 14),
+
+            // Tint UI surfaces toggle
+            Material(
+              color: colors.surface,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
+                side: BorderSide(
+                  color: context.komaHairline(const Color(0x16FFFFFF)),
+                ),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: SwitchListTile(
+                key: const Key('custom_color_tint_switch'),
+                dense: true,
+                contentPadding:
+                    const EdgeInsets.symmetric(horizontal: 14, vertical: 0),
+                title: Text(
+                  'Tint UI surfaces',
+                  style: context.komaText.bodyStrong,
+                ),
+                subtitle: Text(
+                  'Harmonize cards, sheets, and canvas with your accent',
+                  style: context.komaText.meta,
+                ),
+                value: _tintSurfaces,
+                onChanged: (val) => setState(() => _tintSurfaces = val),
+              ),
+            ),
+            const SizedBox(height: 12),
+
+            // Harmony style selector
+            Text(
+              'Harmony style',
+              style: context.komaText.label.copyWith(color: colors.textMuted),
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final style in _kHarmonyStyles)
+                  ChoiceChip(
+                    label: Text(style.label),
+                    selected: _paletteStyle == style,
+                    onSelected: (_) => setState(() => _paletteStyle = style),
+                  ),
+              ],
             ),
           ],
         ),
@@ -397,7 +690,9 @@ class _SaturationValuePad extends StatelessWidget {
                       decoration: BoxDecoration(
                         borderRadius: BorderRadius.circular(16),
                         border: Border.all(
-                          color: Colors.white.withValues(alpha: 0.16),
+                          color: context.komaHairline(
+                            Colors.white.withValues(alpha: 0.16),
+                          ),
                         ),
                       ),
                     ),
@@ -480,7 +775,9 @@ class _HueSliderBar extends StatelessWidget {
                     borderRadius: BorderRadius.circular(999),
                     gradient: const LinearGradient(colors: _spectrum),
                     border: Border.all(
-                      color: Colors.white.withValues(alpha: 0.16),
+                      color: context.komaHairline(
+                        Colors.white.withValues(alpha: 0.16),
+                      ),
                     ),
                   ),
                 ),

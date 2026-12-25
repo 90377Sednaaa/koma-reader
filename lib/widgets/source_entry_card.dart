@@ -95,7 +95,7 @@ class SourceEntryCard extends StatelessWidget {
                               'In library',
                               style: context.komaText.eyebrow.copyWith(
                                 letterSpacing: 0.2,
-                                color: Colors.white,
+                                color: context.komaColors.onPrimary,
                               ),
                             ),
                           ),

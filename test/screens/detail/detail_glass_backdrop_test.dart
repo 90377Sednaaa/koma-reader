@@ -119,4 +119,72 @@ void main() {
     // Verify ImageFiltered is used for the glass backdrop
     expect(find.byType(ImageFiltered), findsWidgets);
   });
+
+  testWidgets(
+      'MangaDetailScreen header icons use dark ink under Light theme',
+      (tester) async {
+    const entry = SourceEntry(
+      sourceId: 'source_alpha',
+      key: 'solo-leveling',
+      title: 'Solo Leveling',
+      coverUrl: 'https://example.com/cover.jpg',
+    );
+
+    final bookmarks = BookmarkProvider(
+      uid: 'u1',
+      store: _FakeFirestoreService(),
+      localProgress: _FakeLocalProgressStore(),
+    );
+    final catalog = CatalogProvider(chapterSources: [
+      _StubSource(id: 'source_alpha', name: 'SourceAlpha'),
+    ]);
+    final tracker = TrackerProvider(
+      uid: 'u1',
+      bookmarks: bookmarks,
+      repository: _MemRepo(),
+      tokenStore: TrackerTokenStore(
+        read: (_) async => null,
+        write: (_, _) async {},
+        delete: (_) async {},
+      ),
+    );
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider.value(value: catalog),
+          ChangeNotifierProvider.value(value: bookmarks),
+          ChangeNotifierProvider.value(value: tracker),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.light,
+          routes: {
+            '/detail': (_) => const MangaDetailScreen(),
+          },
+          home: Builder(
+            builder: (ctx) => TextButton(
+              onPressed: () =>
+                  Navigator.of(ctx).pushNamed('/detail', arguments: entry),
+              child: const Text('Open Detail'),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('Open Detail'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+
+    final backIcon = tester.widget<Icon>(find.byIcon(Icons.arrow_back_rounded));
+    final bookmarkIcon =
+        tester.widget<Icon>(find.byIcon(Icons.bookmark_border_rounded));
+    final tuneIcon = tester.widget<Icon>(find.byIcon(Icons.tune_rounded));
+    final moreIcon = tester.widget<Icon>(find.byIcon(Icons.more_vert_rounded));
+
+    expect(backIcon.color, AppTheme.lightPalette.textPrimary);
+    expect(bookmarkIcon.color, AppTheme.lightPalette.textPrimary);
+    expect(tuneIcon.color, AppTheme.lightPalette.textPrimary);
+    expect(moreIcon.color, AppTheme.lightPalette.textPrimary);
+  });
 }

@@ -1,7 +1,10 @@
+import 'dart:ui' show lerpDouble;
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../models/chapter_view_options.dart';
 import '../../theme/app_theme.dart';
+import '../../theme/koma_motion.dart';
 import '../../theme/koma_typography.dart';
 import '../../widgets/glass/glass.dart';
 
@@ -59,7 +62,7 @@ class _ChapterViewSheet extends StatefulWidget {
 }
 
 class _ChapterViewSheetState extends State<_ChapterViewSheet>
-    with SingleTickerProviderStateMixin {
+    with TickerProviderStateMixin {
   /// The live state of the drawer. A bottom sheet is its own route: the
   /// widget's constructor arguments are a snapshot that never refreshes
   /// when the screen behind it rebuilds. Keeping the editable state here
@@ -78,6 +81,7 @@ class _ChapterViewSheetState extends State<_ChapterViewSheet>
   /// TabController synchronizes the top tab buttons with the TabBarView body
   /// for traditional side-by-side horizontal swipe navigation.
   late final TabController _tabController;
+  late final AnimationController _scanlatorController;
 
   List<String> get _allDisplayOriginKeys {
     final keys = <String>[kOfficialOrigin, kUnofficialOrigin];
@@ -92,20 +96,39 @@ class _ChapterViewSheetState extends State<_ChapterViewSheet>
   void initState() {
     super.initState();
     _tabController = TabController(length: _ViewTab.values.length, vsync: this);
+    _scanlatorController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 180),
+    );
     _tabController.addListener(() {
       if (_tabController.indexIsChanging || !mounted) return;
       final newTab = _ViewTab.values[_tabController.index];
       if (newTab != _tab) {
         setState(() {
           _tab = newTab;
-          _scanlatorOpen = false;
+          if (_scanlatorOpen) {
+            _scanlatorOpen = false;
+            _animateScanlator(false);
+          }
         });
       }
     });
   }
 
+  void _animateScanlator(bool open) {
+    final target = open ? 1.0 : 0.0;
+    if (KomaMotion.reducedOf(context)) {
+      _scanlatorController.value = target;
+    } else if (open) {
+      _scanlatorController.forward();
+    } else {
+      _scanlatorController.reverse();
+    }
+  }
+
   @override
   void dispose() {
+    _scanlatorController.dispose();
     _tabController.dispose();
     super.dispose();
   }
@@ -122,23 +145,33 @@ class _ChapterViewSheetState extends State<_ChapterViewSheet>
     if (_tab == tab) return;
     setState(() {
       _tab = tab;
-      _scanlatorOpen = false;
+      if (_scanlatorOpen) {
+        _scanlatorOpen = false;
+        _animateScanlator(false);
+      }
     });
     if (!_tabController.indexIsChanging) {
       _tabController.animateTo(
         tab.index,
-        duration: const Duration(milliseconds: 200),
+        duration: KomaMotion.reducedOf(context)
+            ? Duration.zero
+            : const Duration(milliseconds: 200),
         curve: Curves.easeOutCubic,
       );
     }
   }
 
   void _toggleScanlatorPicker() {
-    setState(() => _scanlatorOpen = !_scanlatorOpen);
+    final next = !_scanlatorOpen;
+    setState(() => _scanlatorOpen = next);
+    _animateScanlator(next);
   }
 
   void _closeScanlatorPicker() {
-    if (_scanlatorOpen) setState(() => _scanlatorOpen = false);
+    if (_scanlatorOpen) {
+      setState(() => _scanlatorOpen = false);
+      _animateScanlator(false);
+    }
   }
 
   /// Live edit: every checkbox writes straight through to the chapter list
@@ -179,19 +212,54 @@ class _ChapterViewSheetState extends State<_ChapterViewSheet>
     widget.onSaveDefault?.call();
   }
 
-  double _tabBodyHeight() {
-    if (_tab != _ViewTab.filter) return 156.0;
-    if (!_scanlatorOpen) return 296.0;
+  double _heightForTab(int index, double textScale) {
+    const filterBase = 296.0;
     final rowCount = _allDisplayOriginKeys.length;
-    return (340.0 + rowCount * 46.0).clamp(400.0, 512.0);
+    final scanlatorTarget = (340.0 + rowCount * 46.0).clamp(400.0, 512.0);
+    final eased = Curves.easeOutCubic.transform(_scanlatorController.value);
+    final base = switch (index) {
+      0 => lerpDouble(filterBase, scanlatorTarget, eased)!,
+      _ => 164.0,
+    };
+    return base * textScale;
   }
 
   @override
   Widget build(BuildContext context) {
     final colors = context.komaColors;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final hairline = context.komaHairline(Colors.white.withValues(alpha: 0.08));
+    final textScale = MediaQuery.textScalerOf(context).scale(1.0).clamp(1.0, 1.35);
     final options = _options;
     final showFooter = widget.onSaveDefault != null || options.isFiltered;
+
+    final tabView = TabBarView(
+      controller: _tabController,
+      children: [
+        SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
+          child: _FilterTab(
+            options: options,
+            originKeys: widget.originKeys,
+            originCounts: widget.originCounts,
+            onChanged: _update,
+            scanlatorOpen: _scanlatorOpen,
+            onToggleScanlator: _toggleScanlatorPicker,
+            onToggleOrigin: _toggleOrigin,
+            onIsolateOrigin: _isolateOrigin,
+            onShowAllOrigins: _showAllOrigins,
+            onCloseScanlator: _closeScanlatorPicker,
+          ),
+        ),
+        SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
+          child: _SortTab(options: options, onChanged: _update),
+        ),
+        SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
+          child: _DisplayTab(options: options, onChanged: _update),
+        ),
+      ],
+    );
 
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -202,9 +270,7 @@ class _ChapterViewSheetState extends State<_ChapterViewSheet>
         // zero delay — matching ReaderSettingsSheet.
         TabBar.secondary(
           controller: _tabController,
-          dividerColor: isDark
-              ? Colors.white.withValues(alpha: 0.08)
-              : Colors.black.withValues(alpha: 0.06),
+          dividerColor: hairline,
           indicatorColor: colors.primary,
           indicatorWeight: 2.5,
           labelColor: colors.primary,
@@ -220,41 +286,27 @@ class _ChapterViewSheetState extends State<_ChapterViewSheet>
           ],
           onTap: (index) => _goToTab(_ViewTab.values[index]),
         ),
-        // Traditional TabBarView: swipe horizontally to see adjacent tabs side-by-side
-        // at 1:1 translation, synchronized with the TabBar indicator above.
+        // Height interpolates 1:1 directly from _tabController.animation and
+        // _scanlatorController so tab taps, swipes, and scanlator expansion
+        // resize with zero settle delay.
         Flexible(
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 220),
-            curve: Curves.easeOutCubic,
-            height: _tabBodyHeight(),
-            child: TabBarView(
-              controller: _tabController,
-              children: [
-                SingleChildScrollView(
-                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
-                  child: _FilterTab(
-                    options: options,
-                    originKeys: widget.originKeys,
-                    originCounts: widget.originCounts,
-                    onChanged: _update,
-                    scanlatorOpen: _scanlatorOpen,
-                    onToggleScanlator: _toggleScanlatorPicker,
-                    onToggleOrigin: _toggleOrigin,
-                    onIsolateOrigin: _isolateOrigin,
-                    onShowAllOrigins: _showAllOrigins,
-                    onCloseScanlator: _closeScanlatorPicker,
-                  ),
-                ),
-                SingleChildScrollView(
-                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
-                  child: _SortTab(options: options, onChanged: _update),
-                ),
-                SingleChildScrollView(
-                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
-                  child: _DisplayTab(options: options, onChanged: _update),
-                ),
-              ],
-            ),
+          child: AnimatedBuilder(
+            animation: Listenable.merge([
+              _tabController.animation!,
+              _scanlatorController,
+            ]),
+            child: tabView,
+            builder: (context, child) {
+              final page = _tabController.animation!.value.clamp(0.0, 2.0);
+              final lower = page.floor();
+              final upper = page.ceil();
+              final height = lerpDouble(
+                _heightForTab(lower, textScale),
+                _heightForTab(upper, textScale),
+                page - lower,
+              )!;
+              return SizedBox(height: height, child: child);
+            },
           ),
         ),
         if (showFooter)
@@ -322,10 +374,7 @@ class _SectionCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.komaColors;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final hairline = isDark
-        ? Colors.white.withValues(alpha: 0.06)
-        : Colors.black.withValues(alpha: 0.06);
+    final hairline = context.komaHairline(Colors.white.withValues(alpha: 0.06));
     return Material(
       color: colors.surface,
       shape: RoundedRectangleBorder(

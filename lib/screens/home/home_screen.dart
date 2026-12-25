@@ -22,7 +22,6 @@ import '../../services/koma_expressions.dart';
 import '../../services/metadata/manga_metadata_service.dart';
 import '../../services/mihon/mihon_extension_service.dart';
 import '../../services/read_event_store.dart' show ReadEventEntry;
-import '../../services/saved_search_store.dart';
 import '../../services/update_notification_service.dart';
 import '../../services/update_settings_store.dart';
 import '../../theme/app_theme.dart';
@@ -110,11 +109,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   /// Tracks the active sub-page inside Home (`0` = Feed, `1` = Discover).
   late final PageController _pageController = PageController(initialPage: 0);
   int _activePage = 0;
-  bool _feedScrolled = false;
+  final ValueNotifier<bool> _feedScrolledNotifier = ValueNotifier<bool>(false);
   final UnifiedFeedController _feedController = UnifiedFeedController();
   final FocusNode _discoverFocus = FocusNode();
-  final ValueNotifier<
-      ({String sourceId, SavedSearch? savedSearch, SourceFeed? feed})?>
+  final ValueNotifier<({String sourceId, SourceFeed? feed})?>
       _discoverOpenRequest = ValueNotifier(null);
   bool _didLoadFeed = false;
 
@@ -161,9 +159,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     widget.pageRequest?.addListener(_handleExternalPageRequest);
     unawaited(_feedController.feedConfig.load());
     unawaited(_feedController.savedSearches.load());
-    BackgroundUpdateScheduler.instance.setOnBackgroundTick(
-      _onBackgroundUpdateTick,
-    );
     UpdateNotificationService.instance.setOnOpenUpdates(
       _openUpdatesFromNotification,
     );
@@ -197,13 +192,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   @override
   void dispose() {
     widget.pageRequest?.removeListener(_handleExternalPageRequest);
-    BackgroundUpdateScheduler.instance.setOnBackgroundTick(null);
     UpdateNotificationService.instance.setOnOpenUpdates(null);
     UpdateNotificationService.instance.setOnOpenExtensions(null);
     WidgetsBinding.instance.removeObserver(this);
     _deferredMaintenanceTimer?.cancel();
     unawaited(_connectivitySub?.cancel());
     _pageController.dispose();
+    _feedScrolledNotifier.dispose();
     _discoverFocus.dispose();
     _discoverOpenRequest.dispose();
     _feedController.dispose();
@@ -435,12 +430,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
-  void _onBackgroundUpdateTick() {
-    if (!mounted) return;
-    unawaited(BackgroundUpdateScheduler.instance.consumePendingTrigger());
-    unawaited(_checkUpdates(triggeredByBackground: true));
-  }
-
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed && _deferredMaintenanceReady) {
@@ -451,7 +440,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Future<void> _checkUpdates({
     bool force = false,
     bool isStartup = false,
-    bool triggeredByBackground = false,
   }) async {
     if (!mounted) return;
     final bookmarks = context.read<BookmarkProvider>();
@@ -469,12 +457,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       } catch (_) {
         settings = UpdateSettingsStore.instance;
       }
-      final pendingBgTrigger = triggeredByBackground
-          ? DateTime.now()
-          : await BackgroundUpdateScheduler.instance.consumePendingTrigger();
+      final pendingBgTrigger =
+          await BackgroundUpdateScheduler.instance.consumePendingTrigger();
       await Future.wait([
         if (!settings.loaded) settings.load(),
-        updates.loadPersisted(),
+        updates.reloadFromDisk(),
       ]);
       if (!mounted) return;
       if (pendingBgTrigger != null) {
@@ -534,9 +521,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   void _openFeedRailInDiscover(FeedEntryConfig config) {
-    final saved = config.savedSearchId != null
-        ? _feedController.savedSearches.byId(config.savedSearchId!)
-        : null;
     final feed = switch (config.kind) {
       FeedKind.latest => SourceFeed.latest,
       FeedKind.popular => SourceFeed.trending,
@@ -544,7 +528,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     };
     _discoverOpenRequest.value = (
       sourceId: config.sourceId,
-      savedSearch: saved,
       feed: feed,
     );
     _switchToPage(1);
@@ -579,8 +562,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         onNotification: (notification) {
           if (notification.metrics.axis == Axis.vertical) {
             final next = notification.metrics.pixels > 4.0;
-            if (next != _feedScrolled && mounted) {
-              setState(() => _feedScrolled = next);
+            if (next != _feedScrolledNotifier.value) {
+              _feedScrolledNotifier.value = next;
             }
           }
           return false;
@@ -788,8 +771,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           top: 0,
           left: 0,
           right: 0,
-          child: KomaFrostedTopBar(
-            scrolled: _activePage == 0 && _feedScrolled,
+          child: ValueListenableBuilder<bool>(
+            valueListenable: _feedScrolledNotifier,
+            builder: (_, feedScrolled, child) => KomaFrostedTopBar(
+              scrolled: _activePage == 0 && feedScrolled,
+              child: child!,
+            ),
             child: _Header(
               activePage: _activePage,
               pageController: _pageController,
@@ -1263,6 +1250,7 @@ class _HomeModeToggle extends StatelessWidget {
                   key: const ValueKey('home_mode_feed'),
                   label: 'Feed',
                   color: feedColor,
+                  selected: t <= 0.5,
                   radius: innerRadius,
                   onTap: () => onSelectPage?.call(0),
                 ),
@@ -1271,6 +1259,7 @@ class _HomeModeToggle extends StatelessWidget {
                   key: const ValueKey('home_mode_discover'),
                   label: 'Discover',
                   color: discoverColor,
+                  selected: t > 0.5,
                   radius: innerRadius,
                   onTap: () => onSelectPage?.call(1),
                 ),
@@ -1287,11 +1276,16 @@ class _HomeModeToggle extends StatelessWidget {
     required Key key,
     required String label,
     required Color color,
+    required bool selected,
     required double radius,
     required VoidCallback onTap,
   }) {
     return Expanded(
-      child: Material(
+      child: Semantics(
+        button: true,
+        selected: selected,
+        label: label,
+        child: Material(
         type: MaterialType.transparency,
         borderRadius: BorderRadius.circular(radius),
         clipBehavior: Clip.antiAlias,
@@ -1309,6 +1303,7 @@ class _HomeModeToggle extends StatelessWidget {
             ),
           ),
         ),
+      ),
       ),
     );
   }
@@ -1439,7 +1434,7 @@ class _CarouselDots extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final primary = context.komaColors.primary;
-    final inactive = Colors.white.withValues(alpha: 0.22);
+    final inactive = context.komaColors.textMuted.withValues(alpha: 0.30);
 
     return RepaintBoundary(
       child: AnimatedBuilder(

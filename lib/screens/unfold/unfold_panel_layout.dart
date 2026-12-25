@@ -2,6 +2,8 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:cached_network_image/cached_network_image.dart';
+import '../../services/koma_image_caches.dart';
+import '../../theme/koma_motion.dart';
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -781,8 +783,18 @@ class _UnfoldCoverCollageState extends State<UnfoldCoverCollage>
     _syncFloatTicker();
   }
 
+  bool _reducedMotion = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _reducedMotion = KomaMotion.reducedOf(context);
+    _syncFloatTicker();
+  }
+
   void _syncFloatTicker() {
-    final bool shouldAnimate = widget.enableFloaty && !widget.isPaused;
+    final bool shouldAnimate =
+        widget.enableFloaty && !widget.isPaused && !_reducedMotion;
     if (shouldAnimate) {
       if (!_floatController.isAnimating) {
         _floatController.repeat();
@@ -803,6 +815,8 @@ class _UnfoldCoverCollageState extends State<UnfoldCoverCollage>
         child: url.isNotEmpty
             ? CachedNetworkImage(
                 imageUrl: url,
+                cacheManager: KomaImageCaches.covers,
+                memCacheWidth: 240,
                 fit: BoxFit.cover,
                 fadeInDuration: const Duration(milliseconds: 180),
                 errorWidget: (BuildContext context, String _, Object? _) =>
@@ -976,6 +990,8 @@ class UnfoldCoverMedallion extends StatelessWidget {
     final Widget imageContent = coverUrl.isNotEmpty
         ? CachedNetworkImage(
             imageUrl: coverUrl,
+            cacheManager: KomaImageCaches.covers,
+            memCacheWidth: 240,
             fit: BoxFit.cover,
             fadeInDuration: const Duration(milliseconds: 180),
             errorWidget: (BuildContext context, String url, Object? error) =>

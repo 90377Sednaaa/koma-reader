@@ -785,6 +785,7 @@ class DownloadService extends ChangeNotifier {
         await _deleteDir(Directory('${root.path}/$safeKey'));
       }
     }
+    unawaited(_persistQueue());
     _notify();
     return summary;
   }
@@ -797,6 +798,7 @@ class DownloadService extends ChangeNotifier {
     _failed.removeWhere((f) => f.startsWith('$key\x00'));
     await store.removeTitle(key);
     await _deleteDir(Directory('${root.path}/${_sanitize(key)}'));
+    unawaited(_persistQueue());
     _notify();
   }
 
@@ -807,6 +809,7 @@ class DownloadService extends ChangeNotifier {
     _queue.clear();
     _failed.clear();
     await store.clearAll();
+    unawaited(_persistQueue());
     // Notify before the disk sweep: the UI should drop its counts at
     // once; removing the tree is only cleanup.
     _notify();
@@ -848,6 +851,30 @@ class DownloadService extends ChangeNotifier {
         if (failedKey.contains('\x00'))
           '${_sanitize(failedKey.split('\x00').first)}/${_sanitize(failedKey.split('\x00').last)}_tmp',
     };
+    // Preserve resumable `_tmp` folders for tasks still queued in SQLite
+    // (initialize() runs sweepOrphans() before restorePersistedQueue()).
+    try {
+      final db = _database ?? KomaDatabase.instance;
+      final raw = await db.readString(persistedQueueKey);
+      if (raw != null && raw.isNotEmpty) {
+        final parsed = jsonDecode(raw);
+        if (parsed is List) {
+          for (final item in parsed) {
+            if (item is! Map) continue;
+            final key = item['key']?.toString() ?? '';
+            final rawChapter = item['chapter'];
+            final chapterId = rawChapter is Map
+                ? (rawChapter['id']?.toString() ?? '')
+                : '';
+            if (key.isNotEmpty && chapterId.isNotEmpty) {
+              preserveTmpDirs.add(
+                '${_sanitize(key)}/${_sanitize(chapterId)}_tmp',
+              );
+            }
+          }
+        }
+      }
+    } catch (_) {}
     try {
       if (Platform.environment.containsKey('FLUTTER_TEST')) {
         _sweepOrphansOnWorker(rootPath, expected, preserveTmpDirs);
@@ -1607,19 +1634,7 @@ void _sweepOrphansOnWorker(
   for (final entity in rootDir.listSync()) {
     if (entity is! Directory) continue;
     final dirName = entity.path.split(Platform.pathSeparator).last;
-    final chapters = expected[dirName];
-    if (chapters == null) {
-      final hasPreservedTmp = entity.listSync().any((sub) {
-        if (sub is! Directory) return false;
-        final subName = sub.path.split(Platform.pathSeparator).last;
-        return preserveTmpDirs.contains('$dirName/$subName');
-      });
-      if (hasPreservedTmp) continue;
-      try {
-        entity.deleteSync(recursive: true);
-      } catch (_) {}
-      continue;
-    }
+    final chapters = expected[dirName] ?? const <String, int>{};
 
     for (final chapterDir in entity.listSync()) {
       if (chapterDir is! Directory) continue;

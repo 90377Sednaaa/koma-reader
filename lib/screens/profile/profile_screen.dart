@@ -162,7 +162,7 @@ class ProfileScreen extends StatelessWidget {
             else
               const SafeArea(
                 bottom: false,
-                child: AppTopBar(title: 'Profile'),
+                child: AppTopBar(title: 'Profile', plainBack: true),
               ),
             const SizedBox(height: 6),
             _ProfileBanner(

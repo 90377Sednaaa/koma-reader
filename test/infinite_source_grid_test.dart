@@ -75,6 +75,12 @@ void main() {
     expect(calls.take(2).toList(), [1, 2],
         reason: 'a 21-item page with hasMore:true must load the next page');
 
+    // Let the BouncingScrollPhysics overscroll spring from the -9000 drag
+    // settle back to maxScrollExtent before revealing the last item.
+    for (var i = 0; i < 15; i++) {
+      await tester.pump(const Duration(milliseconds: 60));
+    }
+
     // Lazy grid: page-2 tiles only mount once the viewport reaches them.
     await _reveal(tester, find.text('Title 42'));
     expect(find.text('Title 42'), findsOneWidget,

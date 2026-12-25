@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:koma/theme/app_theme.dart';
+import 'package:koma/theme/cover_theme_service.dart';
 
 /// Interactive vector phone preview mockup showcasing a theme preset.
 class ThemeMockupCard extends StatelessWidget {
@@ -12,6 +13,10 @@ class ThemeMockupCard extends StatelessWidget {
     required this.onTap,
     this.primaryOverride,
     this.secondaryOverride,
+    this.surfaceOverride,
+    this.backgroundOverride,
+    this.tintSurfaces = false,
+    this.paletteStyle = CoverPaletteStyle.tonalSpot,
     this.showCustomizeIcon = false,
   });
 
@@ -22,29 +27,33 @@ class ThemeMockupCard extends StatelessWidget {
   final VoidCallback onTap;
   final Color? primaryOverride;
   final Color? secondaryOverride;
+  final Color? surfaceOverride;
+  final Color? backgroundOverride;
+  final bool tintSurfaces;
+  final CoverPaletteStyle paletteStyle;
   final bool showCustomizeIcon;
 
   @override
   Widget build(BuildContext context) {
     final colors = context.komaColors;
-    final primary = primaryOverride ?? preset.primary;
-    final secondary = secondaryOverride ?? preset.secondary;
-    final onPrimary = primary.computeLuminance() > 0.5
-        ? const Color(0xFF101216)
-        : Colors.white;
+    final resolved = AppTheme.resolvePalette(
+      preset: preset,
+      brightness: isDark ? Brightness.dark : Brightness.light,
+      pureBlack: pureBlack,
+      customPrimary: primaryOverride,
+      customSecondary: secondaryOverride,
+      customSurface: surfaceOverride,
+      customBackground: backgroundOverride,
+      tintSurfaces: tintSurfaces,
+      paletteStyle: paletteStyle,
+    );
+    final primary = primaryOverride ?? resolved.primary;
+    final secondary = secondaryOverride ?? resolved.secondary;
+    final onPrimary = resolved.onPrimary;
 
-    // Canvas & surface colors based on active mode
-    final Color canvasColor = isDark
-        ? (pureBlack ? const Color(0xFF000000) : const Color(0xFF0E0F13))
-        : const Color(0xFFF6F7FB);
-
-    final Color surfaceColor = isDark
-        ? (pureBlack ? const Color(0xFF0A0A0C) : const Color(0xFF1A1C23))
-        : const Color(0xFFFFFFFF);
-
-    final Color surfaceHighColor = isDark
-        ? (pureBlack ? const Color(0xFF141417) : const Color(0xFF252833))
-        : const Color(0xFFE8EAF0);
+    final Color canvasColor = resolved.background;
+    final Color surfaceColor = resolved.surface;
+    final Color surfaceHighColor = resolved.surfaceHigh;
 
     final Color borderColor = isSelected
         ? primary

@@ -4,11 +4,16 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
+import '../providers/catalog_provider.dart';
 import '../providers/tracker_provider.dart';
 import '../providers/updates_provider.dart';
 import '../services/background_update_scheduler.dart';
+import '../services/chapter_source.dart';
 import '../services/deep_link_service.dart';
+import '../services/download_service.dart';
 import '../services/metadata/manga_metadata_service.dart';
+import '../services/mihon/mihon_extension_service.dart';
+import '../services/update_notification_service.dart';
 import '../theme/app_theme.dart';
 import '../theme/koma_motion.dart';
 import '../widgets/koma_motion_widgets.dart';
@@ -55,17 +60,23 @@ class _HomeShellState extends State<HomeShell>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    BackgroundUpdateScheduler.instance.setOnBackgroundTick(null);
+    BackgroundUpdateScheduler.instance.removeOnBackgroundTick(_onBackgroundTick);
     _postHomeTimer?.cancel();
     _homePageSignal.dispose();
     _index.dispose();
     super.dispose();
   }
 
+  void _onBackgroundTick() {
+    if (!mounted) return;
+    unawaited(context.read<UpdatesProvider?>()?.reloadFromDisk());
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       unawaited(_syncHeadlessBackgroundUpdates());
+      unawaited(_drainPendingNotificationActions());
     }
   }
 
@@ -74,6 +85,62 @@ class _HomeShellState extends State<HomeShell>
         .consumePendingTrigger();
     if (triggered == null || !mounted) return;
     await context.read<UpdatesProvider?>()?.reloadFromDisk();
+  }
+
+  Future<void> _drainPendingNotificationActions() async {
+    final pending = await UpdateNotificationService.instance
+        .consumePendingNotificationActions();
+    if (!mounted) return;
+    if (pending.markRead.isEmpty && pending.download.isEmpty) return;
+
+    UpdatesProvider? updates;
+    CatalogProvider? catalog;
+    DownloadService? downloads;
+    try {
+      updates = context.read<UpdatesProvider?>();
+    } catch (_) {}
+    try {
+      catalog = context.read<CatalogProvider?>();
+    } catch (_) {}
+    try {
+      downloads = context.read<DownloadService?>();
+    } catch (_) {}
+
+    if (updates != null && pending.markRead.isNotEmpty) {
+      for (final key in pending.markRead) {
+        await updates.markReadByKey(key);
+      }
+    }
+    if (updates != null &&
+        catalog != null &&
+        downloads != null &&
+        pending.download.isNotEmpty) {
+      for (final key in pending.download) {
+        final update = updates.updateFor(key);
+        if (update == null ||
+            update.sourceId.isEmpty ||
+            update.sourceKey.isEmpty ||
+            update.chapters.isEmpty) {
+          continue;
+        }
+        final source = catalog.sourceFor(update.sourceId);
+        if (source == null) continue;
+        final entry = SourceEntry(
+          sourceId: update.sourceId,
+          key: update.sourceKey,
+          title: update.title,
+          coverUrl: update.coverUrl,
+        );
+        final chapters = [
+          for (final ch in update.chapters)
+            if (!downloads.store.isDownloaded(key, ch.chapterId))
+              ch.toChapter(),
+        ];
+        if (chapters.isNotEmpty) {
+          unawaited(downloads.enqueue(key, source, entry, chapters));
+        }
+      }
+    }
   }
 
   /// Stable callbacks.
@@ -113,10 +180,7 @@ class _HomeShellState extends State<HomeShell>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    BackgroundUpdateScheduler.instance.setOnBackgroundTick(() {
-      if (!mounted) return;
-      unawaited(context.read<UpdatesProvider?>()?.reloadFromDisk());
-    });
+    BackgroundUpdateScheduler.instance.addOnBackgroundTick(_onBackgroundTick);
     // Drain a `tachiyomi://add-repo` link only after the first frame, so the
     // root navigator exists and can host the confirmation dialog. init() is
     // idempotent, so a rebuilt shell never re-opens a handled link.
@@ -131,11 +195,16 @@ class _HomeShellState extends State<HomeShell>
       if (!mounted) return;
       unawaited(MangaMetadataService.instance.preload());
       unawaited(_syncHeadlessBackgroundUpdates());
+      unawaited(_drainPendingNotificationActions());
       context.read<TrackerProvider>().maybeSyncOnStartup();
     });
   }
 
   void _select(int index) {
+    if (index == 2) {
+      unawaited(UpdateNotificationService.instance.cancel());
+      unawaited(context.read<UpdatesProvider?>()?.markTabVisited());
+    }
     if (index == _index.value) return;
     HapticFeedback.selectionClick();
     setState(() {
@@ -173,78 +242,145 @@ class _HomeShellState extends State<HomeShell>
     );
 
     if (useRail) {
+      int railUnreadUpdates = 0;
+      try {
+        railUnreadUpdates = context.select<UpdatesProvider?, int>(
+          (u) => u?.unseenBadgeCount ?? 0,
+        );
+      } catch (_) {}
+
+      Widget buildRailUpdatesIcon(bool selected) {
+        final icon = KomaNavIcon(
+          kind: KomaNavIconKind.updates,
+          selected: selected,
+          color: selected ? colors.primary : colors.textMuted,
+          knockoutColor: colors.surface,
+        );
+        if (railUnreadUpdates <= 0) return icon;
+        return Stack(
+          clipBehavior: Clip.none,
+          children: [
+            icon,
+            Positioned(
+              right: -6,
+              top: -3,
+              child: Container(
+                key: const Key('rail_updates_badge'),
+                constraints: const BoxConstraints(minWidth: 15, minHeight: 15),
+                padding: const EdgeInsets.symmetric(horizontal: 3),
+                decoration: BoxDecoration(
+                  color: colors.primary,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: colors.surface, width: 1.5),
+                ),
+                alignment: Alignment.center,
+                child: Text(
+                  railUnreadUpdates > 99 ? '99+' : '$railUnreadUpdates',
+                  style: TextStyle(
+                    fontSize: 9,
+                    fontWeight: FontWeight.w700,
+                    color: colors.onPrimary,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        );
+      }
+
+      Widget buildRailProfileIcon(bool selected) {
+        return ListenableBuilder(
+          listenable: MihonExtensionService.instance,
+          builder: (context, _) {
+            final hasUpdates =
+                MihonExtensionService.instance.pendingUpdateCount > 0;
+            final icon = KomaNavIcon(
+              kind: KomaNavIconKind.profile,
+              selected: selected,
+              color: selected ? colors.primary : colors.textMuted,
+              knockoutColor: colors.surface,
+            );
+            if (!hasUpdates) return icon;
+            return Stack(
+              clipBehavior: Clip.none,
+              children: [
+                icon,
+                Positioned(
+                  right: -3,
+                  top: -2,
+                  child: Container(
+                    key: const Key('rail_profile_update_dot'),
+                    width: 8,
+                    height: 8,
+                    decoration: BoxDecoration(
+                      color: colors.primary,
+                      shape: BoxShape.circle,
+                      border: Border.all(color: colors.surface, width: 1.2),
+                    ),
+                  ),
+                ),
+              ],
+            );
+          },
+        );
+      }
+
       return Scaffold(
         backgroundColor: colors.background,
         body: Row(
           children: [
-            NavigationRail(
-              key: const ValueKey('shell_navigation_rail'),
-              backgroundColor: colors.surface,
-              selectedIndex: _index.value,
-              onDestinationSelected: _select,
-              labelType: NavigationRailLabelType.all,
-              destinations: [
-                NavigationRailDestination(
-                  icon: KomaNavIcon(
-                    kind: KomaNavIconKind.home,
-                    selected: false,
-                    color: colors.textMuted,
-                    knockoutColor: colors.surface,
+            SafeArea(
+              right: false,
+              bottom: false,
+              child: NavigationRail(
+                key: const ValueKey('shell_navigation_rail'),
+                backgroundColor: colors.surface,
+                selectedIndex: _index.value,
+                onDestinationSelected: _select,
+                labelType: NavigationRailLabelType.all,
+                destinations: [
+                  NavigationRailDestination(
+                    icon: KomaNavIcon(
+                      kind: KomaNavIconKind.home,
+                      selected: false,
+                      color: colors.textMuted,
+                      knockoutColor: colors.surface,
+                    ),
+                    selectedIcon: KomaNavIcon(
+                      kind: KomaNavIconKind.home,
+                      selected: true,
+                      color: colors.primary,
+                      knockoutColor: colors.surface,
+                    ),
+                    label: const Text('Home'),
                   ),
-                  selectedIcon: KomaNavIcon(
-                    kind: KomaNavIconKind.home,
-                    selected: true,
-                    color: colors.primary,
-                    knockoutColor: colors.surface,
+                  NavigationRailDestination(
+                    icon: KomaNavIcon(
+                      kind: KomaNavIconKind.library,
+                      selected: false,
+                      color: colors.textMuted,
+                      knockoutColor: colors.surface,
+                    ),
+                    selectedIcon: KomaNavIcon(
+                      kind: KomaNavIconKind.library,
+                      selected: true,
+                      color: colors.primary,
+                      knockoutColor: colors.surface,
+                    ),
+                    label: const Text('Library'),
                   ),
-                  label: const Text('Home'),
-                ),
-                NavigationRailDestination(
-                  icon: KomaNavIcon(
-                    kind: KomaNavIconKind.library,
-                    selected: false,
-                    color: colors.textMuted,
-                    knockoutColor: colors.surface,
+                  NavigationRailDestination(
+                    icon: buildRailUpdatesIcon(false),
+                    selectedIcon: buildRailUpdatesIcon(true),
+                    label: const Text('Updates'),
                   ),
-                  selectedIcon: KomaNavIcon(
-                    kind: KomaNavIconKind.library,
-                    selected: true,
-                    color: colors.primary,
-                    knockoutColor: colors.surface,
+                  NavigationRailDestination(
+                    icon: buildRailProfileIcon(false),
+                    selectedIcon: buildRailProfileIcon(true),
+                    label: const Text('Profile'),
                   ),
-                  label: const Text('Library'),
-                ),
-                NavigationRailDestination(
-                  icon: KomaNavIcon(
-                    kind: KomaNavIconKind.updates,
-                    selected: false,
-                    color: colors.textMuted,
-                    knockoutColor: colors.surface,
-                  ),
-                  selectedIcon: KomaNavIcon(
-                    kind: KomaNavIconKind.updates,
-                    selected: true,
-                    color: colors.primary,
-                    knockoutColor: colors.surface,
-                  ),
-                  label: const Text('Updates'),
-                ),
-                NavigationRailDestination(
-                  icon: KomaNavIcon(
-                    kind: KomaNavIconKind.profile,
-                    selected: false,
-                    color: colors.textMuted,
-                    knockoutColor: colors.surface,
-                  ),
-                  selectedIcon: KomaNavIcon(
-                    kind: KomaNavIconKind.profile,
-                    selected: true,
-                    color: colors.primary,
-                    knockoutColor: colors.surface,
-                  ),
-                  label: const Text('Profile'),
-                ),
-              ],
+                ],
+              ),
             ),
             VerticalDivider(
               width: 1,

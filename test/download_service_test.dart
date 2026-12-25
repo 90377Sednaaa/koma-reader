@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -10,6 +11,7 @@ import 'package:koma/models/chapter.dart';
 import 'package:koma/services/chapter_source.dart';
 import 'package:koma/services/download_service.dart';
 import 'package:koma/services/download_store.dart';
+import 'package:koma/services/koma_database.dart';
 
 const _pages = [
   'https://img.example.com/a/p0.jpg',
@@ -420,6 +422,31 @@ void main() {
     expect(service.statusFor('fsS1', 'ch1'), DownloadTaskStatus.none);
     expect(store.isDownloaded('fsS1', 'ch1'), isFalse);
     expect(Directory('${root.path}/fsS1/ch1').existsSync(), isFalse);
+    service.dispose();
+  });
+
+  test('sweepOrphans preserves _tmp dirs referenced in persisted queue',
+      () async {
+    await KomaDatabase.instance.writeString(
+      DownloadService.persistedQueueKey,
+      jsonEncode([
+        {
+          'key': 'fsS1',
+          'chapter': {'id': 'chQueued', 'number': 1, 'title': 'Chapter 1'},
+        },
+      ]),
+    );
+
+    final queuedTmp =
+        File('${root.path}/fsS1/chQueued_tmp/0.jpg')..createSync(recursive: true);
+    final orphanTmp =
+        File('${root.path}/fsS1/chOrphan_tmp/0.jpg')..createSync(recursive: true);
+
+    final (service, _) = makeService();
+    await service.sweepOrphans();
+
+    expect(queuedTmp.existsSync(), isTrue);
+    expect(orphanTmp.existsSync(), isFalse);
     service.dispose();
   });
 }

@@ -313,6 +313,11 @@ class _LocalMangaScreenState extends State<LocalMangaScreen> {
                                             ? Image.file(
                                                 File(coverPath),
                                                 fit: BoxFit.cover,
+                                                cacheWidth: (44 *
+                                                        MediaQuery
+                                                            .devicePixelRatioOf(
+                                                                context))
+                                                    .round(),
                                               )
                                             : Container(
                                                 color: colors.surfaceHigh,

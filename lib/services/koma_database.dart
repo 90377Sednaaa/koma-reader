@@ -61,7 +61,9 @@ class KomaDatabase {
   /// on `downloads -> download_titles`, partial unread index on `chapters`,
   /// and hot columns (`title`, `status`, `source_id`, `date_added_ms`) on
   /// `bookmarks`.
-  static const int _dbVersion = 8;
+  /// v9 adds `chapters_json` to `updates` so per-chapter update entries
+  /// persist across restarts for the Mihon-style Updates feed.
+  static const int _dbVersion = 9;
 
   static const String _tableKv = 'kv_store';
 
@@ -219,6 +221,9 @@ class KomaDatabase {
               await _createUnreadChaptersIndex(db);
               await _upgradeBookmarksHotColumns(db);
               await _upgradeDownloadsForeignKey(db);
+            }
+            if (oldVersion < 9) {
+              await _addUpdatesChaptersColumnIfMissing(db);
             }
           },
         ),
@@ -533,13 +538,34 @@ class KomaDatabase {
         started INTEGER NOT NULL DEFAULT 0,
         latest_label TEXT NOT NULL DEFAULT '',
         latest_index INTEGER NOT NULL DEFAULT 0,
-        checked_at_ms INTEGER NOT NULL DEFAULT 0
+        checked_at_ms INTEGER NOT NULL DEFAULT 0,
+        chapters_json TEXT NOT NULL DEFAULT '[]'
       )
     ''');
     await db.execute(
       'CREATE INDEX IF NOT EXISTS idx_updates_checked_at '
       'ON $tableUpdates (checked_at_ms DESC)',
     );
+  }
+
+  static Future<void> _addUpdatesChaptersColumnIfMissing(
+    DatabaseExecutor db,
+  ) async {
+    final existing = await db.rawQuery(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?",
+      [tableUpdates],
+    );
+    if (existing.isEmpty) {
+      await _createUpdatesTable(db);
+      return;
+    }
+    final cols = await db.rawQuery('PRAGMA table_info($tableUpdates)');
+    final names = {for (final r in cols) '${r['name']}'};
+    if (!names.contains('chapters_json')) {
+      await db.execute(
+        "ALTER TABLE $tableUpdates ADD COLUMN chapters_json TEXT NOT NULL DEFAULT '[]'",
+      );
+    }
   }
 
   static Future<void> _createMangaMetadataTable(DatabaseExecutor db) async {

@@ -122,7 +122,9 @@ class _TitleBlockState extends State<_TitleBlock> {
                   fontWeight: FontWeight.w800,
                   height: 1.15,
                   letterSpacing: -0.4,
-                  color: Colors.white,
+                  color: Theme.of(context).brightness == Brightness.dark
+                      ? Colors.white
+                      : colors.textPrimary,
                 ),
               ),
             );
@@ -163,7 +165,11 @@ class _TitleBlockState extends State<_TitleBlock> {
             if (manga.volumes != null && manga.volumes! > 0)
               '${manga.volumes} vol.',
           ].join('  •  '),
-          style: context.komaText.meta.copyWith(color: Colors.white),
+          style: context.komaText.meta.copyWith(
+            color: Theme.of(context).brightness == Brightness.dark
+                ? Colors.white
+                : colors.textPrimary.withValues(alpha: 0.78),
+          ),
         ),
       ],
     );
@@ -184,19 +190,23 @@ class _TitleBlockState extends State<_TitleBlock> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            GestureDetector(
-              key: const ValueKey('detail_cover_tap'),
-              onTap: coverTap,
-              child: AspectRatio(
-                aspectRatio: 16 / 9,
-                child: CoverHero(
-                  tag: heroTag ?? '',
-                  borderRadius: 18,
-                  child: CoverImage(
-                    url: manga.coverUrl,
-                    width: double.infinity,
-                    height: double.infinity,
+            Semantics(
+              button: coverTap != null,
+              label: coverTap != null ? 'View cover image' : null,
+              child: GestureDetector(
+                key: const ValueKey('detail_cover_tap'),
+                onTap: coverTap,
+                child: AspectRatio(
+                  aspectRatio: 16 / 9,
+                  child: CoverHero(
+                    tag: heroTag ?? '',
                     borderRadius: 18,
+                    child: CoverImage(
+                      url: manga.coverUrl,
+                      width: double.infinity,
+                      height: double.infinity,
+                      borderRadius: 18,
+                    ),
                   ),
                 ),
               ),
@@ -212,17 +222,21 @@ class _TitleBlockState extends State<_TitleBlock> {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          GestureDetector(
-            key: const ValueKey('detail_cover_tap'),
-            onTap: coverTap,
-            child: CoverHero(
-              tag: heroTag ?? '',
-              borderRadius: 18,
-              child: CoverImage(
-                url: manga.coverUrl,
-                width: 128,
-                height: 186,
+          Semantics(
+            button: coverTap != null,
+            label: coverTap != null ? 'View cover image' : null,
+            child: GestureDetector(
+              key: const ValueKey('detail_cover_tap'),
+              onTap: coverTap,
+              child: CoverHero(
+                tag: heroTag ?? '',
                 borderRadius: 18,
+                child: CoverImage(
+                  url: manga.coverUrl,
+                  width: 128,
+                  height: 186,
+                  borderRadius: 18,
+                ),
               ),
             ),
           ),
@@ -428,20 +442,25 @@ class _BookmarkButton extends StatelessWidget {
           );
         }
       },
-      child: SizedBox(
-        width: 40,
-        height: 40,
-        child: Center(
-          child: TweenAnimationBuilder<double>(
-            tween: Tween(begin: 0.85, end: 1),
-            duration: const Duration(milliseconds: 260),
-            curve: Curves.easeOutBack,
-            builder: (_, scale, child) =>
-                Transform.scale(scale: scale, child: child),
-            child: Icon(
-              saved ? Icons.bookmark_rounded : Icons.bookmark_border_rounded,
-              size: 22,
-              color: Colors.white,
+      child: Tooltip(
+        message: saved ? 'Remove from library' : 'Save to library',
+        child: SizedBox(
+          width: 44,
+          height: 44,
+          child: Center(
+            child: TweenAnimationBuilder<double>(
+              tween: Tween(begin: 0.85, end: 1),
+              duration: const Duration(milliseconds: 260),
+              curve: Curves.easeOutBack,
+              builder: (_, scale, child) =>
+                  Transform.scale(scale: scale, child: child),
+              child: Icon(
+                saved ? Icons.bookmark_rounded : Icons.bookmark_border_rounded,
+                size: 22,
+                color: Theme.of(context).brightness == Brightness.dark
+                    ? Colors.white
+                    : context.komaColors.textPrimary,
+              ),
             ),
           ),
         ),
@@ -474,10 +493,11 @@ class _GlassCoverBackdrop extends StatelessWidget {
         child: Stack(
           fit: StackFit.expand,
           children: [
-            // Scaled and blurred cover image
+            // Scaled and blurred cover image decoded small so the GPU blur
+            // pass stays cheap on every MangaDetailScreen open.
             ClipRect(
               child: ImageFiltered(
-                imageFilter: ui.ImageFilter.blur(sigmaX: 25, sigmaY: 25),
+                imageFilter: ui.ImageFilter.blur(sigmaX: 12, sigmaY: 12),
                 child: Transform.scale(
                   scale: 1.15,
                   child: CoverImage(
@@ -485,22 +505,30 @@ class _GlassCoverBackdrop extends StatelessWidget {
                     fit: BoxFit.cover,
                     width: double.infinity,
                     height: height,
+                    memCacheWidth: 48,
                     borderRadius: 0,
                   ),
                 ),
               ),
             ),
-            // Frosted dark tint scrim with smooth bottom dissolve
+            // Frosted tint scrim with smooth bottom dissolve; stronger wash in
+            // Light mode so dark cover art stays legible behind dark ink.
             DecoratedBox(
               decoration: BoxDecoration(
                 gradient: LinearGradient(
                   begin: Alignment.topCenter,
                   end: Alignment.bottomCenter,
-                  colors: [
-                    colors.background.withValues(alpha: 0.32),
-                    colors.background.withValues(alpha: 0.74),
-                    colors.background,
-                  ],
+                  colors: Theme.of(context).brightness == Brightness.light
+                      ? [
+                          colors.background.withValues(alpha: 0.58),
+                          colors.background.withValues(alpha: 0.86),
+                          colors.background,
+                        ]
+                      : [
+                          colors.background.withValues(alpha: 0.32),
+                          colors.background.withValues(alpha: 0.74),
+                          colors.background,
+                        ],
                   stops: const [0.0, 0.65, 1.0],
                 ),
               ),

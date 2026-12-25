@@ -80,6 +80,50 @@ void main() {
     expect(reloaded.komaExpressionsEnabled, isFalse);
   });
 
+  test('persists font size, surface tint, and per-role custom theme overrides', () async {
+    final provider = ThemeProvider();
+    await provider.load();
+
+    expect(provider.fontSize, AppFontSize.system);
+    expect(provider.tintSurfaces, isFalse);
+
+    await provider.setFontSize(AppFontSize.large);
+    await provider.setTintSurfaces(true);
+    await provider.setCustomTheme(
+      primary: const Color(0xFF10B981),
+      secondary: const Color(0xFFF59E0B),
+      surface: const Color(0xFF1E2430),
+      background: const Color(0xFF11151C),
+      tintSurfaces: true,
+    );
+
+    final reloaded = ThemeProvider();
+    await reloaded.load();
+    expect(reloaded.fontSize, AppFontSize.large);
+    expect(reloaded.fontSize.scaleFactor, 1.15);
+    expect(reloaded.tintSurfaces, isTrue);
+    expect(reloaded.preset, AppThemePreset.custom);
+    expect(reloaded.customPrimary, const Color(0xFF10B981));
+    expect(reloaded.customSecondary, const Color(0xFFF59E0B));
+    expect(reloaded.customSurface, const Color(0xFF1E2430));
+    expect(reloaded.customBackground, const Color(0xFF11151C));
+    expect(reloaded.hasCustomElementOverrides, isTrue);
+
+    // Clearing optional overrides back to Auto persists cleanly.
+    await reloaded.setCustomTheme(
+      primary: const Color(0xFF10B981),
+      secondary: null,
+      surface: null,
+      background: null,
+    );
+    final cleared = ThemeProvider();
+    await cleared.load();
+    expect(cleared.customSecondary, isNull);
+    expect(cleared.customSurface, isNull);
+    expect(cleared.customBackground, isNull);
+    expect(cleared.hasCustomElementOverrides, isFalse);
+  });
+
   test('maintains backwards compatibility for option getter', () async {
     final provider = ThemeProvider();
     await provider.load();

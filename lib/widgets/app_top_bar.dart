@@ -197,8 +197,8 @@ class AppTopBar extends StatelessWidget {
                     tooltip: 'Download queue',
                     padding: EdgeInsets.zero,
                     constraints: const BoxConstraints.tightFor(
-                      width: 38,
-                      height: 38,
+                      width: 44,
+                      height: 44,
                     ),
                     onPressed: () {
                       HapticFeedback.selectionClick();

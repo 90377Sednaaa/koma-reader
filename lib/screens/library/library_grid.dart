@@ -544,14 +544,18 @@ class _SelectionBar extends StatelessWidget {
                   ),
                   child: Row(
                     children: [
-                  PressableScale(
-                    onTap: onCancel,
-                    child: SizedBox(
-                      width: 36,
-                      height: 38,
-                      child: Center(
-                        child: Icon(Icons.close_rounded,
-                            size: 20, color: colors.textMuted),
+                  Tooltip(
+                    message: 'Clear selection',
+                    child: PressableScale(
+                      semanticLabel: 'Clear selection',
+                      onTap: onCancel,
+                      child: SizedBox(
+                        width: 40,
+                        height: 40,
+                        child: Center(
+                          child: Icon(Icons.close_rounded,
+                              size: 20, color: colors.textMuted),
+                        ),
                       ),
                     ),
                   ),
@@ -981,8 +985,8 @@ class _SavedGridCard extends StatelessWidget {
               children: [
                 Expanded(child: coverStack),
                 const SizedBox(height: 7),
-                SizedBox(
-                  height: isDense ? 28 : 34,
+                ConstrainedBox(
+                  constraints: BoxConstraints(minHeight: isDense ? 28 : 34),
                   child: Text(
                     bookmark.title,
                     maxLines: 2,
@@ -1235,7 +1239,6 @@ class _SourceMissingChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colors = context.komaColors;
     return Semantics(
       label: 'Source extension not installed',
       child: Container(
@@ -1254,7 +1257,7 @@ class _SourceMissingChip extends StatelessWidget {
         child: Icon(
           Icons.extension_off_rounded,
           size: 14,
-          color: colors.textPrimary.withValues(alpha: 0.86),
+          color: Colors.white.withValues(alpha: 0.88),
         ),
       ),
     );

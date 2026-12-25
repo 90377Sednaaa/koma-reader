@@ -552,7 +552,8 @@ class BookmarkProvider extends ChangeNotifier {
       bookmark.hasProgress ||
       bookmark.completedChapterIds.isNotEmpty ||
       bookmark.pinnedChapterId.isNotEmpty ||
-      bookmark.status.isNotEmpty;
+      bookmark.status.isNotEmpty ||
+      bookmark.score100 > 0;
 
   /// Demotes a removed bookmark into the device-local tier: read-state,
   /// position, pins, and status stay visible through [progressFor] while the
@@ -1273,6 +1274,7 @@ class BookmarkProvider extends ChangeNotifier {
       }
       _items.remove(key);
       notifyListeners();
+      unawaited(UpdatesStore.deleteRowByKey(key));
       try {
         await _store.deleteBookmark(key);
       } catch (_) {}
@@ -1297,10 +1299,13 @@ class BookmarkProvider extends ChangeNotifier {
         lastChapterIndex: absorbed.lastChapterIndex,
         page: absorbed.page,
         totalPages: absorbed.totalPages,
+        chapterCount: absorbed.chapterCount,
         completedChapterIds: absorbed.completedChapterIds,
         pinnedChapterId: absorbed.pinnedChapterId,
         pinnedChapterIndex: absorbed.pinnedChapterIndex,
         status: absorbed.status,
+        score100: absorbed.score100,
+        categories: absorbed.categories,
       );
     }
     // Optimistic visibility first (single synchronous notify): publish the

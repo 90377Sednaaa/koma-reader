@@ -56,11 +56,16 @@ class _PressableScaleState extends State<PressableScale>
 
   void _press() {
     if (widget.haptics) HapticFeedback.selectionClick();
+    if (MediaQuery.maybeDisableAnimationsOf(context) ?? false) return;
     // Stiff and near-critical going in: the finger should feel immediate.
     _pressAnim.springTo(1, spring: KomaSprings.standardFastSpatial);
   }
 
   void _release() {
+    if (MediaQuery.maybeDisableAnimationsOf(context) ?? false) {
+      if (_pressAnim.value != 0) _pressAnim.value = 0;
+      return;
+    }
     // Bouncy coming out - the M3 Expressive signature on every tappable.
     _pressAnim.springTo(0, spring: KomaSprings.expressiveFastSpatial);
   }

@@ -258,16 +258,25 @@ class _InfiniteSourceGridState extends State<InfiniteSourceGrid> {
           ),
         );
       }
-      return GridView.builder(
-        padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
-        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-          crossAxisCount: 2,
-          mainAxisSpacing: 18,
-          crossAxisSpacing: 16,
-          childAspectRatio: 0.56,
-        ),
-        itemCount: 6,
-        itemBuilder: (_, _) => const SkeletonCover(height: double.infinity),
+      return LayoutBuilder(
+        builder: (context, constraints) {
+          final cols = constraints.maxWidth >= 900
+              ? 4
+              : constraints.maxWidth >= 600
+                  ? 3
+                  : 2;
+          return GridView.builder(
+            padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
+            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: cols,
+              mainAxisSpacing: 18,
+              crossAxisSpacing: 16,
+              childAspectRatio: 0.56,
+            ),
+            itemCount: 6,
+            itemBuilder: (_, _) => const SkeletonCover(height: double.infinity),
+          );
+        },
       );
     }
 
@@ -356,7 +365,11 @@ class _InfiniteSourceGridState extends State<InfiniteSourceGrid> {
     return LayoutBuilder(builder: (context, constraints) {
       // A fixed 2-column grid wasted half a tablet. Phones stay at 2
       // (unchanged browsing density); wide layouts get 4.
-      final crossAxisCount = constraints.maxWidth >= 900 ? 4 : 2;
+      final crossAxisCount = constraints.maxWidth >= 900
+          ? 4
+          : constraints.maxWidth >= 600
+              ? 3
+              : 2;
       final bottomPad = _error != null ? 90.0 : 32.0;
       return Stack(
       children: [

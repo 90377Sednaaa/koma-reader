@@ -812,6 +812,18 @@ class MihonExtensionService extends ChangeNotifier {
     }
   }
 
+  /// Reloads the repository URL list from SharedPreferences (e.g. after a
+  /// backup restore writes merged URLs directly to disk).
+  Future<void> reloadRepositories() async {
+    final snap = await _prefs.load();
+    _repos = (snap.repos ?? const <String>[])
+        .map(normalizeRepoUrl)
+        .whereType<String>()
+        .toSet()
+        .toList();
+    notifyListeners();
+  }
+
   Future<bool> addRepository(String url) async {
     final normalized = normalizeRepoUrl(url);
     if (normalized == null) return false;
