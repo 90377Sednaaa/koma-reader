@@ -9,11 +9,13 @@ class _TitleBlock extends StatefulWidget {
     required this.manga,
     this.heroTag,
     this.activeSourceName = '',
+    this.nativeSourceId,
   });
 
   final Manga manga;
   final String? heroTag;
   final String activeSourceName;
+  final String? nativeSourceId;
 
   @override
   State<_TitleBlock> createState() => _TitleBlockState();
@@ -203,6 +205,7 @@ class _TitleBlockState extends State<_TitleBlock> {
                     borderRadius: 18,
                     child: CoverImage(
                       url: manga.coverUrl,
+                      nativeSourceId: widget.nativeSourceId,
                       width: double.infinity,
                       height: double.infinity,
                       borderRadius: 18,
@@ -233,6 +236,7 @@ class _TitleBlockState extends State<_TitleBlock> {
                 borderRadius: 18,
                 child: CoverImage(
                   url: manga.coverUrl,
+                  nativeSourceId: widget.nativeSourceId,
                   width: 128,
                   height: 186,
                   borderRadius: 18,
@@ -475,10 +479,12 @@ class _GlassCoverBackdrop extends StatelessWidget {
   const _GlassCoverBackdrop({
     required this.coverUrl,
     required this.height,
+    this.nativeSourceId,
   });
 
   final String coverUrl;
   final double height;
+  final String? nativeSourceId;
 
   @override
   Widget build(BuildContext context) {
@@ -502,6 +508,7 @@ class _GlassCoverBackdrop extends StatelessWidget {
                   scale: 1.15,
                   child: CoverImage(
                     url: coverUrl,
+                    nativeSourceId: nativeSourceId,
                     fit: BoxFit.cover,
                     width: double.infinity,
                     height: height,

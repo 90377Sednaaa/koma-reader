@@ -18,6 +18,36 @@ bool isPanoramaAspectRatio(double width, double height) =>
 /// sources supply their own headers via [ChapterSource.imageHeaders].
 Map<String, String>? headersForCoverUrl(String url) => null;
 
+/// Extracts the raw Mihon extension source ID from a catalog source ID
+/// (e.g. `'mihon_123456'` -> `'123456'`), or returns `null` for non-Mihon
+/// sources.
+String? mihonNativeSourceIdFrom(String? sourceId) {
+  if (sourceId == null) return null;
+  final trimmed = sourceId.trim();
+  if (trimmed.isEmpty) return null;
+  if (trimmed.startsWith('mihon_')) {
+    final clean = trimmed.substring(6);
+    return clean.isEmpty ? null : clean;
+  }
+  return null;
+}
+
+/// Normalizes a cover URL (trimming whitespace and upgrading protocol-relative
+/// `//cdn...` URLs to `https://`).
+String normalizeCoverUrl(String url) {
+  final trimmed = url.trim();
+  if (trimmed.startsWith('//')) return 'https:$trimmed';
+  return trimmed;
+}
+
+bool _isPublicMetadataCoverHost(String url) {
+  final uri = Uri.tryParse(url);
+  final host = uri?.host.toLowerCase() ?? '';
+  return host == 's4.anilist.co' ||
+      host.endsWith('.anilist.co') ||
+      host == 'cdn.myanimelist.net';
+}
+
 /// Cover art loader with shimmer placeholder and a branded fallback tile.
 class CoverImage extends StatelessWidget {
   const CoverImage({
@@ -51,7 +81,8 @@ class CoverImage extends StatelessWidget {
   /// Optional custom HTTP headers for fetching the cover.
   final Map<String, String>? httpHeaders;
 
-  /// Optional Mihon extension source id. When provided on Android and no custom
+  /// Optional Mihon extension source id (accepts either raw `'12345'` or
+  /// prefixed `'mihon_12345'`). When provided on Android and no custom
   /// [cacheManager] is injected, routes cover fetches through the native OkHttp
   /// cover pool (`150 MB` LRU) so extension headers/cookies apply natively.
   final String? nativeSourceId;
@@ -65,7 +96,8 @@ class CoverImage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.komaColors;
-    final headers = httpHeaders ?? headersForCoverUrl(url);
+    final effectiveUrl = normalizeCoverUrl(url);
+    final headers = httpHeaders ?? headersForCoverUrl(effectiveUrl);
 
     final dpr = MediaQuery.maybeDevicePixelRatioOf(context) ?? 2.0;
     final targetMemWidth = memCacheWidth ??
@@ -91,13 +123,51 @@ class CoverImage extends StatelessWidget {
           ),
         );
 
+    if (effectiveUrl.isEmpty) {
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(borderRadius),
+        child: buildError(),
+      );
+    }
+
+    final effectiveVersion =
+        cacheVersion ?? KomaImageCaches.coverVersionFor(effectiveUrl);
+    final cacheKey = effectiveVersion != null
+        ? KomaImageCaches.versionedCoverKey(
+            effectiveUrl,
+            version: effectiveVersion,
+          )
+        : null;
+
+    Widget buildNetworkImage() => CachedNetworkImage(
+          imageUrl: effectiveUrl,
+          cacheKey: cacheKey,
+          cacheManager: cacheManager ?? KomaImageCaches.covers,
+          httpHeaders: headers,
+          width: width,
+          height: height,
+          fit: fit,
+          memCacheWidth: targetMemWidth,
+          fadeInDuration: const Duration(milliseconds: 260),
+          placeholder: (_, _) => buildPlaceholder(),
+          errorWidget: (_, _, _) => buildError(),
+        );
+
+    final rawNativeId = nativeSourceId?.trim();
+    final resolvedNativeId = rawNativeId == null || rawNativeId.isEmpty
+        ? null
+        : (rawNativeId.startsWith('mihon_')
+            ? rawNativeId.substring(6)
+            : rawNativeId);
+
     final Widget image;
     if (cacheManager == null &&
-        canUseNativeMihonImageFetch(nativeSourceId, url)) {
+        !_isPublicMetadataCoverHost(effectiveUrl) &&
+        canUseNativeMihonImageFetch(resolvedNativeId, effectiveUrl)) {
       image = Image(
         image: MihonNativeImageProvider(
-          sourceId: nativeSourceId!,
-          url: url,
+          sourceId: resolvedNativeId!,
+          url: effectiveUrl,
           pool: 'cover',
           maxWidth: targetMemWidth,
         ),
@@ -109,27 +179,12 @@ class CoverImage extends StatelessWidget {
           if (wasSynchronouslyLoaded || frame != null) return child;
           return buildPlaceholder();
         },
-        errorBuilder: (_, _, _) => buildError(),
+        // If native OkHttp fails (e.g. uninstalled extension or transient proxy
+        // failure), fall back to direct network fetch before showing error icon.
+        errorBuilder: (_, _, _) => buildNetworkImage(),
       );
     } else {
-      final effectiveVersion =
-          cacheVersion ?? KomaImageCaches.coverVersionFor(url);
-      final cacheKey = effectiveVersion != null
-          ? KomaImageCaches.versionedCoverKey(url, version: effectiveVersion)
-          : null;
-      image = CachedNetworkImage(
-        imageUrl: url,
-        cacheKey: cacheKey,
-        cacheManager: cacheManager ?? KomaImageCaches.covers,
-        httpHeaders: headers,
-        width: width,
-        height: height,
-        fit: fit,
-        memCacheWidth: targetMemWidth,
-        fadeInDuration: const Duration(milliseconds: 260),
-        placeholder: (_, _) => buildPlaceholder(),
-        errorWidget: (_, _, _) => buildError(),
-      );
+      image = buildNetworkImage();
     }
 
     return ClipRRect(

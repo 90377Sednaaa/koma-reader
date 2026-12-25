@@ -2767,6 +2767,7 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
               child: _GlassCoverBackdrop(
                 coverUrl: display.coverUrl,
                 height: backdropHeight,
+                nativeSourceId: mihonNativeSourceIdFrom(activeSource.id),
               ),
             ),
           ),
@@ -3030,6 +3031,7 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
                       manga: display,
                       heroTag: heroTag,
                       activeSourceName: activeSource.name,
+                      nativeSourceId: mihonNativeSourceIdFrom(activeSource.id),
                     ),
                     if (display.genres.isNotEmpty)
                       _MetaChips(manga: display)

@@ -779,6 +779,7 @@ class _ChapterUpdateRow extends StatelessWidget {
                   label: 'Open ${_update.title} details',
                   child: CoverImage(
                     url: _update.coverUrl,
+                    nativeSourceId: mihonNativeSourceIdFrom(_update.sourceId),
                     width: 44,
                     height: 44,
                     borderRadius: 6,

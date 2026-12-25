@@ -4,11 +4,9 @@ import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
-import '../../models/bookmark.dart';
-import '../../models/detail_args.dart';
-import '../../providers/bookmark_provider.dart';
 import '../../providers/catalog_provider.dart';
 import '../../services/chapter_source.dart';
+import '../../services/local_source.dart';
 import '../../services/mihon/mihon_extension_model.dart';
 import '../../services/mihon/mihon_extension_service.dart';
 import '../../services/mihon/mihon_source_adapter.dart';
@@ -16,14 +14,11 @@ import '../../services/recent_search_store.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/koma_motion.dart';
 import '../../theme/koma_typography.dart';
-import '../../widgets/cover_hero.dart';
 import '../../widgets/glass/glass.dart';
 import '../../widgets/infinite_source_grid.dart';
 import '../../widgets/pressable.dart';
 import '../../widgets/shell_metrics.dart';
-import '../../widgets/source_entry_card.dart';
 import '../../widgets/source_logo.dart';
-import '../../widgets/stagger_in.dart';
 import '../../widgets/standalone_onboarding_card.dart';
 import '../detail/series_webview_screen.dart';
 import 'global_search_controller.dart';
@@ -41,12 +36,14 @@ class _SearchCatalog {
     required this.newReleases,
     required this.sources,
     required this.extensionCount,
+    required this.primarySourceId,
   });
 
   final List<SourceEntry> trending;
   final List<SourceEntry> newReleases;
   final List<ChapterSource> sources;
   final int extensionCount;
+  final String primarySourceId;
 
   @override
   bool operator ==(Object other) =>
@@ -54,11 +51,12 @@ class _SearchCatalog {
       other.trending == trending &&
       other.newReleases == newReleases &&
       other.sources == sources &&
-      other.extensionCount == extensionCount;
+      other.extensionCount == extensionCount &&
+      other.primarySourceId == primarySourceId;
 
   @override
   int get hashCode =>
-      Object.hash(trending, newReleases, sources, extensionCount);
+      Object.hash(trending, newReleases, sources, extensionCount, primarySourceId);
 }
 
 /// Debounced unified search across LocalSource and installed community
@@ -268,6 +266,7 @@ class _SearchScreenState extends State<SearchScreen> {
         newReleases: provider.homeNewReleases,
         sources: provider.visibleOrderedSources,
         extensionCount: provider.extensionSources.length,
+        primarySourceId: provider.primarySourceId,
       ),
     );
     final colors = context.komaColors;
@@ -412,19 +411,6 @@ class _SearchScreenState extends State<SearchScreen> {
                           if (showGlobalToggles) ...[
                             const SizedBox(width: 8),
                             _GlobalTogglePill(
-                              key: const ValueKey('search_hide_empty_toggle'),
-                              label: 'Hide empty',
-                              icon: _globalSearch.hideEmpty
-                                  ? Icons.visibility_off_rounded
-                                  : Icons.visibility_off_outlined,
-                              active: _globalSearch.hideEmpty,
-                              onTap: () => unawaited(
-                                _globalSearch
-                                    .setHideEmpty(!_globalSearch.hideEmpty),
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            _GlobalTogglePill(
                               key: const ValueKey('search_pinned_only_toggle'),
                               label: 'Pinned',
                               icon: _globalSearch.pinnedOnly
@@ -448,18 +434,23 @@ class _SearchScreenState extends State<SearchScreen> {
                 child: showSearch
                     ? (_scope == 'all'
                         ? _buildGlobalAsyncResults(catalog)
-                        : _buildInfiniteResults())
-                    : browsingItems.isEmpty
-                        ? (catalog.extensionCount == 0
-                            ? SingleChildScrollView(
-                                padding: EdgeInsets.only(
-                                  bottom: MediaQuery.paddingOf(context).bottom +
-                                      kShellBottomClearance,
-                                ),
-                                child: const StandaloneOnboardingCard(),
-                              )
-                            : const _EmptySearch(query: ''))
-                        : _Trending(items: browsingItems),
+                        : _buildInfiniteResults(
+                            primarySourceId: catalog.primarySourceId,
+                          ))
+                    : (catalog.extensionCount == 0 &&
+                            browsingItems.isEmpty &&
+                            !catalog.sources
+                                .any((s) => s.id != LocalSource.sourceId))
+                        ? SingleChildScrollView(
+                            padding: EdgeInsets.only(
+                              bottom: MediaQuery.paddingOf(context).bottom +
+                                  kShellBottomClearance,
+                            ),
+                            child: const StandaloneOnboardingCard(),
+                          )
+                        : _buildInfiniteResults(
+                            primarySourceId: catalog.primarySourceId,
+                          ),
               ),
             ],
           ),
@@ -571,58 +562,22 @@ class _SearchScreenState extends State<SearchScreen> {
           return _EmptySearch(query: _debouncedQuery);
         }
 
-        return Column(
-          children: [
-            if (_globalSearch.isSearching)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(20, 0, 20, 10),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Text(
-                          'Searching ${_globalSearch.completedCount} / ${_globalSearch.totalCount} sources',
-                          style: context.komaText.label.copyWith(
-                            color: colors.textMuted,
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 6),
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(4),
-                      child: LinearProgressIndicator(
-                        value: _globalSearch.totalCount > 0
-                            ? _globalSearch.completedCount /
-                                _globalSearch.totalCount
-                            : null,
-                        minHeight: 3,
-                        backgroundColor: colors.surfaceHigh,
-                        valueColor: AlwaysStoppedAnimation(colors.primary),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            Expanded(
-              child: ListView.builder(
-                key: ValueKey('global-search-$_searchVersion'),
-                padding: EdgeInsets.only(bottom: bottomInset),
-                physics: const BouncingScrollPhysics(),
-                keyboardDismissBehavior:
-                    ScrollViewKeyboardDismissBehavior.onDrag,
-                itemCount: ordered.length,
-                itemBuilder: (context, index) {
-                  final source = ordered[index];
-                  return GlobalSourceRail(
-                    key: ValueKey('rail-${source.id}'),
-                    source: source,
-                    query: _debouncedQuery,
-                    result: _globalSearch.resultFor(source.id),
-                    isPinned: _globalSearch.isPinned(source.id),
-                    onTogglePin: () =>
-                        unawaited(_globalSearch.togglePinSource(source.id)),
+        return ListView.builder(
+          key: ValueKey('global-search-$_searchVersion'),
+          padding: EdgeInsets.only(bottom: bottomInset),
+          physics: const BouncingScrollPhysics(),
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+          itemCount: ordered.length,
+          itemBuilder: (context, index) {
+            final source = ordered[index];
+            return GlobalSourceRail(
+              key: ValueKey('rail-${source.id}'),
+              source: source,
+              query: _debouncedQuery,
+              result: _globalSearch.resultFor(source.id),
+              isPinned: _globalSearch.isPinned(source.id),
+              onTogglePin: () =>
+                  unawaited(_globalSearch.togglePinSource(source.id)),
               onRetry: () => unawaited(_globalSearch.retrySource(source)),
               onOpenSource: () {
                 setState(() {
@@ -633,10 +588,7 @@ class _SearchScreenState extends State<SearchScreen> {
               },
             );
           },
-        ),
-      ),
-    ],
-  );
+        );
       },
     );
   }
@@ -726,11 +678,11 @@ class _SearchScreenState extends State<SearchScreen> {
             ? 'Search $sourceName'
             : 'Search in this source...');
     return Container(
-      constraints: const BoxConstraints(minHeight: 42),
+      height: 44,
       clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
         color: colors.surface,
-        borderRadius: BorderRadius.circular(21),
+        borderRadius: BorderRadius.circular(22),
         border: Border.all(
           color: context.komaHairline(
             Colors.white.withValues(alpha: 0.08),
@@ -741,6 +693,7 @@ class _SearchScreenState extends State<SearchScreen> {
         controller: _controller,
         focusNode: _focus,
         scrollPadding: EdgeInsets.zero,
+        textAlignVertical: TextAlignVertical.center,
         onChanged: _onChanged,
         textInputAction: TextInputAction.search,
         style: context.komaText.bodySmall.copyWith(
@@ -750,6 +703,7 @@ class _SearchScreenState extends State<SearchScreen> {
         ),
         decoration: InputDecoration(
           filled: false,
+          isCollapsed: false,
           isDense: true,
           hintText: hint,
           hintStyle: context.komaText.bodySmall.copyWith(
@@ -758,41 +712,45 @@ class _SearchScreenState extends State<SearchScreen> {
           ),
           prefixIcon: compact
               ? null
-              : Icon(
-                  Icons.search_rounded,
-                  size: 19,
-                  color: colors.textMuted,
+              : Padding(
+                  padding: const EdgeInsets.only(left: 14, right: 10),
+                  child: Icon(
+                    Icons.search_rounded,
+                    size: 19,
+                    color: colors.textMuted,
+                  ),
                 ),
-          prefixIconConstraints: compact
-              ? const BoxConstraints()
-              : const BoxConstraints(
-                  minWidth: 38,
-                  minHeight: 42,
-                ),
+          prefixIconConstraints: const BoxConstraints(
+            minWidth: 0,
+            minHeight: 44,
+          ),
           suffixIcon: ValueListenableBuilder<TextEditingValue>(
             valueListenable: _controller,
             builder: (context, value, _) {
               if (value.text.isEmpty) {
                 return const SizedBox.shrink();
               }
-              return IconButton(
-                tooltip: 'Clear search',
-                icon: Icon(
-                  Icons.close_rounded,
-                  size: 18,
-                  color: colors.textMuted,
+              return Padding(
+                padding: const EdgeInsets.only(right: 4),
+                child: IconButton(
+                  tooltip: 'Clear search',
+                  icon: Icon(
+                    Icons.close_rounded,
+                    size: 18,
+                    color: colors.textMuted,
+                  ),
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints.tightFor(
+                    width: 36,
+                    height: 44,
+                  ),
+                  onPressed: () {
+                    _controller.clear();
+                    _debounce?.cancel();
+                    _bumpSearch(query: '');
+                    _focus.requestFocus();
+                  },
                 ),
-                padding: EdgeInsets.zero,
-                constraints: const BoxConstraints.tightFor(
-                  width: 36,
-                  height: 42,
-                ),
-                onPressed: () {
-                  _controller.clear();
-                  _debounce?.cancel();
-                  _bumpSearch(query: '');
-                  _focus.requestFocus();
-                },
               );
             },
           ),
@@ -803,10 +761,10 @@ class _SearchScreenState extends State<SearchScreen> {
           errorBorder: InputBorder.none,
           disabledBorder: InputBorder.none,
           contentPadding: EdgeInsets.fromLTRB(
-            compact ? 16 : 12,
-            11,
-            compact ? 10 : 12,
-            11,
+            compact ? 16 : 0,
+            12,
+            14,
+            12,
           ),
         ),
         onSubmitted: (v) {
@@ -1023,11 +981,13 @@ class _SearchScreenState extends State<SearchScreen> {
     );
   }
 
-  Widget _buildInfiniteResults() {
+  Widget _buildInfiniteResults({String? primarySourceId}) {
     final query = _debouncedQuery;
     final scope = _scope == 'all' ? null : {_scope};
+    final scopeKey =
+        _scope == 'all' ? 'all-${primarySourceId ?? ''}' : _scope;
     return InfiniteSourceGrid(
-      key: ValueKey('search-$_searchVersion-$_scope-${_browseFeed.name}'),
+      key: ValueKey('search-$_searchVersion-$scopeKey-${_browseFeed.name}'),
       compactList: _compactList,
       loader: (page) => context.read<CatalogProvider>().searchPage(
             query,
@@ -1038,7 +998,9 @@ class _SearchScreenState extends State<SearchScreen> {
           ),
       emptyIcon: Icons.search_off_rounded,
       emptyText: query.isEmpty
-          ? 'No titles match your filters'
+          ? (_scope == 'all'
+              ? 'Nothing to discover yet'
+              : 'No titles match your filters')
           : 'No titles matched "$query"',
       emptyAction: (_scope != 'all' || _activeFilterCount > 0)
           ? Padding(

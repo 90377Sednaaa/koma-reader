@@ -610,15 +610,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   child: HomeSourceSwitcherPill(
                     pinnedFeedCount: customRails.length,
                     onManageFeeds: () => _openManageFeeds(catalog),
-                    onSourceSelected: hasCustomFeeds
-                        ? (sourceId) {
-                            _discoverOpenRequest.value = (
-                              sourceId: sourceId,
-                              feed: SourceFeed.trending,
-                            );
-                            _switchToPage(1);
-                          }
-                        : null,
                   ),
                 ),
                 const _ContinueReadingRail(),
@@ -1066,6 +1057,7 @@ class _ResumeCard extends StatelessWidget {
                   borderRadius: 16,
                   child: CoverImage(
                     url: bookmark.coverUrl,
+                    nativeSourceId: mihonNativeSourceIdFrom(bookmark.sourceId),
                     width: 122,
                     height: 172,
                     borderRadius: 16,
@@ -1554,6 +1546,7 @@ class _SourceHeroSlide extends StatelessWidget {
             children: [
               CoverImage(
                 url: entry.coverUrl,
+                nativeSourceId: mihonNativeSourceIdFrom(entry.sourceId),
                 borderRadius: 0,
                 width: double.infinity,
                 height: double.infinity,

@@ -394,6 +394,10 @@ class _ReadingHistoryScreenState extends State<ReadingHistoryScreen> {
                                         children: [
                                           CoverImage(
                                             url: entry.coverUrl,
+                                            nativeSourceId:
+                                                mihonNativeSourceIdFrom(
+                                              entry.sourceId,
+                                            ),
                                             width: 44,
                                             height: 62,
                                             borderRadius: 8,

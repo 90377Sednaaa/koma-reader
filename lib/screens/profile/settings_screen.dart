@@ -27,6 +27,7 @@ import '../../widgets/source_logo.dart';
 import '../appearance/appearance_screen.dart';
 import '../integrations/integrations_screen.dart';
 import '../preferences/manga_preferences_screen.dart';
+import '../search/global_search_controller.dart';
 import 'crash_logs_screen.dart';
 import 'primary_source_sheet.dart';
 import 'profile_list_widgets.dart';
@@ -88,6 +89,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     unawaited(SecureScreenService.instance.load());
     unawaited(AppLockService.instance.load());
     unawaited(DownloadCleanupPrefs.instance.load());
+    unawaited(GlobalSearchController.loadHideEmptyPreference());
   }
 
   Future<void> _reloadReaderPrefs() async {
@@ -622,6 +624,31 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               ),
                             );
                           },
+                        ),
+                        const ProfileListDivider(),
+                        ValueListenableBuilder<bool>(
+                          valueListenable:
+                              GlobalSearchController.hideEmptyNotifier,
+                          builder: (context, hideEmpty, _) => ProfileListTile(
+                            key: const ValueKey(
+                              'settings_hide_empty_search_toggle',
+                            ),
+                            icon: Icons.visibility_off_outlined,
+                            title: 'Hide empty search results',
+                            subtitle:
+                                'Skip sources with no matches during global search',
+                            trailing: Switch.adaptive(
+                              value: hideEmpty,
+                              onChanged: (v) => unawaited(
+                                GlobalSearchController.setHideEmptyGlobal(v),
+                              ),
+                            ),
+                            onTap: () => unawaited(
+                              GlobalSearchController.setHideEmptyGlobal(
+                                !hideEmpty,
+                              ),
+                            ),
+                          ),
                         ),
                         const ProfileListDivider(),
                         ProfileListTile(

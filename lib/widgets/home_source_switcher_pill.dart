@@ -140,6 +140,10 @@ Future<void> showKomaSourceQuickSheet(
 }) {
   return showKomaGlassSheet<void>(
     context: context,
+    title: onManageFeeds != null ? 'Sources & feeds' : 'Switch source',
+    trailingAction: _SheetCloseButton(
+      onTap: () => Navigator.of(context).pop(),
+    ),
     builder: (_) => _SourceQuickSheet(
       pinnedFeedCount: pinnedFeedCount,
       onManageFeeds: onManageFeeds,
@@ -175,37 +179,20 @@ class _SourceQuickSheet extends StatelessWidget {
     final extensions = catalog.visibleExtensionSources;
     final hasAnyInstalledExtensions = catalog.extensionSources.isNotEmpty;
 
-    return SafeArea(
-      top: false,
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(20, 2, 20, 14),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: [
-                Expanded(
-                  child: Text(
-                    onManageFeeds != null ? 'Sources & feeds' : 'Switch source',
-                    style: context.komaText.title.copyWith(
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: -0.3,
-                    ),
-                  ),
-                ),
-                _SheetCloseButton(onTap: () => Navigator.of(context).pop()),
-              ],
+    return SingleChildScrollView(
+      physics: const ClampingScrollPhysics(),
+      padding: const EdgeInsets.fromLTRB(20, 2, 20, 14),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (onManageFeeds != null) ...[
+            _ManageFeedsTile(
+              pinnedFeedCount: pinnedFeedCount,
+              onTap: onManageFeeds!,
             ),
-            if (onManageFeeds != null) ...[
-              const SizedBox(height: 14),
-              _ManageFeedsTile(
-                pinnedFeedCount: pinnedFeedCount,
-                onTap: onManageFeeds!,
-              ),
-            ],
             const SizedBox(height: 14),
+          ],
             for (var i = 0; i < komaSources.length; i++) ...[
               if (i > 0) _rowDivider(context),
               _SourceRow(
@@ -251,8 +238,7 @@ class _SourceQuickSheet extends StatelessWidget {
             _ManageExtensionsTile(hasExtensions: hasAnyInstalledExtensions),
           ],
         ),
-      ),
-    );
+      );
   }
 
   Widget _rowDivider(BuildContext context) => Padding(

@@ -86,6 +86,8 @@ class GlobalSearchController extends ChangeNotifier {
         _metadataService = metadataService ?? MangaMetadataService.instance,
         _prefsLoader = prefsLoader ?? SharedPreferences.getInstance {
     _catalog = catalog;
+    _hideEmpty = hideEmptyNotifier.value;
+    hideEmptyNotifier.addListener(_onGlobalHideEmptyChanged);
     _metadataService?.addListener(_onFilterContextChanged);
     _catalog?.addListener(_onFilterContextChanged);
   }
@@ -94,6 +96,38 @@ class GlobalSearchController extends ChangeNotifier {
   static const String prefKeyPinnedOnly = 'global_search_pinned_only_v1';
   static const String prefKeyHideEmpty = 'global_search_hide_empty_v1';
   static const String prefKeyPinnedSources = 'global_search_pinned_sources_v1';
+
+  /// Shared notifier synced with [prefKeyHideEmpty] so toggling "Hide empty
+  /// search results" in Settings immediately updates any active Search view.
+  static final ValueNotifier<bool> hideEmptyNotifier = ValueNotifier<bool>(false);
+
+  static Future<bool> loadHideEmptyPreference({
+    Future<SharedPreferences> Function()? prefsLoader,
+  }) async {
+    try {
+      final prefs = await (prefsLoader ?? SharedPreferences.getInstance)();
+      final val = prefs.getBool(prefKeyHideEmpty) ?? false;
+      if (hideEmptyNotifier.value != val) {
+        hideEmptyNotifier.value = val;
+      }
+      return val;
+    } catch (_) {
+      return hideEmptyNotifier.value;
+    }
+  }
+
+  static Future<void> setHideEmptyGlobal(
+    bool value, {
+    Future<SharedPreferences> Function()? prefsLoader,
+  }) async {
+    if (hideEmptyNotifier.value != value) {
+      hideEmptyNotifier.value = value;
+    }
+    try {
+      final prefs = await (prefsLoader ?? SharedPreferences.getInstance)();
+      await prefs.setBool(prefKeyHideEmpty, value);
+    } catch (_) {}
+  }
 
   final int maxConcurrency;
   final Duration requestTimeout;
@@ -204,12 +238,23 @@ class GlobalSearchController extends ChangeNotifier {
     _catalog?.addListener(_onFilterContextChanged);
   }
 
+  void _onGlobalHideEmptyChanged() {
+    if (_disposed) return;
+    final next = hideEmptyNotifier.value;
+    if (_hideEmpty == next) return;
+    _hideEmpty = next;
+    notifyListeners();
+  }
+
   Future<void> loadPreferences() async {
     try {
       final prefs = await _prefsLoader();
       if (_disposed) return;
       _pinnedOnly = prefs.getBool(prefKeyPinnedOnly) ?? false;
       _hideEmpty = prefs.getBool(prefKeyHideEmpty) ?? false;
+      if (hideEmptyNotifier.value != _hideEmpty) {
+        hideEmptyNotifier.value = _hideEmpty;
+      }
       _pinnedSourceIds =
           (prefs.getStringList(prefKeyPinnedSources) ?? const []).toSet();
       notifyListeners();
@@ -229,8 +274,11 @@ class GlobalSearchController extends ChangeNotifier {
   }
 
   Future<void> setHideEmpty(bool value) async {
-    if (_hideEmpty == value) return;
+    if (_hideEmpty == value && hideEmptyNotifier.value == value) return;
     _hideEmpty = value;
+    if (hideEmptyNotifier.value != value) {
+      hideEmptyNotifier.value = value;
+    }
     notifyListeners();
     try {
       final prefs = await _prefsLoader();
@@ -482,6 +530,7 @@ class GlobalSearchController extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _generation++;
+    hideEmptyNotifier.removeListener(_onGlobalHideEmptyChanged);
     _metadataService?.removeListener(_onFilterContextChanged);
     _catalog?.removeListener(_onFilterContextChanged);
     super.dispose();

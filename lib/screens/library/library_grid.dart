@@ -862,7 +862,11 @@ class _SavedGridCard extends StatelessWidget {
               section: 'library',
             ),
             borderRadius: radius,
-            child: CoverImage(url: bookmark.coverUrl, borderRadius: radius),
+            child: CoverImage(
+              url: bookmark.coverUrl,
+              nativeSourceId: mihonNativeSourceIdFrom(bookmark.sourceId),
+              borderRadius: radius,
+            ),
           ),
         ),
         // Subtle inner hairline keeps dark manga covers distinct from the dark canvas.
@@ -1138,7 +1142,11 @@ class _SavedListTile extends StatelessWidget {
                   section: 'library',
                 ),
                 borderRadius: 8,
-                child: CoverImage(url: bookmark.coverUrl, borderRadius: 8),
+                child: CoverImage(
+                  url: bookmark.coverUrl,
+                  nativeSourceId: mihonNativeSourceIdFrom(bookmark.sourceId),
+                  borderRadius: 8,
+                ),
               ),
             ),
             const SizedBox(width: 12),

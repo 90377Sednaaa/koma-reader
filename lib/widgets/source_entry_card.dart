@@ -64,6 +64,8 @@ class SourceEntryCard extends StatelessWidget {
                           children: [
                             CoverImage(
                               url: entry.coverUrl,
+                              nativeSourceId:
+                                  mihonNativeSourceIdFrom(entry.sourceId),
                               width: cardWidth,
                               height: coverHeight,
                               borderRadius: 16,

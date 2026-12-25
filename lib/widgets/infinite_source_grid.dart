@@ -454,6 +454,8 @@ class _InfiniteSourceGridState extends State<InfiniteSourceGrid> {
                       children: [
                         CoverImage(
                           url: entry.coverUrl,
+                          nativeSourceId:
+                              mihonNativeSourceIdFrom(entry.sourceId),
                           width: 56,
                           height: 80,
                           borderRadius: 10,

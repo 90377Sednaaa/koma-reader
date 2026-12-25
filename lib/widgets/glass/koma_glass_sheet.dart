@@ -32,6 +32,7 @@ Future<T?> showKomaSheetModal<T>({
   return showModalBottomSheet<T>(
     context: context,
     isScrollControlled: isScrollControlled,
+    enableDrag: true,
     useSafeArea: true,
     backgroundColor: Colors.transparent,
     barrierColor: barrierColor,
@@ -154,55 +155,67 @@ class KomaGlassSheet extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Center(
-            child: Container(
-              key: handleKey ?? const ValueKey('koma_sheet_handle'),
-              margin: const EdgeInsets.only(top: 10, bottom: 8),
-              width: 36,
-              height: 4,
-              decoration: BoxDecoration(
-                color: colors.textMuted.withValues(alpha: 0.30),
-                borderRadius: BorderRadius.circular(2),
-              ),
-            ),
-          ),
-          if (title != null || subtitle != null || trailingAction != null)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 4, 16, 12),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.center,
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
+          // Non-scrollable opaque header hit target so dragging down anywhere
+          // across the drag handle or title bar drives BottomSheet's native
+          // swipe-to-dismiss smoothly.
+          ColoredBox(
+            color: Colors.transparent,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Center(
+                  child: Container(
+                    key: handleKey ?? const ValueKey('koma_sheet_handle'),
+                    margin: const EdgeInsets.only(top: 10, bottom: 8),
+                    width: 36,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: colors.textMuted.withValues(alpha: 0.30),
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                ),
+                if (title != null || subtitle != null || trailingAction != null)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 4, 16, 12),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
                       children: [
-                        if (title != null)
-                          Text(
-                            title!,
-                            style: context.komaText.title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (title != null)
+                                Text(
+                                  title!,
+                                  style: context.komaText.title,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              if (subtitle != null) ...[
+                                const SizedBox(height: 2),
+                                Text(
+                                  subtitle!,
+                                  style: context.komaText.bodySmall,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ],
+                            ],
                           ),
-                        if (subtitle != null) ...[
-                          const SizedBox(height: 2),
-                          Text(
-                            subtitle!,
-                            style: context.komaText.bodySmall,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
+                        ),
+                        if (trailingAction != null) ...[
+                          const SizedBox(width: 8),
+                          trailingAction!,
                         ],
                       ],
                     ),
                   ),
-                  if (trailingAction != null) ...[
-                    const SizedBox(width: 8),
-                    trailingAction!,
-                  ],
-                ],
-              ),
+              ],
             ),
+          ),
           Flexible(child: child),
           if (footer != null)
             Container(
@@ -231,23 +244,96 @@ class KomaGlassSheet extends StatelessWidget {
       );
     }
 
-    return RepaintBoundary(
-      child: Container(
-        width: double.infinity,
-        constraints:
-            maxHeight != null ? BoxConstraints(maxHeight: maxHeight!) : null,
-        decoration: BoxDecoration(
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-          border: Border(
-            top: BorderSide(color: borderColor, width: 1),
+    return _SheetOverscrollDismiss(
+      child: RepaintBoundary(
+        child: Container(
+          width: double.infinity,
+          constraints:
+              maxHeight != null ? BoxConstraints(maxHeight: maxHeight!) : null,
+          decoration: BoxDecoration(
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+            border: Border(
+              top: BorderSide(color: borderColor, width: 1),
+            ),
+          ),
+          child: Material(
+            color: colors.surfaceHigh,
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+            clipBehavior: Clip.antiAlias,
+            child: body,
           ),
         ),
-        child: Material(
-          color: colors.surfaceHigh,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-          clipBehavior: Clip.antiAlias,
-          child: body,
+      ),
+    );
+  }
+}
+
+/// Bridges downward drags at the top of a scrollable child (`pixels <= 0`) into
+/// a smooth swipe-to-dismiss gesture for [KomaGlassSheet], so long sheets can
+/// be dismissed by swiping down anywhere—not only on the top handle strip.
+class _SheetOverscrollDismiss extends StatefulWidget {
+  const _SheetOverscrollDismiss({required this.child});
+
+  final Widget child;
+
+  @override
+  State<_SheetOverscrollDismiss> createState() =>
+      _SheetOverscrollDismissState();
+}
+
+class _SheetOverscrollDismissState extends State<_SheetOverscrollDismiss> {
+  double _dragOffset = 0.0;
+  bool _dismissed = false;
+
+  void _releaseDrag() {
+    if (_dismissed || _dragOffset <= 0) return;
+    if (_dragOffset >= 72.0) {
+      _dismissed = true;
+      Navigator.of(context).maybePop();
+    } else {
+      setState(() => _dragOffset = 0.0);
+    }
+  }
+
+  bool _onScrollNotification(ScrollNotification notification) {
+    if (_dismissed || notification.metrics.axis != Axis.vertical) return false;
+    if (notification is OverscrollNotification &&
+        notification.dragDetails != null &&
+        notification.overscroll < 0 &&
+        notification.metrics.pixels <= notification.metrics.minScrollExtent) {
+      setState(() {
+        _dragOffset = (_dragOffset - notification.overscroll).clamp(0.0, 260.0);
+      });
+    } else if (notification is ScrollUpdateNotification &&
+        notification.dragDetails != null &&
+        _dragOffset > 0 &&
+        (notification.scrollDelta ?? 0) > 0) {
+      // Pulling back upward cancels the pending dismiss drag.
+      setState(() {
+        _dragOffset =
+            (_dragOffset - notification.scrollDelta!).clamp(0.0, 260.0);
+      });
+    } else if (notification is ScrollEndNotification && _dragOffset > 0) {
+      _releaseDrag();
+    }
+    return false;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return NotificationListener<ScrollNotification>(
+      onNotification: _onScrollNotification,
+      child: TweenAnimationBuilder<double>(
+        tween: Tween<double>(end: _dragOffset),
+        duration: _dragOffset == 0
+            ? const Duration(milliseconds: 180)
+            : Duration.zero,
+        curve: Curves.easeOutCubic,
+        builder: (context, offset, child) => Transform.translate(
+          offset: Offset(0, offset),
+          child: child,
         ),
+        child: widget.child,
       ),
     );
   }

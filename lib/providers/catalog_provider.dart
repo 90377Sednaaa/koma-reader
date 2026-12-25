@@ -1262,24 +1262,43 @@ class CatalogProvider extends ChangeNotifier {
     final hasFilters =
         mihonFilters != null && mihonFilters.values.any((l) => l.isNotEmpty);
     if (query.trim().isEmpty && !hasFilters) {
+      ChapterSource? targetSource;
       if (scope != null && scope.length == 1) {
-        final scopedSource = sourceFor(scope.first);
-        if (scopedSource != null) {
-          final result = await scopedSource.discover(
-            page: page,
-            feed: browseFeed,
-            extraParams: preferenceExtraParamsFor(scopedSource.id),
-          );
-          _prefetchUntaggedForPreferences(result.entries);
-          final filtered = _applyMangaPrefs(result.entries);
+        targetSource = sourceFor(scope.first);
+      } else if (scope == null) {
+        final primary = primarySource;
+        if (primary.id == LocalSource.sourceId &&
+            visibleExtensionSources.isNotEmpty) {
+          targetSource = visibleExtensionSources.first;
+        } else {
+          targetSource = primary;
+        }
+      }
+      if (targetSource != null) {
+        final result = await targetSource.discover(
+          page: page,
+          feed: browseFeed,
+          extraParams: preferenceExtraParamsFor(targetSource.id),
+        );
+        if (scope == null &&
+            page == 1 &&
+            result.entries.isEmpty &&
+            result.error == null &&
+            _homeTrending.isNotEmpty) {
           return SourceFeedPage(
-            entries: filtered,
-            hasMore: result.hasMore,
-            error: result.error,
-            filteredAll:
-                result.entries.isNotEmpty && filtered.isEmpty && result.hasMore,
+            entries: _applyMangaPrefs(_homeTrending),
+            hasMore: false,
           );
         }
+        _prefetchUntaggedForPreferences(result.entries);
+        final filtered = _applyMangaPrefs(result.entries);
+        return SourceFeedPage(
+          entries: filtered,
+          hasMore: result.hasMore,
+          error: result.error,
+          filteredAll:
+              result.entries.isNotEmpty && filtered.isEmpty && result.hasMore,
+        );
       }
       return const SourceFeedPage.empty();
     }

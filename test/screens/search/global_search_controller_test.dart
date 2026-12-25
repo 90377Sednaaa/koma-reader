@@ -304,14 +304,19 @@ void main() {
 
     final callsBefore = hitSource.callCount + emptySource.callCount;
 
-    // Tap Hide empty toggle.
-    final hideEmptyFinder = find.byKey(const ValueKey('search_hide_empty_toggle'));
-    expect(hideEmptyFinder, findsOneWidget);
-    await tester.tap(hideEmptyFinder);
+    // Hide empty chip is moved to Settings, not shown inline on SearchScreen.
+    expect(find.byKey(const ValueKey('search_hide_empty_toggle')), findsNothing);
+
+    // Toggling Hide empty via Settings preference immediately hides empty rails
+    // without re-querying any sources.
+    await GlobalSearchController.setHideEmptyGlobal(true);
     await tester.pump();
 
     expect(find.byType(GlobalSourceRail), findsOneWidget);
     expect(find.text('Found Title'), findsOneWidget);
     expect(hitSource.callCount + emptySource.callCount, callsBefore);
+
+    await GlobalSearchController.setHideEmptyGlobal(false);
+    await tester.pump();
   });
 }

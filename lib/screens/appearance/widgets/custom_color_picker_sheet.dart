@@ -4,7 +4,7 @@ import 'package:flutter/services.dart';
 import '../../../theme/app_theme.dart';
 import '../../../theme/cover_theme_service.dart';
 import '../../../theme/koma_typography.dart';
-import '../../../widgets/glass/koma_glass_sheet.dart';
+import '../../../widgets/app_top_bar.dart';
 import '../../../widgets/glass/koma_segmented_control.dart';
 
 /// Formats a [Color] as an uppercase 6-digit hex string (`#7C4DFF`).
@@ -76,9 +76,8 @@ const List<CoverPaletteStyle> _kHarmonyStyles = <CoverPaletteStyle>[
   CoverPaletteStyle.monochrome,
 ];
 
-/// Presents an intuitive, tactile glass bottom sheet allowing the user to
-/// customize primary accent, secondary accent, card surface, and canvas colors
-/// plus surface tinting and harmony style.
+/// Opens the dedicated full-screen Custom Theme page allowing the user to
+/// customize primary accent, surface tinting, and optional advanced roles.
 Future<CustomColorResult?> showCustomColorPickerSheet(
   BuildContext context, {
   required Color initialColor,
@@ -88,21 +87,23 @@ Future<CustomColorResult?> showCustomColorPickerSheet(
   bool initialTintSurfaces = false,
   CoverPaletteStyle initialPaletteStyle = CoverPaletteStyle.tonalSpot,
 }) {
-  return showKomaSheetModal<CustomColorResult>(
-    context: context,
-    builder: (_) => _CustomColorPickerSheet(
-      initialColor: initialColor,
-      initialSecondary: initialSecondary,
-      initialSurface: initialSurface,
-      initialBackground: initialBackground,
-      initialTintSurfaces: initialTintSurfaces,
-      initialPaletteStyle: initialPaletteStyle,
+  return Navigator.of(context).push<CustomColorResult>(
+    MaterialPageRoute<CustomColorResult>(
+      builder: (_) => CustomThemeScreen(
+        initialColor: initialColor,
+        initialSecondary: initialSecondary,
+        initialSurface: initialSurface,
+        initialBackground: initialBackground,
+        initialTintSurfaces: initialTintSurfaces,
+        initialPaletteStyle: initialPaletteStyle,
+      ),
     ),
   );
 }
 
-class _CustomColorPickerSheet extends StatefulWidget {
-  const _CustomColorPickerSheet({
+class CustomThemeScreen extends StatefulWidget {
+  const CustomThemeScreen({
+    super.key,
     required this.initialColor,
     this.initialSecondary,
     this.initialSurface,
@@ -119,11 +120,10 @@ class _CustomColorPickerSheet extends StatefulWidget {
   final CoverPaletteStyle initialPaletteStyle;
 
   @override
-  State<_CustomColorPickerSheet> createState() =>
-      _CustomColorPickerSheetState();
+  State<CustomThemeScreen> createState() => _CustomThemeScreenState();
 }
 
-class _CustomColorPickerSheetState extends State<_CustomColorPickerSheet> {
+class _CustomThemeScreenState extends State<CustomThemeScreen> {
   _ColorRole _role = _ColorRole.accent;
   late Color _primary;
   Color? _secondary;
@@ -270,70 +270,20 @@ class _CustomColorPickerSheetState extends State<_CustomColorPickerSheet> {
     final onPicked = preview.onPrimary;
     final isRoleCustom = _isRoleCustom(_role);
 
-    return KomaGlassSheet(
-      title: 'Custom theme',
-      subtitle: 'Pick one color to theme Koma, or fine-tune individual roles.',
-      avoidKeyboard: true,
-      maxHeight: MediaQuery.sizeOf(context).height * 0.88,
-      footer: Padding(
-        padding: const EdgeInsets.fromLTRB(20, 12, 20, 14),
-        child: Row(
-          children: [
-            Expanded(
-              child: OutlinedButton(
-                onPressed: () => Navigator.of(context).pop(),
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: colors.textPrimary,
-                  side: BorderSide(
-                    color: context.komaHairline(const Color(0x28FFFFFF)),
-                  ),
-                  minimumSize: const Size(0, 46),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                ),
-                child: const Text('Cancel'),
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: FilledButton(
-                key: const Key('custom_color_apply_button'),
-                onPressed: () {
-                  HapticFeedback.selectionClick();
-                  Navigator.of(context).pop(
-                    CustomColorResult(
-                      primary: _primary,
-                      secondary: _secondary,
-                      surface: _surface,
-                      background: _background,
-                      tintSurfaces: _tintSurfaces,
-                      paletteStyle: _paletteStyle,
-                    ),
-                  );
-                },
-                style: FilledButton.styleFrom(
-                  backgroundColor: _primary,
-                  foregroundColor: onPicked,
-                  elevation: 0,
-                  shadowColor: Colors.transparent,
-                  minimumSize: const Size(0, 46),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                ),
-                child: const Text('Apply'),
-              ),
-            ),
-          ],
-        ),
-      ),
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(20, 4, 20, 16),
+    return Scaffold(
+      backgroundColor: colors.background,
+      body: SafeArea(
         child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            const AppTopBar(title: 'Custom theme', plainBack: true),
+            Expanded(
+              child: SingleChildScrollView(
+                physics: const BouncingScrollPhysics(),
+                padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
             // Live multi-element UI preview strip
             RepaintBoundary(
               child: Container(
@@ -588,7 +538,7 @@ class _CustomColorPickerSheetState extends State<_CustomColorPickerSheet> {
                     contentPadding:
                         const EdgeInsets.symmetric(horizontal: 14, vertical: 0),
                     title: Text(
-                      'Advanced colors',
+                      'Advanced settings',
                       style: context.komaText.bodyStrong,
                     ),
                     subtitle: Text(
@@ -692,6 +642,73 @@ class _CustomColorPickerSheetState extends State<_CustomColorPickerSheet> {
                       ),
                     ),
                   ],
+                ],
+              ),
+            ),
+          ],
+        ),
+              ),
+            ),
+            Container(
+              padding: const EdgeInsets.fromLTRB(20, 12, 20, 14),
+              decoration: BoxDecoration(
+                color: colors.background,
+                border: Border(
+                  top: BorderSide(
+                    color: context.komaHairline(
+                      Colors.white.withValues(alpha: 0.08),
+                    ),
+                  ),
+                ),
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: () => Navigator.of(context).pop(),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: colors.textPrimary,
+                        side: BorderSide(
+                          color: context.komaHairline(const Color(0x28FFFFFF)),
+                        ),
+                        minimumSize: const Size(0, 48),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                      ),
+                      child: const Text('Cancel'),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: FilledButton(
+                      key: const Key('custom_color_apply_button'),
+                      onPressed: () {
+                        HapticFeedback.selectionClick();
+                        Navigator.of(context).pop(
+                          CustomColorResult(
+                            primary: _primary,
+                            secondary: _secondary,
+                            surface: _surface,
+                            background: _background,
+                            tintSurfaces: _tintSurfaces,
+                            paletteStyle: _paletteStyle,
+                          ),
+                        );
+                      },
+                      style: FilledButton.styleFrom(
+                        backgroundColor: _primary,
+                        foregroundColor: onPicked,
+                        elevation: 0,
+                        shadowColor: Colors.transparent,
+                        minimumSize: const Size(0, 48),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                      ),
+                      child: const Text('Apply'),
+                    ),
+                  ),
                 ],
               ),
             ),

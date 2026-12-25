@@ -91,9 +91,6 @@ class _MangaTrackingSheetBodyState extends State<_MangaTrackingSheetBody> {
   TrackerProvider? _tracker;
   final Map<TrackerServiceId, Timer> _progressTimers = {};
   final Map<TrackerServiceId, int> _pendingProgress = {};
-  final Map<TrackerServiceId, TextEditingController> _chapterCtrls = {};
-  final Map<TrackerServiceId, FocusNode> _chapterFocusNodes = {};
-  final Set<TrackerServiceId> _editingChapters = {};
 
   @override
   void didChangeDependencies() {
@@ -122,12 +119,6 @@ class _MangaTrackingSheetBodyState extends State<_MangaTrackingSheetBody> {
               .catchError((_) => false),
         );
       }
-    }
-    for (final ctrl in _chapterCtrls.values) {
-      ctrl.dispose();
-    }
-    for (final node in _chapterFocusNodes.values) {
-      node.dispose();
     }
     _searchCtrl.dispose();
     super.dispose();
@@ -536,7 +527,6 @@ class _MangaTrackingSheetBodyState extends State<_MangaTrackingSheetBody> {
     if (confirmed != true || !mounted) return;
     _progressTimers.remove(service)?.cancel();
     _pendingProgress.remove(service);
-    _editingChapters.remove(service);
     await context.read<TrackerProvider>().unlinkTrackerFromBookmark(
           service: service,
           bookmarkKey: widget.bookmarkKey,
@@ -581,41 +571,21 @@ class _MangaTrackingSheetBodyState extends State<_MangaTrackingSheetBody> {
     }
   }
 
-  void _beginChapterEdit(TrackerServiceId service, int current) {
-    final ctrl = _chapterCtrls.putIfAbsent(
-      service,
-      () => TextEditingController(),
+  Future<void> _openChapterInputModal(
+    TrackerServiceId service,
+    TrackerMangaMapping mapping,
+  ) async {
+    final entered = await showDialog<int>(
+      context: context,
+      barrierColor: Colors.black.withValues(alpha: 0.56),
+      builder: (_) => _ChapterInputDialog(
+        service: service,
+        initialProgress: mapping.progress,
+        totalChapters: mapping.mediaChapters,
+      ),
     );
-    ctrl.text = '$current';
-    ctrl.selection = TextSelection(
-      baseOffset: 0,
-      extentOffset: ctrl.text.length,
-    );
-    final focus = _chapterFocusNodes.putIfAbsent(service, () {
-      final node = FocusNode();
-      node.addListener(() {
-        if (!node.hasFocus && mounted && _editingChapters.contains(service)) {
-          _commitChapterEdit(service);
-        }
-      });
-      return node;
-    });
-    setState(() => _editingChapters.add(service));
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && _editingChapters.contains(service)) {
-        focus.requestFocus();
-      }
-    });
-  }
-
-  void _commitChapterEdit(TrackerServiceId service) {
-    if (!_editingChapters.contains(service)) return;
-    final raw = _chapterCtrls[service]?.text.trim() ?? '';
-    final parsed = int.tryParse(raw);
-    setState(() => _editingChapters.remove(service));
-    if (parsed != null) {
-      _queueProgressUpdate(service, parsed);
-    }
+    if (entered == null || !mounted) return;
+    _queueProgressUpdate(service, entered);
   }
 
   void _openIntegrations() {
@@ -768,12 +738,8 @@ class _MangaTrackingSheetBodyState extends State<_MangaTrackingSheetBody> {
                     if (next == mapping.progress) return;
                     _queueProgressUpdate(service, next);
                   },
-                  isEditingChapter: _editingChapters.contains(service),
-                  chapterController: _chapterCtrls[service],
-                  chapterFocusNode: _chapterFocusNodes[service],
                   onEditChapterTap: () =>
-                      _beginChapterEdit(service, mapping.progress),
-                  onCommitChapterEdit: () => _commitChapterEdit(service),
+                      unawaited(_openChapterInputModal(service, mapping)),
                   onUnlink: () => unawaited(_confirmUnlink(service)),
                 );
               }(),
@@ -833,6 +799,137 @@ class _MangaTrackingSheetBodyState extends State<_MangaTrackingSheetBody> {
           ],
         ),
       ),
+    );
+  }
+}
+
+class _ChapterInputDialog extends StatefulWidget {
+  const _ChapterInputDialog({
+    required this.service,
+    required this.initialProgress,
+    this.totalChapters,
+  });
+
+  final TrackerServiceId service;
+  final int initialProgress;
+  final int? totalChapters;
+
+  @override
+  State<_ChapterInputDialog> createState() => _ChapterInputDialogState();
+}
+
+class _ChapterInputDialogState extends State<_ChapterInputDialog> {
+  late final TextEditingController _ctrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = TextEditingController(text: '${widget.initialProgress}');
+    _ctrl.selection = TextSelection(
+      baseOffset: 0,
+      extentOffset: _ctrl.text.length,
+    );
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final value = int.tryParse(_ctrl.text.trim());
+    Navigator.of(context).pop(value);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.komaColors;
+    final total = widget.totalChapters;
+    final hasTotal = total != null && total > 0;
+    return KomaGlassDialog(
+      title: 'Set chapter',
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            hasTotal
+                ? '${widget.service.displayName} • $total chapters'
+                : widget.service.displayName,
+            style: context.komaText.bodySmall.copyWith(
+              color: colors.textMuted,
+            ),
+          ),
+          const SizedBox(height: 14),
+          TextField(
+            key: Key('tracking_chapter_input_${widget.service.id}'),
+            controller: _ctrl,
+            autofocus: true,
+            keyboardType: TextInputType.number,
+            textInputAction: TextInputAction.done,
+            textAlign: TextAlign.center,
+            inputFormatters: [
+              FilteringTextInputFormatter.digitsOnly,
+              LengthLimitingTextInputFormatter(5),
+            ],
+            style: context.komaText.title.copyWith(
+              fontWeight: FontWeight.w700,
+              color: colors.textPrimary,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+            decoration: InputDecoration(
+              hintText: '0',
+              suffixText: hasTotal ? '/ $total' : null,
+              suffixStyle: context.komaText.bodySmall.copyWith(
+                color: colors.textMuted,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+              filled: true,
+              fillColor: colors.surface,
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 16,
+                vertical: 14,
+              ),
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(14),
+                borderSide: BorderSide(
+                  color: context.komaHairline(
+                    Colors.white.withValues(alpha: 0.12),
+                  ),
+                ),
+              ),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(14),
+                borderSide: BorderSide(
+                  color: context.komaHairline(
+                    Colors.white.withValues(alpha: 0.12),
+                  ),
+                ),
+              ),
+              focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(14),
+                borderSide: BorderSide(
+                  color: colors.primary,
+                  width: 1.5,
+                ),
+              ),
+            ),
+            onSubmitted: (_) => _submit(),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: Text('Cancel', style: TextStyle(color: colors.textMuted)),
+        ),
+        FilledButton(
+          key: Key('tracking_chapter_confirm_${widget.service.id}'),
+          onPressed: _submit,
+          child: const Text('Save'),
+        ),
+      ],
     );
   }
 }
@@ -930,11 +1027,7 @@ class _LinkedTrackerCard extends StatelessWidget {
     required this.onFinishDateTap,
     this.onTogglePrivate,
     required this.onStepProgress,
-    this.isEditingChapter = false,
-    this.chapterController,
-    this.chapterFocusNode,
     required this.onEditChapterTap,
-    required this.onCommitChapterEdit,
     required this.onUnlink,
   });
 
@@ -951,11 +1044,7 @@ class _LinkedTrackerCard extends StatelessWidget {
   final VoidCallback onFinishDateTap;
   final VoidCallback? onTogglePrivate;
   final ValueChanged<int> onStepProgress;
-  final bool isEditingChapter;
-  final TextEditingController? chapterController;
-  final FocusNode? chapterFocusNode;
   final VoidCallback onEditChapterTap;
-  final VoidCallback onCommitChapterEdit;
   final VoidCallback onUnlink;
 
   @override
@@ -1180,25 +1269,35 @@ class _LinkedTrackerCard extends StatelessWidget {
                   decoration: BoxDecoration(
                     color: koma.surfaceHigh,
                     borderRadius: BorderRadius.circular(12),
-                    border: Border.all(
-                      color: isEditingChapter ? koma.primary : controlBorder,
-                    ),
+                    border: Border.all(color: controlBorder),
                   ),
-                  child: isEditingChapter && chapterController != null
-                      ? Row(
-                          children: [
-                            Expanded(
-                              child: TextField(
-                                key: Key('tracking_chapter_input_${service.id}'),
-                                controller: chapterController,
-                                focusNode: chapterFocusNode,
-                                keyboardType: TextInputType.number,
-                                textInputAction: TextInputAction.done,
-                                textAlign: TextAlign.center,
-                                inputFormatters: [
-                                  FilteringTextInputFormatter.digitsOnly,
-                                  LengthLimitingTextInputFormatter(5),
-                                ],
+                  child: Row(
+                    children: [
+                      IconButton(
+                        key: Key('tracking_dec_${service.id}'),
+                        tooltip: 'Previous chapter',
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints.tightFor(
+                          width: 36,
+                          height: 44,
+                        ),
+                        onPressed: (isConnected && mapping.progress > 0)
+                            ? () => onStepProgress(-1)
+                            : null,
+                        icon: const Icon(Icons.remove_rounded, size: 17),
+                      ),
+                      Expanded(
+                        child: Tooltip(
+                          message: 'Tap to enter chapter number',
+                          child: InkWell(
+                            key: Key('tracking_chapter_edit_${service.id}'),
+                            borderRadius: BorderRadius.circular(8),
+                            onTap: isConnected ? onEditChapterTap : null,
+                            child: Center(
+                              child: Text(
+                                progressLabel,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
                                 style: context.komaText.label.copyWith(
                                   fontWeight: FontWeight.w700,
                                   color: koma.textPrimary,
@@ -1206,91 +1305,24 @@ class _LinkedTrackerCard extends StatelessWidget {
                                     FontFeature.tabularFigures(),
                                   ],
                                 ),
-                                decoration: InputDecoration(
-                                  isDense: true,
-                                  border: InputBorder.none,
-                                  hintText: 'Ch.',
-                                  hintStyle: context.komaText.label.copyWith(
-                                    color: koma.textMuted,
-                                  ),
-                                  contentPadding: const EdgeInsets.symmetric(
-                                    horizontal: 10,
-                                    vertical: 10,
-                                  ),
-                                ),
-                                onSubmitted: (_) => onCommitChapterEdit(),
                               ),
                             ),
-                            IconButton(
-                              key: Key('tracking_chapter_confirm_${service.id}'),
-                              tooltip: 'Set chapter',
-                              padding: EdgeInsets.zero,
-                              constraints: const BoxConstraints.tightFor(
-                                width: 38,
-                                height: 44,
-                              ),
-                              onPressed: onCommitChapterEdit,
-                              icon: Icon(
-                                Icons.check_rounded,
-                                size: 18,
-                                color: koma.primary,
-                              ),
-                            ),
-                          ],
-                        )
-                      : Row(
-                          children: [
-                            IconButton(
-                              key: Key('tracking_dec_${service.id}'),
-                              tooltip: 'Previous chapter',
-                              padding: EdgeInsets.zero,
-                              constraints: const BoxConstraints.tightFor(
-                                width: 36,
-                                height: 44,
-                              ),
-                              onPressed: (isConnected && mapping.progress > 0)
-                                  ? () => onStepProgress(-1)
-                                  : null,
-                              icon: const Icon(Icons.remove_rounded, size: 17),
-                            ),
-                            Expanded(
-                              child: Tooltip(
-                                message: 'Tap to type chapter',
-                                child: InkWell(
-                                  key: Key('tracking_chapter_edit_${service.id}'),
-                                  borderRadius: BorderRadius.circular(8),
-                                  onTap: isConnected ? onEditChapterTap : null,
-                                  child: Center(
-                                    child: Text(
-                                      progressLabel,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: context.komaText.label.copyWith(
-                                        fontWeight: FontWeight.w700,
-                                        color: koma.textPrimary,
-                                        fontFeatures: const [
-                                          FontFeature.tabularFigures(),
-                                        ],
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ),
-                            IconButton(
-                              key: Key('tracking_inc_${service.id}'),
-                              tooltip: 'Next chapter',
-                              padding: EdgeInsets.zero,
-                              constraints: const BoxConstraints.tightFor(
-                                width: 36,
-                                height: 44,
-                              ),
-                              onPressed:
-                                  isConnected ? () => onStepProgress(1) : null,
-                              icon: const Icon(Icons.add_rounded, size: 17),
-                            ),
-                          ],
+                          ),
                         ),
+                      ),
+                      IconButton(
+                        key: Key('tracking_inc_${service.id}'),
+                        tooltip: 'Next chapter',
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints.tightFor(
+                          width: 36,
+                          height: 44,
+                        ),
+                        onPressed: isConnected ? () => onStepProgress(1) : null,
+                        icon: const Icon(Icons.add_rounded, size: 17),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ],

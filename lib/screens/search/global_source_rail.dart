@@ -720,6 +720,8 @@ class _GlobalSourceRailState extends State<GlobalSourceRail>
                         children: [
                           CoverImage(
                             url: entry.coverUrl,
+                            nativeSourceId:
+                                mihonNativeSourceIdFrom(entry.sourceId),
                             borderRadius: 12,
                             fit: BoxFit.cover,
                           ),

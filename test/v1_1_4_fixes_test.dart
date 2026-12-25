@@ -24,6 +24,7 @@ import 'package:koma/tracker/tracker_service_id.dart';
 import 'package:koma/tracker/tracker_settings_store.dart';
 import 'package:koma/tracker/tracker_status.dart';
 import 'package:koma/tracker/tracker_token_store.dart';
+import 'package:koma/widgets/cover_image.dart';
 import 'package:koma/widgets/manga_tracking_sheet.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
@@ -515,6 +516,42 @@ void main() {
       // Pump past debounce so background remote sync finishes cleanly.
       await tester.pump(const Duration(milliseconds: 650));
       await tester.pumpAndSettle();
+    });
+  });
+
+  group('Cover image native source routing & All Sources infinite Discover', () {
+    setUp(() {
+      SharedPreferences.setMockInitialValues({});
+    });
+
+    test('mihonNativeSourceIdFrom and normalizeCoverUrl normalize inputs safely', () {
+      expect(mihonNativeSourceIdFrom('mihon_123456'), '123456');
+      expect(mihonNativeSourceIdFrom('local'), isNull);
+      expect(mihonNativeSourceIdFrom(''), isNull);
+      expect(mihonNativeSourceIdFrom(null), isNull);
+
+      expect(
+        normalizeCoverUrl('//cdn.example.com/cover.jpg'),
+        'https://cdn.example.com/cover.jpg',
+      );
+      expect(
+        normalizeCoverUrl('  https://cdn.example.com/cover.jpg  '),
+        'https://cdn.example.com/cover.jpg',
+      );
+    });
+
+    test('CatalogProvider.searchPage paginates default All Sources Discover', () async {
+      final source = _StubSource(const [
+        SourceEntry(
+          sourceId: 'stub_src',
+          key: 'p1',
+          title: 'Page Item',
+          coverUrl: '',
+        ),
+      ]);
+      final catalog = CatalogProvider(chapterSources: [source]);
+      final page = await catalog.searchPage('', scope: null, page: 1);
+      expect(page.entries.map((e) => e.key), ['p1']);
     });
   });
 }

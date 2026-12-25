@@ -663,9 +663,24 @@ class MihonMethodChannelHandler(
                         NetworkHelper.INSTANCE.attachContext(context)
                         val httpSource = sourceId?.let { manager.getSource(it) as? HttpSource }
                         val client = httpSource?.client ?: NetworkHelper.INSTANCE.client
+                        val trimmedUrl = url.trim()
+                        val resolvedUrl = when {
+                            trimmedUrl.startsWith("//") -> "https:$trimmedUrl"
+                            trimmedUrl.startsWith("/") && httpSource != null && httpSource.baseUrl.isNotBlank() ->
+                                "${httpSource.baseUrl.trimEnd('/')}$trimmedUrl"
+                            else -> trimmedUrl
+                        }
                         val request = try {
-                            httpSource?.buildImageRequest(Page(0, "", url))
-                                ?: Request.Builder().url(url).build()
+                            if (pool == "cover") {
+                                if (httpSource != null) {
+                                    Request.Builder().url(resolvedUrl).headers(httpSource.headers).build()
+                                } else {
+                                    Request.Builder().url(resolvedUrl).build()
+                                }
+                            } else {
+                                httpSource?.buildImageRequest(Page(0, "", resolvedUrl))
+                                    ?: Request.Builder().url(resolvedUrl).build()
+                            }
                         } catch (e: Throwable) {
                             safeReply.error("INVALID_URL", describeError(e))
                             return@launch
@@ -674,7 +689,7 @@ class MihonMethodChannelHandler(
                             withTimeoutOrNull(30_000L) {
                                 imageCache.fetchToFile(
                                     sourceId = sourceId,
-                                    url = url,
+                                    url = resolvedUrl,
                                     pool = pool,
                                     client = client,
                                     request = request,

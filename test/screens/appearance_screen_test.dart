@@ -147,9 +147,10 @@ void main() {
     await tester.pumpAndSettle();
     expect(themeProvider.tintSurfaces, isTrue);
 
-    // Custom Color Studio supports collapsing Advanced colors, switching roles, and resetting overrides.
+    // Custom Theme opens as a full page with collapsible Advanced settings, role switching, and reset.
     await tester.tap(find.byKey(const Key('appearance_custom_color_tile')));
     await tester.pumpAndSettle();
+    expect(find.text('Advanced settings'), findsOneWidget);
     expect(find.text('Secondary'), findsNothing);
     final advToggle = find.byKey(const Key('custom_color_advanced_toggle'));
     await tester.ensureVisible(advToggle);
