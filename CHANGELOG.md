@@ -7,6 +7,7 @@ All notable user-facing changes to Koma are documented in this file.
 ## [1.1.3] - 2026-12-25
 
 ### Added
+- **First-run setup guide:** Added an optional 5-step onboarding flow (**Welcome → Appearance → Reading Style → Sources & Backup → Trackers**) shown only on fresh installs (existing upgraders skip straight to their library), with a one-tap `.tachibk` restore shortcut on Welcome and a **Run setup guide** replay option in **About**.
 - **Mihon-style per-chapter Updates feed:** Shows each newly detected chapter as its own row (`KomaDatabase` v8 → v9 `updates.chapters_json`), keeps rows until swiped away, auto-clears a chapter only when finished start-to-finish, and clears grouped update notifications when opening the **Updates** tab.
 - **App-wide Font size option:** Added **Small**, **Medium**, **Large**, and **System** text-scale presets with live preview in **Appearance → Display**.
 - **Custom Theme page & Surface Tinting:** Moved Custom Theme onto its own dedicated full page with curated 1-tap swatches, live multi-element preview, **Tint cards & background**, and a collapsible **Advanced settings** section (**Secondary**, **Surface**, **Canvas**, **Reset to auto**, and **Color harmony**).

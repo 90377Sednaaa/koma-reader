@@ -12,6 +12,7 @@ import '../../widgets/app_update_dialog.dart';
 import '../../widgets/glass/glass.dart';
 import '../../widgets/koma_expressive_progress.dart';
 import '../../widgets/koma_vector_logo.dart';
+import '../onboarding/onboarding_screen.dart';
 import 'open_source_licenses_screen.dart';
 import 'privacy_policy_screen.dart';
 
@@ -239,6 +240,30 @@ class _AboutScreenState extends State<AboutScreen> {
                                   appVersion: _versionService.aboutVersionLabel,
                                 ),
                                 'GitHub bug report',
+                              ),
+                            ),
+                            const _AboutDivider(),
+                            KeyedSubtree(
+                              key: const Key('about_run_setup_guide_row'),
+                              child: _AboutRow(
+                                title: 'Run setup guide',
+                                subtitle: 'Replay the first-run setup flow',
+                                trailing: Icon(
+                                  Icons.chevron_right_rounded,
+                                  color: colors.textMuted,
+                                ),
+                                onTap: () => Navigator.of(context).push(
+                                  MaterialPageRoute<void>(
+                                    builder: (ctx) => OnboardingScreen(
+                                      replayMode: true,
+                                      onComplete: () {
+                                        if (ctx.mounted) {
+                                          Navigator.of(ctx).pop();
+                                        }
+                                      },
+                                    ),
+                                  ),
+                                ),
                               ),
                             ),
                             const _AboutDivider(),

@@ -20,9 +20,8 @@ import '../../services/metadata/manga_metadata_service.dart';
 import '../../services/metadata/suggestions_preferences.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/koma_typography.dart';
-import '../../tracker/anilist/anilist_oauth.dart' show isAniListConfigured;
-import '../../tracker/mal/mal_oauth.dart' show isMalConfigured;
 import '../../tracker/sync/sync_engine.dart';
+import '../../tracker/tracker_connect_flow.dart';
 import '../../tracker/tracker_models.dart';
 import '../../tracker/tracker_service_id.dart';
 import '../../tracker/tracker_settings_store.dart';
@@ -34,10 +33,7 @@ import '../../widgets/koma_toast.dart';
 import '../../widgets/source_logo.dart';
 import '../../widgets/suggestion_sources_sheet.dart';
 import '../../widgets/tracker_badge.dart' show TrackerLogo;
-import '../../widgets/tracker_credential_sheet.dart';
 import 'anilist_import_screen.dart';
-import 'anilist_login_webview.dart';
-import 'mal_login_webview.dart';
 
 class IntegrationsScreen extends StatelessWidget {
   const IntegrationsScreen({
@@ -762,62 +758,12 @@ class _TrackerCard extends StatelessWidget {
   }
 
   Future<void> _startConnect(BuildContext context) async {
-    final provider = context.read<TrackerProvider>();
-    switch (service) {
-      case TrackerServiceId.anilist:
-        if (!(isAniListConfiguredOverride ?? isAniListConfigured)) {
-          provider.reportError(
-            'AniList OAuth is not configured in this build '
-            '(missing client ID). Rebuild with '
-            '--dart-define=ANILIST_CLIENT_ID=<your-id> (no client secret needed).',
-          );
-          return;
-        }
-        final result = await Navigator.of(context).push<AniListOAuthResult>(
-          MaterialPageRoute(builder: (_) => const AniListLoginWebview()),
-        );
-        if (result != null && result.value.isNotEmpty && context.mounted) {
-          await provider.completeConnect(
-            result.value,
-            isImplicitToken: result.isAccessToken,
-          );
-        }
-      case TrackerServiceId.mal:
-        if (!(isMalConfiguredOverride ?? isMalConfigured)) {
-          provider.reportError(
-            'MyAnimeList OAuth is not configured in this build (missing client ID). '
-            'Rebuild with --dart-define=MAL_CLIENT_ID=<your-id> (PKCE needs no client secret).',
-          );
-          return;
-        }
-        final result = await Navigator.of(context).push<MalOAuthResult>(
-          MaterialPageRoute(builder: (_) => const MalLoginWebview()),
-        );
-        if (result != null && context.mounted) {
-          await provider.connectMal(
-            code: result.code,
-            codeVerifier: result.codeVerifier,
-          );
-        }
-      case TrackerServiceId.kitsu:
-      case TrackerServiceId.mangaupdates:
-        await showTrackerCredentialSheet(
-          context,
-          service: service,
-          onSubmit: (username, password) async {
-            final ok = service == TrackerServiceId.kitsu
-                ? await provider.connectKitsu(
-                    username: username,
-                    password: password,
-                  )
-                : await provider.connectMangaUpdates(
-                    username: username,
-                    password: password,
-                  );
-            return ok ? null : (provider.lastError ?? 'Could not sign in.');
-          },
-        );
-    }
+    await startTrackerConnectFlow(
+      context,
+      service,
+      isAniListConfiguredOverride: isAniListConfiguredOverride,
+      isMalConfiguredOverride: isMalConfiguredOverride,
+    );
   }
 
   Future<void> _confirmPushLibrary(

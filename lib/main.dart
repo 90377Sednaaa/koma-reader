@@ -39,6 +39,7 @@ import 'services/metadata/suggestions_preferences.dart';
 import 'services/mihon/mihon_extension_service.dart';
 import 'services/mihon/mihon_source_adapter.dart';
 import 'services/muted_updates_store.dart';
+import 'services/onboarding_store.dart';
 import 'services/read_event_store.dart';
 import 'services/reader_prefs_store.dart';
 import 'services/secure_screen_service.dart';
@@ -212,6 +213,17 @@ Future<void> main() async {
     loadPrimarySource: catalog.loadPrimarySource,
     primarySourceId: () => catalog.primarySourceId,
     warmExtensions: warmExtensions,
+    loadOnboarding: () => OnboardingStore.instance.load(
+      hasExistingUserData: () async {
+        final extService = MihonExtensionService.instance;
+        if (extService.repositories.isNotEmpty ||
+            extService.installed.isNotEmpty) {
+          return true;
+        }
+        final saved = await bookmarkStore.loadBookmarks();
+        return saved.isNotEmpty;
+      },
+    ),
     prefsTimeout: _themeLoadTimeout,
     backgroundTasks: [
       CrashLogService.instance.init,
@@ -569,7 +581,10 @@ class _KomaAppState extends State<KomaApp> with WidgetsBindingObserver {
               ? const RootScreen()
               : ListenableBuilder(
                   listenable: boot,
-                  builder: (_, _) => RootScreen(ready: boot.isReady),
+                  builder: (_, _) => RootScreen(
+                    ready: boot.isReady,
+                    needsOnboarding: OnboardingStore.instance.needsOnboarding,
+                  ),
                 ),
         ),
       ),

@@ -38,11 +38,45 @@ jobs:
           flutter analyze
           flutter test
 
+      - name: Configure Maven Central mirror fallback (avoid CI HTTP 429)
+        run: |
+          mkdir -p "$HOME/.gradle/init.d"
+          cat <<'EOF' > "$HOME/.gradle/init.d/maven-mirror.gradle"
+          def mirrorUrl = "https://maven-central.storage-download.googleapis.com/maven2/"
+          gradle.beforeSettings { settings ->
+              settings.pluginManagement.repositories {
+                  maven { url = uri(mirrorUrl) }
+                  google()
+                  gradlePluginPortal()
+                  mavenCentral()
+              }
+          }
+          allprojects {
+              buildscript {
+                  repositories {
+                      maven { url = uri(mirrorUrl) }
+                  }
+              }
+              try {
+                  repositories {
+                      maven { url = uri(mirrorUrl) }
+                  }
+              } catch (ignored) {
+              }
+          }
+          EOF
+
       - name: Run Android Kotlin unit tests
         run: |
           FLUTTER_ROOT="$(dirname "$(dirname "$(which flutter)")")"
           echo "flutter.sdk=${FLUTTER_ROOT}" > android/local.properties
-          cd android && gradle :app:testDebugUnitTest
+          cd android
+          for attempt in 1 2 3; do
+            gradle :app:testDebugUnitTest && exit 0
+            echo "Gradle unit test failed on attempt ${attempt}; retrying after backoff..."
+            sleep $((attempt * 15))
+          done
+          exit 1
 
   build-and-release:
     needs: verify
@@ -58,11 +92,42 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.5.0"
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
           flutter-version: 3.50.4
           cache: true
+
+      - name: Configure Maven Central mirror fallback (avoid CI HTTP 429)
+        run: |
+          mkdir -p "$HOME/.gradle/init.d"
+          cat <<'EOF' > "$HOME/.gradle/init.d/maven-mirror.gradle"
+          def mirrorUrl = "https://maven-central.storage-download.googleapis.com/maven2/"
+          gradle.beforeSettings { settings ->
+              settings.pluginManagement.repositories {
+                  maven { url = uri(mirrorUrl) }
+                  google()
+                  gradlePluginPortal()
+                  mavenCentral()
+              }
+          }
+          allprojects {
+              buildscript {
+                  repositories {
+                      maven { url = uri(mirrorUrl) }
+                  }
+              }
+              try {
+                  repositories {
+                      maven { url = uri(mirrorUrl) }
+                  }
+              } catch (ignored) {
+              }
+          }
+          EOF
 
       - name: Decode release signing keystore (fail-closed)
         env:
@@ -96,8 +161,14 @@ jobs:
           if [ -n "$MAL_CLIENT_ID" ]; then
             DART_DEFINES="${DART_DEFINES} --dart-define=MAL_CLIENT_ID=${MAL_CLIENT_ID}"
           fi
-          flutter build apk --release --split-per-abi ${DART_DEFINES} --android-project-arg=requireReleaseSigning=true
-          flutter build apk --release ${DART_DEFINES} --android-project-arg=requireReleaseSigning=true
+          for attempt in 1 2 3; do
+            flutter build apk --release --split-per-abi ${DART_DEFINES} --android-project-arg=requireReleaseSigning=true \
+              && flutter build apk --release ${DART_DEFINES} --android-project-arg=requireReleaseSigning=true \
+              && exit 0
+            echo "APK build failed on attempt ${attempt}; retrying after backoff..."
+            sleep $((attempt * 15))
+          done
+          exit 1
 
       - name: Verify OAuth client IDs landed (when configured) & stage artifacts
         env:

@@ -19,6 +19,7 @@ class AppBootstrap extends ChangeNotifier {
     required this.loadPrimarySource,
     required this.primarySourceId,
     required this.warmExtensions,
+    this.loadOnboarding,
     this.backgroundTasks = const [],
     this.prefsTimeout = const Duration(milliseconds: 150),
   });
@@ -28,6 +29,7 @@ class AppBootstrap extends ChangeNotifier {
   final Future<void> Function() loadPrimarySource;
   final String Function() primarySourceId;
   final Future<void> Function() warmExtensions;
+  final Future<void> Function()? loadOnboarding;
   final List<Future<void> Function()> backgroundTasks;
 
   /// Upper bound on persisted appearance/filter prefs before painting anyway.
@@ -62,6 +64,8 @@ class AppBootstrap extends ChangeNotifier {
       loadTheme().timeout(prefsTimeout).catchError((Object _) {}),
       loadMangaPrefs().timeout(prefsTimeout).catchError((Object _) {}),
       loadPrimarySource().timeout(const Duration(seconds: 2)).catchError((Object _) {}),
+      if (loadOnboarding != null)
+        loadOnboarding!().timeout(const Duration(milliseconds: 600)).catchError((Object _) {}),
     ]);
     timingsMs['prefs'] = sw.elapsedMilliseconds;
 
