@@ -1136,13 +1136,18 @@ class CatalogProvider extends ChangeNotifier {
   }) async {
     await _sourcePreferenceReady;
     SourceFeedPage buildFilteredPage(SourceFeedPage raw) {
+      final pageError = raw.error ??
+          (raw.entries.isEmpty ? primarySource.lastError : null);
+      if (raw.entries.isEmpty && pageError != null) {
+        return SourceFeedPage.failed(pageError);
+      }
       _prefetchUntaggedForPreferences(raw.entries);
       final filtered = _applyMangaPrefs(raw.entries);
       return SourceFeedPage(
         entries: filtered,
         hasMore: raw.hasMore,
-        error: raw.error,
-        filteredAll: raw.entries.isNotEmpty && filtered.isEmpty && raw.hasMore,
+        error: pageError,
+        filteredAll: raw.entries.isNotEmpty && filtered.isEmpty,
       );
     }
 
@@ -1260,8 +1265,10 @@ class CatalogProvider extends ChangeNotifier {
     SourceFeed browseFeed = SourceFeed.trending,
   }) async {
     await _sourcePreferenceReady;
-    final hasFilters =
-        mihonFilters != null && mihonFilters.values.any((l) => l.isNotEmpty);
+    final hasFilters = mihonFilters != null &&
+        (scope == null
+            ? mihonFilters.values.any((l) => l.isNotEmpty)
+            : scope.any((id) => (mihonFilters[id]?.isNotEmpty ?? false)));
     if (query.trim().isEmpty && !hasFilters) {
       ChapterSource? targetSource;
       if (scope != null && scope.length == 1) {
@@ -1281,24 +1288,28 @@ class CatalogProvider extends ChangeNotifier {
           feed: browseFeed,
           extraParams: preferenceExtraParamsFor(targetSource.id),
         );
+        final pageError = result.error ??
+            (result.entries.isEmpty ? targetSource.lastError : null);
         if (scope == null &&
             page == 1 &&
             result.entries.isEmpty &&
-            result.error == null &&
+            pageError == null &&
             _homeTrending.isNotEmpty) {
           return SourceFeedPage(
             entries: _applyMangaPrefs(_homeTrending),
             hasMore: false,
           );
         }
+        if (result.entries.isEmpty && pageError != null) {
+          return SourceFeedPage.failed(pageError);
+        }
         _prefetchUntaggedForPreferences(result.entries);
         final filtered = _applyMangaPrefs(result.entries);
         return SourceFeedPage(
           entries: filtered,
           hasMore: result.hasMore,
-          error: result.error,
-          filteredAll:
-              result.entries.isNotEmpty && filtered.isEmpty && result.hasMore,
+          error: pageError,
+          filteredAll: result.entries.isNotEmpty && filtered.isEmpty,
         );
       }
       return const SourceFeedPage.empty();
@@ -1357,7 +1368,7 @@ class CatalogProvider extends ChangeNotifier {
     return SourceFeedPage(
       entries: filtered,
       hasMore: hasMore,
-      filteredAll: merged.isNotEmpty && filtered.isEmpty && hasMore,
+      filteredAll: merged.isNotEmpty && filtered.isEmpty,
     );
   }
 

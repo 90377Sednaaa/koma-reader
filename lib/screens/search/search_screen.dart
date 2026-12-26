@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 import '../../providers/catalog_provider.dart';
 import '../../services/chapter_source.dart';
 import '../../services/local_source.dart';
+import '../../services/manga_preferences.dart';
 import '../../services/mihon/mihon_extension_model.dart';
 import '../../services/mihon/mihon_extension_service.dart';
 import '../../services/mihon/mihon_source_adapter.dart';
@@ -21,6 +22,7 @@ import '../../widgets/shell_metrics.dart';
 import '../../widgets/source_logo.dart';
 import '../../widgets/standalone_onboarding_card.dart';
 import '../detail/series_webview_screen.dart';
+import '../preferences/manga_preferences_screen.dart';
 import 'global_search_controller.dart';
 import 'global_source_rail.dart';
 import 'mihon_filter_list.dart';
@@ -986,6 +988,12 @@ class _SearchScreenState extends State<SearchScreen> {
     final scope = _scope == 'all' ? null : {_scope};
     final scopeKey =
         _scope == 'all' ? 'all-${primarySourceId ?? ''}' : _scope;
+    final catalog = context.read<CatalogProvider>();
+    final activeSource = _scope == 'all' ? null : catalog.sourceFor(_scope);
+    final scopedSourceName = activeSource?.name ?? 'this source';
+    final canOpenWeb = activeSource is MihonSourceAdapter &&
+        activeSource.baseUrl.trim().isNotEmpty;
+
     return InfiniteSourceGrid(
       key: ValueKey('search-$_searchVersion-$scopeKey-${_browseFeed.name}'),
       compactList: _compactList,
@@ -1000,8 +1008,60 @@ class _SearchScreenState extends State<SearchScreen> {
       emptyText: query.isEmpty
           ? (_scope == 'all'
               ? 'Nothing to discover yet'
-              : 'No titles match your filters')
+              : _activeFilterCount > 0
+                  ? 'No titles match your filters'
+                  : 'No titles available from $scopedSourceName right now')
           : 'No titles matched "$query"',
+      errorSecondaryAction: canOpenWeb
+          ? OutlinedButton.icon(
+              key: const ValueKey('discover_error_webview_button'),
+              onPressed: () =>
+                  _openSourceWebView(activeSource, scopedSourceName),
+              icon: const Icon(Icons.public_rounded, size: 18),
+              label: const Text('Open in WebView'),
+            )
+          : null,
+      filteredEmptyText:
+          'Titles from $scopedSourceName were hidden by your Comic Preferences.',
+      filteredEmptyAction: Padding(
+        padding: const EdgeInsets.only(top: 14),
+        child: Wrap(
+          alignment: WrapAlignment.center,
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            ActionChip(
+              avatar: const Icon(Icons.tune_rounded, size: 16),
+              label: const Text('Comic Preferences'),
+              onPressed: () {
+                Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => MangaPreferencesScreen(
+                      store:
+                          catalog.mangaPreferences ?? MangaPreferencesStore(),
+                      catalog: catalog,
+                    ),
+                  ),
+                );
+              },
+            ),
+            if (_scope != 'all')
+              ActionChip(
+                avatar: const Icon(Icons.public_rounded, size: 16),
+                label: const Text('Search across All Sources'),
+                onPressed: () {
+                  setState(() {
+                    _scope = 'all';
+                    _searchVersion++;
+                  });
+                  _triggerGlobalSearch(
+                    context.read<CatalogProvider>().visibleOrderedSources,
+                  );
+                },
+              ),
+          ],
+        ),
+      ),
       emptyAction: (_scope != 'all' || _activeFilterCount > 0)
           ? Padding(
               padding: const EdgeInsets.only(top: 14),

@@ -208,6 +208,32 @@ void main() {
     expect(store.hiddenTypes, isNot(contains('manga')));
     expect(find.text('At least one format must remain enabled'), findsOneWidget);
   });
+
+  testWidgets('toggling format and genre chips causes zero size or position shift',
+      (tester) async {
+    await tester.pumpWidget(wrap(tester, buildCatalog(store)));
+    await tester.pumpAndSettle();
+
+    final manhwaFinder = find.byKey(const ValueKey('comic_pref_type_manhwa'));
+    final manhuaFinder = find.byKey(const ValueKey('comic_pref_type_manhua'));
+    final actionFinder = find.byKey(const ValueKey('comic_pref_genre_action'));
+    final comedyFinder = find.byKey(const ValueKey('comic_pref_genre_comedy'));
+
+    final manhwaRectBefore = tester.getRect(manhwaFinder);
+    final manhuaRectBefore = tester.getRect(manhuaFinder);
+    final actionRectBefore = tester.getRect(actionFinder);
+    final comedyRectBefore = tester.getRect(comedyFinder);
+
+    await tester.tap(manhwaFinder);
+    await tester.pumpAndSettle();
+    expect(tester.getRect(manhwaFinder), manhwaRectBefore);
+    expect(tester.getRect(manhuaFinder), manhuaRectBefore);
+
+    await tester.tap(actionFinder);
+    await tester.pumpAndSettle();
+    expect(tester.getRect(actionFinder), actionRectBefore);
+    expect(tester.getRect(comedyFinder), comedyRectBefore);
+  });
 }
 
 CatalogProvider buildCatalog(MangaPreferencesStore store) {

@@ -5,6 +5,7 @@
 /// Dart tests instead of a widget test.
 library;
 
+import '../services/chapter_number.dart';
 import 'chapter.dart';
 
 /// How a chapter row spells itself.
@@ -36,6 +37,13 @@ final RegExp _chapterPrefix = RegExp(
   caseSensitive: false,
 );
 
+/// Matches a leading volume prefix (with optional `Chapter 0` noise such as
+/// `Vol. 3 Chapter 0: Volume 3` or `Vol. 3 - Title`).
+final RegExp _volumeReleasePrefix = RegExp(
+  r'^(?:vol(?:ume)?\.?\s*[:#\-]?\s*\d+(?:\.\d+)?)\s*(?:(?:ch(?:apter)?\.?\s*0(?:\.0+)?)\s*)?(?:[:\-\u2014]|\.\s)?\s*',
+  caseSensitive: false,
+);
+
 /// Matches any letter, in any script.
 final RegExp _letter = RegExp(r'[^\W\d_]', unicode: true);
 
@@ -53,6 +61,23 @@ String _normalize(String value) =>
 String? uniqueChapterTitle(Chapter chapter) {
   final raw = chapter.title?.trim();
   if (raw == null || raw.isEmpty) return null;
+
+  if (chapter.isVolumeRelease) {
+    final vol = chapter.volumeNumber!;
+    final normVol = _normalize(Chapter.formatNumber(vol));
+    var cleaned = raw.replaceFirst(_volumeReleasePrefix, '').trim();
+    if (cleaned.isEmpty) return null;
+    if (!_letter.hasMatch(cleaned)) return null;
+    final normCleaned = _normalize(cleaned);
+    if (normCleaned.isEmpty ||
+        normCleaned == 'vol$normVol' ||
+        normCleaned == 'volume$normVol' ||
+        normCleaned == 'vol${normVol}chapter0' ||
+        normCleaned == 'vol${normVol}ch0') {
+      return null;
+    }
+    return cleaned;
+  }
 
   final cleaned = raw.replaceFirst(_chapterPrefix, '').trim();
   if (cleaned.isEmpty) return null;
@@ -81,7 +106,15 @@ String chapterRowLabel(Chapter chapter, ChapterDisplayMode mode) {
     if (chapter.number > 0) {
       return 'Chapter ${Chapter.formatNumber(chapter.number)}';
     }
+    if (chapter.isVolumeRelease) {
+      return 'Volume ${Chapter.formatNumber(chapter.volumeNumber!)}';
+    }
     final title = chapter.title?.trim();
+    if (title != null &&
+        title.isNotEmpty &&
+        tryChapterNumberFromName(title) == 0.0) {
+      return 'Chapter 0';
+    }
     if (title != null && title.isNotEmpty) return title;
     return chapter.label;
   }
@@ -225,10 +258,49 @@ List<Chapter> filterChaptersForReading(
   ];
 }
 
+/// Distinct volume numbers present across [chapters], sorted ascending.
+List<double> chapterVolumeNumbers(Iterable<Chapter> chapters) {
+  final seen = <double>{};
+  for (final chapter in chapters) {
+    final vol = chapter.volumeNumber;
+    if (vol != null) seen.add(vol);
+  }
+  final sorted = seen.toList()..sort();
+  return sorted;
+}
+
+/// Groups chapters by their parsed volume number in ascending volume order.
+Map<double, List<Chapter>> chaptersByVolume(Iterable<Chapter> chapters) {
+  final buckets = <double, List<Chapter>>{};
+  for (final chapter in chapters) {
+    final vol = chapter.volumeNumber;
+    if (vol == null) continue;
+    buckets.putIfAbsent(vol, () => <Chapter>[]).add(chapter);
+  }
+  final sortedKeys = buckets.keys.toList()..sort();
+  return {
+    for (final k in sortedKeys) k: buckets[k]!,
+  };
+}
+
+/// Whether [chapter] survives the active volume filter in [options].
+bool chapterPassesVolumeFilter(Chapter chapter, ChapterViewOptions options) {
+  final selectedVol = options.selectedVolume;
+  if (selectedVol != null) {
+    return chapter.volumeNumber == selectedVol;
+  }
+  if (options.volumesOnly) {
+    return chapter.volumeNumber != null;
+  }
+  return true;
+}
+
 /// Filters [chapters] for the Detail screen chapter list & bulk actions.
 ///
 /// Composes [ChapterViewOptions.unreadOnly], [ChapterViewOptions.downloadedOnly],
-/// [ChapterViewOptions.bookmarkedOnly], and [ChapterViewOptions.hiddenOrigins].
+/// [ChapterViewOptions.bookmarkedOnly], [ChapterViewOptions.hiddenOrigins],
+/// and volume filters ([ChapterViewOptions.selectedVolume] /
+/// [ChapterViewOptions.volumesOnly]).
 List<Chapter> filterChaptersForView(
   List<Chapter> chapters,
   ChapterViewOptions options, {
@@ -239,6 +311,8 @@ List<Chapter> filterChaptersForView(
   if (!options.unreadOnly &&
       !options.downloadedOnly &&
       !options.bookmarkedOnly &&
+      !options.volumesOnly &&
+      options.selectedVolume == null &&
       options.hiddenOrigins.isEmpty) {
     return chapters;
   }
@@ -247,6 +321,7 @@ List<Chapter> filterChaptersForView(
       if ((!options.unreadOnly || !(isRead?.call(chapter) ?? false)) &&
           (!options.downloadedOnly || (isDownloaded?.call(chapter) ?? false)) &&
           (!options.bookmarkedOnly || (isBookmarked?.call(chapter) ?? false)) &&
+          chapterPassesVolumeFilter(chapter, options) &&
           chapterPassesOriginFilter(chapter, options.hiddenOrigins))
         chapter,
   ];
@@ -340,6 +415,8 @@ class ChapterViewOptions {
     this.unreadOnly = false,
     this.downloadedOnly = false,
     this.bookmarkedOnly = false,
+    this.volumesOnly = false,
+    this.selectedVolume,
     this.displayMode = ChapterDisplayMode.sourceTitle,
     this.hiddenOrigins = const <String>{},
   });
@@ -356,6 +433,12 @@ class ChapterViewOptions {
   /// Hide chapters that are not bookmarked.
   final bool bookmarkedOnly;
 
+  /// Show only chapters belonging to a volume.
+  final bool volumesOnly;
+
+  /// When non-null, show only chapters belonging to this volume number.
+  final double? selectedVolume;
+
   /// How a row spells its label.
   final ChapterDisplayMode displayMode;
 
@@ -368,6 +451,8 @@ class ChapterViewOptions {
       unreadOnly ||
       downloadedOnly ||
       bookmarkedOnly ||
+      volumesOnly ||
+      selectedVolume != null ||
       hiddenOrigins.isNotEmpty ||
       displayMode != ChapterDisplayMode.sourceTitle;
 
@@ -376,6 +461,9 @@ class ChapterViewOptions {
     bool? unreadOnly,
     bool? downloadedOnly,
     bool? bookmarkedOnly,
+    bool? volumesOnly,
+    double? selectedVolume,
+    bool clearSelectedVolume = false,
     ChapterDisplayMode? displayMode,
     Set<String>? hiddenOrigins,
   }) {
@@ -384,6 +472,9 @@ class ChapterViewOptions {
       unreadOnly: unreadOnly ?? this.unreadOnly,
       downloadedOnly: downloadedOnly ?? this.downloadedOnly,
       bookmarkedOnly: bookmarkedOnly ?? this.bookmarkedOnly,
+      volumesOnly: volumesOnly ?? this.volumesOnly,
+      selectedVolume:
+          clearSelectedVolume ? null : (selectedVolume ?? this.selectedVolume),
       displayMode: displayMode ?? this.displayMode,
       hiddenOrigins: hiddenOrigins ?? this.hiddenOrigins,
     );
@@ -394,17 +485,22 @@ class ChapterViewOptions {
         'unreadOnly': unreadOnly,
         'downloadedOnly': downloadedOnly,
         'bookmarkedOnly': bookmarkedOnly,
+        'volumesOnly': volumesOnly,
+        if (selectedVolume != null) 'selectedVolume': selectedVolume,
         'displayMode': displayMode.name,
         'hiddenOrigins': hiddenOrigins.toList(),
       };
 
   factory ChapterViewOptions.fromJson(Map<String, dynamic> json) {
     final rawOrigins = json['hiddenOrigins'];
+    final rawVol = json['selectedVolume'];
     return ChapterViewOptions(
       ascending: json['ascending'] == true,
       unreadOnly: json['unreadOnly'] == true,
       downloadedOnly: json['downloadedOnly'] == true,
       bookmarkedOnly: json['bookmarkedOnly'] == true,
+      volumesOnly: json['volumesOnly'] == true,
+      selectedVolume: rawVol is num ? rawVol.toDouble() : null,
       displayMode: ChapterDisplayMode.values.firstWhere(
         (mode) => mode.name == json['displayMode'],
         orElse: () => ChapterDisplayMode.sourceTitle,
@@ -423,6 +519,8 @@ class ChapterViewOptions {
       other.unreadOnly == unreadOnly &&
       other.downloadedOnly == downloadedOnly &&
       other.bookmarkedOnly == bookmarkedOnly &&
+      other.volumesOnly == volumesOnly &&
+      other.selectedVolume == selectedVolume &&
       other.displayMode == displayMode &&
       setEquals(other.hiddenOrigins, hiddenOrigins);
 
@@ -432,6 +530,8 @@ class ChapterViewOptions {
         unreadOnly,
         downloadedOnly,
         bookmarkedOnly,
+        volumesOnly,
+        selectedVolume,
         displayMode,
         Object.hashAllUnordered(hiddenOrigins),
       );

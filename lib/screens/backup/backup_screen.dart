@@ -804,19 +804,21 @@ class _BackupScreenState extends State<BackupScreen> {
                       ChoiceChip(
                         label: const Text('Merge'),
                         selected: !replace,
+                        showCheckmark: false,
                         onSelected: (_) => setSheet(() => replace = false),
                       ),
                       ChoiceChip(
                         label: const Text('Replace library'),
                         selected: replace,
+                        showCheckmark: false,
                         selectedColor: AppColors.danger,
-                        checkmarkColor: Colors.white,
-                        labelStyle: replace
-                            ? const TextStyle(
-                                color: Colors.white,
-                                fontWeight: FontWeight.w600,
-                              )
+                        side: replace
+                            ? const BorderSide(color: AppColors.danger)
                             : null,
+                        labelStyle: TextStyle(
+                          color: replace ? Colors.white : colors.textPrimary,
+                          fontWeight: FontWeight.w600,
+                        ),
                         onSelected: (_) => setSheet(() => replace = true),
                       ),
                     ],

@@ -261,7 +261,7 @@ class MihonSourceAdapter extends ChapterSource {
             // feed". Falling back to Popular here used to replace the real
             // failure with a shelf of unrelated titles and no error at all.
             _lastError = _describeError(e);
-            return const SourceFeedPage.empty();
+            return SourceFeedPage.failed(_lastError!);
           }
           final latestError =
               MihonExtensionService.cleanExtensionError(latestRaw['error']);
@@ -269,7 +269,7 @@ class MihonSourceAdapter extends ChapterSource {
             // The host answered, but the fetch failed (Cloudflare, HTTP 5xx).
             // Keep the reason instead of silently rendering Popular.
             _lastError = latestError;
-            return const SourceFeedPage.empty();
+            return SourceFeedPage.failed(latestError);
           }
           final latestEntries = latestRaw['entries'] as List? ?? const [];
           final supportsLatestFlag = latestRaw['supportsLatest'];
@@ -300,10 +300,17 @@ class MihonSourceAdapter extends ChapterSource {
       // returns an empty page so the channel call itself cannot throw). Keep
       // the reason: an empty shelf must be explainable.
       _lastError = MihonExtensionService.cleanExtensionError(raw['error']);
-      return SourceFeedPage(entries: entries, hasMore: hasMore);
+      if (entries.isEmpty && _lastError != null) {
+        return SourceFeedPage.failed(_lastError!);
+      }
+      return SourceFeedPage(
+        entries: entries,
+        hasMore: hasMore,
+        error: _lastError,
+      );
     } catch (e) {
       _lastError = _describeError(e);
-      return const SourceFeedPage.empty();
+      return SourceFeedPage.failed(_lastError!);
     }
   }
 
@@ -353,10 +360,17 @@ class MihonSourceAdapter extends ChapterSource {
           .toList();
 
       _lastError = MihonExtensionService.cleanExtensionError(raw['error']);
-      return SourceFeedPage(entries: entries, hasMore: hasMore);
+      if (entries.isEmpty && _lastError != null) {
+        return SourceFeedPage.failed(_lastError!);
+      }
+      return SourceFeedPage(
+        entries: entries,
+        hasMore: hasMore,
+        error: _lastError,
+      );
     } catch (e) {
       _lastError = _describeError(e);
-      return const SourceFeedPage.empty();
+      return SourceFeedPage.failed(_lastError!);
     }
   }
 

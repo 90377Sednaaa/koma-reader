@@ -39,11 +39,13 @@ class KomaGlassPill extends StatelessWidget {
     final colors = context.komaColors;
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final fg = selected ? colors.onPrimary : colors.textPrimary;
+    // Keep fontWeight constant across selected/unselected states so toggling
+    // chips inside a Wrap never changes text width or shifts neighboring pills.
     final labelStyle = (compact
             ? context.komaText.label.copyWith(fontSize: 12.5)
             : context.komaText.label)
         .copyWith(
-      fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
+      fontWeight: FontWeight.w600,
       color: fg,
     );
 
@@ -55,34 +57,29 @@ class KomaGlassPill extends StatelessWidget {
         duration: KomaDurations.short4,
         curve: KomaEasing.emphasizedDecelerate,
         // 48dp minimum tap target by default; compact mode trades height for
-        // denser multi-row filter wraps.
-        constraints: compact ? null : const BoxConstraints(minHeight: 48),
+        // denser multi-row filter wraps while keeping a crisp 34dp touch band.
+        constraints: compact
+            ? const BoxConstraints(minHeight: 34)
+            : const BoxConstraints(minHeight: 48),
         padding: compact
-            ? const EdgeInsets.symmetric(horizontal: 11, vertical: 6)
-            : const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            ? const EdgeInsets.symmetric(horizontal: 13, vertical: 7)
+            : const EdgeInsets.symmetric(horizontal: 15, vertical: 9),
         decoration: BoxDecoration(
-          color: selected ? colors.primary : colors.surfaceHigh,
+          color: selected
+              ? colors.primary
+              : (isDark
+                  ? colors.surfaceHigh.withValues(alpha: 0.72)
+                  : colors.surfaceHigh),
           borderRadius: BorderRadius.circular(999),
           border: Border.all(
             color: selected
-                ? (isDark
-                    ? Colors.white.withValues(alpha: 0.20)
-                    : Colors.white.withValues(alpha: 0.40))
+                ? colors.primary
                 : context.komaHairline(
                     isDark
-                        ? Colors.white.withValues(alpha: 0.08)
-                        : Colors.black.withValues(alpha: 0.06),
+                        ? Colors.white.withValues(alpha: 0.10)
+                        : Colors.black.withValues(alpha: 0.08),
                   ),
           ),
-          boxShadow: selected
-              ? [
-                  BoxShadow(
-                    color: colors.primary.withValues(alpha: isDark ? 0.35 : 0.22),
-                    blurRadius: compact ? 8 : 10,
-                    offset: Offset(0, compact ? 2 : 3),
-                  ),
-                ]
-              : null,
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,

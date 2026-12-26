@@ -447,7 +447,7 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet>
         borderRadius: BorderRadius.circular(12),
         side: BorderSide(
           color: selected ? colors.primary : _cardBorder,
-          width: selected ? 1.5 : 1.0,
+          width: 1.2,
         ),
       ),
       clipBehavior: Clip.antiAlias,
@@ -466,7 +466,7 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet>
                 maxLines: 1,
                 softWrap: false,
                 style: context.komaText.bodySmallStrong.copyWith(
-                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                  fontWeight: FontWeight.w600,
                   color: selected ? colors.primary : colors.textPrimary,
                 ),
               ),

@@ -11,6 +11,7 @@ import '../../services/mihon/mihon_extension_model.dart';
 import '../../services/mihon/mihon_extension_service.dart';
 import '../../services/mihon/mihon_source_adapter.dart';
 import '../../theme/app_theme.dart';
+import '../../theme/koma_typography.dart';
 import '../../widgets/app_top_bar.dart';
 import '../../widgets/glass/glass.dart';
 import '../../widgets/pressable.dart';
@@ -595,67 +596,203 @@ class _ExtensionInfoScreenState extends State<ExtensionInfoScreen> {
                       )
                     else ...[
                       if (_effectiveSources.length > 1) ...[
-                        Padding(
-                          padding: const EdgeInsets.only(left: 4, bottom: 6),
-                          child: Row(
-                            children: [
-                              Text(
-                                'SOURCES (${_effectiveSources.length})',
-                                style: TextStyle(
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w700,
-                                  letterSpacing: 0.6,
-                                  color: colors.textMuted,
-                                ),
-                              ),
-                              const Spacer(),
-                              TextButton(
-                                onPressed: () {
-                                  unawaited(HapticFeedback.selectionClick());
-                                  for (final s in _effectiveSources) {
-                                    _service.setSourceEnabled(s.id, true);
-                                  }
-                                },
-                                style: TextButton.styleFrom(
-                                  minimumSize: Size.zero,
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 8,
-                                    vertical: 4,
+                        Builder(
+                          builder: (context) {
+                            final enabledCount = _effectiveSources
+                                .where((s) => _service.isSourceEnabled(s.id))
+                                .length;
+                            final totalCount = _effectiveSources.length;
+                            final allEnabled = enabledCount == totalCount;
+                            final allDisabled = enabledCount == 0;
+                            final isDark =
+                                Theme.of(context).brightness == Brightness.dark;
+                            final hairline = context.komaHairline(
+                              isDark
+                                  ? Colors.white.withValues(alpha: 0.10)
+                                  : Colors.black.withValues(alpha: 0.08),
+                            );
+
+                            return Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                Padding(
+                                  padding: const EdgeInsets.fromLTRB(
+                                    4,
+                                    0,
+                                    4,
+                                    10,
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      Text(
+                                        'SOURCES',
+                                        style: context.komaText.meta.copyWith(
+                                          fontWeight: FontWeight.w700,
+                                          letterSpacing: 0.7,
+                                          color: colors.textMuted,
+                                        ),
+                                      ),
+                                      const Spacer(),
+                                      Text(
+                                        '$enabledCount / $totalCount active',
+                                        style: context.komaText.meta.copyWith(
+                                          color: colors.textMuted,
+                                          fontWeight: FontWeight.w500,
+                                        ),
+                                      ),
+                                    ],
                                   ),
                                 ),
-                                child: const Text('Enable all'),
-                              ),
-                              TextButton(
-                                onPressed: () {
-                                  unawaited(HapticFeedback.selectionClick());
-                                  for (final s in _effectiveSources) {
-                                    _service.setSourceEnabled(s.id, false);
-                                  }
-                                },
-                                style: TextButton.styleFrom(
-                                  minimumSize: Size.zero,
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 8,
-                                    vertical: 4,
-                                  ),
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: SizedBox(
+                                        height: 38,
+                                        child: OutlinedButton.icon(
+                                          key: const ValueKey(
+                                            'extension_enable_all_button',
+                                          ),
+                                          onPressed: allEnabled
+                                              ? null
+                                              : () {
+                                                  unawaited(
+                                                    HapticFeedback
+                                                        .selectionClick(),
+                                                  );
+                                                  for (final s
+                                                      in _effectiveSources) {
+                                                    _service.setSourceEnabled(
+                                                      s.id,
+                                                      true,
+                                                    );
+                                                  }
+                                                },
+                                          style: OutlinedButton.styleFrom(
+                                            backgroundColor: allEnabled
+                                                ? colors.surfaceHigh
+                                                    .withValues(alpha: 0.35)
+                                                : colors.primary
+                                                    .withValues(alpha: 0.14),
+                                            foregroundColor: colors.primary,
+                                            disabledForegroundColor:
+                                                colors.textMuted
+                                                    .withValues(alpha: 0.45),
+                                            side: BorderSide(
+                                              color: allEnabled
+                                                  ? hairline
+                                                  : colors.primary
+                                                      .withValues(alpha: 0.30),
+                                            ),
+                                            shape: RoundedRectangleBorder(
+                                              borderRadius:
+                                                  BorderRadius.circular(12),
+                                            ),
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 12,
+                                            ),
+                                            textStyle:
+                                                context.komaText.label.copyWith(
+                                              fontSize: 13,
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                          ),
+                                          icon: const Icon(
+                                            Icons.done_all_rounded,
+                                            size: 16,
+                                          ),
+                                          label: const Text('Enable all'),
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 10),
+                                    Expanded(
+                                      child: SizedBox(
+                                        height: 38,
+                                        child: OutlinedButton.icon(
+                                          key: const ValueKey(
+                                            'extension_disable_all_button',
+                                          ),
+                                          onPressed: allDisabled
+                                              ? null
+                                              : () {
+                                                  unawaited(
+                                                    HapticFeedback
+                                                        .selectionClick(),
+                                                  );
+                                                  for (final s
+                                                      in _effectiveSources) {
+                                                    _service.setSourceEnabled(
+                                                      s.id,
+                                                      false,
+                                                    );
+                                                  }
+                                                },
+                                          style: OutlinedButton.styleFrom(
+                                            backgroundColor: allDisabled
+                                                ? colors.surfaceHigh
+                                                    .withValues(alpha: 0.35)
+                                                : colors.surfaceHigh
+                                                    .withValues(alpha: 0.72),
+                                            foregroundColor: colors.textPrimary,
+                                            disabledForegroundColor:
+                                                colors.textMuted
+                                                    .withValues(alpha: 0.45),
+                                            side: BorderSide(color: hairline),
+                                            shape: RoundedRectangleBorder(
+                                              borderRadius:
+                                                  BorderRadius.circular(12),
+                                            ),
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 12,
+                                            ),
+                                            textStyle:
+                                                context.komaText.label.copyWith(
+                                              fontSize: 13,
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                          ),
+                                          icon: const Icon(
+                                            Icons.remove_done_rounded,
+                                            size: 16,
+                                          ),
+                                          label: const Text('Disable all'),
+                                        ),
+                                      ),
+                                    ),
+                                  ],
                                 ),
-                                child: Text(
-                                  'Disable all',
-                                  style: TextStyle(color: colors.textMuted),
-                                ),
-                              ),
-                            ],
-                          ),
+                                const SizedBox(height: 12),
+                              ],
+                            );
+                          },
                         ),
                       ],
-                      for (int i = 0; i < _effectiveSources.length; i++) ...[
-                        _buildSourceRow(_effectiveSources[i], colors),
-                        if (i < _effectiveSources.length - 1)
-                          Divider(
-                            height: 1,
-                            color: colors.surfaceHigh.withValues(alpha: 0.15),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: colors.surface.withValues(alpha: 0.8),
+                          borderRadius: BorderRadius.circular(18),
+                          border: Border.all(
+                            color: colors.surfaceHigh.withValues(alpha: 0.2),
                           ),
-                      ],
+                        ),
+                        child: Column(
+                          children: [
+                            for (int i = 0; i < _effectiveSources.length; i++) ...[
+                              _buildSourceRow(_effectiveSources[i], colors),
+                              if (i < _effectiveSources.length - 1)
+                                Divider(
+                                  height: 1,
+                                  color:
+                                      colors.surfaceHigh.withValues(alpha: 0.15),
+                                ),
+                            ],
+                          ],
+                        ),
+                      ),
                     ],
                   ],
                 ),

@@ -33,6 +33,9 @@ class InfiniteSourceGrid extends StatefulWidget {
     this.emptyIcon = Icons.search_off_rounded,
     this.emptyText = 'Nothing here yet.',
     this.emptyAction,
+    this.filteredEmptyText,
+    this.filteredEmptyAction,
+    this.errorSecondaryAction,
     this.compactList = false,
   });
 
@@ -40,6 +43,9 @@ class InfiniteSourceGrid extends StatefulWidget {
   final IconData emptyIcon;
   final String emptyText;
   final Widget? emptyAction;
+  final String? filteredEmptyText;
+  final Widget? filteredEmptyAction;
+  final Widget? errorSecondaryAction;
   final bool compactList;
 
   @override
@@ -58,6 +64,7 @@ class _InfiniteSourceGridState extends State<InfiniteSourceGrid> {
   String? _error;
   int _nextPage = 1;
   int _consecutiveEmptyFilteredPages = 0;
+  bool _filteredAllByPrefs = false;
   MangaMetadataService? _metadataService;
   CatalogProvider? _catalog;
 
@@ -152,6 +159,7 @@ class _InfiniteSourceGridState extends State<InfiniteSourceGrid> {
         _items
           ..clear()
           ..addAll(nextItems);
+        _filteredAllByPrefs = _rawItems.isNotEmpty && _items.isEmpty;
       });
     }
     if (_items.length < 6 &&
@@ -195,6 +203,7 @@ class _InfiniteSourceGridState extends State<InfiniteSourceGrid> {
         _hasMore = true;
         _nextPage = 1;
         _consecutiveEmptyFilteredPages = 0;
+        _filteredAllByPrefs = false;
       }
     });
     var shouldTopUp = false;
@@ -221,9 +230,11 @@ class _InfiniteSourceGridState extends State<InfiniteSourceGrid> {
         }
         if (addedAny) {
           _consecutiveEmptyFilteredPages = 0;
+          _filteredAllByPrefs = false;
         } else if (result.filteredAll ||
             (activePrefs && result.entries.isNotEmpty)) {
           _consecutiveEmptyFilteredPages++;
+          if (_items.isEmpty) _filteredAllByPrefs = true;
         }
         _error = result.error;
         // Keep the failed page number so Retry re-requests the SAME page.
@@ -335,10 +346,19 @@ class _InfiniteSourceGridState extends State<InfiniteSourceGrid> {
                 ),
               ),
               const SizedBox(height: 18),
-              FilledButton.icon(
-                onPressed: () => _loadPage(1),
-                icon: const Icon(Icons.refresh_rounded, size: 18),
-                label: const Text('Retry'),
+              Wrap(
+                alignment: WrapAlignment.center,
+                spacing: 10,
+                runSpacing: 8,
+                children: [
+                  FilledButton.icon(
+                    onPressed: () => _loadPage(1),
+                    icon: const Icon(Icons.refresh_rounded, size: 18),
+                    label: const Text('Retry'),
+                  ),
+                  if (widget.errorSecondaryAction != null)
+                    widget.errorSecondaryAction!,
+                ],
               ),
             ],
           ),
@@ -348,6 +368,16 @@ class _InfiniteSourceGridState extends State<InfiniteSourceGrid> {
 
     if (_items.isEmpty) {
       final bottomInset = MediaQuery.paddingOf(context).bottom + 80;
+      final isFilteredByPrefs = _filteredAllByPrefs;
+      final displayIcon =
+          isFilteredByPrefs ? Icons.tune_rounded : widget.emptyIcon;
+      final displayText = isFilteredByPrefs
+          ? (widget.filteredEmptyText ??
+              'Titles from this source were hidden by your Comic Preferences.')
+          : widget.emptyText;
+      final displayAction = isFilteredByPrefs
+          ? (widget.filteredEmptyAction ?? widget.emptyAction)
+          : widget.emptyAction;
       return Center(
         child: Padding(
           padding: EdgeInsets.only(bottom: bottomInset, left: 32, right: 32),
@@ -366,7 +396,7 @@ class _InfiniteSourceGridState extends State<InfiniteSourceGrid> {
                 ),
                 child: Center(
                   child: Icon(
-                    widget.emptyIcon,
+                    displayIcon,
                     size: 34,
                     color: colors.primary.withValues(alpha: .85),
                   ),
@@ -374,16 +404,16 @@ class _InfiniteSourceGridState extends State<InfiniteSourceGrid> {
               ),
               const SizedBox(height: 18),
               Text(
-                widget.emptyText,
+                displayText,
                 textAlign: TextAlign.center,
                 style: context.komaText.bodySmall.copyWith(
                   fontSize: KomaText.sizeBody,
                   fontWeight: FontWeight.w500,
                 ),
               ),
-              if (widget.emptyAction != null) ...[
+              if (displayAction != null) ...[
                 const SizedBox(height: 16),
-                widget.emptyAction!,
+                displayAction,
               ],
             ],
           ),

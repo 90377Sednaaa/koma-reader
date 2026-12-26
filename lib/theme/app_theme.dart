@@ -772,10 +772,25 @@ class AppTheme {
         backgroundColor: chipFill,
         selectedColor: chipSelectedFill,
         secondarySelectedColor: chipSelectedFill,
+        showCheckmark: false,
         checkmarkColor: isLight ? c.primary : c.textPrimary,
         shape: const StadiumBorder(),
-        side: BorderSide.none,
+        side: WidgetStateBorderSide.resolveWith((states) {
+          if (states.contains(WidgetState.selected)) {
+            return BorderSide(
+              color: c.primary.withValues(alpha: isLight ? 0.55 : 0.65),
+              width: 1,
+            );
+          }
+          return BorderSide(
+            color: isLight
+                ? lightHairline
+                : Colors.white.withValues(alpha: 0.08),
+            width: 1,
+          );
+        }),
         labelStyle: textTheme.labelMedium?.copyWith(
+          fontWeight: FontWeight.w600,
           color: c.textPrimary,
         ),
       ),

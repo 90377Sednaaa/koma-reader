@@ -4,7 +4,8 @@ import '../chapter_number.dart';
 // Re-exported so existing callers/tests of this module keep working; the
 // implementation lives in `chapter_number.dart` because the HTML scrapers
 // need the same rules.
-export '../chapter_number.dart' show chapterNumberFromName;
+export '../chapter_number.dart'
+    show chapterNumberFromName, tryChapterNumberFromName, volumeNumberFromName;
 
 /// Raw chapter fields exactly as the native extension host serializes
 /// `SChapter`. Kept free of Flutter imports so the ordering rules can be
@@ -53,31 +54,52 @@ List<Chapter> orderMihonChapters(List<MihonChapterRow> rows) {
     final row = rows[i];
     final native = row.nativeNumber;
     final bool hasNative = native != null && native >= 0;
-    final double recovered = hasNative ? native : chapterNumberFromName(row.name);
-    final bool hasNumber = hasNative || recovered > 0;
+    final double? parsedFromName =
+        hasNative ? native : tryChapterNumberFromName(row.name);
+    final double? volume = volumeNumberFromName(row.name);
+    final bool hasExplicitNumber = hasNative || parsedFromName != null;
+    final double effectiveNumber =
+        hasExplicitNumber ? (parsedFromName ?? 0.0) : 0.0;
+    final bool hasOrderKey = hasExplicitNumber || volume != null;
     parsed.add(_Row(
       index: i,
       url: row.url,
       name: row.name,
-      number: hasNumber ? recovered : 0.0,
-      hasNumber: hasNumber,
+      number: effectiveNumber,
+      volume: volume,
+      hasOrderKey: hasOrderKey,
       date: row.dateUpload > 0 ? row.dateUpload : 0,
       scanlator: row.scanlator,
       memo: row.memo,
     ));
   }
 
-  final numbered = <_Row>[];
+  final ordered = <_Row>[];
   final unnumbered = <_Row>[];
   for (final row in parsed) {
-    (row.hasNumber ? numbered : unnumbered).add(row);
+    (row.hasOrderKey ? ordered : unnumbered).add(row);
   }
 
-  // Two or more usable numbers is enough signal to trust numeric ordering.
-  if (numbered.length >= 2) {
-    numbered.sort((a, b) {
-      final byNumber = a.number.compareTo(b.number);
-      if (byNumber != 0) return byNumber;
+  // Two or more usable chapter/volume numbers is enough signal to trust
+  // numeric ordering.
+  if (ordered.length >= 2) {
+    // When every numbered entry carries a volume AND chapter numbers reset
+    // across distinct volumes (e.g. Vol. 1 Ch. 1..5, Vol. 2 Ch. 1..5),
+    // sort by volume first so volumes never interleave.
+    final volumeFirst = _shouldSortByVolumeFirst(ordered);
+
+    ordered.sort((a, b) {
+      if (volumeFirst) {
+        final byVol = _compareVolume(a.volume, b.volume);
+        if (byVol != 0) return byVol;
+        final byNumber = a.number.compareTo(b.number);
+        if (byNumber != 0) return byNumber;
+      } else {
+        final byNumber = a.number.compareTo(b.number);
+        if (byNumber != 0) return byNumber;
+        final byVol = _compareVolume(a.volume, b.volume);
+        if (byVol != 0) return byVol;
+      }
       final byDate = _compareDate(a.date, b.date);
       return byDate != 0 ? byDate : a.index.compareTo(b.index);
     });
@@ -88,7 +110,7 @@ List<Chapter> orderMihonChapters(List<MihonChapterRow> rows) {
     // Genuine one-shots and extras carry no number; park them after the
     // numbered run instead of scattering them through it.
     return <Chapter>[
-      for (final row in numbered) row.toChapter(),
+      for (final row in ordered) row.toChapter(),
       for (final row in unnumbered) row.toChapter(),
     ];
   }
@@ -106,6 +128,33 @@ List<Chapter> orderMihonChapters(List<MihonChapterRow> rows) {
   return <Chapter>[for (final row in byDate) row.toChapter()];
 }
 
+/// True when every row has a volume number and positive chapter numbers repeat
+/// across distinct volumes (per-volume chapter numbering like Vol. 1 Ch. 1 and
+/// Vol. 2 Ch. 1).
+bool _shouldSortByVolumeFirst(List<_Row> rows) {
+  if (rows.any((r) => r.volume == null)) return false;
+  final volumeByChapter = <double, double>{};
+  for (final r in rows) {
+    if (r.number <= 0) continue;
+    final seenVol = volumeByChapter[r.number];
+    if (seenVol != null && seenVol != r.volume) {
+      return true;
+    }
+    volumeByChapter[r.number] = r.volume!;
+  }
+  return false;
+}
+
+/// Non-volume rows (e.g. a standalone Chapter 0 prologue) sort before volume
+/// rows with the same chapter number; volumes themselves sort ascending
+/// (`Vol. 1 < Vol. 2 < Vol. 3`).
+int _compareVolume(double? a, double? b) {
+  if (a == b) return 0;
+  if (a == null) return -1;
+  if (b == null) return 1;
+  return a.compareTo(b);
+}
+
 /// Missing dates sort last, so rows with real dates stay in sequence.
 int _compareDate(int a, int b) {
   if (a == b) return 0;
@@ -120,7 +169,8 @@ class _Row {
     required this.url,
     required this.name,
     required this.number,
-    required this.hasNumber,
+    required this.volume,
+    required this.hasOrderKey,
     required this.date,
     this.scanlator,
     this.memo,
@@ -130,7 +180,8 @@ class _Row {
   final String url;
   final String name;
   final double number;
-  final bool hasNumber;
+  final double? volume;
+  final bool hasOrderKey;
   final int date;
 
   /// The scanlation group the extension credits, when it reports one.

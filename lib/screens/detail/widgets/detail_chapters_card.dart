@@ -341,6 +341,7 @@ class _ChaptersCardState extends State<_ChaptersCard> {
         !(widget.chapterRecords[chapter.id]?.bookmarked ?? false)) {
       return false;
     }
+    if (!chapterPassesVolumeFilter(chapter, view)) return false;
     if (!chapterPassesOriginFilter(chapter, view.hiddenOrigins)) return false;
     return true;
   }
@@ -392,6 +393,40 @@ class _ChaptersCardState extends State<_ChaptersCard> {
     );
   }
 
+  void _openVolumePicker(List<Chapter> chapters) {
+    if (chapters.isEmpty) return;
+    unawaited(HapticFeedback.selectionClick());
+    showKomaSheetModal<void>(
+      context: context,
+      builder: (_) => VolumePickerSheet(
+        chapters: chapters,
+        completedChapterIds: _completedIdSet,
+        chapterRecords: widget.chapterRecords,
+        selectedVolume: widget.viewOptions.selectedVolume,
+        volumesOnly: widget.viewOptions.volumesOnly,
+        onSelectAll: () => _setView(
+          widget.viewOptions.copyWith(
+            volumesOnly: false,
+            clearSelectedVolume: true,
+          ),
+        ),
+        onSelectVolumesOnly: () => _setView(
+          widget.viewOptions.copyWith(
+            volumesOnly: true,
+            clearSelectedVolume: true,
+          ),
+        ),
+        onSelectVolume: (vol) => _setView(
+          widget.viewOptions.copyWith(
+            volumesOnly: false,
+            selectedVolume: vol,
+          ),
+        ),
+        onOpenChapter: widget.onOpenChapter,
+      ),
+    );
+  }
+
   /// Ascending index of [chapter] in the REAL (unfiltered, source) list.
   /// [widget.chapters] is the source's oldest-first contract, so the
   /// ascending index IS the list position - row-position math would drift
@@ -407,6 +442,9 @@ class _ChaptersCardState extends State<_ChaptersCard> {
   Widget build(BuildContext context) {
     final colors = context.komaColors;
     final chapters = widget.chapters;
+    final availableVolumes = chapters == null
+        ? const <double>[]
+        : chapterVolumeNumbers(chapters);
     final dateFormat = context.select<ThemeProvider?, AppDateFormat>(
       (t) => t?.dateFormat ?? AppDateFormat.short,
     );
@@ -765,17 +803,38 @@ class _ChaptersCardState extends State<_ChaptersCard> {
                                   ),
                                 ),
                               ),
+                              if (availableVolumes.isNotEmpty) ...[
+                                const SizedBox(width: 8),
+                                _CardToggleButton(
+                                  key: const ValueKey('chapters_volume_chip'),
+                                  tooltip: 'Filter by volume',
+                                  label: view.selectedVolume != null
+                                      ? 'Vol. ${Chapter.formatNumber(view.selectedVolume!)}'
+                                      : view.volumesOnly
+                                          ? 'Volumes'
+                                          : 'Vol.',
+                                  trailingIcon:
+                                      Icons.keyboard_arrow_down_rounded,
+                                  active: view.selectedVolume != null ||
+                                      view.volumesOnly,
+                                  onTap: () => _openVolumePicker(chapters),
+                                ),
+                              ],
                               const Spacer(),
                               if (_ascending ||
                                   _unreadOnly ||
-                                  widget.viewOptions.downloadedOnly ||
-                                  widget.viewOptions.hiddenOrigins.isNotEmpty)
+                                  view.downloadedOnly ||
+                                  view.volumesOnly ||
+                                  view.selectedVolume != null ||
+                                  view.hiddenOrigins.isNotEmpty)
                                 TextButton(
                                   onPressed: () => _setView(
                                     widget.viewOptions.copyWith(
                                       ascending: false,
                                       unreadOnly: false,
                                       downloadedOnly: false,
+                                      volumesOnly: false,
+                                      clearSelectedVolume: true,
                                       hiddenOrigins: const <String>{},
                                     ),
                                   ),
@@ -1299,8 +1358,10 @@ class _ChapterDownloadBadge extends StatelessWidget {
 
 class _CardToggleButton extends StatelessWidget {
   const _CardToggleButton({
+    super.key,
     this.icon,
     this.label,
+    this.trailingIcon,
     required this.tooltip,
     required this.active,
     required this.onTap,
@@ -1309,6 +1370,7 @@ class _CardToggleButton extends StatelessWidget {
 
   final IconData? icon;
   final String? label;
+  final IconData? trailingIcon;
   final String tooltip;
   final bool active;
   final VoidCallback onTap;
@@ -1316,6 +1378,7 @@ class _CardToggleButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.komaColors;
+    final fg = active ? colors.onPrimary : colors.textMuted;
     return Tooltip(
       message: tooltip,
       child: Material(
@@ -1330,17 +1393,19 @@ class _CardToggleButton extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               children: [
                 if (icon != null)
-                  Icon(icon,
-                      size: 16,
-                      color: active ? colors.onPrimary : colors.textMuted),
+                  Icon(icon, size: 16, color: fg),
                 if (label != null)
                   Text(
                     label!,
                     style: KomaText.label.copyWith(
-                      fontWeight: FontWeight.w700,
-                      color: active ? colors.onPrimary : colors.textMuted,
+                      fontWeight: FontWeight.w600,
+                      color: fg,
                     ),
                   ),
+                if (trailingIcon != null) ...[
+                  const SizedBox(width: 2),
+                  Icon(trailingIcon, size: 15, color: fg),
+                ],
               ],
             ),
           ),

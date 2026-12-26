@@ -16,6 +16,7 @@ import '../../providers/catalog_provider.dart';
 import '../../services/manga_preferences.dart';
 import '../../services/mihon/mihon_extension_service.dart';
 import '../../theme/app_theme.dart';
+import '../../theme/koma_typography.dart';
 import '../../widgets/app_top_bar.dart';
 import '../../widgets/glass/glass.dart';
 
@@ -202,27 +203,30 @@ class _MangaPreferencesScreenState extends State<MangaPreferencesScreen> {
                         const SizedBox(height: 12),
                         Container(
                           padding: const EdgeInsets.symmetric(
-                              horizontal: 10, vertical: 7),
+                            horizontal: 12,
+                            vertical: 9,
+                          ),
                           decoration: BoxDecoration(
-                            color: colors.surfaceHigh.withValues(alpha: 0.4),
-                            borderRadius: BorderRadius.circular(10),
+                            color: colors.surfaceHigh.withValues(alpha: 0.45),
+                            borderRadius: BorderRadius.circular(12),
                             border: Border.all(
-                              color: colors.surfaceHigh,
+                              color: context.komaHairline(
+                                colors.surfaceHigh,
+                              ),
                             ),
                           ),
                           child: Row(
                             children: [
                               Icon(
                                 Icons.info_outline_rounded,
-                                size: 14,
-                                color: colors.primary,
+                                size: 15,
+                                color: colors.textMuted,
                               ),
                               const SizedBox(width: 8),
                               Expanded(
                                 child: Text(
                                   _typeStatusText,
-                                  style: TextStyle(
-                                    fontSize: 12,
+                                  style: context.komaText.bodySmall.copyWith(
                                     fontWeight: FontWeight.w500,
                                     color: colors.textPrimary,
                                   ),
@@ -231,19 +235,18 @@ class _MangaPreferencesScreenState extends State<MangaPreferencesScreen> {
                             ],
                           ),
                         ),
-                        const SizedBox(height: 12),
+                        const SizedBox(height: 14),
                         Wrap(
-                          spacing: 7,
-                          runSpacing: 7,
+                          spacing: 8,
+                          runSpacing: 8,
                           children: [
                             for (final item in _types)
                               KomaGlassPill(
+                                key: ValueKey(
+                                  'comic_pref_type_${item.format}',
+                                ),
                                 label: item.label,
                                 compact: true,
-                                icon: !widget.store.hiddenTypes
-                                        .contains(item.format)
-                                    ? Icons.check_rounded
-                                    : null,
                                 selected: !widget.store.hiddenTypes
                                     .contains(item.format),
                                 onTap: () => _toggleType(item.format),
@@ -283,51 +286,54 @@ class _MangaPreferencesScreenState extends State<MangaPreferencesScreen> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Row(
-                          children: [
-                            const _SectionLabel('GENRES'),
-                            const Spacer(),
-                            if (hiddenGenreCount > 0)
-                              GestureDetector(
-                                onTap: _showAllGenres,
-                                behavior: HitTestBehavior.opaque,
-                                child: Padding(
-                                  padding:
-                                      const EdgeInsets.symmetric(vertical: 2),
-                                  child: Text(
-                                    '$hiddenGenreCount hidden · Show all',
-                                    style: TextStyle(
-                                      fontSize: 11.5,
-                                      fontWeight: FontWeight.w600,
-                                      color: colors.primary,
+                        SizedBox(
+                          height: 22,
+                          child: Row(
+                            children: [
+                              const _SectionLabel('GENRES'),
+                              const Spacer(),
+                              if (hiddenGenreCount > 0)
+                                GestureDetector(
+                                  onTap: _showAllGenres,
+                                  behavior: HitTestBehavior.opaque,
+                                  child: Padding(
+                                    padding:
+                                        const EdgeInsets.symmetric(vertical: 2),
+                                    child: Text(
+                                      '$hiddenGenreCount hidden · Show all',
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: colors.primary,
+                                      ),
                                     ),
                                   ),
                                 ),
-                              ),
-                          ],
+                            ],
+                          ),
                         ),
                         const SizedBox(height: 4),
                         Text(
                           'Hidden genres disappear from Home and search results.',
                           style: TextStyle(fontSize: 12, color: colors.textMuted),
                         ),
-                        const SizedBox(height: 12),
+                        const SizedBox(height: 14),
                         Wrap(
-                          spacing: 7,
-                          runSpacing: 7,
+                          spacing: 8,
+                          runSpacing: 8,
                           children: [
                             for (final genre in _genreVocabulary)
                               KomaGlassPill(
+                                key: ValueKey(
+                                  'comic_pref_genre_${MangaPreferencesStore.normalizeGenreKey(genre)}',
+                                ),
                                 label: genre,
                                 compact: true,
-                                icon: !widget.store.hiddenGenres.contains(
-                                        MangaPreferencesStore.normalizeGenreKey(
-                                            genre))
-                                    ? Icons.check_rounded
-                                    : null,
                                 selected: !widget.store.hiddenGenres.contains(
-                                    MangaPreferencesStore.normalizeGenreKey(
-                                        genre)),
+                                  MangaPreferencesStore.normalizeGenreKey(
+                                    genre,
+                                  ),
+                                ),
                                 onTap: () => _toggleGenre(genre),
                               ),
                           ],

@@ -30,6 +30,7 @@ import '../../providers/catalog_provider.dart';
 import '../../providers/theme_provider.dart';
 import '../../providers/tracker_provider.dart';
 import '../../providers/updates_provider.dart';
+import '../../services/chapter_number.dart';
 import '../../services/chapter_pages.dart';
 import '../../services/chapter_prewarm_service.dart';
 import '../../services/chapter_source.dart';
@@ -63,6 +64,7 @@ import '../../widgets/cover_image.dart';
 import '../../widgets/section_header.dart';
 import '../../widgets/source_entry_rail.dart';
 import '../../widgets/manga_tracking_sheet.dart';
+import '../../widgets/volume_picker_sheet.dart';
 import '../../widgets/tracker_badge.dart' show TrackerLogo;
 import '../../widgets/chapter_download_indicator.dart';
 import '../../widgets/chapter_page_picker_sheet.dart';
@@ -2914,7 +2916,10 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
         ? resumeChapter.label
         : ((bookmark?.hasProgress ?? false)
             ? (bookmark!.lastChapterLabel.isNotEmpty
-                ? bookmark.lastChapterLabel
+                ? formatCompactChapterLabel(
+                    number: 0,
+                    title: bookmark.lastChapterLabel,
+                  )
                 : 'Ch. ?')
             : null);
 

@@ -70,6 +70,11 @@ String chapterRangeLabel({
   if (slice.isEmpty) return '';
   final newest = slice.first;
   final oldest = slice.last;
+  if (newest.isVolumeRelease && oldest.isVolumeRelease) {
+    final high = _formatNumber(newest.volumeNumber!);
+    final low = _formatNumber(oldest.volumeNumber!);
+    return low == high ? 'Vol. $high' : 'Vol. $low-$high';
+  }
   final hasNumbers = newest.number > 0 && oldest.number > 0;
   if (!hasNumbers) {
     // Ordinals in the ascending list: position + 1 for both endpoints.

@@ -149,5 +149,63 @@ void main() {
       expect(chapters.last.publishedAt,
           DateTime.fromMillisecondsSinceEpoch(2000));
     });
+
+    test('orders Chapter 0 first instead of parking it after numbered chapters',
+        () {
+      final rows = [
+        row('Chapter 3', nativeNumber: -1.0),
+        row('Chapter 0: Prologue', nativeNumber: -1.0),
+        row('Chapter 1', nativeNumber: -1.0),
+        row('Chapter 2', nativeNumber: -1.0),
+      ];
+      expect(namesOf(rows), [
+        'Chapter 0: Prologue',
+        'Chapter 1',
+        'Chapter 2',
+        'Chapter 3',
+      ]);
+      expect(numbersOf(rows), [0.0, 1.0, 2.0, 3.0]);
+    });
+
+    test('orders scrambled Volume Chapter 0 releases ascending (Vol. 1..4)', () {
+      final rows = [
+        row('Vol. 4 Chapter 0: Volume 4', nativeNumber: 0.0, dateUpload: 1000),
+        row('Vol. 1 Chapter 0: Volume 1', nativeNumber: 0.0, dateUpload: 1000),
+        row('Vol. 3 Chapter 0: Volume 3', nativeNumber: 0.0, dateUpload: 1000),
+        row('Vol. 2 Chapter 0: Volume 2', nativeNumber: 0.0, dateUpload: 1000),
+      ];
+      final ordered = orderMihonChapters(rows);
+      expect(ordered.map((c) => c.label).toList(), [
+        'Vol. 1',
+        'Vol. 2',
+        'Vol. 3',
+        'Vol. 4',
+      ]);
+      expect(ordered.map((c) => c.volumeNumber).toList(), [1.0, 2.0, 3.0, 4.0]);
+    });
+
+    test('orders pure Volume releases without Chapter tokens', () {
+      final rows = [
+        row('Volume 3', nativeNumber: -1.0),
+        row('Volume 1', nativeNumber: -1.0),
+        row('Volume 2', nativeNumber: -1.0),
+      ];
+      expect(namesOf(rows), ['Volume 1', 'Volume 2', 'Volume 3']);
+    });
+
+    test('orders per-volume reset chapter numbering by volume then chapter', () {
+      final rows = [
+        row('Vol. 2 Ch. 1', nativeNumber: 1.0),
+        row('Vol. 1 Ch. 2', nativeNumber: 2.0),
+        row('Vol. 2 Ch. 2', nativeNumber: 2.0),
+        row('Vol. 1 Ch. 1', nativeNumber: 1.0),
+      ];
+      expect(namesOf(rows), [
+        'Vol. 1 Ch. 1',
+        'Vol. 1 Ch. 2',
+        'Vol. 2 Ch. 1',
+        'Vol. 2 Ch. 2',
+      ]);
+    });
   });
 }
