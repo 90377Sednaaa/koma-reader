@@ -23,7 +23,7 @@ All notable user-facing changes to Koma are documented in this file.
 - **Discover extension errors masked as filter mismatch:** Fixed `MihonSourceAdapter.discover()` and `CatalogProvider.searchPage()` dropping extension errors (and cross-source filter bleed), so failed Discover loads now show the real error with **Retry** and **Open in WebView** instead of a misleading *"No titles match your filters"*, and clearly distinguish titles hidden by **Comic Preferences**.
 - **Missing Migrate confirmation button:** Fixed a bug in **Migrate Source** where picking a matching comic did not show a **Migrate** button to confirm and complete the migration.
 - **Enabled Languages filtering:** Added a persistent **Multi** toggle and wired **Enabled languages** reactively across **Extensions → Discover**, **Global Search**, and **Migrate Source**.
-- **Mihon extension & deep-link stability:** Guarded null-object exceptions in `MihonExtensionManager` and `UncaughtExceptionInterceptor` and tightened deep-link manifest handling.
+- **Mihon extension & deep-link stability:** Removed host-level `CompressionInterceptor` from the base OkHttp client (matching upstream Mihon so extension-appended interceptors and extension-owned compression interceptors always receive decoded bodies instead of raw compressed bytes), guarded null-object exceptions in `MihonExtensionManager` and `UncaughtExceptionInterceptor`, and tightened deep-link manifest handling.
 
 ## [1.1.3] - 2026-12-25
 

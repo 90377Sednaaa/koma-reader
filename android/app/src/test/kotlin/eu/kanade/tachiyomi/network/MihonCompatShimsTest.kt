@@ -14,8 +14,19 @@ import eu.kanade.tachiyomi.source.model.UpdateStrategy
 import eu.kanade.tachiyomi.source.online.ParsedHttpSource
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import okhttp3.CompressionInterceptor
+import okhttp3.Gzip
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import okhttp3.brotli.Brotli
+import okhttp3.zstd.Zstd
+import okio.Buffer
+import okio.GzipSink
+import okio.buffer
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import org.junit.Assert.assertEquals
@@ -108,5 +119,44 @@ class MihonCompatShimsTest {
         val f1 = FilterList(Filter.Header("A"))
         val f2 = f1.copy()
         assertEquals(f1, f2)
+    }
+
+    @Test
+    fun extensionAddedCompressionInterceptorDecompressesForEarlierExtensionInterceptors() {
+        // Simulates an extension that adds a token/challenge interceptor BEFORE
+        // its own CompressionInterceptor(Zstd, Brotli, Gzip) on a client whose
+        // host base does NOT pre-inject Accept-Encoding.
+        var observedBodyInsideExtensionInterceptor = ""
+        val extensionClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                // Host must NOT have pre-injected Accept-Encoding before this runs.
+                assertEquals(null, chain.request().header("Accept-Encoding"))
+                val response = chain.proceed(chain.request())
+                observedBodyInsideExtensionInterceptor = response.peekBody(1024).string()
+                response
+            }
+            .addInterceptor(CompressionInterceptor(Zstd, Brotli, Gzip))
+            .addInterceptor { chain ->
+                // Extension's own CompressionInterceptor advertised zstd/br/gzip.
+                val accept = chain.request().header("Accept-Encoding") ?: ""
+                assertTrue("Expected gzip in $accept", accept.contains("gzip"))
+                val compressed = Buffer()
+                GzipSink(compressed).buffer().use { it.writeUtf8("<html>ok</html>") }
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .header("Content-Encoding", "gzip")
+                    .body(compressed.readByteArray().toResponseBody("text/html".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val body = extensionClient.newCall(GET("https://example.test/")).execute().use {
+            it.body.string()
+        }
+        assertEquals("<html>ok</html>", observedBodyInsideExtensionInterceptor)
+        assertEquals("<html>ok</html>", body)
     }
 }

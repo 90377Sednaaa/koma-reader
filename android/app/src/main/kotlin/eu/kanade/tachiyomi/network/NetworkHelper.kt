@@ -11,18 +11,14 @@ import eu.kanade.tachiyomi.network.interceptor.MangaDexUserAgentInterceptor
 import eu.kanade.tachiyomi.network.interceptor.UncaughtExceptionInterceptor
 import eu.kanade.tachiyomi.network.interceptor.UserAgentInterceptor
 import okhttp3.Cache
-import okhttp3.CompressionInterceptor
 import okhttp3.ConnectionPool
 import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.Dispatcher
-import okhttp3.Gzip
 import okhttp3.HttpUrl
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Response
-import okhttp3.brotli.Brotli
-import okhttp3.zstd.Zstd
 import java.io.File
 import java.io.InterruptedIOException
 import java.util.concurrent.Executors
@@ -133,10 +129,15 @@ class NetworkHelper {
             // the UA that minted it.
             .addInterceptor(ClearanceUserAgentInterceptor())
             .addInterceptor(CloudflareInterceptor())
-            // Registered AFTER CloudflareInterceptor so responses are
-            // transparently decompressed before CloudflareInterceptor peeks
-            // HTML bodies, while advertising Chrome-like `zstd, br, gzip`.
-            .addInterceptor(CompressionInterceptor(Zstd, Brotli, Gzip))
+            // Deliberately omit a host-level CompressionInterceptor here (matching
+            // upstream Mihon): an application interceptor added on the base client
+            // runs BEFORE extension-appended interceptors and pre-populates
+            // `Accept-Encoding`, which disables transparent decompression for any
+            // sub-request or body peek inside an extension interceptor (and causes
+            // extension-owned CompressionInterceptors to skip decoding). OkHttp's
+            // BridgeInterceptor handles gzip transparently after all application
+            // interceptors, while `okhttp-brotli` and `okhttp-zstd` remain on the
+            // classpath for extensions that register CompressionInterceptor last.
             // Network interceptor so OkHttp disk-cache hits return immediately
             // without paying the per-host 150ms sleep.
             .addNetworkInterceptor(RateLimitInterceptor())
