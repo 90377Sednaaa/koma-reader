@@ -190,6 +190,17 @@ class MangaUpdatesTrackerApiClient {
       final title =
           (record['title'] ?? raw['hit_title'] ?? '').toString().trim();
       if (id <= 0 || title.isEmpty) continue;
+      final hitTitle = (raw['hit_title'] ?? '').toString().trim();
+      final associated = record['associated'];
+      final altTitles = <String>[
+        if (hitTitle.isNotEmpty && hitTitle.toLowerCase() != title.toLowerCase())
+          hitTitle,
+        if (associated is List)
+          for (final item in associated)
+            if (item is Map &&
+                (item['title'] ?? '').toString().trim().isNotEmpty)
+              item['title'].toString().trim(),
+      ];
       final image = record['image'];
       final urlObj = image is Map ? image['url'] : null;
       final coverUrl = urlObj is Map
@@ -200,6 +211,7 @@ class MangaUpdatesTrackerApiClient {
           service: TrackerServiceId.mangaupdates,
           remoteId: id,
           title: title,
+          altTitles: altTitles,
           coverUrl: coverUrl,
           mediaType: type.isNotEmpty ? type : null,
         ),

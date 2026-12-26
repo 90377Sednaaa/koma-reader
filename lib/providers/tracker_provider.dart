@@ -10,6 +10,7 @@ import 'package:flutter/foundation.dart';
 
 import '../models/bookmark.dart';
 import '../models/bookmark_progress_event.dart';
+import '../models/unified_manga_metadata.dart';
 import '../services/backup/backup_sources.dart'
     show canonicalKeyForSource, legacyKeyForSource;
 import '../services/chapter_source.dart';
@@ -495,39 +496,93 @@ class TrackerProvider extends ChangeNotifier {
     String? sourceId,
     String? sourceKey,
   }) async {
-    final candidates = await _candidateQueriesForAutoTrack(
+    // Fast path for MAL when local AniList metadata already carries idMal.
+    final cachedMeta = (sourceId != null &&
+            sourceId.isNotEmpty &&
+            sourceKey != null &&
+            sourceKey.isNotEmpty)
+        ? MangaMetadataService.instance.getCached(sourceId, sourceKey)
+        : null;
+    if (service == TrackerServiceId.mal &&
+        cachedMeta?.malId != null &&
+        cachedMeta!.malId! > 0) {
+      return TrackerSearchResult(
+        service: TrackerServiceId.mal,
+        remoteId: cachedMeta.malId!,
+        title: cachedMeta.displayTitle().isNotEmpty
+            ? cachedMeta.displayTitle()
+            : title,
+        coverUrl: cachedMeta.coverUrl,
+        totalChapters: cachedMeta.totalChapters,
+      );
+    }
+
+    final rawCandidates = await _candidateQueriesForAutoTrack(
       title,
       sourceId: sourceId,
       sourceKey: sourceKey,
     );
+    final candidates = <String>[];
+    final seenNorm = <String>{};
+    void addCandidate(String? raw) {
+      if (raw == null) return;
+      final trimmed = foldTypographicPunctuation(raw).trim();
+      if (trimmed.isEmpty) return;
+      final norm = normalizeMangaTitle(trimmed);
+      if (norm.isEmpty || !seenNorm.add(norm)) return;
+      candidates.add(trimmed);
+    }
+
+    addCandidate(stripEditionTags(title));
+    for (final c in rawCandidates) {
+      addCandidate(stripEditionTags(c));
+      addCandidate(c);
+    }
+    if (cachedMeta != null) {
+      addCandidate(cachedMeta.titleEnglish);
+      addCandidate(cachedMeta.titleRomaji);
+      addCandidate(cachedMeta.titleUserPreferred);
+      for (final syn in cachedMeta.synonyms) {
+        addCandidate(syn);
+      }
+    }
+    addCandidate(subtitlePrefixOf(stripEditionTags(title)));
     if (candidates.isEmpty) return null;
+
     final target = TitleCluster(candidates);
     try {
       TrackerSearchResult? bestOverall;
       var bestOverallScore = 0.0;
-      for (final query in candidates) {
+      var runnerUpScore = 0.0;
+      for (final query in candidates.take(4)) {
         final folded = foldTypographicPunctuation(query);
         if (folded.trim().isEmpty) continue;
         final results = await searchTrackerManga(service, folded);
         if (results.isEmpty) continue;
-        TrackerSearchResult? best;
-        var bestScore = 0.0;
         for (final hit in results) {
           final cluster = TitleCluster([hit.title, ...hit.altTitles]);
           if (cluster.normalizedMatches(target)) return hit;
           final score = cluster.fuzzyScoreAgainst(target);
-          if (score > bestScore) {
-            bestScore = score;
-            best = hit;
+          if (score > bestOverallScore) {
+            if (bestOverall != null && bestOverall.remoteId != hit.remoteId) {
+              runnerUpScore = bestOverallScore;
+            }
+            bestOverallScore = score;
+            bestOverall = hit;
+          } else if (bestOverall != null &&
+              bestOverall.remoteId != hit.remoteId &&
+              score > runnerUpScore) {
+            runnerUpScore = score;
           }
         }
-        if (bestScore > bestOverallScore) {
-          bestOverallScore = bestScore;
-          bestOverall = best;
-        }
-        if (bestOverallScore >= 0.9) break;
+        if (bestOverallScore >= 0.88) break;
       }
-      return bestOverallScore >= 0.9 ? bestOverall : null;
+      if (bestOverall == null) return null;
+      if (bestOverallScore >= 0.85) return bestOverall;
+      if (bestOverallScore >= 0.80 && bestOverallScore - runnerUpScore >= 0.05) {
+        return bestOverall;
+      }
+      return null;
     } catch (_) {
       return null;
     }
@@ -920,11 +975,22 @@ class TrackerProvider extends ChangeNotifier {
     lastError = null;
     notifyListeners();
     try {
-      await _sync.flushOutbox(uid: uid).catchError((_) {});
+      // Cancel background metadata prefetches so interactive Sync Now does not
+      // compete for AniList's 30 req/min rate-limit budget.
+      MangaMetadataService.instance.cancelPrefetch();
+      await _sync
+          .flushOutbox(
+            uid: uid,
+            failFastOnRateLimit: true,
+            maxItems: 10,
+          )
+          .catchError((_) {});
+      final previousAvatarUrl = _account?.avatarUrl ?? '';
       final report = await _sync.pullAndReconcile(
         uid: uid,
         savedBookmarks: bookmarks.all,
         orderedSources: catalog.orderedSources,
+        refreshProfile: true,
         applyPosition: (update) => bookmarks.applyTrackerPosition(
           key: update.bookmarkKey,
           chapterId: update.chapterId,
@@ -943,6 +1009,14 @@ class TrackerProvider extends ChangeNotifier {
           await _repository.loadAccount(uid, TrackerServiceId.anilist.id);
       if (refreshedAccount != null) {
         _accounts[TrackerServiceId.anilist] = refreshedAccount;
+        if (refreshedAccount.avatarUrl.isNotEmpty) {
+          if (previousAvatarUrl.isNotEmpty &&
+              previousAvatarUrl != refreshedAccount.avatarUrl) {
+            KomaImageCaches.invalidateAvatar(previousAvatarUrl);
+          }
+          KomaImageCaches.invalidateAvatar(refreshedAccount.avatarUrl);
+          KomaImageCaches.prewarmAvatar(refreshedAccount.avatarUrl);
+        }
       }
       try {
         _absorbMappingsFor(
@@ -1155,13 +1229,14 @@ class TrackerProvider extends ChangeNotifier {
       }
 
       for (final (mapping, progress, status, scoreRaw) in pendingPushes) {
-        await _pushSecondaryUpdate(
+        final ok = await _pushSecondaryUpdate(
           service: service,
           mapping: mapping,
           progress: progress,
           status: status,
           score100: scoreRaw,
         ).catchError((_) => false);
+        if (!ok) break;
       }
 
       pendingPositions.sort((a, b) => a.$3.compareTo(b.$3));
@@ -1229,13 +1304,13 @@ class TrackerProvider extends ChangeNotifier {
             : (catalog.orderedSources.isNotEmpty
                 ? catalog.orderedSources.first.id
                 : '');
-        for (final entry in unmatched) {
+        for (final entry in unmatched.take(SyncEngine.maxAutoImportsPerPull)) {
           try {
             final matches = await matchAcrossSources(
               media: entry.media,
               orderedSources: catalog.orderedSources,
               service: service,
-            );
+            ).timeout(const Duration(seconds: 6));
             final chosen = bestImportCandidate(matches, preferred);
             if (chosen != null) {
               await importMedia(
@@ -1264,18 +1339,69 @@ class TrackerProvider extends ChangeNotifier {
       );
       _lastReports[service] = report;
 
+      // Refresh username & profile picture from the remote tracker on every
+      // sync so profile renames and new avatars show up automatically without
+      // disconnecting and reconnecting.
+      var resolvedUsername = account.username;
       var resolvedAvatarUrl = account.avatarUrl;
-      if (service == TrackerServiceId.mal &&
-          resolvedAvatarUrl.isEmpty &&
-          account.username.isNotEmpty &&
-          _malApiOverride == null) {
-        resolvedAvatarUrl = await _malApi.fetchPublicAvatar(account.username);
-        if (resolvedAvatarUrl.isNotEmpty) {
-          KomaImageCaches.prewarmAvatar(resolvedAvatarUrl);
+      final previousAvatarUrl = account.avatarUrl;
+      try {
+        switch (service) {
+          case TrackerServiceId.mal:
+            final viewer = await _withMalToken((t) => _malApi.fetchViewer(t));
+            if (viewer != null) {
+              if (viewer.username.isNotEmpty) {
+                resolvedUsername = viewer.username;
+              }
+              if (viewer.avatarUrl.isNotEmpty) {
+                resolvedAvatarUrl = viewer.avatarUrl;
+              }
+            }
+            if (_malApiOverride == null && resolvedUsername.isNotEmpty) {
+              final freshAvatar =
+                  await _malApi.fetchPublicAvatar(resolvedUsername);
+              if (freshAvatar.isNotEmpty) {
+                resolvedAvatarUrl = freshAvatar;
+              }
+            }
+          case TrackerServiceId.kitsu:
+            final viewer = await _withKitsuToken((t) => _kitsuApi.fetchViewer(t));
+            if (viewer != null) {
+              if (viewer.username.isNotEmpty) {
+                resolvedUsername = viewer.username;
+              }
+              if (viewer.avatarUrl.isNotEmpty) {
+                resolvedAvatarUrl = viewer.avatarUrl;
+              }
+            }
+          case TrackerServiceId.mangaupdates:
+            final viewer = await _withMuToken((t) => _muApi.fetchProfile(t));
+            if (viewer != null) {
+              if (viewer.username.isNotEmpty) {
+                resolvedUsername = viewer.username;
+              }
+              if (viewer.avatarUrl.isNotEmpty) {
+                resolvedAvatarUrl = viewer.avatarUrl;
+              }
+            }
+          case TrackerServiceId.anilist:
+            break;
         }
+      } catch (_) {
+        // Best-effort profile refresh; never fail a completed sync.
+      }
+
+      if (previousAvatarUrl.isNotEmpty &&
+          previousAvatarUrl != resolvedAvatarUrl) {
+        KomaImageCaches.invalidateAvatar(previousAvatarUrl);
+      }
+      if (resolvedAvatarUrl.isNotEmpty) {
+        KomaImageCaches.invalidateAvatar(resolvedAvatarUrl);
+        KomaImageCaches.prewarmAvatar(resolvedAvatarUrl);
       }
 
       final updatedAccount = account.copyWith(
+        username: resolvedUsername,
         avatarUrl: resolvedAvatarUrl,
         lastSyncAt: DateTime.now(),
         lastSyncSummary: SyncSummary(
@@ -2404,9 +2530,10 @@ class TrackerProvider extends ChangeNotifier {
     }
 
     final remoteEntryId = switch (service) {
-      TrackerServiceId.kitsu => entry.id > 0 ? '${entry.id}' : '',
+      TrackerServiceId.anilist || TrackerServiceId.kitsu =>
+        entry.id > 0 ? '${entry.id}' : '',
       TrackerServiceId.mangaupdates => 'exists',
-      TrackerServiceId.anilist || TrackerServiceId.mal => '',
+      TrackerServiceId.mal => '',
     };
 
     final mapping = TrackerMangaMapping(
@@ -2676,22 +2803,10 @@ class TrackerProvider extends ChangeNotifier {
 
   // ---- bulk library -> tracker push ----
 
-  static final RegExp _trailingEditionRe = RegExp(
-    r'\s*(?:\((?:official|full\s*color|colored|color|digital|webtoon|manga|manhwa|manhua|uncensored|simulpub|viz|tapas|tappytoon|pocket\s*comics|manta|k\s*manga|bato|remastered|special)[^)]*\)|\[(?:official|full\s*color|colored|color|digital|webtoon|manga|manhwa|manhua|uncensored)[^\]]*\])\s*$',
-    caseSensitive: false,
-  );
-
-  String _stripEditionTag(String raw) {
-    var s = foldTypographicPunctuation(raw).trim();
-    while (true) {
-      final stripped = s.replaceFirst(_trailingEditionRe, '').trim();
-      if (stripped == s || stripped.isEmpty) break;
-      s = stripped;
-    }
-    return s;
-  }
-
-  List<String> _localQueriesForBulkPush(Bookmark bookmark) {
+  List<String> _localQueriesForBulkPush(
+    Bookmark bookmark, {
+    UnifiedMangaMetadata? enrichedMeta,
+  }) {
     final out = <String>[];
     final seenNorm = <String>{};
     void add(String? raw) {
@@ -2703,7 +2818,7 @@ class TrackerProvider extends ChangeNotifier {
       out.add(trimmed);
     }
 
-    final cleaned = _stripEditionTag(bookmark.title);
+    final cleaned = stripEditionTags(bookmark.title);
     if (cleaned.isNotEmpty) add(cleaned);
     add(bookmark.title);
 
@@ -2712,24 +2827,67 @@ class TrackerProvider extends ChangeNotifier {
     for (final other in TrackerServiceId.values) {
       final m = _mappingsByTracker[other]?[bookmark.key];
       if (m != null && m.titleSnapshot.trim().isNotEmpty) {
+        add(stripEditionTags(m.titleSnapshot));
         add(m.titleSnapshot);
       }
     }
 
-    // Instant in-memory metadata cache lookup (zero network I/O).
-    final cachedMeta = MangaMetadataService.instance.getCached(
-      bookmark.sourceId,
-      bookmark.sourceKey,
-    );
-    if (cachedMeta != null) {
-      add(cachedMeta.titleEnglish);
-      add(cachedMeta.titleRomaji);
-      add(cachedMeta.titleUserPreferred);
-      for (final syn in cachedMeta.synonyms) {
+    // Prefer enriched AniList metadata (from batch idMal/alias lookup) and
+    // instant in-memory metadata cache (zero extra per-title network I/O).
+    final meta = enrichedMeta ??
+        MangaMetadataService.instance.getCached(
+          bookmark.sourceId,
+          bookmark.sourceKey,
+        );
+    if (meta != null) {
+      add(meta.titleEnglish);
+      add(meta.titleRomaji);
+      add(meta.titleUserPreferred);
+      for (final syn in meta.synonyms) {
         add(syn);
       }
     }
 
+    // Subtitle-stripped prefix fallback (e.g. "Pick Me Up: Infinite Gacha" -> "Pick Me Up").
+    add(subtitlePrefixOf(cleaned));
+    if (meta != null) {
+      add(subtitlePrefixOf(meta.titleEnglish));
+      add(subtitlePrefixOf(meta.titleRomaji));
+    }
+
+    return out;
+  }
+
+  /// Batch-fetches AniList metadata (including official `idMal` and all
+  /// English/Romaji/Native synonyms) for bookmarks already linked to AniList
+  /// in chunks of 50 (1-2 GraphQL calls for an entire library).
+  Future<Map<int, UnifiedMangaMetadata>> _batchFetchAniListMetadataForTargets(
+    List<Bookmark> targets,
+  ) async {
+    final aniListIds = {
+      for (final b in targets)
+        if (_mappingsByKey[b.key] != null &&
+            _mappingsByKey[b.key]!.trackerMangaId > 0)
+          _mappingsByKey[b.key]!.trackerMangaId,
+    }.toList(growable: false);
+    if (aniListIds.isEmpty) return const {};
+
+    final out = <int, UnifiedMangaMetadata>{};
+    const chunkSize = 50;
+    for (var i = 0; i < aniListIds.length; i += chunkSize) {
+      if (_disposed) break;
+      final chunk = aniListIds.sublist(
+        i,
+        (i + chunkSize).clamp(0, aniListIds.length),
+      );
+      try {
+        final fetched = await _api.fetchMediaRichByIds(chunk, priority: true);
+        out.addAll(fetched);
+      } catch (_) {
+        // Best-effort enrichment; fall back to local title queries on failure.
+        break;
+      }
+    }
     return out;
   }
 
@@ -2823,6 +2981,13 @@ class TrackerProvider extends ChangeNotifier {
         (e, TitleCluster(e.media.searchableTitles)),
     ];
 
+    // Batch-enrich AniList-linked titles in 1-2 GraphQL calls so MAL gets
+    // exact official `idMal` cross-walks (zero ambiguity) and Kitsu/MU get
+    // full English/Romaji/Native synonyms.
+    final aniListMetaById = service == TrackerServiceId.anilist
+        ? const <int, UnifiedMangaMetadata>{}
+        : await _batchFetchAniListMetadataForTargets(targets);
+
     try {
       for (final bookmark in targets) {
         if (_disposed ||
@@ -2838,23 +3003,42 @@ class TrackerProvider extends ChangeNotifier {
           continue;
         }
 
-        final localQueries = _localQueriesForBulkPush(bookmark);
+        final aniListId = _mappingsByKey[bookmark.key]?.trackerMangaId ?? 0;
+        final enrichedMeta = aniListId > 0 ? aniListMetaById[aniListId] : null;
+        final cachedMeta = enrichedMeta ??
+            MangaMetadataService.instance.getCached(
+              bookmark.sourceId,
+              bookmark.sourceKey,
+            );
+        final resolvedMalId = bookmark.malId > 0
+            ? bookmark.malId
+            : (cachedMeta?.malId ?? 0);
+
+        final localQueries = _localQueriesForBulkPush(
+          bookmark,
+          enrichedMeta: enrichedMeta,
+        );
         final targetCluster = TitleCluster(localQueries);
         var didLink = false;
 
         try {
-          // Fast path 1: direct MAL ID already stored on the bookmark.
-          if (service == TrackerServiceId.mal && bookmark.malId > 0) {
+          // Fast path 1: direct official MAL ID (from bookmark or AniList idMal cross-walk).
+          if (service == TrackerServiceId.mal && resolvedMalId > 0) {
             final bound = await bindTrackerToBookmark(
               service: TrackerServiceId.mal,
               bookmarkKey: bookmark.key,
               target: TrackerSearchResult(
                 service: TrackerServiceId.mal,
-                remoteId: bookmark.malId,
-                title: bookmark.title,
-                coverUrl: bookmark.coverUrl,
+                remoteId: resolvedMalId,
+                title: cachedMeta?.displayTitle().isNotEmpty == true
+                    ? cachedMeta!.displayTitle()
+                    : bookmark.title,
+                coverUrl: cachedMeta?.coverUrl.isNotEmpty == true
+                    ? cachedMeta!.coverUrl
+                    : bookmark.coverUrl,
+                totalChapters: cachedMeta?.totalChapters,
               ),
-              prefetchedRemote: remoteByMediaId[bookmark.malId],
+              prefetchedRemote: remoteByMediaId[resolvedMalId],
               skipRemoteRead: remoteListLoaded,
             );
             didLink = bound != null;
@@ -2864,6 +3048,7 @@ class TrackerProvider extends ChangeNotifier {
           if (!didLink && remoteClusters.isNotEmpty) {
             AniListMediaListEntry? matchedRemote;
             var bestRemoteScore = 0.0;
+            var runnerUpRemoteScore = 0.0;
             for (final (entry, cluster) in remoteClusters) {
               if (cluster.normalizedMatches(targetCluster)) {
                 matchedRemote = entry;
@@ -2872,11 +3057,18 @@ class TrackerProvider extends ChangeNotifier {
               }
               final score = cluster.fuzzyScoreAgainst(targetCluster);
               if (score > bestRemoteScore) {
+                runnerUpRemoteScore = bestRemoteScore;
                 bestRemoteScore = score;
                 matchedRemote = entry;
+              } else if (score > runnerUpRemoteScore) {
+                runnerUpRemoteScore = score;
               }
             }
-            if (matchedRemote != null && bestRemoteScore >= 0.90) {
+            final remoteAccepted = matchedRemote != null &&
+                (bestRemoteScore >= 0.85 ||
+                    (bestRemoteScore >= 0.78 &&
+                        bestRemoteScore - runnerUpRemoteScore >= 0.06));
+            if (remoteAccepted) {
               if (service == TrackerServiceId.anilist) {
                 final created = await _trackBookmark(
                   bookmark.key,
@@ -2908,12 +3100,13 @@ class TrackerProvider extends ChangeNotifier {
             }
           }
 
-          // Search path: query tracker API with up to 3 clean local title
-          // variants (exact match or high-confidence fuzzy >= 0.85).
+          // Search path: query tracker API with up to 4 clean title variants
+          // (exact match, >= 0.85, or >= 0.78 with clear >= 0.06 runner-up lead).
           if (!didLink) {
             TrackerSearchResult? bestHit;
             var bestScore = 0.0;
-            for (final query in localQueries.take(3)) {
+            var runnerUpScore = 0.0;
+            for (final query in localQueries.take(4)) {
               if (_disposed ||
                   _cancelledLibraryPushes.contains(service) ||
                   !isConnectedTo(service)) {
@@ -2930,15 +3123,25 @@ class TrackerProvider extends ChangeNotifier {
                 }
                 final score = cluster.fuzzyScoreAgainst(targetCluster);
                 if (score > bestScore) {
+                  if (bestHit != null && bestHit.remoteId != hit.remoteId) {
+                    runnerUpScore = bestScore;
+                  }
                   bestScore = score;
                   bestHit = hit;
+                } else if (bestHit != null &&
+                    bestHit.remoteId != hit.remoteId &&
+                    score > runnerUpScore) {
+                  runnerUpScore = score;
                 }
               }
-              if (bestScore >= 0.90) break;
+              if (bestScore >= 0.88) break;
             }
             if (cancelled) break;
 
-            if (bestHit != null && bestScore >= 0.85) {
+            final searchAccepted = bestHit != null &&
+                (bestScore >= 0.85 ||
+                    (bestScore >= 0.78 && bestScore - runnerUpScore >= 0.06));
+            if (searchAccepted) {
               if (service == TrackerServiceId.anilist) {
                 final created = await _trackBookmark(
                   bookmark.key,

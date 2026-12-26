@@ -34,14 +34,6 @@ int _tierRank(MatchTier tier) => switch (tier) {
       MatchTier.none => 0,
     };
 
-final RegExp _editionSuffixRe = RegExp(
-  r'\s*[\(\[](?:official|colored|colour|digital|color|webtoon|manga|manhwa|manhua|full\s*color|hq|raw|uncensored)[^\)\]]*[\)\]]',
-  caseSensitive: false,
-);
-
-String _stripEditionTags(String title) =>
-    title.replaceAll(_editionSuffixRe, ' ').replaceAll(RegExp(r'\s+'), ' ').trim();
-
 /// Builds a prioritized, deduplicated list of fallback queries for [media]
 /// when the primary search returns zero results:
 ///  1. First meaningful token ([shortSearchQuery]) for strict site searches
@@ -158,10 +150,22 @@ Future<SourceMatch?> matchOnSource({
   } else {
     final seen = <String>{primaryQuery.toLowerCase()};
     followUps = <String>[];
-    for (final alt in [media.titleEnglish, media.titleRomaji]) {
-      final folded = foldTypographicPunctuation(alt).trim();
+    void addFollowUp(String? raw) {
+      if (raw == null || followUps.length >= maxFallbacks) return;
+      final folded = foldTypographicPunctuation(raw).trim();
       if (folded.isNotEmpty && seen.add(folded.toLowerCase())) {
         followUps.add(folded);
+      }
+    }
+
+    addFollowUp(media.titleEnglish);
+    addFollowUp(media.titleRomaji);
+    addFollowUp(subtitlePrefixOf(primaryQuery));
+    addFollowUp(subtitlePrefixOf(media.titleEnglish));
+    final latinRe = RegExp(r'[A-Za-z]{3,}');
+    for (final syn in media.synonyms) {
+      if (latinRe.hasMatch(syn)) {
+        addFollowUp(syn);
       }
     }
   }
@@ -191,8 +195,8 @@ Future<SourceMatch?> matchOnSource({
 TitleCluster _entryTitleCluster(SourceEntry entry) {
   final variants = <String>[
     entry.title,
-    _stripEditionTags(entry.title),
-    for (final alt in entry.altTitles) ...[alt, _stripEditionTags(alt)],
+    stripEditionTags(entry.title),
+    for (final alt in entry.altTitles) ...[alt, stripEditionTags(alt)],
   ];
   return TitleCluster(variants);
 }

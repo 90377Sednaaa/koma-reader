@@ -307,7 +307,15 @@ class SyncEngine {
 
   /// Drains any durable pending pushes in FIFO order (by `updatedAtMs`).
   /// Safe to call repeatedly on app startup or connectivity reconnect.
-  Future<void> flushOutbox({String? uid}) async {
+  ///
+  /// When [failFastOnRateLimit] is true (interactive `Sync Now`), stops
+  /// immediately on a rate-limit or transport failure and bounds the batch
+  /// so `Sync Now` never hangs waiting out multi-minute 429 cooldowns.
+  Future<void> flushOutbox({
+    String? uid,
+    bool failFastOnRateLimit = false,
+    int? maxItems,
+  }) async {
     if (_disposed || _flushingOutbox) return;
     _flushingOutbox = true;
     try {
@@ -319,8 +327,10 @@ class SyncEngine {
           .toList()
         ..sort((a, b) => a.updatedAtMs.compareTo(b.updatedAtMs));
 
+      var attempted = 0;
       for (final item in snapshot) {
         if (_disposed) return;
+        if (maxItems != null && attempted >= maxItems) break;
         final effectiveUid = (uid != null && uid.isNotEmpty) ? uid : item.uid;
         if (effectiveUid.isEmpty) continue;
 
@@ -342,6 +352,7 @@ class SyncEngine {
           continue;
         }
 
+        attempted++;
         final ok = await _pushToAniList(
           effectiveUid,
           mapping,
@@ -350,9 +361,10 @@ class SyncEngine {
           scoreRaw: item.scoreRaw,
           fromOutbox: true,
           outboxTimestampMs: item.updatedAtMs,
+          failFastOnRateLimit: failFastOnRateLimit,
         );
         if (!ok) {
-          // Stop draining on first persistent failure (still offline / auth).
+          // Stop draining on first persistent failure (offline / auth / 429).
           break;
         }
       }
@@ -460,6 +472,7 @@ class SyncEngine {
     DateTime? startedAt,
     bool fromOutbox = false,
     int? outboxTimestampMs,
+    bool failFastOnRateLimit = false,
   }) async {
     final pushTimestampMs = outboxTimestampMs ?? _now().millisecondsSinceEpoch;
     if (!fromOutbox) {
@@ -480,8 +493,9 @@ class SyncEngine {
       return false;
     }
 
+    final maxAttempts = failFastOnRateLimit ? 1 : maxAttemptsPerPush;
     Object? lastError;
-    for (var attempt = 1; attempt <= maxAttemptsPerPush; attempt++) {
+    for (var attempt = 1; attempt <= maxAttempts; attempt++) {
       try {
         await api.saveEntry(
           accessToken: token,
@@ -526,19 +540,25 @@ class SyncEngine {
         return true;
       } on AniListRateLimitException catch (e) {
         lastError = e;
+        if (failFastOnRateLimit || attempt >= maxAttempts) {
+          // Entry remains safely queued in the durable outbox for retry later.
+          return false;
+        }
         await _sleep(e.retryAfter);
       } on AniListAuthException {
         await _markReconnectNeeded(uid);
         return false;
       } on AniListApiException catch (e) {
         lastError = e;
-        if (attempt < maxAttemptsPerPush) {
+        if (failFastOnRateLimit) return false;
+        if (attempt < maxAttempts) {
           await _sleep(Duration(seconds: 1 << attempt)); // 2s, 4s, ...
         }
       } catch (e) {
         // Network/SocketException while offline: leave entry in durable outbox.
         lastError = e;
-        if (attempt < maxAttemptsPerPush) {
+        if (failFastOnRateLimit) return false;
+        if (attempt < maxAttempts) {
           await _sleep(Duration(seconds: 1 << attempt));
         }
       }
@@ -647,6 +667,10 @@ class SyncEngine {
   /// Throws [AniListAuthException] - after flipping the stored account to
   /// reconnectNeeded - when the token is missing or dead; every other API
   /// failure propagates untouched so the provider can report it.
+  /// Maximum synchronous auto-imports attempted inside one pull cycle so
+  /// `Sync Now` cannot stall for minutes searching every extension.
+  static const int maxAutoImportsPerPull = 5;
+
   Future<SyncReport> pullAndReconcile({
     required String uid,
     required List<Bookmark> savedBookmarks,
@@ -658,6 +682,7 @@ class SyncEngine {
     required Future<void> Function(
             AniListMediaListEntry entry, SourceEntry chosen)
         autoImportEntry,
+    bool refreshProfile = false,
   }) async {
     final token = await tokens.readAniListToken();
     if (token == null) {
@@ -669,10 +694,30 @@ class SyncEngine {
     late final List<AniListMediaListEntry> entries;
     try {
       final stored = await repository.loadAccount(uid, trackerId);
-      if (stored != null && stored.trackerUserId > 0) {
+      if (stored != null && stored.trackerUserId > 0 && !refreshProfile) {
         account = stored.copyWith(
           connectionState: TrackerConnectionState.connected,
         );
+      } else if (stored != null && stored.trackerUserId > 0 && refreshProfile) {
+        var refreshed = stored.copyWith(
+          connectionState: TrackerConnectionState.connected,
+        );
+        try {
+          final viewer = await api.fetchViewer(token);
+          refreshed = refreshed.copyWith(
+            username: viewer.name.isNotEmpty ? viewer.name : refreshed.username,
+            avatarUrl: viewer.avatarUrl.isNotEmpty
+                ? viewer.avatarUrl
+                : refreshed.avatarUrl,
+            trackerUserId:
+                viewer.id > 0 ? viewer.id : refreshed.trackerUserId,
+          );
+        } on AniListAuthException {
+          rethrow;
+        } catch (_) {
+          // Best-effort profile refresh; proceed with library pull.
+        }
+        account = refreshed;
       } else {
         final viewer = await api.fetchViewer(token);
         var refreshed = (stored ??
@@ -758,12 +803,15 @@ class SyncEngine {
       final adoptedScore =
           settings.syncRatings ? rec.applyRemote.score100 : mapping.score100;
 
+      final resolvedEntryId =
+          entry.id > 0 ? '${entry.id}' : mapping.remoteEntryId;
       final changed = adoptedScore != mapping.score100 ||
           rec.applyRemote.progress != mapping.progress ||
           rec.applyRemote.statusRaw != mapping.statusRaw ||
           entry.notes != mapping.notes ||
           entry.media.titleUserPreferred != mapping.titleSnapshot ||
-          entry.media.totalChapters != mapping.mediaChapters;
+          entry.media.totalChapters != mapping.mediaChapters ||
+          resolvedEntryId != mapping.remoteEntryId;
 
       // Mirror the remote entry wholesale; totalChapters clears when AniList
       // reports none so the cache never shows stale totals.
@@ -775,6 +823,7 @@ class SyncEngine {
         statusRaw: rec.applyRemote.statusRaw,
         score100: adoptedScore,
         notes: entry.notes,
+        remoteEntryId: resolvedEntryId,
         startedAt: entry.startedAt,
         completedAt: entry.completedAt,
         remoteUpdatedAt: entry.remoteUpdatedAt,
@@ -867,16 +916,34 @@ class SyncEngine {
       }
     }
 
-    // Push the divergences back now that every entry was reconciled. The
-    // client serializes + throttles, so this cannot race the library fetch.
+    // Push divergences back without letting rate-limit retries stall Sync Now:
+    // if a push fails (e.g. HTTP 429 or offline), enqueue remaining items in
+    // the durable outbox and finish the pull immediately.
+    var pushHalted = false;
     for (final (mapping, progress, status, scoreRaw) in pendingPushes) {
-      await _pushToAniList(
+      if (pushHalted) {
+        await _enqueueOutbox(PendingTrackerPush(
+          uid: uid,
+          bookmarkKey: mapping.bookmarkKey,
+          mediaId: mapping.trackerMangaId,
+          progress: progress,
+          status: status,
+          scoreRaw: scoreRaw,
+          updatedAtMs: _now().millisecondsSinceEpoch,
+        ));
+        continue;
+      }
+      final ok = await _pushToAniList(
         uid,
         mapping,
         progress: progress,
         status: status,
         scoreRaw: scoreRaw,
+        failFastOnRateLimit: true,
       );
+      if (!ok) {
+        pushHalted = true;
+      }
     }
 
     // Resolve queued positions oldest-synced-first in bounded concurrent
@@ -945,10 +1012,12 @@ class SyncEngine {
       final preferred = settings.preferredSourceId.isNotEmpty
           ? settings.preferredSourceId
           : (orderedSources.isNotEmpty ? orderedSources.first.id : '');
-      for (final entry in unmatched) {
+      for (final entry in unmatched.take(maxAutoImportsPerPull)) {
         try {
           final matches = await matchAcrossSources(
-              media: entry.media, orderedSources: orderedSources);
+            media: entry.media,
+            orderedSources: orderedSources,
+          ).timeout(const Duration(seconds: 6));
           final chosen = bestImportCandidate(matches, preferred);
           if (chosen != null) await autoImportEntry(entry, chosen);
         } catch (e) {

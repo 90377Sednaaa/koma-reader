@@ -124,6 +124,42 @@ void main() {
       final spinOff = TitleCluster(['The Rising of the Shield Zero']);
       expect(base.fuzzyScoreAgainst(spinOff), lessThan(0.9));
     });
+
+    test('matches romanization variants and stripped edition tags exactly', () {
+      expect(
+        TitleCluster(['Sousou no Frieren'])
+            .normalizedMatches(TitleCluster(['Soso no Frieren'])),
+        isTrue,
+      );
+      expect(
+        TitleCluster(['Toukyou Revengers'])
+            .normalizedMatches(TitleCluster(['Tokyo Revengers'])),
+        isTrue,
+      );
+      expect(
+        TitleCluster(['Solo Leveling (Full Color)'])
+            .normalizedMatches(TitleCluster(['Solo Leveling'])),
+        isTrue,
+      );
+    });
+
+    test('scores non-sequel subtitle prefix high while blocking sequels', () {
+      final pickFull = TitleCluster(['Pick Me Up: Infinite Gacha']);
+      final pickShort = TitleCluster(['Pick Me Up']);
+      expect(pickFull.fuzzyScoreAgainst(pickShort), greaterThanOrEqualTo(0.84));
+
+      // Sequel/spinoff tails must never cross the 0.78+ bulk-link threshold.
+      expect(
+        TitleCluster(['Solo Leveling'])
+            .fuzzyScoreAgainst(TitleCluster(['Solo Leveling: Ragnarok'])),
+        lessThanOrEqualTo(0.70),
+      );
+      expect(
+        TitleCluster(['Tokyo Ghoul'])
+            .fuzzyScoreAgainst(TitleCluster(['Tokyo Ghoul:re'])),
+        lessThanOrEqualTo(0.70),
+      );
+    });
   });
 
   group('shortenedSearchQueries', () {

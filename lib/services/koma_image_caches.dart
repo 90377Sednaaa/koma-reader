@@ -106,15 +106,32 @@ class KomaImageCaches {
 
   static final Set<String> _prewarmedAvatarUrls = {};
 
-  /// Disk- and memory-cached [ImageProvider] for tracker avatars (e.g. AniList),
-  /// backed by the 60-day [covers] cache manager.
+  /// Disk- and memory-cached [ImageProvider] for tracker avatars (e.g. AniList,
+  /// MAL, Kitsu, MangaUpdates), backed by the 60-day [covers] cache manager and
+  /// keyed via [versionedCoverKey] so profile picture refreshes bypass stale
+  /// same-URL CDN cache entries immediately.
   static CachedNetworkImageProvider avatarImageProvider(String url) {
     return CachedNetworkImageProvider(
       url,
+      cacheKey: versionedCoverKey(url),
       cacheManager: covers,
       maxWidth: avatarDecodeSize,
       maxHeight: avatarDecodeSize,
     );
+  }
+
+  /// Evicts [url] from both the 60-day disk cache and Flutter's in-memory
+  /// image cache and bumps its version token so a refreshed tracker avatar
+  /// loads fresh even when the tracker reuses the same image URL.
+  static void invalidateAvatar(String? url) {
+    final trimmed = url?.trim() ?? '';
+    if (trimmed.isEmpty) return;
+    _prewarmedAvatarUrls.remove(trimmed);
+    try {
+      PaintingBinding.instance.imageCache
+          .evict(avatarImageProvider(trimmed));
+    } catch (_) {}
+    invalidateCover(trimmed);
   }
 
   /// Warms [url] into both the 60-day disk cache ([covers]) and Flutter's

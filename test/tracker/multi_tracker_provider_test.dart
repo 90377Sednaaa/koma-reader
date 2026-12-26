@@ -1161,4 +1161,310 @@ void main() {
     expect(provider.reportFor(TrackerServiceId.mal)?.syncedCount, 1);
     expect(provider.reportFor(TrackerServiceId.anilist), isNull);
   });
+
+  test('syncService refreshes changed username and avatar across AniList, MAL, Kitsu, and MangaUpdates',
+      () async {
+    var renamed = false;
+    final aniListMock = MockClient((req) async {
+      final body = jsonDecode(req.body) as Map<String, dynamic>;
+      final query = body['query'] as String? ?? '';
+      if (query.contains('Viewer')) {
+        return http.Response(
+          jsonEncode({
+            'data': {
+              'Viewer': {
+                'id': 1,
+                'name': renamed ? 'AlNewName' : 'AlOldName',
+                'avatar': {
+                  'large': renamed
+                      ? 'https://img.test/al_new.png'
+                      : 'https://img.test/al_old.png',
+                },
+              },
+            },
+          }),
+          200,
+        );
+      }
+      return http.Response(
+        jsonEncode({'data': {'MediaListCollection': {'lists': []}}}),
+        200,
+      );
+    });
+    final malMock = MockClient((req) async {
+      if (req.url.path == '/v1/oauth2/token') {
+        return http.Response(
+          jsonEncode({'access_token': 'mal_tok', 'refresh_token': 'mal_ref'}),
+          200,
+        );
+      }
+      if (req.url.path == '/v2/users/@me') {
+        return http.Response(
+          jsonEncode({
+            'id': 2,
+            'name': renamed ? 'MalNewName' : 'MalOldName',
+            'picture': renamed
+                ? 'https://img.test/mal_new.jpg'
+                : 'https://img.test/mal_old.jpg',
+          }),
+          200,
+        );
+      }
+      if (req.url.path == '/v2/users/@me/mangalist') {
+        return http.Response(jsonEncode({'data': []}), 200);
+      }
+      return http.Response('{}', 200);
+    });
+    final kitsuMock = MockClient((req) async {
+      if (req.url.path == '/api/oauth/token') {
+        return http.Response(
+          jsonEncode({'access_token': 'k_tok', 'refresh_token': 'k_ref'}),
+          200,
+        );
+      }
+      if (req.url.path == '/api/edge/users') {
+        return http.Response(
+          jsonEncode({
+            'data': [
+              {
+                'id': '3',
+                'attributes': {
+                  'name': renamed ? 'KitsuNewName' : 'KitsuOldName',
+                  'avatar': {
+                    'medium': renamed
+                        ? 'https://img.test/kitsu_new.jpg'
+                        : 'https://img.test/kitsu_old.jpg',
+                  },
+                },
+              },
+            ],
+          }),
+          200,
+        );
+      }
+      if (req.url.path == '/api/edge/library-entries') {
+        return http.Response(jsonEncode({'data': [], 'included': []}), 200);
+      }
+      return http.Response('{}', 200);
+    });
+    final muMock = MockClient((req) async {
+      if (req.url.path == '/v1/account/login') {
+        return http.Response(
+          jsonEncode({
+            'context': {'session_token': 'mu_tok', 'uid': 4},
+          }),
+          200,
+        );
+      }
+      if (req.url.path == '/v1/account/profile') {
+        return http.Response(
+          jsonEncode({
+            'user_id': 4,
+            'username': renamed ? 'MuNewName' : 'MuOldName',
+            'avatar': {
+              'url': renamed
+                  ? 'https://img.test/mu_new.jpg'
+                  : 'https://img.test/mu_old.jpg',
+            },
+          }),
+          200,
+        );
+      }
+      return http.Response(jsonEncode({'total_hits': 0, 'results': []}), 200);
+    });
+
+    final tokenMap = <String, String>{};
+    final settings = TrackerSettingsStore();
+    await settings.load();
+    final bookmarks = BookmarkProvider(
+      uid: 'u',
+      store: _FakeBookmarkStore(),
+      localProgress: LocalProgressStore(),
+    );
+    addTearDown(bookmarks.dispose);
+    final catalog = CatalogProvider(chapterSources: [_StubSource()]);
+    addTearDown(catalog.dispose);
+
+    final provider = TrackerProvider(
+      uid: 'u',
+      catalog: catalog,
+      bookmarks: bookmarks,
+      api: AniListApiClient(client: aniListMock, minInterval: Duration.zero),
+      malApi: MalTrackerApiClient(client: malMock),
+      kitsuApi: KitsuTrackerApiClient(client: kitsuMock),
+      mangaUpdatesApi: MangaUpdatesTrackerApiClient(client: muMock),
+      repository: _MemRepo(),
+      tokenStore: TrackerTokenStore(
+        read: (k) async => tokenMap[k],
+        write: (k, v) async => v == null ? tokenMap.remove(k) : tokenMap[k] = v,
+        delete: (k) async => tokenMap.remove(k),
+      ),
+      settings: settings,
+    );
+    addTearDown(provider.dispose);
+
+    expect(await provider.completeConnect('al_tok', isImplicitToken: true), isTrue);
+    expect(await provider.connectMal(code: 'c', codeVerifier: 'v', clientId: 'id'), isTrue);
+    expect(await provider.connectKitsu(username: 'k', password: 'secret'), isTrue);
+    expect(await provider.connectMangaUpdates(username: 'm', password: 'secret'), isTrue);
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+
+    expect(provider.accountFor(TrackerServiceId.anilist)?.username, 'AlOldName');
+    expect(provider.accountFor(TrackerServiceId.mal)?.username, 'MalOldName');
+    expect(provider.accountFor(TrackerServiceId.kitsu)?.username, 'KitsuOldName');
+    expect(provider.accountFor(TrackerServiceId.mangaupdates)?.username, 'MuOldName');
+
+    // User updates username & avatar on all 4 trackers, then taps Sync All.
+    renamed = true;
+    await provider.syncNow();
+
+    expect(provider.accountFor(TrackerServiceId.anilist)?.username, 'AlNewName');
+    expect(provider.accountFor(TrackerServiceId.anilist)?.avatarUrl, 'https://img.test/al_new.png');
+    expect(provider.accountFor(TrackerServiceId.mal)?.username, 'MalNewName');
+    expect(provider.accountFor(TrackerServiceId.mal)?.avatarUrl, 'https://img.test/mal_new.jpg');
+    expect(provider.accountFor(TrackerServiceId.kitsu)?.username, 'KitsuNewName');
+    expect(provider.accountFor(TrackerServiceId.kitsu)?.avatarUrl, 'https://img.test/kitsu_new.jpg');
+    expect(provider.accountFor(TrackerServiceId.mangaupdates)?.username, 'MuNewName');
+    expect(provider.accountFor(TrackerServiceId.mangaupdates)?.avatarUrl, 'https://img.test/mu_new.jpg');
+  });
+
+  test('syncLibraryToTracker resolves MAL id directly via AniList idMal batch cross-walk',
+      () async {
+    var malSearchCalls = 0;
+    final pushedMalIds = <int>[];
+    final aniListMock = MockClient((req) async {
+      final body = jsonDecode(req.body) as Map<String, dynamic>;
+      final query = body['query'] as String? ?? '';
+      if (query.contains('Viewer')) {
+        return http.Response(
+          jsonEncode({
+            'data': {'Viewer': {'id': 1, 'name': 'AlUser', 'avatar': {'large': ''}}},
+          }),
+          200,
+        );
+      }
+      if (query.contains('MediaListCollection')) {
+        return http.Response(
+          jsonEncode({'data': {'MediaListCollection': {'lists': []}}}),
+          200,
+        );
+      }
+      if (query.contains('id_in')) {
+        return http.Response(
+          jsonEncode({
+            'data': {
+              'Page': {
+                'media': [
+                  {
+                    'id': 119257,
+                    'idMal': 132214,
+                    'chapters': 220,
+                    'title': {
+                      'english': "Omniscient Reader's Viewpoint",
+                      'romaji': 'Jeonjijeok Dokja Sijeom',
+                      'userPreferred': 'Jeonjijeok Dokja Sijeom',
+                    },
+                    'coverImage': {'large': 'https://img.test/orv.jpg'},
+                    'synonyms': ['ORV'],
+                  },
+                ],
+              },
+            },
+          }),
+          200,
+        );
+      }
+      return http.Response(jsonEncode({'data': {}}), 200);
+    });
+    final malMock = MockClient((req) async {
+      if (req.url.path == '/v1/oauth2/token') {
+        return http.Response(
+          jsonEncode({'access_token': 'mal_tok', 'refresh_token': 'mal_ref'}),
+          200,
+        );
+      }
+      if (req.url.path == '/v2/users/@me') {
+        return http.Response(jsonEncode({'id': 2, 'name': 'MalUser'}), 200);
+      }
+      if (req.url.path == '/v2/users/@me/mangalist') {
+        return http.Response(jsonEncode({'data': []}), 200);
+      }
+      if (req.url.path == '/v2/manga') {
+        malSearchCalls++;
+        return http.Response(jsonEncode({'data': []}), 200);
+      }
+      if (req.url.path.endsWith('/my_list_status') && req.method == 'PATCH') {
+        final segs = req.url.pathSegments;
+        final id = int.tryParse(segs[segs.length - 2]) ?? 0;
+        if (id > 0) pushedMalIds.add(id);
+        return http.Response('{}', 200);
+      }
+      return http.Response('{}', 200);
+    });
+
+    final repo = _MemRepo();
+    final tokenMap = <String, String>{};
+    final settings = TrackerSettingsStore();
+    await settings.load();
+    final bookmarks = BookmarkProvider(
+      uid: 'u',
+      store: _FakeBookmarkStore(),
+      localProgress: LocalProgressStore(),
+    );
+    addTearDown(bookmarks.dispose);
+    final catalog = CatalogProvider(chapterSources: [_StubSource()]);
+    addTearDown(catalog.dispose);
+
+    // Local title is completely abbreviated ("ORV Webtoon"), already linked to AniList 119257.
+    await bookmarks.toggleEntry(
+      key: 'ext:orv',
+      sourceId: 'ext',
+      sourceKey: 'orv',
+      title: 'ORV Webtoon',
+      coverUrl: '',
+    );
+    await repo.saveMapping(
+      'u',
+      const TrackerMangaMapping(
+        tracker: 'anilist',
+        trackerMangaId: 119257,
+        bookmarkKey: 'ext:orv',
+        sourceId: 'ext',
+        sourceKey: 'orv',
+        titleSnapshot: 'ORV Webtoon',
+        coverUrl: '',
+        statusRaw: 'CURRENT',
+        progress: 120,
+      ),
+    );
+
+    final provider = TrackerProvider(
+      uid: 'u',
+      catalog: catalog,
+      bookmarks: bookmarks,
+      api: AniListApiClient(client: aniListMock, minInterval: Duration.zero),
+      malApi: MalTrackerApiClient(client: malMock),
+      repository: repo,
+      tokenStore: TrackerTokenStore(
+        read: (k) async => tokenMap[k],
+        write: (k, v) async => v == null ? tokenMap.remove(k) : tokenMap[k] = v,
+        delete: (k) async => tokenMap.remove(k),
+      ),
+      settings: settings,
+    );
+    addTearDown(provider.dispose);
+
+    expect(await provider.completeConnect('al_tok', isImplicitToken: true), isTrue);
+    expect(await provider.connectMal(code: 'c', codeVerifier: 'v', clientId: 'id'), isTrue);
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+
+    final result = await provider.syncLibraryToTracker(TrackerServiceId.mal);
+    expect(result.linked, 1);
+    expect(malSearchCalls, 0);
+    expect(pushedMalIds, [132214]);
+    expect(
+      provider.mappingForTracker('ext:orv', TrackerServiceId.mal)?.trackerMangaId,
+      132214,
+    );
+  });
 }

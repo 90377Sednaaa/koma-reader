@@ -6,6 +6,7 @@ import '../services/manga_preferences.dart';
 class UnifiedMangaMetadata {
   const UnifiedMangaMetadata({
     required this.id,
+    this.malId,
     this.titleEnglish = '',
     this.titleRomaji = '',
     this.titleNative = '',
@@ -25,6 +26,9 @@ class UnifiedMangaMetadata {
 
   /// AniList Media ID, or negative synthetic ID for unindexed/offline fallback.
   final int id;
+
+  /// Official MyAnimeList manga ID (`idMal`) when reported by AniList.
+  final int? malId;
 
   final String titleEnglish;
   final String titleRomaji;
@@ -243,8 +247,13 @@ class UnifiedMangaMetadata {
           : '',
     };
 
+    final rawMalId = json['idMal'];
+    final parsedMalId = rawMalId is int
+        ? rawMalId
+        : int.tryParse('${rawMalId ?? ''}');
     return UnifiedMangaMetadata(
       id: json['id'] is int ? json['id'] as int : int.tryParse('${json['id']}') ?? 0,
+      malId: (parsedMalId != null && parsedMalId > 0) ? parsedMalId : null,
       titleEnglish: english,
       titleRomaji: romaji,
       titleNative: native,
@@ -270,6 +279,7 @@ class UnifiedMangaMetadata {
   factory UnifiedMangaMetadata.fromJson(Map<String, dynamic> json) {
     return UnifiedMangaMetadata(
       id: json['id'] as int? ?? 0,
+      malId: json['malId'] as int?,
       titleEnglish: json['titleEnglish'] as String? ?? '',
       titleRomaji: json['titleRomaji'] as String? ?? '',
       titleNative: json['titleNative'] as String? ?? '',
@@ -302,6 +312,7 @@ class UnifiedMangaMetadata {
 
   Map<String, dynamic> toJson() => {
         'id': id,
+        if (malId != null && malId! > 0) 'malId': malId,
         'titleEnglish': titleEnglish,
         'titleRomaji': titleRomaji,
         'titleNative': titleNative,

@@ -756,7 +756,7 @@ class _AniListImportScreenState extends State<AniListImportScreen> {
       );
     }
     return ListView.builder(
-      clipBehavior: Clip.none,
+      clipBehavior: Clip.hardEdge,
       physics: const BouncingScrollPhysics(),
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 120),
       itemCount: visible.length,
@@ -835,10 +835,10 @@ class _AniListImportScreenState extends State<AniListImportScreen> {
                 const SizedBox(width: 6),
                 CoverImage(
                   url: entry.media.coverUrl,
-                  width: 42,
-                  height: 60,
-                  borderRadius: 8,
-                  memCacheWidth: 84,
+                  width: 38,
+                  height: 54,
+                  borderRadius: 7,
+                  memCacheWidth: 76,
                 ),
               ],
             ),

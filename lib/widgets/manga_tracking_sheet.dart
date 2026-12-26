@@ -483,19 +483,28 @@ class _MangaTrackingSheetBodyState extends State<_MangaTrackingSheetBody> {
     var deleteRemote = false;
     final confirmed = await showKomaGlassDialog<bool>(
       context: context,
-      title: 'Unlink ${service.displayName}?',
+      title: 'Unlink from ${service.displayName}?',
       content: StatefulBuilder(
         builder: (ctx, setDialogState) => Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            Text(
+              'Stops syncing "${widget.title}" with ${service.displayName}. '
+              'Your ${service.displayName} account and other titles are unaffected.',
+              style: ctx.komaText.bodySmall.copyWith(
+                color: ctx.komaColors.textMuted,
+                height: 1.4,
+              ),
+            ),
+            const SizedBox(height: 10),
             CheckboxListTile(
               contentPadding: EdgeInsets.zero,
               value: deleteRemote,
               onChanged: (v) =>
                   setDialogState(() => deleteRemote = v ?? false),
               title: Text(
-                'Also remove from ${service.displayName}',
+                'Also delete this title from my ${service.displayName} list',
                 style: ctx.komaText.body.copyWith(
                   color: ctx.komaColors.textPrimary,
                 ),

@@ -626,5 +626,59 @@ void main() {
 
     expect(saves, isEmpty);
     expect(appliedScores, contains(('mdOP', 95)));
+    expect(repo.mappings['anilist:30013']!.remoteEntryId, isNotEmpty);
+  });
+
+  test('pull fails fast on 429 during divergence pushes without sleeping Retry-After',
+      () async {
+    repo.mappings['anilist:30013'] = mappingFor(
+      mediaId: 30013,
+      bmKey: 'mdOP',
+      progress: 1155,
+      pushed: 1155,
+    );
+    repo.mappings['anilist:98661'] = mappingFor(
+      mediaId: 98661,
+      bmKey: 'mdBerserk',
+      progress: 10,
+      pushed: 10,
+    );
+
+    var saveAttempts = 0;
+    final client = MockClient((r) async {
+      final body = jsonDecode(r.body) as Map<String, dynamic>;
+      final query = body['query'] as String;
+      if (query.contains('SaveMediaListEntry')) {
+        saveAttempts++;
+        return http.Response(
+          '{"errors":[]}',
+          429,
+          headers: const {'retry-after': '60'},
+        );
+      }
+      return http.Response(
+        File('test/fixtures/anilist/library.json').readAsStringSync(),
+        200,
+      );
+    });
+
+    final engine = await buildEngine(client: client);
+
+    final report = await engine.pullAndReconcile(
+      uid: 'u',
+      savedBookmarks: [
+        bookmarkAt('mdOP', 'Ch. 1160'),
+        bookmarkAt('mdBerserk', 'Ch. 99'),
+      ],
+      orderedSources: [source],
+      applyPosition: (_) async {},
+      applyStatus: (_, _) async {},
+      autoImportEntry: (_, _) async {},
+    );
+
+    // Must stop pushing after the first 429 and never sleep 60s inside Sync Now.
+    expect(saveAttempts, 1);
+    expect(sleeps.where((d) => d >= const Duration(seconds: 30)), isEmpty);
+    expect(report.syncedCount, 3);
   });
 }

@@ -33,6 +33,7 @@ query (\$userId: Int) {
         updatedAt
         media {
           id
+          idMal
           chapters
           volumes
           synonyms
@@ -96,6 +97,7 @@ query (\$search: String) {
   Page(perPage: 8) {
     media(search: \$search, type: MANGA) {
       id
+      idMal
       chapters
       volumes
       synonyms

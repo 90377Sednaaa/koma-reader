@@ -3107,22 +3107,53 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
                                         style: KomaText.label,
                                       ),
                                     ] else ...[
-                                      for (var i = 0;
-                                          i <
-                                              (linkedServices.length > 3
-                                                  ? 3
-                                                  : linkedServices.length);
-                                          i++) ...[
-                                        if (i > 0) const SizedBox(width: 3),
-                                        TrackerLogo(
-                                          service: linkedServices[i],
-                                          size: 15,
-                                          borderRadius: 4,
-                                        ),
-                                      ],
+                                      Builder(
+                                        builder: (context) {
+                                          final shown = linkedServices.length > 3
+                                              ? 3
+                                              : linkedServices.length;
+                                          const double cardSize = 18;
+                                          const double step = 11;
+                                          final double stackWidth =
+                                              cardSize + (shown - 1) * step;
+                                          return SizedBox(
+                                            width: stackWidth,
+                                            height: cardSize,
+                                            child: Stack(
+                                              clipBehavior: Clip.none,
+                                              children: [
+                                                for (var i = 0; i < shown; i++)
+                                                  Positioned(
+                                                    left: i * step,
+                                                    child: Container(
+                                                      width: cardSize,
+                                                      height: cardSize,
+                                                      padding:
+                                                          const EdgeInsets.all(
+                                                              1.5),
+                                                      decoration: BoxDecoration(
+                                                        color:
+                                                            colors.surfaceHigh,
+                                                        borderRadius:
+                                                            BorderRadius
+                                                                .circular(5.5),
+                                                      ),
+                                                      child: TrackerLogo(
+                                                        service:
+                                                            linkedServices[i],
+                                                        size: cardSize - 3,
+                                                        borderRadius: 4,
+                                                      ),
+                                                    ),
+                                                  ),
+                                              ],
+                                            ),
+                                          );
+                                        },
+                                      ),
                                       const SizedBox(width: 6),
-                                      Text(
-                                        '${linkedServices.length} trackers',
+                                      const Text(
+                                        'Trackers',
                                         style: KomaText.label,
                                       ),
                                     ],
@@ -3247,12 +3278,6 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
                                 currentScore100: currentScore100,
                                 isBookmarked:
                                     bookmarks.isBookmarkedKey(bookmarkKey),
-                                isConnected: tracker.hasAnyConnectedTracker,
-                                syncRatingsEnabled:
-                                    tracker.settings.syncRatings,
-                                onToggleSyncRatings: (enabled) {
-                                  tracker.settings.syncRatings = enabled;
-                                },
                                 onSave: (score100, saveToLibrary) async {
                                   if (saveToLibrary &&
                                       score100 > 0 &&
@@ -3749,9 +3774,6 @@ void _showRatingSheet(
   required String title,
   required int currentScore100,
   required bool isBookmarked,
-  required bool isConnected,
-  required bool syncRatingsEnabled,
-  required ValueChanged<bool> onToggleSyncRatings,
   required void Function(int score100, bool saveToLibrary) onSave,
 }) {
   // Snap initial value to the nearest 5-point (0.5 / 10) increment.
@@ -3759,7 +3781,6 @@ void _showRatingSheet(
       ? ((currentScore100 / 5).round() * 5).clamp(5, 100)
       : 0;
   var saveToLibrary = !isBookmarked;
-  var syncRatings = syncRatingsEnabled;
 
   showKomaGlassSheet<void>(
     context: context,
@@ -3929,51 +3950,6 @@ void _showRatingSheet(
                   onChanged: (val) {
                     setSheetState(() => saveToLibrary = val ?? true);
                   },
-                ),
-              ],
-              if (isConnected) ...[
-                const SizedBox(height: 10),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 6,
-                  ),
-                  decoration: BoxDecoration(
-                    color: colors.surfaceHigh.withValues(alpha: 0.7),
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Row(
-                    children: [
-                      Icon(
-                        Icons.sync_rounded,
-                        size: 18,
-                        color: colors.textMuted,
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Text(
-                          syncRatings
-                              ? 'Will also sync score to linked trackers'
-                              : 'Sync ratings to linked trackers',
-                          style: TextStyle(
-                            color: syncRatings
-                                ? colors.textPrimary
-                                : colors.textMuted,
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                      Switch(
-                        key: const Key('rating-sheet-sync-toggle'),
-                        value: syncRatings,
-                        onChanged: (v) {
-                          setSheetState(() => syncRatings = v);
-                          onToggleSyncRatings(v);
-                        },
-                      ),
-                    ],
-                  ),
                 ),
               ],
               const SizedBox(height: 16),

@@ -17,6 +17,7 @@ class AniListViewer {
 class AniListMedia {
   const AniListMedia({
     required this.id,
+    this.malId,
     required this.totalChapters,
     required this.totalVolumes,
     required this.titleRomaji,
@@ -28,6 +29,7 @@ class AniListMedia {
   });
 
   final int id;
+  final int? malId;
   final int? totalChapters;
   final int? totalVolumes;
   final String titleRomaji;

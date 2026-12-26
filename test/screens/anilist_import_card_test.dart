@@ -207,10 +207,12 @@ void main() {
     );
     await settleFrames(tester);
 
-    // Verify ListView bottom padding is at least 110 (120 for FAB clearance)
+    // Verify ListView clips cleanly below filter/toolbar chrome and keeps FAB clearance
     final listView = tester.widget<ListView>(find.byType(ListView));
+    expect(listView.clipBehavior, Clip.hardEdge);
     final padding = listView.padding as EdgeInsets;
     expect(padding.bottom, greaterThanOrEqualTo(110.0));
+    expect(tester.takeException(), isNull);
 
     // Expand One Piece tile
     await tester.tap(find.widgetWithText(ExpansionTile, 'One Piece'));

@@ -198,4 +198,12 @@ void main() {
     );
     expect(await client.fetchPublicAvatar('MissingUser'), '');
   });
+
+  test('sanitizeSearchQuery caps MAL queries at 64 chars on word boundary', () {
+    const longTitle =
+        'Reborn as the Seventh Prince so I Can Take My Time Perfecting My Magical Ability';
+    final sanitized = MalTrackerApiClient.sanitizeSearchQuery(longTitle);
+    expect(sanitized.length, lessThanOrEqualTo(64));
+    expect(sanitized, 'Reborn as the Seventh Prince so I Can Take My Time Perfecting My');
+  });
 }

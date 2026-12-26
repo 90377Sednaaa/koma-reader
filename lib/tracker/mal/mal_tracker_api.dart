@@ -8,6 +8,7 @@ import 'dart:io';
 import 'package:http/http.dart' as http;
 
 import '../anilist/anilist_models.dart';
+import '../matching/title_matcher.dart' show foldTypographicPunctuation;
 import '../tracker_models.dart';
 import '../tracker_rate_limiter.dart';
 import '../tracker_service_id.dart';
@@ -240,15 +241,35 @@ class MalTrackerApiClient {
     }
   }
 
+  /// Sanitizes a search query for MAL API v2's strict query bounds:
+  /// `q` must be 3..64 characters (longer queries return HTTP 400).
+  static String sanitizeSearchQuery(String raw) {
+    var q = foldTypographicPunctuation(raw)
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    if (q.length > 64) {
+      if (q[64] == ' ') {
+        q = q.substring(0, 64).trim();
+      } else {
+        final cut = q.substring(0, 64);
+        final lastSpace = cut.lastIndexOf(' ');
+        q = (lastSpace >= 20 ? cut.substring(0, lastSpace) : cut).trim();
+      }
+    }
+    return q;
+  }
+
   Future<List<TrackerSearchResult>> searchManga({
     required String accessToken,
     required String query,
   }) async {
-    final encoded = Uri.encodeQueryComponent(query.trim());
+    final sanitized = sanitizeSearchQuery(query);
+    if (sanitized.length < 3) return const [];
+    final encoded = Uri.encodeQueryComponent(sanitized);
     final decoded = await _sendJson(
       'GET',
       Uri.parse(
-        '$apiBaseUrl/manga?q=$encoded&limit=8'
+        '$apiBaseUrl/manga?q=$encoded&limit=10'
         '&fields=id,title,alternative_titles,main_picture,num_chapters,media_type,status',
       ),
       accessToken: accessToken,
