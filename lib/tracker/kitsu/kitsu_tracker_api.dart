@@ -235,6 +235,17 @@ class KitsuTrackerApiClient {
           .toString()
           .trim();
       if (title.isEmpty) continue;
+      final altTitles = <String>[
+        for (final key in const ['en', 'en_us', 'en_jp', 'ja_jp'])
+          if ((titles[key] ?? '').toString().trim().isNotEmpty)
+            titles[key].toString().trim(),
+        if ((attrs['canonicalTitle'] ?? '').toString().trim().isNotEmpty)
+          attrs['canonicalTitle'].toString().trim(),
+        if (attrs['abbreviatedTitles'] is List)
+          for (final s in attrs['abbreviatedTitles'] as List)
+            if (s != null && s.toString().trim().isNotEmpty)
+              s.toString().trim(),
+      ];
       final poster = attrs['posterImage'];
       final coverUrl = poster is Map
           ? (poster['large'] ??
@@ -251,6 +262,7 @@ class KitsuTrackerApiClient {
           service: TrackerServiceId.kitsu,
           remoteId: id,
           title: title,
+          altTitles: altTitles,
           coverUrl: coverUrl,
           totalChapters: (chapters != null && chapters > 0) ? chapters : null,
           mediaType: subtype.isNotEmpty ? subtype : null,

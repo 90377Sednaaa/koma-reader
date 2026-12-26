@@ -134,6 +134,7 @@ class _MigrationSheetState extends State<MigrationSheet> {
 
   int _searchToken = 0;
   int _candidateToken = 0;
+  final Map<String, MigrationSearchResult> _searchCache = {};
 
   void _advanceQueue() {
     _searchToken++;
@@ -162,9 +163,37 @@ class _MigrationSheetState extends State<MigrationSheet> {
     _advanceQueue();
   }
 
-  Future<void> _startSearch(ChapterSource target) async {
+  Future<void> _startSearch(
+    ChapterSource target, {
+    bool forceRefresh = false,
+  }) async {
     final token = ++_searchToken;
     _candidateToken++;
+    final queryText = _searchController.text.trim();
+    final manualQuery = queryText.isNotEmpty &&
+            queryText.toLowerCase() !=
+                _currentOriginEntry.title.trim().toLowerCase()
+        ? queryText
+        : null;
+    final cacheKey =
+        '${_currentOriginEntry.sourceId}:${_currentOriginEntry.key}|${target.id}|${(manualQuery ?? '').toLowerCase()}';
+
+    if (!forceRefresh) {
+      final cached = _searchCache[cacheKey];
+      if (cached != null) {
+        setState(() {
+          _selectedTarget = target;
+          _searching = false;
+          _candidates = cached.candidates;
+          _searchError = cached.candidates.isEmpty ? cached.error : null;
+          _selectedCandidate = null;
+          _targetChapters = null;
+          _migrationResult = null;
+        });
+        return;
+      }
+    }
+
     setState(() {
       _selectedTarget = target;
       _searching = true;
@@ -179,13 +208,19 @@ class _MigrationSheetState extends State<MigrationSheet> {
       final result = await findCandidatesWithStatus(
         origin: _currentOriginEntry,
         targetSource: target,
-        manualQuery: _searchController.text.trim().isNotEmpty &&
-                _searchController.text.trim().toLowerCase() !=
-                    _currentOriginEntry.title.trim().toLowerCase()
-            ? _searchController.text.trim()
-            : null,
+        manualQuery: manualQuery,
+        onPartialResults: (partial) {
+          if (!mounted || token != _searchToken) return;
+          setState(() {
+            _candidates = partial;
+            if (partial.isNotEmpty) _searchError = null;
+          });
+        },
       );
       if (!mounted || token != _searchToken) return;
+      if (result.candidates.isNotEmpty) {
+        _searchCache[cacheKey] = result;
+      }
       setState(() {
         _candidates = result.candidates;
         _searchError = result.candidates.isEmpty ? result.error : null;
@@ -212,17 +247,26 @@ class _MigrationSheetState extends State<MigrationSheet> {
       final catalog = context.read<CatalogProvider>();
       final bookmarks = context.read<BookmarkProvider>();
       final originSource = catalog.sourceFor(_currentOriginEntry.sourceId);
+      final targetSource = _selectedTarget!;
 
-      // Load origin chapters if not already provided
-      List<Chapter> srcChapters = _currentSourceChapters ?? const [];
-      if (srcChapters.isEmpty && originSource != null) {
-        srcChapters = await originSource.chapters(_currentOriginEntry);
+      // Load origin and target chapters in parallel when origin chapters aren't preloaded.
+      final needsOriginChapters =
+          (_currentSourceChapters ?? const []).isEmpty && originSource != null;
+      final List<Chapter> srcChapters;
+      final List<Chapter> tgtChapters;
+      if (needsOriginChapters) {
+        final pair = await Future.wait<List<Chapter>>([
+          originSource.chapters(_currentOriginEntry),
+          targetSource.chapters(candidate.entry),
+        ]);
+        if (!mounted || token != _candidateToken) return;
+        srcChapters = pair[0];
+        tgtChapters = pair[1];
+      } else {
+        srcChapters = _currentSourceChapters ?? const [];
+        tgtChapters = await targetSource.chapters(candidate.entry);
         if (!mounted || token != _candidateToken) return;
       }
-
-      final targetSource = _selectedTarget!;
-      final tgtChapters = await targetSource.chapters(candidate.entry);
-      if (!mounted || token != _candidateToken) return;
 
       final originBookmark = _currentOriginBookmark ??
           bookmarks.progressFor(
@@ -595,7 +639,8 @@ class _MigrationSheetState extends State<MigrationSheet> {
                   prefixIcon: Icon(Icons.search_rounded, color: colors.textMuted, size: 20),
                   suffixIcon: IconButton(
                     icon: Icon(Icons.arrow_forward_rounded, color: colors.primary, size: 20),
-                    onPressed: () => _startSearch(_selectedTarget!),
+                    onPressed: () =>
+                        _startSearch(_selectedTarget!, forceRefresh: true),
                   ),
                   filled: true,
                   fillColor: colors.surface,
@@ -606,7 +651,8 @@ class _MigrationSheetState extends State<MigrationSheet> {
                     borderSide: BorderSide.none,
                   ),
                 ),
-                onSubmitted: (_) => _startSearch(_selectedTarget!),
+                onSubmitted: (_) =>
+                    _startSearch(_selectedTarget!, forceRefresh: true),
               ),
               const SizedBox(height: 10),
             ],
@@ -635,7 +681,7 @@ class _MigrationSheetState extends State<MigrationSheet> {
       );
     }
 
-    if (_searching) {
+    if (_searching && _candidates.isEmpty) {
       return Center(
         child: KomaMorphingLoader(
           size: 36,
@@ -645,7 +691,7 @@ class _MigrationSheetState extends State<MigrationSheet> {
       );
     }
 
-    if (_searchError != null) {
+    if (_searchError != null && _candidates.isEmpty) {
       final canSolveCloudflare = _selectedTarget is MihonSourceAdapter &&
           _searchError!.toLowerCase().contains('cloudflare');
       return Center(
@@ -671,7 +717,7 @@ class _MigrationSheetState extends State<MigrationSheet> {
                           await solveCloudflareForSource(context, target);
                       if (!mounted) return;
                       if (solved) {
-                        await _startSearch(target);
+                        await _startSearch(target, forceRefresh: true);
                       } else {
                         ScaffoldMessenger.of(context).showSnackBar(
                           const SnackBar(
@@ -686,7 +732,8 @@ class _MigrationSheetState extends State<MigrationSheet> {
                     label: const Text('Solve challenge'),
                   ),
                 TextButton(
-                  onPressed: () => _startSearch(_selectedTarget!),
+                  onPressed: () =>
+                      _startSearch(_selectedTarget!, forceRefresh: true),
                   child: const Text('Retry'),
                 ),
               ],
@@ -706,7 +753,22 @@ class _MigrationSheetState extends State<MigrationSheet> {
       );
     }
 
-    return ListView.separated(
+    return Column(
+      children: [
+        if (_searching)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(2),
+              child: LinearProgressIndicator(
+                minHeight: 2.5,
+                backgroundColor: colors.surfaceHigh,
+                valueColor: AlwaysStoppedAnimation(colors.primary),
+              ),
+            ),
+          ),
+        Expanded(
+          child: ListView.separated(
       itemCount: _candidates.length,
       separatorBuilder: (_, _) => const Divider(height: 1, indent: 64),
       itemBuilder: (context, index) {
@@ -769,6 +831,9 @@ class _MigrationSheetState extends State<MigrationSheet> {
           ),
         );
       },
+    ),
+        ),
+      ],
     );
   }
 

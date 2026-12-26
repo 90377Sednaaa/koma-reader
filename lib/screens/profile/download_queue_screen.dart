@@ -171,15 +171,9 @@ class DownloadQueueScreen extends StatelessWidget {
           bodyBuilder: (context, topInset) => TabBarView(
             children: [
               downloads == null
-                  ? Padding(
-                      padding: EdgeInsets.only(top: topInset),
-                      child: _buildEmptyState(context, null),
-                    )
+                  ? _buildEmptyState(context, null, topInset: topInset)
                   : pendingCount == 0
-                      ? Padding(
-                          padding: EdgeInsets.only(top: topInset),
-                          child: _buildEmptyState(context, downloads),
-                        )
+                      ? _buildEmptyState(context, downloads, topInset: topInset)
                       : _buildQueueContent(
                           context,
                           downloads,
@@ -260,53 +254,52 @@ class DownloadQueueScreen extends StatelessWidget {
     );
   }
 
-  Widget _buildEmptyState(BuildContext context, DownloadService? downloads) {
-    return Column(
-      children: [
-        Expanded(
-          child: Center(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 32),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Container(
-                    padding: const EdgeInsets.all(20),
-                    decoration: BoxDecoration(
-                      color: context.komaColors.surface,
-                      shape: BoxShape.circle,
-                    ),
-                    child: Icon(
-                      Icons.download_done_rounded,
-                      size: 48,
-                      color: context.komaColors.textMuted.withValues(alpha: 0.7),
-                    ),
-                  ),
-                  const SizedBox(height: 20),
-                  Text(
-                    'No downloads in queue',
-                    style: TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w700,
-                      color: context.komaColors.textPrimary,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    'Chapters queued for offline reading will appear here.',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontSize: 13,
-                      color: context.komaColors.textMuted,
-                      height: 1.4,
-                    ),
-                  ),
-                ],
+  Widget _buildEmptyState(
+    BuildContext context,
+    DownloadService? downloads, {
+    double topInset = 0,
+  }) {
+    return Align(
+      alignment: const Alignment(0, -0.18),
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(32, topInset * 0.5, 32, 32),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              padding: const EdgeInsets.all(20),
+              decoration: BoxDecoration(
+                color: context.komaColors.surface,
+                shape: BoxShape.circle,
+              ),
+              child: Icon(
+                Icons.download_done_rounded,
+                size: 48,
+                color: context.komaColors.textMuted.withValues(alpha: 0.7),
               ),
             ),
-          ),
+            const SizedBox(height: 20),
+            Text(
+              'No downloads in queue',
+              style: TextStyle(
+                fontSize: 16,
+                fontWeight: FontWeight.w700,
+                color: context.komaColors.textPrimary,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'Chapters queued for offline reading will appear here.',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 13,
+                color: context.komaColors.textMuted,
+                height: 1.4,
+              ),
+            ),
+          ],
         ),
-      ],
+      ),
     );
   }
 
@@ -716,9 +709,10 @@ class _DownloadStorageTab extends StatelessWidget {
           ),
           child: ConstrainedBox(
             constraints: BoxConstraints(minHeight: constraints.maxHeight),
-            child: Center(
+            child: Align(
+              alignment: const Alignment(0, -0.18),
               child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 32),
+                padding: EdgeInsets.fromLTRB(32, topInset * 0.5, 32, 32),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [

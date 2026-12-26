@@ -334,11 +334,19 @@ class _TrackerCard extends StatelessWidget {
     }
 
     final isSyncing = tracker.isSyncing(service);
+    final pushProgress = tracker.libraryPushProgressFor(service);
+    final isPushing = pushProgress != null;
+    final unlinkedCount = tracker.unlinkedLibraryCount(service);
+    final mappedCount = tracker.mappedCountFor(service);
     final report = tracker.reportFor(service);
     final serviceError = tracker.errorFor(service);
     final isProfileDisplay = tracker.effectiveProfileTracker == service;
     final showProfileBadge =
         state == _CardState.connected && isProfileDisplay;
+    final showInlinePushPrompt = state == _CardState.connected &&
+        !isPushing &&
+        mappedCount == 0 &&
+        unlinkedCount > 0;
 
     return Material(
       key: Key('tracker_card_${service.id}'),
@@ -400,13 +408,17 @@ class _TrackerCard extends StatelessWidget {
                     ],
                   ),
                 ),
-                const SizedBox(width: 8),
-                _statusChip(context, state),
+                if (state != _CardState.connected) ...[
+                  const SizedBox(width: 8),
+                  _statusChip(context, state),
+                ],
                 const SizedBox(width: 2),
                 _CardOverflowMenu(
                   service: service,
                   isConnected: state == _CardState.connected,
                   isProfileDisplay: isProfileDisplay,
+                  unlinkedCount: unlinkedCount,
+                  isPushing: isPushing,
                   onSetProfileDisplay: () {
                     tracker.setProfileDisplayTracker(service.id);
                     showKomaToast(
@@ -416,6 +428,10 @@ class _TrackerCard extends StatelessWidget {
                       icon: Icons.person_outline_rounded,
                     );
                   },
+                  onPushLibrary: () => _confirmPushLibrary(
+                    context,
+                    unlinkedCount: unlinkedCount,
+                  ),
                   onDisconnect: () => _confirmDisconnect(context),
                 ),
               ],
@@ -481,7 +497,7 @@ class _TrackerCard extends StatelessWidget {
                         child: FilledButton.icon(
                           key: Key('sync_tracker_${service.id}'),
                           style: _primaryActionStyle(context),
-                          onPressed: isSyncing
+                          onPressed: (isSyncing || isPushing)
                               ? null
                               : () => tracker.syncService(service),
                           icon: isSyncing
@@ -621,6 +637,35 @@ class _TrackerCard extends StatelessWidget {
                 ],
               _CardState.disconnected => const <Widget>[],
             },
+            // Inline bulk library-push progress or prompt for freshly connected
+            // trackers with 0 linked titles.
+            AnimatedSize(
+              duration: const Duration(milliseconds: 220),
+              curve: Curves.easeOutCubic,
+              alignment: Alignment.topCenter,
+              child: isPushing
+                  ? Padding(
+                      padding: const EdgeInsets.only(top: 12),
+                      child: _LibraryPushProgressStrip(
+                        service: service,
+                        progress: pushProgress,
+                        onCancel: () => tracker.cancelLibraryPush(service),
+                      ),
+                    )
+                  : showInlinePushPrompt
+                      ? Padding(
+                          padding: const EdgeInsets.only(top: 12),
+                          child: _LibraryPushPromptRow(
+                            service: service,
+                            unlinkedCount: unlinkedCount,
+                            onTap: () => _confirmPushLibrary(
+                              context,
+                              unlinkedCount: unlinkedCount,
+                            ),
+                          ),
+                        )
+                      : const SizedBox.shrink(),
+            ),
             // Inline per-tracker error notice (non-nested)
             AnimatedSize(
               duration: const Duration(milliseconds: 220),
@@ -775,6 +820,51 @@ class _TrackerCard extends StatelessWidget {
     }
   }
 
+  Future<void> _confirmPushLibrary(
+    BuildContext context, {
+    required int unlinkedCount,
+  }) async {
+    if (unlinkedCount <= 0) return;
+    final confirmed = await showKomaGlassDialog<bool>(
+      context: context,
+      title: 'Push library to ${service.displayName}?',
+      content: Text(
+        'Automatically match and link $unlinkedCount unlinked '
+        '${unlinkedCount == 1 ? 'title' : 'titles'} from your Koma library to '
+        '${service.displayName}, pushing your reading progress, statuses, and ratings.',
+        style: TextStyle(color: context.komaColors.textMuted, fontSize: 14),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context, false),
+          child: Text(
+            'Cancel',
+            style: TextStyle(color: context.komaColors.textMuted),
+          ),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(context, true),
+          child: const Text('Push All'),
+        ),
+      ],
+    );
+    if (confirmed != true || !context.mounted) return;
+    final result =
+        await context.read<TrackerProvider>().syncLibraryToTracker(service);
+    if (!context.mounted) return;
+    final verb = result.cancelled ? 'Paused' : 'Done';
+    final msg = result.linked > 0
+        ? '$verb: linked ${result.linked} of ${result.total} on ${service.displayName}'
+        : '$verb: no matching titles found on ${service.displayName}';
+    showKomaToast(
+      context,
+      message: msg,
+      icon: result.linked > 0
+          ? Icons.check_circle_outline_rounded
+          : Icons.info_outline_rounded,
+    );
+  }
+
   Future<void> _confirmDisconnect(BuildContext context) async {
     final confirmed = await showKomaGlassDialog<bool>(
       context: context,
@@ -808,21 +898,27 @@ class _TrackerCard extends StatelessWidget {
   }
 }
 
-enum _TrackerCardMenuAction { showOnProfile, disconnect }
+enum _TrackerCardMenuAction { showOnProfile, pushLibrary, disconnect }
 
 class _CardOverflowMenu extends StatelessWidget {
   const _CardOverflowMenu({
     required this.service,
     required this.isConnected,
     required this.isProfileDisplay,
+    required this.unlinkedCount,
+    required this.isPushing,
     required this.onSetProfileDisplay,
+    required this.onPushLibrary,
     required this.onDisconnect,
   });
 
   final TrackerServiceId service;
   final bool isConnected;
   final bool isProfileDisplay;
+  final int unlinkedCount;
+  final bool isPushing;
   final VoidCallback onSetProfileDisplay;
+  final VoidCallback onPushLibrary;
   final VoidCallback onDisconnect;
 
   @override
@@ -832,7 +928,7 @@ class _CardOverflowMenu extends StatelessWidget {
       key: Key('tracker_menu_${service.id}'),
       tooltip: 'More options',
       padding: EdgeInsets.zero,
-      constraints: const BoxConstraints(minWidth: 190),
+      constraints: const BoxConstraints(minWidth: 210),
       icon: Icon(
         Icons.more_vert_rounded,
         size: 20,
@@ -849,6 +945,8 @@ class _CardOverflowMenu extends StatelessWidget {
         switch (action) {
           case _TrackerCardMenuAction.showOnProfile:
             onSetProfileDisplay();
+          case _TrackerCardMenuAction.pushLibrary:
+            onPushLibrary();
           case _TrackerCardMenuAction.disconnect:
             onDisconnect();
         }
@@ -880,6 +978,30 @@ class _CardOverflowMenu extends StatelessWidget {
               ],
             ),
           ),
+        if (isConnected && unlinkedCount > 0)
+          PopupMenuItem<_TrackerCardMenuAction>(
+            key: Key('push_library_menu_${service.id}'),
+            value: _TrackerCardMenuAction.pushLibrary,
+            enabled: !isPushing,
+            child: Row(
+              children: [
+                Icon(
+                  Icons.upload_rounded,
+                  size: 18,
+                  color: isPushing ? koma.textMuted : koma.textPrimary,
+                ),
+                const SizedBox(width: 10),
+                Text(
+                  'Push library ($unlinkedCount)',
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w600,
+                    color: isPushing ? koma.textMuted : koma.textPrimary,
+                  ),
+                ),
+              ],
+            ),
+          ),
         PopupMenuItem<_TrackerCardMenuAction>(
           key: Key('disconnect_tracker_${service.id}'),
           value: _TrackerCardMenuAction.disconnect,
@@ -903,6 +1025,175 @@ class _CardOverflowMenu extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+}
+
+class _LibraryPushPromptRow extends StatelessWidget {
+  const _LibraryPushPromptRow({
+    required this.service,
+    required this.unlinkedCount,
+    required this.onTap,
+  });
+
+  final TrackerServiceId service;
+  final int unlinkedCount;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final koma = context.komaColors;
+    final titleNoun = unlinkedCount == 1 ? 'title' : 'titles';
+    return Material(
+      key: Key('push_library_prompt_${service.id}'),
+      color: koma.surfaceHigh,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: BorderSide(
+          color: context.komaHairline(Colors.white.withValues(alpha: 0.08)),
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          child: Row(
+            children: [
+              Icon(
+                Icons.upload_rounded,
+                size: 18,
+                color: koma.textPrimary,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Push $unlinkedCount library $titleNoun',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: koma.textPrimary,
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 1),
+                    Text(
+                      'Auto-link & sync Koma library to ${service.displayName}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: koma.textMuted,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              Icon(
+                Icons.chevron_right_rounded,
+                size: 18,
+                color: koma.textMuted,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _LibraryPushProgressStrip extends StatelessWidget {
+  const _LibraryPushProgressStrip({
+    required this.service,
+    required this.progress,
+    required this.onCancel,
+  });
+
+  final TrackerServiceId service;
+  final LibraryPushProgress progress;
+  final VoidCallback onCancel;
+
+  @override
+  Widget build(BuildContext context) {
+    final koma = context.komaColors;
+    return Container(
+      key: Key('push_library_progress_${service.id}'),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      decoration: BoxDecoration(
+        color: koma.surfaceHigh,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: context.komaHairline(Colors.white.withValues(alpha: 0.08)),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  progress.cancelled
+                      ? 'Stopping...'
+                      : 'Pushing library (${progress.processed}/${progress.total})',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: koma.textPrimary,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              GestureDetector(
+                onTap: progress.cancelled ? null : onCancel,
+                behavior: HitTestBehavior.opaque,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                  child: Text(
+                    'Cancel',
+                    style: TextStyle(
+                      color: progress.cancelled
+                          ? koma.textMuted
+                          : AppColors.danger,
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(999),
+            child: LinearProgressIndicator(
+              value: progress.fraction > 0 ? progress.fraction : null,
+              minHeight: 4,
+              backgroundColor: koma.surface,
+              valueColor: AlwaysStoppedAnimation<Color>(koma.primary),
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            progress.currentTitle.isNotEmpty
+                ? '${progress.linked} linked · ${progress.currentTitle}'
+                : '${progress.linked} linked',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: koma.textMuted,
+              fontSize: 11.5,
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
@@ -1093,16 +1384,18 @@ class _SyncStatCell extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 2),
-          Text(
-            stat.label,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              color: colors.textMuted,
-              fontSize: 10.5,
-              fontWeight: FontWeight.w600,
-              height: 1.2,
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              stat.label,
+              maxLines: 1,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: colors.textMuted,
+                fontSize: 10.5,
+                fontWeight: FontWeight.w600,
+                height: 1.2,
+              ),
             ),
           ),
         ],

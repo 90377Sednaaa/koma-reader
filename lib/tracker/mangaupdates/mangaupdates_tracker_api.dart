@@ -240,9 +240,10 @@ class MangaUpdatesTrackerApiClient {
           final record = raw['record'] is Map ? raw['record'] as Map : raw;
           final series = record['series'] is Map
               ? record['series'] as Map
-              : const {};
+              : record;
           final seriesId = (series['id'] as num?)?.toInt() ??
-              int.tryParse('${series['id']}') ??
+              (series['series_id'] as num?)?.toInt() ??
+              int.tryParse('${series['id'] ?? series['series_id']}') ??
               0;
           final title = (series['title'] ?? '').toString().trim();
           if (seriesId <= 0 || title.isEmpty || !seenSeriesIds.add(seriesId)) {
@@ -252,17 +253,21 @@ class MangaUpdatesTrackerApiClient {
           final urlObj = image['url'] is Map ? image['url'] as Map : const {};
           final coverUrl =
               (urlObj['original'] ?? urlObj['thumb'] ?? '').toString().trim();
-          final statusObj =
-              record['status'] is Map ? record['status'] as Map : const {};
-          final chapter = (statusObj['chapter'] as num?)?.toInt() ?? 0;
-          final volume = (statusObj['volume'] as num?)?.toInt() ?? 0;
-          final timeAdded = record['time_added'] is Map
-              ? record['time_added'] as Map
-              : const {};
+          final rawStatusObj = record['status'] ?? raw['status'];
+          final statusObj = rawStatusObj is Map ? rawStatusObj : const {};
+          final chapter = (statusObj['chapter'] as num?)?.toInt() ??
+              int.tryParse('${statusObj['chapter']}') ??
+              0;
+          final volume = (statusObj['volume'] as num?)?.toInt() ??
+              int.tryParse('${statusObj['volume']}') ??
+              0;
+          final rawTimeAdded = record['time_added'] ?? raw['time_added'];
+          final timeAdded = rawTimeAdded is Map ? rawTimeAdded : const {};
           final tsSeconds = (timeAdded['timestamp'] as num?)?.toInt() ?? 0;
           final updatedAt = tsSeconds > 0
               ? DateTime.fromMillisecondsSinceEpoch(tsSeconds * 1000, isUtc: true)
-              : DateTime.fromMillisecondsSinceEpoch(0);
+              : (DateTime.tryParse('$rawTimeAdded') ??
+                  DateTime.fromMillisecondsSinceEpoch(0));
 
           out.add(
             AniListMediaListEntry(

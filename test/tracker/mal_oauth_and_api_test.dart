@@ -169,4 +169,33 @@ void main() {
       throwsA(isA<MalTrackerAuthException>()),
     );
   });
+
+  test('fetchPublicAvatar resolves Jikan v4 user webp/jpg avatar best-effort',
+      () async {
+    final mock = MockClient((request) async {
+      if (request.url.host == 'api.jikan.moe' &&
+          request.url.path == '/v4/users/Lelean2004') {
+        return http.Response(
+          jsonEncode({
+            'data': {
+              'username': 'Lelean2004',
+              'images': {
+                'jpg': {'image_url': 'https://cdn.myanimelist.net/u.jpg'},
+                'webp': {'image_url': 'https://cdn.myanimelist.net/u.webp'},
+              },
+            },
+          }),
+          200,
+        );
+      }
+      return http.Response('{}', 404);
+    });
+
+    final client = MalTrackerApiClient(client: mock);
+    expect(
+      await client.fetchPublicAvatar('Lelean2004'),
+      'https://cdn.myanimelist.net/u.webp',
+    );
+    expect(await client.fetchPublicAvatar('MissingUser'), '');
+  });
 }

@@ -84,6 +84,12 @@ List<String> buildSearchQueries(
     }
   }
 
+  final cleanedPrimary = _stripEditionSuffix(origin.title);
+  if (cleanedPrimary.isNotEmpty &&
+      cleanedPrimary.toLowerCase() !=
+          foldTypographicPunctuation(origin.title).trim().toLowerCase()) {
+    add(cleanedPrimary);
+  }
   add(origin.title);
   for (final stripped in _subtitleStrippedVariants(origin.title)) {
     add(stripped);
@@ -159,142 +165,23 @@ Future<List<MigrationCandidate>> findCandidates({
   return result.candidates;
 }
 
-Future<MigrationSearchResult> findCandidatesWithStatus({
-  required SourceEntry origin,
-  required ChapterSource targetSource,
-  String? manualQuery,
-  String? romajiFallback,
-  List<String>? extraAltTitles,
-}) async {
-  String? resolvedRomaji = romajiFallback;
-  final resolvedAlts = extraAltTitles?.toList() ?? <String>[];
-  final isManual = manualQuery != null &&
-      manualQuery.trim().isNotEmpty &&
-      manualQuery.trim().toLowerCase() != origin.title.trim().toLowerCase();
+final RegExp _migrationEditionSuffixRe = RegExp(
+  r'\s*[\(\[](?:official|colored|colour|digital|color|webtoon|manga|manhwa|manhua|full\s*color|hq|raw|uncensored)[^\)\]]*[\)\]]',
+  caseSensitive: false,
+);
 
-  if (!isManual && resolvedRomaji == null && origin.altTitles.isEmpty) {
-    // Check instant local metadata cache first before any network detour.
-    final cachedMeta =
-        MangaMetadataService.instance.getCached(origin.sourceId, origin.key);
-    if (cachedMeta != null && cachedMeta.id > 0) {
-      if (cachedMeta.titleRomaji.isNotEmpty &&
-          cachedMeta.titleRomaji.toLowerCase() != origin.title.toLowerCase()) {
-        resolvedRomaji = cachedMeta.titleRomaji;
-      }
-      for (final t in [
-        cachedMeta.titleEnglish,
-        cachedMeta.titleRomaji,
-        cachedMeta.titleNative,
-        ...cachedMeta.synonyms,
-      ]) {
-        if (t.isNotEmpty &&
-            t.toLowerCase() != origin.title.toLowerCase() &&
-            !resolvedAlts.contains(t)) {
-          resolvedAlts.add(t);
-        }
-      }
-    } else {
-      try {
-        final mediaList = await AniListApiClient.shared
-            .searchMedia(query: foldTypographicPunctuation(origin.title))
-            .timeout(const Duration(seconds: 2));
-        if (mediaList.isNotEmpty) {
-          final media = mediaList.first;
-          if (media.titleRomaji.isNotEmpty &&
-              media.titleRomaji.toLowerCase() != origin.title.toLowerCase()) {
-            resolvedRomaji = media.titleRomaji;
-          }
-          for (final t in media.searchableTitles) {
-            if (t.toLowerCase() != origin.title.toLowerCase() &&
-                !resolvedAlts.contains(t)) {
-              resolvedAlts.add(t);
-            }
-          }
-        }
-      } catch (_) {}
-    }
-  }
+String _stripEditionSuffix(String title) => title
+    .replaceAll(_migrationEditionSuffixRe, ' ')
+    .replaceAll(RegExp(r'\s+'), ' ')
+    .trim();
 
-  final queries = isManual
-      ? [manualQuery.trim()]
-      : buildSearchQueries(
-          origin,
-          romajiFallback: resolvedRomaji,
-          extraAltTitles: resolvedAlts,
-        ).take(8).toList(growable: false);
-
-  final originCluster = TitleCluster([
-    origin.title,
-    ?resolvedRomaji,
-    ...origin.altTitles,
-    ...resolvedAlts,
-  ]);
-  final alId = origin.externalIds['al'];
-
-  final seenKeys = <String>{};
-  final candidateEntries = <SourceEntry>[];
-  String? lastSourceError;
-  var foundExactOrId = false;
-
-  Future<List<SourceEntry>> runSearchWithTitleCaseRetry(String q) async {
-    var page = await targetSource.searchPage(q, page: 1);
-    final err = targetSource.lastError;
-    if (page.entries.isEmpty && err != null && err.trim().isNotEmpty) {
-      lastSourceError = err;
-    }
-    if (page.entries.isEmpty && q.trim().isNotEmpty) {
-      final titleCase = _toTitleCase(q.trim());
-      if (titleCase != q.trim()) {
-        final retry = await targetSource.searchPage(titleCase, page: 1);
-        final retryErr = targetSource.lastError;
-        if (retry.entries.isNotEmpty) {
-          page = retry;
-          lastSourceError = null;
-        } else if (retryErr != null && retryErr.trim().isNotEmpty) {
-          lastSourceError = retryErr;
-        }
-      }
-    } else if (page.entries.isNotEmpty) {
-      lastSourceError = null;
-    }
-    return page.entries;
-  }
-
-  for (final q in queries) {
-    try {
-      final hits = await runSearchWithTitleCaseRetry(q);
-      for (final hit in hits) {
-        if (hit.key.isNotEmpty && seenKeys.add(hit.key)) {
-          candidateEntries.add(hit);
-          if ((alId != null &&
-                  alId.isNotEmpty &&
-                  hit.externalIds['al'] == alId) ||
-              originCluster.normalizedMatches(
-                TitleCluster([hit.title, ...hit.altTitles]),
-              )) {
-            foundExactOrId = true;
-          }
-        }
-      }
-    } catch (e) {
-      lastSourceError ??= e.toString().replaceFirst('Exception: ', '');
-    }
-    if (!isManual && foundExactOrId) {
-      break;
-    }
-  }
-
-  if (candidateEntries.isEmpty &&
-      lastSourceError != null &&
-      lastSourceError!.trim().isNotEmpty) {
-    return MigrationSearchResult(candidates: const [], error: lastSourceError);
-  }
-
-  final List<SourceEntry> enrichedCandidates = candidateEntries;
-
+List<MigrationCandidate> _rankMigrationCandidates({
+  required List<SourceEntry> entries,
+  required TitleCluster originCluster,
+  required String? alId,
+}) {
   final results = <MigrationCandidate>[];
-
-  for (final candidate in enrichedCandidates) {
+  for (final candidate in entries) {
     if (alId != null &&
         alId.isNotEmpty &&
         candidate.externalIds['al'] == alId) {
@@ -306,8 +193,11 @@ Future<MigrationSearchResult> findCandidatesWithStatus({
       continue;
     }
 
-    final candidateCluster =
-        TitleCluster([candidate.title, ...candidate.altTitles]);
+    final candidateCluster = TitleCluster([
+      candidate.title,
+      _stripEditionSuffix(candidate.title),
+      for (final alt in candidate.altTitles) ...[alt, _stripEditionSuffix(alt)],
+    ]);
 
     if (originCluster.normalizedMatches(candidateCluster)) {
       results.add(MigrationCandidate(
@@ -339,8 +229,215 @@ Future<MigrationSearchResult> findCandidatesWithStatus({
     if (rankCmp != 0) return rankCmp;
     return b.score.compareTo(a.score);
   });
+  return results;
+}
 
-  return MigrationSearchResult(candidates: results);
+Future<MigrationSearchResult> findCandidatesWithStatus({
+  required SourceEntry origin,
+  required ChapterSource targetSource,
+  String? manualQuery,
+  String? romajiFallback,
+  List<String>? extraAltTitles,
+  void Function(List<MigrationCandidate> partial)? onPartialResults,
+}) async {
+  String? resolvedRomaji = romajiFallback;
+  final resolvedAlts = extraAltTitles?.toList() ?? <String>[];
+  final isManual = manualQuery != null &&
+      manualQuery.trim().isNotEmpty &&
+      manualQuery.trim().toLowerCase() != origin.title.trim().toLowerCase();
+
+  // Check instant local metadata cache (0ms) before querying the source;
+  // never stall Query #1 on a network AniList lookup.
+  var hasCachedMeta = false;
+  if (!isManual && resolvedRomaji == null && origin.altTitles.isEmpty) {
+    final cachedMeta =
+        MangaMetadataService.instance.getCached(origin.sourceId, origin.key);
+    if (cachedMeta != null && cachedMeta.id > 0) {
+      hasCachedMeta = true;
+      if (cachedMeta.titleRomaji.isNotEmpty &&
+          cachedMeta.titleRomaji.toLowerCase() != origin.title.toLowerCase()) {
+        resolvedRomaji = cachedMeta.titleRomaji;
+      }
+      for (final t in [
+        cachedMeta.titleEnglish,
+        cachedMeta.titleRomaji,
+        cachedMeta.titleNative,
+        ...cachedMeta.synonyms,
+      ]) {
+        if (t.isNotEmpty &&
+            t.toLowerCase() != origin.title.toLowerCase() &&
+            !resolvedAlts.contains(t)) {
+          resolvedAlts.add(t);
+        }
+      }
+    }
+  }
+
+  final alId = origin.externalIds['al'];
+  final seenKeys = <String>{};
+  final candidateEntries = <SourceEntry>[];
+  final triedQueries = <String>{};
+  String? lastSourceError;
+
+  TitleCluster buildOriginCluster() {
+    final romaji = resolvedRomaji;
+    return TitleCluster([
+      origin.title,
+      _stripEditionSuffix(origin.title),
+      if (romaji != null) ...[
+        romaji,
+        _stripEditionSuffix(romaji),
+      ],
+      for (final alt in origin.altTitles) ...[alt, _stripEditionSuffix(alt)],
+      for (final alt in resolvedAlts) ...[alt, _stripEditionSuffix(alt)],
+    ]);
+  }
+
+  var originCluster = buildOriginCluster();
+
+  bool hasStrongMatch(List<MigrationCandidate> ranked) {
+    if (ranked.isEmpty) return false;
+    final top = ranked.first;
+    return top.tier == MatchTier.idLink ||
+        top.tier == MatchTier.exactTitle ||
+        (top.tier == MatchTier.fuzzy && top.score >= 0.80);
+  }
+
+  Future<List<SourceEntry>> runSearch(String q) async {
+    var page = await targetSource.searchPage(q, page: 1);
+    final err = targetSource.lastError;
+    if (page.entries.isEmpty && err != null && err.trim().isNotEmpty) {
+      lastSourceError = err;
+    }
+    // Only retry TitleCase when the query was uniform case and returned empty
+    // with no source error — avoids redundant 2x round-trips on normal titles.
+    if (page.entries.isEmpty &&
+        (err == null || err.trim().isEmpty) &&
+        q.trim().isNotEmpty) {
+      final trimmed = q.trim();
+      final isUniformCase =
+          trimmed == trimmed.toLowerCase() || trimmed == trimmed.toUpperCase();
+      if (isUniformCase) {
+        final titleCase = _toTitleCase(trimmed);
+        if (titleCase != trimmed) {
+          final retry = await targetSource.searchPage(titleCase, page: 1);
+          final retryErr = targetSource.lastError;
+          if (retry.entries.isNotEmpty) {
+            page = retry;
+            lastSourceError = null;
+          } else if (retryErr != null && retryErr.trim().isNotEmpty) {
+            lastSourceError = retryErr;
+          }
+        }
+      }
+    } else if (page.entries.isNotEmpty) {
+      lastSourceError = null;
+    }
+    return page.entries;
+  }
+
+  Future<List<MigrationCandidate>> runQueryBatch(
+    Iterable<String> batch, {
+    required int maxCount,
+  }) async {
+    var ran = 0;
+    var ranked = const <MigrationCandidate>[];
+    for (final q in batch) {
+      if (ran >= maxCount) break;
+      final normKey = q.trim().toLowerCase();
+      if (normKey.isEmpty || !triedQueries.add(normKey)) continue;
+      ran++;
+      try {
+        final hits = await runSearch(q);
+        var addedAny = false;
+        for (final hit in hits) {
+          if (hit.key.isNotEmpty && seenKeys.add(hit.key)) {
+            candidateEntries.add(hit);
+            addedAny = true;
+          }
+        }
+        if (addedAny) {
+          ranked = _rankMigrationCandidates(
+            entries: candidateEntries,
+            originCluster: originCluster,
+            alId: alId,
+          );
+          onPartialResults?.call(ranked);
+          if (!isManual && hasStrongMatch(ranked)) {
+            return ranked;
+          }
+        }
+      } catch (e) {
+        lastSourceError ??= e.toString().replaceFirst('Exception: ', '');
+      }
+    }
+    return ranked.isNotEmpty
+        ? ranked
+        : _rankMigrationCandidates(
+            entries: candidateEntries,
+            originCluster: originCluster,
+            alId: alId,
+          );
+  }
+
+  // Phase 1: Immediately query the target source with the primary title +
+  // local fallbacks (up to 4 queries, stopping immediately on a strong match).
+  final initialQueries = isManual
+      ? [manualQuery.trim()]
+      : buildSearchQueries(
+          origin,
+          romajiFallback: resolvedRomaji,
+          extraAltTitles: resolvedAlts,
+        );
+
+  var ranked = await runQueryBatch(
+    initialQueries,
+    maxCount: isManual ? 1 : 4,
+  );
+
+  // Phase 2 (lazy): Only consult AniList for alternate Romaji/English titles
+  // when Phase 1 found no strong match AND no local metadata was cached.
+  if (!isManual &&
+      !hasStrongMatch(ranked) &&
+      !hasCachedMeta &&
+      resolvedRomaji == null &&
+      origin.altTitles.isEmpty) {
+    try {
+      final mediaList = await AniListApiClient.shared
+          .searchMedia(query: foldTypographicPunctuation(origin.title))
+          .timeout(const Duration(milliseconds: 1500));
+      if (mediaList.isNotEmpty) {
+        final media = mediaList.first;
+        if (media.titleRomaji.isNotEmpty &&
+            media.titleRomaji.toLowerCase() != origin.title.toLowerCase()) {
+          resolvedRomaji = media.titleRomaji;
+        }
+        for (final t in media.searchableTitles) {
+          if (t.toLowerCase() != origin.title.toLowerCase() &&
+              !resolvedAlts.contains(t)) {
+            resolvedAlts.add(t);
+          }
+        }
+        originCluster = buildOriginCluster();
+        if (resolvedRomaji != null || resolvedAlts.isNotEmpty) {
+          final altQueries = buildSearchQueries(
+            origin,
+            romajiFallback: resolvedRomaji,
+            extraAltTitles: resolvedAlts,
+          );
+          ranked = await runQueryBatch(altQueries, maxCount: 2);
+        }
+      }
+    } catch (_) {}
+  }
+
+  if (candidateEntries.isEmpty &&
+      lastSourceError != null &&
+      lastSourceError!.trim().isNotEmpty) {
+    return MigrationSearchResult(candidates: const [], error: lastSourceError);
+  }
+
+  return MigrationSearchResult(candidates: ranked);
 }
 
 class ChapterMigrationResult {

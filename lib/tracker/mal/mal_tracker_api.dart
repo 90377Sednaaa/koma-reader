@@ -199,11 +199,45 @@ class MalTrackerApiClient {
       Uri.parse('$apiBaseUrl/users/@me?fields=id,name,picture'),
       accessToken: accessToken,
     );
+    final username = decoded['name']?.toString() ?? '';
+    var avatarUrl = decoded['picture']?.toString().trim() ?? '';
+    if (avatarUrl.isEmpty && username.isNotEmpty && _clientOverride == null) {
+      avatarUrl = await fetchPublicAvatar(username);
+    }
     return MalViewer(
       id: (decoded['id'] as num?)?.toInt() ?? 0,
-      username: decoded['name']?.toString() ?? '',
-      avatarUrl: decoded['picture']?.toString() ?? '',
+      username: username,
+      avatarUrl: avatarUrl,
     );
+  }
+
+  /// Best-effort public avatar lookup via Jikan v4 because MyAnimeList API v2
+  /// `/users/@me` omits profile pictures. Never throws; returns `''` on miss.
+  Future<String> fetchPublicAvatar(String username) async {
+    final clean = username.trim();
+    if (clean.isEmpty) return '';
+    try {
+      final response = await _client
+          .get(
+            Uri.parse(
+              'https://api.jikan.moe/v4/users/${Uri.encodeComponent(clean)}',
+            ),
+            headers: const {'Accept': 'application/json'},
+          )
+          .timeout(const Duration(seconds: 4));
+      if (response.statusCode < 200 || response.statusCode >= 300) return '';
+      final decoded = jsonDecode(response.body);
+      if (decoded is! Map) return '';
+      final data = decoded['data'];
+      if (data is! Map) return '';
+      final images = data['images'];
+      if (images is! Map) return '';
+      final webp = images['webp'] is Map ? images['webp'] as Map : const {};
+      final jpg = images['jpg'] is Map ? images['jpg'] as Map : const {};
+      return (webp['image_url'] ?? jpg['image_url'] ?? '').toString().trim();
+    } catch (_) {
+      return '';
+    }
   }
 
   Future<List<TrackerSearchResult>> searchManga({
@@ -215,7 +249,7 @@ class MalTrackerApiClient {
       'GET',
       Uri.parse(
         '$apiBaseUrl/manga?q=$encoded&limit=8'
-        '&fields=id,title,main_picture,num_chapters,media_type,status',
+        '&fields=id,title,alternative_titles,main_picture,num_chapters,media_type,status',
       ),
       accessToken: accessToken,
     );
@@ -232,6 +266,19 @@ class MalTrackerApiClient {
       final id = (node['id'] as num?)?.toInt() ?? 0;
       final title = (node['title'] ?? '').toString().trim();
       if (id <= 0 || title.isEmpty) continue;
+      final alt = node['alternative_titles'] is Map
+          ? node['alternative_titles'] as Map
+          : const {};
+      final altTitles = <String>[
+        if ((alt['en'] ?? '').toString().trim().isNotEmpty)
+          alt['en'].toString().trim(),
+        if ((alt['ja'] ?? '').toString().trim().isNotEmpty)
+          alt['ja'].toString().trim(),
+        if (alt['synonyms'] is List)
+          for (final s in alt['synonyms'] as List)
+            if (s != null && s.toString().trim().isNotEmpty)
+              s.toString().trim(),
+      ];
       final pic = node['main_picture'];
       final coverUrl = pic is Map
           ? (pic['large'] ?? pic['medium'] ?? '').toString().trim()
@@ -242,6 +289,7 @@ class MalTrackerApiClient {
           service: TrackerServiceId.mal,
           remoteId: id,
           title: title,
+          altTitles: altTitles,
           coverUrl: coverUrl,
           totalChapters: (chapters != null && chapters > 0) ? chapters : null,
           mediaType: mediaType.isNotEmpty ? mediaType : null,
@@ -280,7 +328,9 @@ class MalTrackerApiClient {
           if (raw is! Map) continue;
           final node = raw['node'];
           if (node is! Map) continue;
-          final mangaId = (node['id'] as num?)?.toInt() ?? 0;
+          final mangaId = (node['id'] as num?)?.toInt() ??
+              int.tryParse('${node['id']}') ??
+              0;
           final title = (node['title'] ?? '').toString().trim();
           if (mangaId <= 0 || title.isEmpty || !seenIds.add(mangaId)) continue;
 
@@ -303,18 +353,22 @@ class MalTrackerApiClient {
           final totalChaptersRaw = (node['num_chapters'] as num?)?.toInt();
           final totalVolumesRaw = (node['num_volumes'] as num?)?.toInt();
 
-          final ls = raw['list_status'] is Map
-              ? raw['list_status'] as Map
-              : const {};
+          final rawLs = raw['list_status'] ?? node['my_list_status'];
+          final ls = rawLs is Map ? rawLs : const {};
           final isRereading = ls['is_rereading'] == true;
           final rawStatus = ls['status']?.toString();
           final status = isRereading &&
                   (rawStatus == null || rawStatus == 'reading')
               ? TrackerStatus.repeating
               : trackerStatusFromMal(rawStatus);
-          final progress = (ls['num_chapters_read'] as num?)?.toInt() ?? 0;
+          final progress =
+              ((ls['num_chapters_read'] ?? ls['chapters_read']) as num?)
+                      ?.toInt() ??
+                  0;
           final progressVolumes =
-              (ls['num_volumes_read'] as num?)?.toInt() ?? 0;
+              ((ls['num_volumes_read'] ?? ls['volumes_read']) as num?)
+                      ?.toInt() ??
+                  0;
           final score10 = (ls['score'] as num?)?.toInt() ?? 0;
           final startedAt = DateTime.tryParse(
             (ls['start_date'] ?? '').toString(),

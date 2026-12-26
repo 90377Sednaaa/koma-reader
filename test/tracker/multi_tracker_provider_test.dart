@@ -1012,4 +1012,149 @@ void main() {
     await provider.disconnectService(TrackerServiceId.kitsu);
     expect(provider.effectiveProfileTracker, TrackerServiceId.anilist);
   });
+
+  test('syncLibraryToTracker bulk-links unlinked bookmarks via malId, remote match, and search', () async {
+    final pushedMalIds = <int>[];
+    final searchedQueries = <String>[];
+    final malMock = MockClient((req) async {
+      if (req.url.path == '/v1/oauth2/token') {
+        return http.Response(
+          jsonEncode({'access_token': 'mal_tok', 'refresh_token': 'mal_ref'}),
+          200,
+        );
+      }
+      if (req.url.path == '/v2/users/@me') {
+        return http.Response(jsonEncode({'id': 9, 'name': 'Lelean2004'}), 200);
+      }
+      if (req.url.path == '/v2/users/@me/mangalist') {
+        return http.Response(
+          jsonEncode({
+            'data': [
+              {
+                'node': {
+                  'id': 333,
+                  'title': 'Sousou no Frieren',
+                  'alternative_titles': {
+                    'en': 'Frieren: Beyond Journey\'s End',
+                    'synonyms': ['Frieren'],
+                  },
+                },
+                'list_status': {'status': 'reading', 'num_chapters_read': 5},
+              },
+            ],
+          }),
+          200,
+        );
+      }
+      if (req.url.path == '/v2/manga') {
+        final q = req.url.queryParameters['q'] ?? '';
+        searchedQueries.add(q);
+        if (q == 'Solo Leveling') {
+          return http.Response(
+            jsonEncode({
+              'data': [
+                {
+                  'node': {
+                    'id': 121496,
+                    'title': 'Ore dake Level Up na Ken',
+                    'alternative_titles': {
+                      'en': 'Solo Leveling',
+                      'synonyms': [],
+                    },
+                    'media_type': 'manhwa',
+                  },
+                },
+              ],
+            }),
+            200,
+          );
+        }
+        return http.Response(jsonEncode({'data': []}), 200);
+      }
+      if (req.url.path.endsWith('/my_list_status') && req.method == 'PATCH') {
+        final segs = req.url.pathSegments;
+        final id = int.tryParse(segs[segs.length - 2]) ?? 0;
+        if (id > 0) pushedMalIds.add(id);
+        return http.Response('{}', 200);
+      }
+      if (req.url.path.startsWith('/v2/manga/')) {
+        return http.Response(jsonEncode({'id': 1, 'title': 'x'}), 200);
+      }
+      return http.Response('{}', 200);
+    });
+
+    final tokenMap = <String, String>{};
+    final settings = TrackerSettingsStore();
+    await settings.load();
+    final bookmarks = BookmarkProvider(
+      uid: 'u',
+      store: _FakeBookmarkStore(),
+      localProgress: LocalProgressStore(),
+    );
+    addTearDown(bookmarks.dispose);
+
+    // 1) Direct malId fast path (0 searches)
+    await bookmarks.toggleEntry(
+      key: 'ext:berserk',
+      sourceId: 'ext',
+      sourceKey: 'berserk',
+      title: 'Berserk',
+      coverUrl: '',
+      malId: 2,
+    );
+    // 2) Already on remote MAL list via alternative title (0 searches)
+    await bookmarks.toggleEntry(
+      key: 'ext:frieren',
+      sourceId: 'ext',
+      sourceKey: 'frieren',
+      title: 'Frieren',
+      coverUrl: '',
+    );
+    // 3) Edition-tagged title matched via search + alternative_titles
+    await bookmarks.toggleEntry(
+      key: 'ext:sl',
+      sourceId: 'ext',
+      sourceKey: 'sl',
+      title: 'Solo Leveling (Official)',
+      coverUrl: '',
+    );
+
+    final catalog = CatalogProvider(chapterSources: [_StubSource()]);
+    addTearDown(catalog.dispose);
+    final provider = TrackerProvider(
+      uid: 'u',
+      catalog: catalog,
+      bookmarks: bookmarks,
+      malApi: MalTrackerApiClient(client: malMock),
+      repository: _MemRepo(),
+      tokenStore: TrackerTokenStore(
+        read: (k) async => tokenMap[k],
+        write: (k, v) async => v == null ? tokenMap.remove(k) : tokenMap[k] = v,
+        delete: (k) async => tokenMap.remove(k),
+      ),
+      settings: settings,
+    );
+    addTearDown(provider.dispose);
+
+    expect(
+      await provider.connectMal(code: 'c', codeVerifier: 'v', clientId: 'id'),
+      isTrue,
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+
+    expect(provider.unlinkedLibraryCount(TrackerServiceId.mal), 3);
+
+    final result = await provider.syncLibraryToTracker(TrackerServiceId.mal);
+    expect(result.total, 3);
+    expect(result.processed, 3);
+    expect(result.linked, 3);
+    expect(result.skipped, 0);
+    expect(result.cancelled, isFalse);
+
+    // Only Solo Leveling needed a search query (stripped of "(Official)")!
+    expect(searchedQueries, ['Solo Leveling']);
+    expect(pushedMalIds, containsAll([2, 333, 121496]));
+    expect(provider.unlinkedLibraryCount(TrackerServiceId.mal), 0);
+    expect(provider.mappedCountFor(TrackerServiceId.mal), 3);
+  });
 }

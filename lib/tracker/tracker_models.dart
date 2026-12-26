@@ -15,6 +15,7 @@ class TrackerSearchResult {
     required this.service,
     required this.remoteId,
     required this.title,
+    this.altTitles = const [],
     this.coverUrl = '',
     this.totalChapters,
     this.mediaType,
@@ -24,10 +25,35 @@ class TrackerSearchResult {
   final TrackerServiceId service;
   final int remoteId;
   final String title;
+  final List<String> altTitles;
   final String coverUrl;
   final int? totalChapters;
   final String? mediaType;
   final String? status;
+}
+
+/// Live progress snapshot for pushing unlinked local library titles to a
+/// connected tracker ([TrackerProvider.syncLibraryToTracker]).
+class LibraryPushProgress {
+  const LibraryPushProgress({
+    required this.service,
+    required this.total,
+    required this.processed,
+    required this.linked,
+    required this.skipped,
+    this.currentTitle = '',
+    this.cancelled = false,
+  });
+
+  final TrackerServiceId service;
+  final int total;
+  final int processed;
+  final int linked;
+  final int skipped;
+  final String currentTitle;
+  final bool cancelled;
+
+  double get fraction => total <= 0 ? 0 : (processed / total).clamp(0.0, 1.0);
 }
 
 enum TrackerConnectionState { connected, reconnectNeeded, error }

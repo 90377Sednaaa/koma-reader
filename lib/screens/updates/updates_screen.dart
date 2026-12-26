@@ -1084,9 +1084,15 @@ class _EmptyUpdates extends StatelessWidget {
           physics: const AlwaysScrollableScrollPhysics(),
           child: ConstrainedBox(
             constraints: BoxConstraints(minHeight: constraints.maxHeight),
-            child: Center(
+            child: Align(
+              alignment: const Alignment(0, -0.22),
               child: Padding(
-                padding: const EdgeInsets.all(40),
+                padding: EdgeInsets.fromLTRB(
+                  40,
+                  16,
+                  40,
+                  MediaQuery.paddingOf(context).bottom + kShellBottomClearance + 24,
+                ),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
@@ -1163,9 +1169,15 @@ class _CheckingViewState extends State<_CheckingView> {
           physics: const AlwaysScrollableScrollPhysics(),
           child: ConstrainedBox(
             constraints: BoxConstraints(minHeight: constraints.maxHeight),
-            child: Center(
+            child: Align(
+              alignment: const Alignment(0, -0.22),
               child: Padding(
-                padding: const EdgeInsets.fromLTRB(40, 24, 40, 64),
+                padding: EdgeInsets.fromLTRB(
+                  40,
+                  16,
+                  40,
+                  MediaQuery.paddingOf(context).bottom + kShellBottomClearance + 24,
+                ),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [

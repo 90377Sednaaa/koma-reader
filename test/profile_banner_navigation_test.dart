@@ -110,7 +110,7 @@ void main() {
     expect(find.byType(IntegrationsScreen), findsOneWidget);
   });
 
-  testWidgets('Profile identity switcher switches between connected trackers and Local library', (tester) async {
+  testWidgets('Profile banner reflects chosen display tracker without a dropdown pill', (tester) async {
     tester.view.physicalSize = const Size(800, 1600);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -166,33 +166,20 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
     await tester.pump(const Duration(milliseconds: 100));
 
-    // Defaults to first connected tracker (AniList).
+    // Defaults to first connected tracker (AniList) with no dropdown pill.
     expect(find.text('AniListReader'), findsOneWidget);
-    final pill = find.byKey(const ValueKey('profile_switch_identity_pill'));
-    expect(pill, findsOneWidget);
+    expect(find.byKey(const ValueKey('profile_switch_identity_pill')), findsNothing);
 
-    // Open Profile display sheet and switch to MyAnimeList.
-    await tester.tap(pill);
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 350));
-
-    expect(find.text('Profile display'), findsOneWidget);
-    await tester.tap(find.byKey(const Key('profile_display_option_mal')));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 350));
-
+    // Switching profile display via Integrations updates ProfileScreen live.
+    tracker.setProfileDisplayTracker('mal');
+    await tester.pump(const Duration(milliseconds: 100));
     expect(tracker.effectiveProfileTracker, TrackerServiceId.mal);
     expect(find.text('MalReader'), findsOneWidget);
     expect(find.text('AniListReader'), findsNothing);
 
-    // Switch to Local library (default Koma mark).
-    await tester.tap(pill);
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 350));
-    await tester.tap(find.byKey(const Key('profile_display_option_local')));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 350));
-
+    // Local library choice displays default Koma mark.
+    tracker.setProfileDisplayTracker('local');
+    await tester.pump(const Duration(milliseconds: 100));
     expect(tracker.effectiveProfileTracker, isNull);
     expect(find.byType(KomaVectorLogo), findsOneWidget);
     expect(find.text('MalReader'), findsNothing);

@@ -15,6 +15,7 @@ import '../services/backup/backup_sources.dart'
 import '../services/chapter_source.dart';
 import '../services/connectivity_monitor.dart';
 import '../services/koma_image_caches.dart';
+import '../services/metadata/manga_metadata_service.dart';
 import '../tracker/anilist/anilist_api.dart';
 import '../tracker/anilist/anilist_models.dart';
 import '../tracker/anilist/anilist_oauth.dart' show anilistClientSecret;
@@ -106,6 +107,10 @@ class TrackerProvider extends ChangeNotifier {
   final Map<TrackerServiceId, SyncReport> _lastReports = {};
   final Map<TrackerServiceId, String> _serviceErrors = {};
   final Map<TrackerServiceId, Future<void>> _inFlightServiceSyncs = {};
+  final Map<TrackerServiceId, LibraryPushProgress> _libraryPushProgress = {};
+  final Set<TrackerServiceId> _cancelledLibraryPushes = {};
+  final Map<TrackerServiceId, Future<LibraryPushProgress>>
+      _inFlightLibraryPushes = {};
 
   ImportRunner? _activeBulkImport;
   Future<ImportSummaryResult>? _inFlightBulkImport;
@@ -186,6 +191,52 @@ class TrackerProvider extends ChangeNotifier {
 
   /// Most recent sync/auth error scoped to [service], if any.
   String? errorFor(TrackerServiceId service) => _serviceErrors[service];
+
+  /// Live progress of a bulk library-to-tracker push for [service], if active.
+  LibraryPushProgress? libraryPushProgressFor(TrackerServiceId service) =>
+      _libraryPushProgress[service];
+
+  /// True while [syncLibraryToTracker] is running for [service].
+  bool isPushingLibrary(TrackerServiceId service) =>
+      _inFlightLibraryPushes.containsKey(service);
+
+  /// Number of library bookmarks currently linked to [service].
+  int mappedCountFor(TrackerServiceId service) =>
+      _mappingsByTracker[service]?.length ?? 0;
+
+  /// Number of saved library bookmarks not yet linked to [service].
+  int unlinkedLibraryCount(TrackerServiceId service) {
+    final bookmarks = _bookmarks;
+    if (bookmarks == null) return 0;
+    final mapped = _mappingsByTracker[service];
+    var count = 0;
+    for (final b in bookmarks.all) {
+      if (b.title.trim().isEmpty) continue;
+      if (mapped != null && mapped.containsKey(b.key)) continue;
+      count++;
+    }
+    return count;
+  }
+
+  /// Requests cancellation of an in-flight [syncLibraryToTracker] run.
+  void cancelLibraryPush(TrackerServiceId service) {
+    if (_inFlightLibraryPushes.containsKey(service)) {
+      _cancelledLibraryPushes.add(service);
+      final current = _libraryPushProgress[service];
+      if (current != null) {
+        _libraryPushProgress[service] = LibraryPushProgress(
+          service: service,
+          total: current.total,
+          processed: current.processed,
+          linked: current.linked,
+          skipped: current.skipped,
+          currentTitle: current.currentTitle,
+          cancelled: true,
+        );
+        notifyListeners();
+      }
+    }
+  }
 
   String? lastError;
 
@@ -455,7 +506,7 @@ class TrackerProvider extends ChangeNotifier {
         TrackerSearchResult? best;
         var bestScore = 0.0;
         for (final hit in results) {
-          final cluster = TitleCluster([hit.title]);
+          final cluster = TitleCluster([hit.title, ...hit.altTitles]);
           if (cluster.normalizedMatches(target)) return hit;
           final score = cluster.fuzzyScoreAgainst(target);
           if (score > bestScore) {
@@ -1182,7 +1233,19 @@ class TrackerProvider extends ChangeNotifier {
       );
       _lastReports[service] = report;
 
+      var resolvedAvatarUrl = account.avatarUrl;
+      if (service == TrackerServiceId.mal &&
+          resolvedAvatarUrl.isEmpty &&
+          account.username.isNotEmpty &&
+          _malApiOverride == null) {
+        resolvedAvatarUrl = await _malApi.fetchPublicAvatar(account.username);
+        if (resolvedAvatarUrl.isNotEmpty) {
+          KomaImageCaches.prewarmAvatar(resolvedAvatarUrl);
+        }
+      }
+
       final updatedAccount = account.copyWith(
+        avatarUrl: resolvedAvatarUrl,
         lastSyncAt: DateTime.now(),
         lastSyncSummary: SyncSummary(
           syncedCount: report.syncedCount,
@@ -1290,6 +1353,7 @@ class TrackerProvider extends ChangeNotifier {
               title: m.titleUserPreferred.isNotEmpty
                   ? m.titleUserPreferred
                   : (m.titleEnglish.isNotEmpty ? m.titleEnglish : m.titleRomaji),
+              altTitles: m.searchableTitles,
               coverUrl: m.coverUrl,
               totalChapters: m.totalChapters,
             ),
@@ -2560,5 +2624,320 @@ class TrackerProvider extends ChangeNotifier {
 
   void cancelBulkImport() {
     _activeBulkImport?.cancel();
+  }
+
+  // ---- bulk library -> tracker push ----
+
+  static final RegExp _trailingEditionRe = RegExp(
+    r'\s*(?:\((?:official|full\s*color|colored|color|digital|webtoon|manga|manhwa|manhua|uncensored|simulpub|viz|tapas|tappytoon|pocket\s*comics|manta|k\s*manga|bato|remastered|special)[^)]*\)|\[(?:official|full\s*color|colored|color|digital|webtoon|manga|manhwa|manhua|uncensored)[^\]]*\])\s*$',
+    caseSensitive: false,
+  );
+
+  String _stripEditionTag(String raw) {
+    var s = foldTypographicPunctuation(raw).trim();
+    while (true) {
+      final stripped = s.replaceFirst(_trailingEditionRe, '').trim();
+      if (stripped == s || stripped.isEmpty) break;
+      s = stripped;
+    }
+    return s;
+  }
+
+  List<String> _localQueriesForBulkPush(Bookmark bookmark) {
+    final out = <String>[];
+    final seenNorm = <String>{};
+    void add(String? raw) {
+      if (raw == null) return;
+      final trimmed = foldTypographicPunctuation(raw).trim();
+      if (trimmed.isEmpty) return;
+      final norm = normalizeMangaTitle(trimmed);
+      if (norm.isEmpty || !seenNorm.add(norm)) return;
+      out.add(trimmed);
+    }
+
+    final cleaned = _stripEditionTag(bookmark.title);
+    if (cleaned.isNotEmpty) add(cleaned);
+    add(bookmark.title);
+
+    // Reuse canonical titles from any other already-linked tracker mapping
+    // (e.g. an AniList mapping's titleSnapshot when pushing to MAL).
+    for (final other in TrackerServiceId.values) {
+      final m = _mappingsByTracker[other]?[bookmark.key];
+      if (m != null && m.titleSnapshot.trim().isNotEmpty) {
+        add(m.titleSnapshot);
+      }
+    }
+
+    // Instant in-memory metadata cache lookup (zero network I/O).
+    final cachedMeta = MangaMetadataService.instance.getCached(
+      bookmark.sourceId,
+      bookmark.sourceKey,
+    );
+    if (cachedMeta != null) {
+      add(cachedMeta.titleEnglish);
+      add(cachedMeta.titleRomaji);
+      add(cachedMeta.titleUserPreferred);
+      for (final syn in cachedMeta.synonyms) {
+        add(syn);
+      }
+    }
+
+    return out;
+  }
+
+  /// Matches every unlinked bookmark in the local Koma library against
+  /// [service], binds each high-confidence match, and pushes local reading
+  /// progress, status, and ratings to [service].
+  ///
+  /// Uses zero-search fast paths when `bookmark.malId > 0` (for MAL) or when
+  /// the title already exists on [service]'s remote list, and streams live
+  /// progress via [libraryPushProgressFor].
+  Future<LibraryPushProgress> syncLibraryToTracker(
+    TrackerServiceId service,
+  ) {
+    final existing = _inFlightLibraryPushes[service];
+    if (existing != null) return existing;
+
+    final future = _runSyncLibraryToTracker(service);
+    _inFlightLibraryPushes[service] = future;
+    unawaited(future.whenComplete(() {
+      _inFlightLibraryPushes.remove(service);
+    }));
+    return future;
+  }
+
+  Future<LibraryPushProgress> _runSyncLibraryToTracker(
+    TrackerServiceId service,
+  ) async {
+    final bookmarks = _bookmarks;
+    if (!isConnectedTo(service) || bookmarks == null) {
+      return LibraryPushProgress(
+        service: service,
+        total: 0,
+        processed: 0,
+        linked: 0,
+        skipped: 0,
+      );
+    }
+
+    final mapped = _mappingsByTracker[service]!;
+    final targets = [
+      for (final b in bookmarks.all)
+        if (b.title.trim().isNotEmpty && !mapped.containsKey(b.key)) b,
+    ];
+    if (targets.isEmpty) {
+      await syncService(service);
+      return LibraryPushProgress(
+        service: service,
+        total: 0,
+        processed: 0,
+        linked: 0,
+        skipped: 0,
+      );
+    }
+
+    _cancelledLibraryPushes.remove(service);
+    _serviceErrors.remove(service);
+    var processed = 0;
+    var linked = 0;
+    var skipped = 0;
+    var cancelled = false;
+
+    void emit(String currentTitle) {
+      if (_disposed) return;
+      _libraryPushProgress[service] = LibraryPushProgress(
+        service: service,
+        total: targets.length,
+        processed: processed,
+        linked: linked,
+        skipped: skipped,
+        currentTitle: currentTitle,
+        cancelled: cancelled,
+      );
+      notifyListeners();
+    }
+
+    emit(targets.first.title);
+
+    // Fetch existing remote list once so titles already on the tracker link
+    // immediately without per-title search requests.
+    List<AniListMediaListEntry> remoteEntries = const [];
+    try {
+      remoteEntries = await fetchLibraryEntries(service: service);
+    } catch (_) {}
+    final remoteClusters = <(AniListMediaListEntry, TitleCluster)>[
+      for (final e in remoteEntries)
+        (e, TitleCluster(e.media.searchableTitles)),
+    ];
+
+    try {
+      for (final bookmark in targets) {
+        if (_disposed ||
+            _cancelledLibraryPushes.contains(service) ||
+            !isConnectedTo(service)) {
+          cancelled = true;
+          break;
+        }
+        emit(bookmark.title);
+
+        if (mapped.containsKey(bookmark.key)) {
+          processed++;
+          continue;
+        }
+
+        final localQueries = _localQueriesForBulkPush(bookmark);
+        final targetCluster = TitleCluster(localQueries);
+        var didLink = false;
+
+        try {
+          // Fast path 1: direct MAL ID already stored on the bookmark.
+          if (service == TrackerServiceId.mal && bookmark.malId > 0) {
+            final bound = await bindTrackerToBookmark(
+              service: TrackerServiceId.mal,
+              bookmarkKey: bookmark.key,
+              target: TrackerSearchResult(
+                service: TrackerServiceId.mal,
+                remoteId: bookmark.malId,
+                title: bookmark.title,
+                coverUrl: bookmark.coverUrl,
+              ),
+            );
+            didLink = bound != null;
+          }
+
+          // Fast path 2: title already exists on this tracker's remote list.
+          if (!didLink && remoteClusters.isNotEmpty) {
+            AniListMediaListEntry? matchedRemote;
+            var bestRemoteScore = 0.0;
+            for (final (entry, cluster) in remoteClusters) {
+              if (cluster.normalizedMatches(targetCluster)) {
+                matchedRemote = entry;
+                bestRemoteScore = 1.0;
+                break;
+              }
+              final score = cluster.fuzzyScoreAgainst(targetCluster);
+              if (score > bestRemoteScore) {
+                bestRemoteScore = score;
+                matchedRemote = entry;
+              }
+            }
+            if (matchedRemote != null && bestRemoteScore >= 0.90) {
+              if (service == TrackerServiceId.anilist) {
+                final created = await _trackBookmark(
+                  bookmark.key,
+                  matchedRemote.media.id,
+                  pushInitial: true,
+                );
+                if (created != null) {
+                  _unmappedKeys.remove(bookmark.key);
+                  didLink = true;
+                }
+              } else {
+                final bound = await bindTrackerToBookmark(
+                  service: service,
+                  bookmarkKey: bookmark.key,
+                  target: TrackerSearchResult(
+                    service: service,
+                    remoteId: matchedRemote.media.id,
+                    title: matchedRemote.media.titleUserPreferred.isNotEmpty
+                        ? matchedRemote.media.titleUserPreferred
+                        : bookmark.title,
+                    coverUrl: matchedRemote.media.coverUrl,
+                    totalChapters: matchedRemote.media.totalChapters,
+                  ),
+                );
+                didLink = bound != null;
+              }
+            }
+          }
+
+          // Search path: query tracker API with up to 3 clean local title
+          // variants (exact match or high-confidence fuzzy >= 0.85).
+          if (!didLink) {
+            TrackerSearchResult? bestHit;
+            var bestScore = 0.0;
+            for (final query in localQueries.take(3)) {
+              if (_disposed ||
+                  _cancelledLibraryPushes.contains(service) ||
+                  !isConnectedTo(service)) {
+                cancelled = true;
+                break;
+              }
+              final hits = await searchTrackerManga(service, query);
+              for (final hit in hits) {
+                final cluster = TitleCluster([hit.title, ...hit.altTitles]);
+                if (cluster.normalizedMatches(targetCluster)) {
+                  bestHit = hit;
+                  bestScore = 1.0;
+                  break;
+                }
+                final score = cluster.fuzzyScoreAgainst(targetCluster);
+                if (score > bestScore) {
+                  bestScore = score;
+                  bestHit = hit;
+                }
+              }
+              if (bestScore >= 0.90) break;
+            }
+            if (cancelled) break;
+
+            if (bestHit != null && bestScore >= 0.85) {
+              if (service == TrackerServiceId.anilist) {
+                final created = await _trackBookmark(
+                  bookmark.key,
+                  bestHit.remoteId,
+                  pushInitial: true,
+                );
+                if (created != null) {
+                  _unmappedKeys.remove(bookmark.key);
+                  didLink = true;
+                }
+              } else {
+                final bound = await bindTrackerToBookmark(
+                  service: service,
+                  bookmarkKey: bookmark.key,
+                  target: bestHit,
+                );
+                didLink = bound != null;
+              }
+            }
+          }
+        } catch (e) {
+          // Stop early if auth expired mid-batch; otherwise skip this title
+          // and keep going.
+          if (!isConnectedTo(service)) {
+            cancelled = true;
+            break;
+          }
+        }
+
+        processed++;
+        if (didLink) {
+          linked++;
+        } else {
+          skipped++;
+        }
+        emit(bookmark.title);
+      }
+    } finally {
+      _libraryPushProgress.remove(service);
+      _cancelledLibraryPushes.remove(service);
+      if (!_disposed) {
+        notifyListeners();
+      }
+    }
+
+    if (linked > 0 && isConnectedTo(service) && !_disposed) {
+      await syncService(service);
+    }
+
+    return LibraryPushProgress(
+      service: service,
+      total: targets.length,
+      processed: processed,
+      linked: linked,
+      skipped: skipped,
+      cancelled: cancelled,
+    );
   }
 }

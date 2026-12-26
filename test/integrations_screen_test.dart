@@ -111,6 +111,39 @@ class _ReportingTracker extends TrackerProvider {
   SyncReport? get lastReport => report;
 }
 
+class _PushableTracker extends TrackerProvider {
+  _PushableTracker({
+    required super.uid,
+    required super.repository,
+    required super.tokenStore,
+    required this.unlinkedByService,
+  }) : super(settings: (TrackerSettingsStore()..load()));
+
+  final Map<TrackerServiceId, int> unlinkedByService;
+  final List<TrackerServiceId> pushedServices = [];
+
+  @override
+  int unlinkedLibraryCount(TrackerServiceId service) =>
+      unlinkedByService[service] ?? 0;
+
+  @override
+  Future<LibraryPushProgress> syncLibraryToTracker(
+    TrackerServiceId service,
+  ) async {
+    pushedServices.add(service);
+    final total = unlinkedByService[service] ?? 0;
+    unlinkedByService[service] = 0;
+    notifyListeners();
+    return LibraryPushProgress(
+      service: service,
+      total: total,
+      processed: total,
+      linked: total,
+      skipped: 0,
+    );
+  }
+}
+
 /// Canned report with one title in every detail category.
 SyncReport _detailReport() => SyncReport(
       syncedCount: 3,
@@ -562,6 +595,7 @@ void main() {
       expect(find.byKey(const Key('sync_all_trackers_button')), findsOneWidget);
       expect(find.byKey(const Key('tracker_card_anilist')), findsOneWidget);
       expect(find.byKey(const Key('tracker_card_mal')), findsOneWidget);
+      expect(find.text('Connected'), findsNothing);
       expect(find.byKey(const Key('sync_tracker_anilist')), findsOneWidget);
       expect(find.byKey(const Key('import_tracker_anilist')), findsOneWidget);
       expect(find.byKey(const Key('sync_tracker_mal')), findsOneWidget);
@@ -688,6 +722,40 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.text('AniList'), findsOneWidget);
+    });
+
+    testWidgets(
+        'connected tracker with 0 linked titles shows Push library prompt and runs bulk push on confirm',
+        (tester) async {
+      repo.accounts['mal'] = const TrackerAccount(
+        trackerId: 'mal',
+        username: 'Lelean2004',
+        trackerUserId: 9,
+        avatarUrl: '',
+      );
+      final provider = _PushableTracker(
+        uid: 'u1',
+        repository: repo,
+        tokenStore: _tokensWith({}),
+        unlinkedByService: {TrackerServiceId.mal: 12},
+      );
+      await pump(tester, provider);
+
+      final prompt = find.byKey(const Key('push_library_prompt_mal'));
+      expect(prompt, findsOneWidget);
+      expect(find.text('Push 12 library titles'), findsOneWidget);
+
+      await tester.tap(prompt);
+      await tester.pumpAndSettle();
+
+      expect(find.text('Push library to MyAnimeList?'), findsOneWidget);
+      await tester.tap(find.text('Push All'));
+      await tester.pumpAndSettle();
+
+      expect(provider.pushedServices, [TrackerServiceId.mal]);
+      expect(find.byKey(const Key('push_library_prompt_mal')), findsNothing);
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pumpAndSettle();
     });
   });
 }

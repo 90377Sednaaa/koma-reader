@@ -299,6 +299,45 @@ void main() {
       expect(result.candidates, isEmpty);
       expect(result.error, contains('Cloudflare'));
     });
+
+    test('strips edition tags to hit exact match on first query and streams partial results', () async {
+      const origin = SourceEntry(
+        sourceId: 'source_alpha',
+        key: 'sl-official',
+        title: 'Solo Leveling (Official)',
+        coverUrl: '',
+        altTitles: ['Na Honjaman Level Up'],
+      );
+      final fakeTarget = _FakeSource(
+        id: 'source_beta',
+        name: 'SourceBeta',
+        searchHandler: (query) async {
+          if (query == 'Solo Leveling') {
+            return const [
+              SourceEntry(
+                sourceId: 'source_beta',
+                key: 'sl',
+                title: 'Solo Leveling',
+                coverUrl: '',
+              ),
+            ];
+          }
+          return const [];
+        },
+      );
+
+      final partials = <List<MigrationCandidate>>[];
+      final result = await findCandidatesWithStatus(
+        origin: origin,
+        targetSource: fakeTarget,
+        onPartialResults: (c) => partials.add(List.of(c)),
+      );
+
+      expect(fakeTarget.queriedTerms, ['Solo Leveling']);
+      expect(result.candidates.single.tier, MatchTier.exactTitle);
+      expect(partials, isNotEmpty);
+      expect(partials.first.single.entry.title, 'Solo Leveling');
+    });
   });
 
   group('MigrationService - remapProgress', () {
