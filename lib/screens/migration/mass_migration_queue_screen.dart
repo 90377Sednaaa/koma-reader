@@ -259,113 +259,128 @@ class _MassMigrationQueueScreenState extends State<MassMigrationQueueScreen> {
 
         return Scaffold(
           backgroundColor: colors.background,
-          body: SafeArea(
-            bottom: false,
-            child: Column(
-              children: [
-                const AppTopBar(
-                  title: 'Migration queue',
-                  plainBack: true,
-                ),
-                if (_engine.isSearching)
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+          body: KomaFrostedPageLayout(
+            topBar: const AppTopBar(
+              title: 'Migration queue',
+              plainBack: true,
+            ),
+            bodyBuilder: (context, topInset) => CustomScrollView(
+              clipBehavior: Clip.none,
+              physics: const BouncingScrollPhysics(),
+              slivers: [
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: EdgeInsets.only(top: topInset),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(
-                          'Searching ${_engine.completedSearchCount} / $total…',
-                          style: context.komaText.label.copyWith(
-                            color: colors.textMuted,
+                        if (_engine.isSearching)
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'Searching ${_engine.completedSearchCount} / $total…',
+                                  style: context.komaText.label.copyWith(
+                                    color: colors.textMuted,
+                                  ),
+                                ),
+                                const SizedBox(height: 6),
+                                ClipRRect(
+                                  borderRadius: BorderRadius.circular(3),
+                                  child: LinearProgressIndicator(
+                                    value: total > 0
+                                        ? _engine.completedSearchCount / total
+                                        : null,
+                                    minHeight: 3,
+                                    backgroundColor: colors.surfaceHigh,
+                                    valueColor:
+                                        AlwaysStoppedAnimation(colors.primary),
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
-                        ),
-                        const SizedBox(height: 6),
-                        ClipRRect(
-                          borderRadius: BorderRadius.circular(3),
-                          child: LinearProgressIndicator(
-                            value: total > 0
-                                ? _engine.completedSearchCount / total
-                                : null,
-                            minHeight: 3,
-                            backgroundColor: colors.surfaceHigh,
-                            valueColor: AlwaysStoppedAnimation(colors.primary),
+                        SingleChildScrollView(
+                          scrollDirection: Axis.horizontal,
+                          padding: const EdgeInsets.fromLTRB(20, 0, 20, 10),
+                          child: Row(
+                            children: [
+                              _FilterChipButton(
+                                label: 'All ($total)',
+                                active: _filter == _QueueFilter.all,
+                                onTap: () =>
+                                    setState(() => _filter = _QueueFilter.all),
+                              ),
+                              const SizedBox(width: 8),
+                              _FilterChipButton(
+                                label: 'Matched ($matchedCount)',
+                                active: _filter == _QueueFilter.matched,
+                                onTap: () => setState(
+                                    () => _filter = _QueueFilter.matched),
+                              ),
+                              const SizedBox(width: 8),
+                              _FilterChipButton(
+                                label: 'Needs review ($reviewCount)',
+                                active: _filter == _QueueFilter.review,
+                                onTap: () => setState(
+                                    () => _filter = _QueueFilter.review),
+                              ),
+                            ],
                           ),
                         ),
                       ],
                     ),
                   ),
-                SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 10),
-                  child: Row(
-                    children: [
-                      _FilterChipButton(
-                        label: 'All ($total)',
-                        active: _filter == _QueueFilter.all,
-                        onTap: () => setState(() => _filter = _QueueFilter.all),
-                      ),
-                      const SizedBox(width: 8),
-                      _FilterChipButton(
-                        label: 'Matched ($matchedCount)',
-                        active: _filter == _QueueFilter.matched,
-                        onTap: () =>
-                            setState(() => _filter = _QueueFilter.matched),
-                      ),
-                      const SizedBox(width: 8),
-                      _FilterChipButton(
-                        label: 'Needs review ($reviewCount)',
-                        active: _filter == _QueueFilter.review,
-                        onTap: () =>
-                            setState(() => _filter = _QueueFilter.review),
-                      ),
-                    ],
-                  ),
                 ),
-                Expanded(
-                  child: visible.isEmpty
-                      ? Center(
-                          child: Text(
-                            'No titles in this filter.',
-                            style: context.komaText.bodySmall.copyWith(
-                              color: colors.textMuted,
+                if (visible.isEmpty)
+                  SliverFillRemaining(
+                    hasScrollBody: false,
+                    child: Center(
+                      child: Text(
+                        'No titles in this filter.',
+                        style: context.komaText.bodySmall.copyWith(
+                          color: colors.textMuted,
+                        ),
+                      ),
+                    ),
+                  )
+                else
+                  SliverPadding(
+                    padding: EdgeInsets.fromLTRB(
+                      20,
+                      4,
+                      20,
+                      MediaQuery.paddingOf(context).bottom + 24,
+                    ),
+                    sliver: SliverList.separated(
+                      itemCount: visible.length,
+                      separatorBuilder: (_, _) => const SizedBox(height: 12),
+                      itemBuilder: (context, index) {
+                        final row = visible[index];
+                        return _MigrationComparisonCard(
+                          row: row,
+                          originSourceName:
+                              _originSourceName(row.originBookmark.sourceId),
+                          onSwap: () => unawaited(_openSwapSheet(row)),
+                          onManual: () => _openManualSheet(row),
+                          onRetry: () => unawaited(
+                            _engine.retryOne(row.originBookmark.key),
+                          ),
+                          onSkip: () =>
+                              _engine.toggleSkip(row.originBookmark.key),
+                          onCommit: () => unawaited(
+                            _engine.commitOne(
+                              row.originBookmark.key,
+                              bookmarks: context.read<BookmarkProvider>(),
+                              trackers: context.read<TrackerProvider?>(),
                             ),
                           ),
-                        )
-                      : ListView.separated(
-                          physics: const BouncingScrollPhysics(),
-                          padding: EdgeInsets.fromLTRB(
-                            20,
-                            4,
-                            20,
-                            MediaQuery.paddingOf(context).bottom + 24,
-                          ),
-                          itemCount: visible.length,
-                          separatorBuilder: (_, _) =>
-                              const SizedBox(height: 12),
-                          itemBuilder: (context, index) {
-                            final row = visible[index];
-                            return _MigrationComparisonCard(
-                              row: row,
-                              originSourceName:
-                                  _originSourceName(row.originBookmark.sourceId),
-                              onSwap: () => unawaited(_openSwapSheet(row)),
-                              onManual: () => _openManualSheet(row),
-                              onRetry: () => unawaited(
-                                _engine.retryOne(row.originBookmark.key),
-                              ),
-                              onSkip: () =>
-                                  _engine.toggleSkip(row.originBookmark.key),
-                              onCommit: () => unawaited(
-                                _engine.commitOne(
-                                  row.originBookmark.key,
-                                  bookmarks: context.read<BookmarkProvider>(),
-                                  trackers: context.read<TrackerProvider?>(),
-                                ),
-                              ),
-                            );
-                          },
-                        ),
-                ),
+                        );
+                      },
+                    ),
+                  ),
               ],
             ),
           ),

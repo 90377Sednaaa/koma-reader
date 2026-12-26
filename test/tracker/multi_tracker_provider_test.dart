@@ -8,9 +8,12 @@ import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:koma/models/bookmark.dart';
+import 'package:koma/models/chapter.dart';
 import 'package:koma/providers/bookmark_provider.dart';
+import 'package:koma/providers/catalog_provider.dart';
 import 'package:koma/providers/tracker_provider.dart';
 import 'package:koma/services/bookmark_store.dart';
+import 'package:koma/services/chapter_source.dart';
 import 'package:koma/services/connectivity_monitor.dart';
 import 'package:koma/services/koma_database.dart';
 import 'package:koma/services/local_progress_store.dart';
@@ -73,6 +76,40 @@ class _FakeBookmarkStore extends BookmarkStore {
   Future<void> upsertBookmark(Bookmark bookmark) async {}
   @override
   Future<void> deleteBookmark(String key) async {}
+}
+
+class _StubSource extends ChapterSource {
+  @override
+  String get id => 'ext';
+  @override
+  String get name => 'Ext';
+  @override
+  String get keyPrefix => 'ext';
+  @override
+  Map<String, String> get imageHeaders => const {};
+  @override
+  List<String> get knownGenres => const [];
+  @override
+  Future<List<SourceEntry>> search(
+    String query, {
+    Map<String, dynamic> extraParams = const {},
+  }) async =>
+      const [];
+  @override
+  Future<SourceFeedPage> discover({
+    int page = 1,
+    SourceFeed feed = SourceFeed.latest,
+    Map<String, dynamic> extraParams = const {},
+  }) async =>
+      const SourceFeedPage.empty();
+  @override
+  Future<List<Chapter>> chapters(SourceEntry entry) async => [
+        for (var i = 1; i <= 50; i++) Chapter(id: 'c$i', number: i.toDouble()),
+      ];
+  @override
+  Future<List<String>> pages(Chapter chapter) async => const [];
+  @override
+  Future<SourceEntry> details(SourceEntry entry) async => entry;
 }
 
 void main() {
@@ -705,5 +742,274 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 60));
 
     expect(malPatchedProgress, contains(12));
+  });
+
+  test('syncNow syncs MAL, Kitsu, and MangaUpdates alongside AniList and populates per-tracker reports', () async {
+    var aniListFetched = 0;
+    var malFetched = 0;
+    var kitsuFetched = 0;
+    var muFetched = 0;
+
+    final aniListMock = MockClient((req) async {
+      final body = jsonDecode(req.body) as Map<String, dynamic>;
+      final query = body['query'] as String? ?? '';
+      if (query.contains('Viewer')) {
+        return http.Response(
+          jsonEncode({
+            'data': {'Viewer': {'id': 1, 'name': 'AlUser', 'avatar': {'large': ''}}},
+          }),
+          200,
+        );
+      }
+      aniListFetched++;
+      return http.Response(
+        jsonEncode({
+          'data': {
+            'MediaListCollection': {
+              'lists': [
+                {
+                  'entries': [
+                    {
+                      'id': 10,
+                      'status': 'CURRENT',
+                      'progress': 5,
+                      'progressVolumes': 0,
+                      'score': 0,
+                      'notes': '',
+                      'updatedAt': 1700000000,
+                      'media': {
+                        'id': 101,
+                        'chapters': 100,
+                        'volumes': null,
+                        'title': {
+                          'romaji': 'AniList Title',
+                          'english': 'AniList Title',
+                          'native': '',
+                          'userPreferred': 'AniList Title',
+                        },
+                        'synonyms': <String>[],
+                        'coverImage': {'large': ''},
+                      },
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+        }),
+        200,
+      );
+    });
+
+    final malMock = MockClient((req) async {
+      if (req.url.path.endsWith('/oauth2/token')) {
+        return http.Response(jsonEncode({'access_token': 'mal_tok', 'refresh_token': 'mal_ref'}), 200);
+      }
+      if (req.url.path.endsWith('/users/@me')) {
+        return http.Response(jsonEncode({'id': 2, 'name': 'MalUser'}), 200);
+      }
+      if (req.url.path.endsWith('/users/@me/mangalist')) {
+        malFetched++;
+        return http.Response(
+          jsonEncode({
+            'data': [
+              {
+                'node': {
+                  'id': 202,
+                  'title': 'MAL Manga',
+                  'num_chapters': 50,
+                  'main_picture': {'large': 'https://img/mal.jpg'},
+                },
+                'list_status': {
+                  'status': 'reading',
+                  'num_chapters_read': 15,
+                  'score': 8,
+                },
+              },
+            ],
+          }),
+          200,
+        );
+      }
+      if (req.url.path.endsWith('/my_list_status') && req.method == 'PATCH') {
+        return http.Response('{}', 200);
+      }
+      return http.Response('', 404);
+    });
+
+    final kitsuMock = MockClient((req) async {
+      if (req.url.path == '/api/oauth/token') {
+        return http.Response(jsonEncode({'access_token': 'k_tok', 'refresh_token': 'k_ref'}), 200);
+      }
+      if (req.url.path == '/api/edge/users') {
+        return http.Response(jsonEncode({'data': [{'id': '3', 'attributes': {'name': 'KUser'}}]}), 200);
+      }
+      if (req.url.path == '/api/edge/library-entries' && req.method == 'GET') {
+        kitsuFetched++;
+        return http.Response(
+          jsonEncode({
+            'data': [
+              {
+                'id': '777',
+                'type': 'libraryEntries',
+                'attributes': {
+                  'status': 'current',
+                  'progress': 9,
+                  'ratingTwenty': 18,
+                },
+                'relationships': {
+                  'manga': {
+                    'data': {'type': 'manga', 'id': '303'},
+                  },
+                },
+              },
+            ],
+            'included': [
+              {
+                'id': '303',
+                'type': 'manga',
+                'attributes': {
+                  'canonicalTitle': 'Kitsu Manga',
+                  'chapterCount': 40,
+                },
+              },
+            ],
+          }),
+          200,
+        );
+      }
+      if (req.url.path.startsWith('/api/edge/library-entries')) {
+        return http.Response(jsonEncode({'data': {'id': '777'}}), 200);
+      }
+      return http.Response('{"data":[]}', 200);
+    });
+
+    final muMock = MockClient((req) async {
+      if (req.url.path == '/v1/account/login') {
+        return http.Response(jsonEncode({'context': {'session_token': 'mu_tok', 'uid': 4}}), 200);
+      }
+      if (req.url.path == '/v1/account/profile') {
+        return http.Response(jsonEncode({'user_id': 4, 'username': 'MuUser'}), 200);
+      }
+      if (req.url.path == '/v1/lists/0/search') {
+        muFetched++;
+        return http.Response(
+          jsonEncode({
+            'total_hits': 1,
+            'results': [
+              {
+                'record': {
+                  'series': {'id': 404, 'title': 'MU Manga'},
+                  'status': {'chapter': 20, 'volume': 2},
+                },
+              },
+            ],
+          }),
+          200,
+        );
+      }
+      if (req.url.path.startsWith('/v1/lists/') && req.url.path.endsWith('/search')) {
+        return http.Response(jsonEncode({'total_hits': 0, 'results': []}), 200);
+      }
+      if (req.url.path.startsWith('/v1/lists/series')) {
+        return http.Response('{}', 200);
+      }
+      return http.Response('', 404);
+    });
+
+    final tokenMap = <String, String>{};
+    final settings = TrackerSettingsStore();
+    await settings.load();
+    final bookmarks = BookmarkProvider(
+      uid: 'u',
+      store: _FakeBookmarkStore(),
+      localProgress: LocalProgressStore(),
+    );
+    addTearDown(bookmarks.dispose);
+    final catalog = CatalogProvider(chapterSources: [_StubSource()]);
+    addTearDown(catalog.dispose);
+
+    await bookmarks.toggleEntry(
+      key: 'ext:mal-manga',
+      sourceId: 'ext',
+      sourceKey: 'mal-manga',
+      title: 'MAL Manga',
+      coverUrl: '',
+    );
+
+    final provider = TrackerProvider(
+      uid: 'u',
+      catalog: catalog,
+      bookmarks: bookmarks,
+      api: AniListApiClient(client: aniListMock, minInterval: Duration.zero),
+      malApi: MalTrackerApiClient(client: malMock),
+      kitsuApi: KitsuTrackerApiClient(client: kitsuMock),
+      mangaUpdatesApi: MangaUpdatesTrackerApiClient(client: muMock),
+      repository: _MemRepo(),
+      tokenStore: TrackerTokenStore(
+        read: (k) async => tokenMap[k],
+        write: (k, v) async => v == null ? tokenMap.remove(k) : tokenMap[k] = v,
+        delete: (k) async => tokenMap.remove(k),
+      ),
+      settings: settings,
+    );
+    addTearDown(provider.dispose);
+
+    expect(await provider.completeConnect('al_tok', isImplicitToken: true), isTrue);
+    expect(await provider.connectMal(code: 'c', codeVerifier: 'v', clientId: 'id'), isTrue);
+    expect(await provider.connectKitsu(username: 'k', password: 'secret'), isTrue);
+    expect(await provider.connectMangaUpdates(username: 'm', password: 'secret'), isTrue);
+
+    // Wait for initial connect syncs to settle, then reset counters and bind MAL manga.
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    await provider.bindTrackerToBookmark(
+      service: TrackerServiceId.mal,
+      bookmarkKey: 'ext:mal-manga',
+      target: const TrackerSearchResult(
+        service: TrackerServiceId.mal,
+        remoteId: 202,
+        title: 'MAL Manga',
+      ),
+    );
+
+    aniListFetched = 0;
+    malFetched = 0;
+    kitsuFetched = 0;
+    muFetched = 0;
+
+    // syncNow() must sync ALL 4 connected trackers!
+    await provider.syncNow();
+
+    expect(aniListFetched, 1);
+    expect(malFetched, 1);
+    expect(kitsuFetched, 1);
+    expect(muFetched, 1);
+
+    expect(provider.reportFor(TrackerServiceId.anilist)?.syncedCount, 1);
+    expect(provider.reportFor(TrackerServiceId.mal)?.syncedCount, 1);
+    expect(provider.reportFor(TrackerServiceId.kitsu)?.syncedCount, 1);
+    expect(provider.reportFor(TrackerServiceId.mangaupdates)?.syncedCount, 1);
+
+    // Account lastSyncAt is stamped for secondary trackers too.
+    expect(provider.accountFor(TrackerServiceId.mal)?.lastSyncAt, isNotNull);
+    expect(provider.accountFor(TrackerServiceId.kitsu)?.lastSyncAt, isNotNull);
+    expect(provider.accountFor(TrackerServiceId.mangaupdates)?.lastSyncAt, isNotNull);
+
+    // Remote MAL progress (ch 15) reconciled onto local bookmark.
+    expect(
+      provider.mappingForTracker('ext:mal-manga', TrackerServiceId.mal)?.progress,
+      15,
+    );
+
+    // Profile display preference switches cleanly and falls back on disconnect.
+    expect(provider.effectiveProfileTracker, TrackerServiceId.anilist);
+    provider.setProfileDisplayTracker('mal');
+    expect(provider.effectiveProfileTracker, TrackerServiceId.mal);
+    provider.setProfileDisplayTracker('local');
+    expect(provider.effectiveProfileTracker, isNull);
+    provider.setProfileDisplayTracker('kitsu');
+    expect(provider.effectiveProfileTracker, TrackerServiceId.kitsu);
+    await provider.disconnectService(TrackerServiceId.kitsu);
+    expect(provider.effectiveProfileTracker, TrackerServiceId.anilist);
   });
 }

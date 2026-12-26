@@ -21,6 +21,7 @@ import '../../services/update_notification_service.dart';
 import '../../services/update_settings_store.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/koma_motion.dart';
+import '../../theme/koma_typography.dart';
 import '../../widgets/app_top_bar.dart';
 import '../../widgets/chapter_download_indicator.dart';
 import '../../widgets/cover_image.dart';
@@ -29,6 +30,7 @@ import '../../widgets/koma_expressive_progress.dart';
 import '../../widgets/koma_snackbar.dart';
 import '../../widgets/koma_toast.dart';
 import '../../widgets/shell_metrics.dart';
+import '../profile/download_queue_screen.dart';
 import '../profile/update_settings_screen.dart';
 import '../reader/reader_screen.dart';
 import 'upcoming_calendar_screen.dart';
@@ -243,7 +245,8 @@ class _UpdatesScreenState extends State<UpdatesScreen> {
       catalog = context.read<CatalogProvider?>();
     } catch (_) {}
 
-    final headerInnerHeight = widget.embedded ? 56.0 : 62.0;
+    // Universal top bar height shared across Home, Library, Updates, and pushed pages.
+    const headerInnerHeight = kKomaAppBarHeight;
     final topBarHeight = MediaQuery.paddingOf(context).top + headerInnerHeight;
     final hasBanners = (updates.checking && items.isNotEmpty) ||
         updates.persistentErrors.isNotEmpty;
@@ -476,93 +479,129 @@ class _UpdatesScreenState extends State<UpdatesScreen> {
                   scrolled: scrolled && !hasBanners,
                   child: child!,
                 ),
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(minHeight: headerInnerHeight),
-                  child: Align(
-                    alignment: Alignment.center,
-                    child: AppTopBar(
-                      title: 'Updates',
-                      showBack: !widget.embedded,
-                      plainBack: true,
-                      actions: [
-                        IconButton(
-                          key: const ValueKey('updates_upcoming_button'),
-                          icon: Icon(
-                            Icons.calendar_month_rounded,
-                            size: 21,
-                            color: context.komaColors.textPrimary,
-                          ),
-                          tooltip: 'Upcoming releases',
-                          padding: EdgeInsets.zero,
-                          constraints: const BoxConstraints.tightFor(
-                            width: 42,
-                            height: 42,
-                          ),
-                          onPressed: () => Navigator.of(context).push(
-                            MaterialPageRoute<void>(
-                              builder: (_) => const UpcomingCalendarScreen(),
-                            ),
+                child: widget.embedded
+                    ? _UpdatesEmbeddedTopBar(
+                        hasUnread: hasUnread,
+                        onUpcoming: () => Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => const UpcomingCalendarScreen(),
                           ),
                         ),
-                        const SizedBox(width: 2),
-                        IconButton(
-                          key: const ValueKey('updates_settings_button'),
-                          icon: Icon(
-                            Icons.tune_rounded,
-                            size: 21,
-                            color: context.komaColors.textPrimary,
-                          ),
-                          tooltip: 'Update settings',
-                          padding: EdgeInsets.zero,
-                          constraints: const BoxConstraints.tightFor(
-                            width: 42,
-                            height: 42,
-                          ),
-                          onPressed: () => Navigator.of(context).push(
-                            MaterialPageRoute<void>(
-                              builder: (_) => const UpdateSettingsScreen(),
-                            ),
+                        onSettings: () => Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => const UpdateSettingsScreen(),
                           ),
                         ),
-                        if (hasUnread) ...[
-                          const SizedBox(width: 2),
-                          IconButton(
-                            icon: Icon(
-                              Icons.done_all_rounded,
-                              size: 21,
-                              color: context.komaColors.textPrimary,
-                            ),
-                            tooltip: 'Mark all as read',
-                            padding: EdgeInsets.zero,
-                            constraints: const BoxConstraints.tightFor(
-                              width: 42,
-                              height: 42,
-                            ),
-                            onPressed: () {
-                              final prov = context.read<UpdatesProvider>();
-                              final unreadItems = updates.all
-                                  .where((u) =>
-                                      !updates.isMuted(u.key) &&
-                                      !updates.isRead(u))
-                                  .toList();
-                              prov.markAllRead();
-                              showKomaSnackbar(
-                                context,
-                                message: 'Marked all as read',
-                                actionLabel: 'Undo',
-                                onAction: () async {
-                                  for (final item in unreadItems) {
-                                    await prov.unmarkRead(item);
-                                  }
-                                },
-                              );
+                        onMarkAllRead: () {
+                          final prov = context.read<UpdatesProvider>();
+                          final unreadItems = updates.all
+                              .where((u) =>
+                                  !updates.isMuted(u.key) &&
+                                  !updates.isRead(u))
+                              .toList();
+                          prov.markAllRead();
+                          showKomaSnackbar(
+                            context,
+                            message: 'Marked all as read',
+                            actionLabel: 'Undo',
+                            onAction: () async {
+                              for (final item in unreadItems) {
+                                await prov.unmarkRead(item);
+                              }
                             },
+                          );
+                        },
+                      )
+                    : ConstrainedBox(
+                        constraints: BoxConstraints(minHeight: headerInnerHeight),
+                        child: Align(
+                          alignment: Alignment.center,
+                          child: AppTopBar(
+                            title: 'Updates',
+                            showBack: true,
+                            plainBack: true,
+                            actions: [
+                              IconButton(
+                                key: const ValueKey('updates_upcoming_button'),
+                                icon: Icon(
+                                  Icons.calendar_month_rounded,
+                                  size: 21,
+                                  color: context.komaColors.textPrimary,
+                                ),
+                                tooltip: 'Upcoming releases',
+                                padding: EdgeInsets.zero,
+                                constraints: const BoxConstraints.tightFor(
+                                  width: 42,
+                                  height: 42,
+                                ),
+                                onPressed: () => Navigator.of(context).push(
+                                  MaterialPageRoute<void>(
+                                    builder: (_) =>
+                                        const UpcomingCalendarScreen(),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 2),
+                              IconButton(
+                                key: const ValueKey('updates_settings_button'),
+                                icon: Icon(
+                                  Icons.tune_rounded,
+                                  size: 21,
+                                  color: context.komaColors.textPrimary,
+                                ),
+                                tooltip: 'Update settings',
+                                padding: EdgeInsets.zero,
+                                constraints: const BoxConstraints.tightFor(
+                                  width: 42,
+                                  height: 42,
+                                ),
+                                onPressed: () => Navigator.of(context).push(
+                                  MaterialPageRoute<void>(
+                                    builder: (_) =>
+                                        const UpdateSettingsScreen(),
+                                  ),
+                                ),
+                              ),
+                              if (hasUnread) ...[
+                                const SizedBox(width: 2),
+                                IconButton(
+                                  icon: Icon(
+                                    Icons.done_all_rounded,
+                                    size: 21,
+                                    color: context.komaColors.textPrimary,
+                                  ),
+                                  tooltip: 'Mark all as read',
+                                  padding: EdgeInsets.zero,
+                                  constraints: const BoxConstraints.tightFor(
+                                    width: 42,
+                                    height: 42,
+                                  ),
+                                  onPressed: () {
+                                    final prov =
+                                        context.read<UpdatesProvider>();
+                                    final unreadItems = updates.all
+                                        .where((u) =>
+                                            !updates.isMuted(u.key) &&
+                                            !updates.isRead(u))
+                                        .toList();
+                                    prov.markAllRead();
+                                    showKomaSnackbar(
+                                      context,
+                                      message: 'Marked all as read',
+                                      actionLabel: 'Undo',
+                                      onAction: () async {
+                                        for (final item in unreadItems) {
+                                          await prov.unmarkRead(item);
+                                        }
+                                      },
+                                    );
+                                  },
+                                ),
+                              ],
+                            ],
                           ),
-                        ],
-                      ],
-                    ),
-                  ),
-                ),
+                        ),
+                      ),
               ),
             ),
           ],
@@ -1214,6 +1253,162 @@ class _CheckingBanner extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// Embedded top bar matching Library's `_LibraryTopBar` geometry verbatim:
+/// universal [kKomaAppBarHeight] (56dp), 20dp left / 12dp right padding, bold
+/// `headlineSmall` title, and 42dp borderless icon actions.
+class _UpdatesEmbeddedTopBar extends StatelessWidget {
+  const _UpdatesEmbeddedTopBar({
+    required this.hasUnread,
+    required this.onUpcoming,
+    required this.onSettings,
+    required this.onMarkAllRead,
+  });
+
+  final bool hasUnread;
+  final VoidCallback onUpcoming;
+  final VoidCallback onSettings;
+  final VoidCallback onMarkAllRead;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.komaColors;
+    var downloadCount = 0;
+    try {
+      downloadCount = context.select<DownloadService?, int>(
+        (d) => (d?.activeTasks.length ?? 0) + (d?.queue.length ?? 0),
+      );
+    } catch (_) {}
+
+    return Material(
+      type: MaterialType.transparency,
+      child: SizedBox(
+        key: const ValueKey('updates_embedded_top_bar'),
+        height: kKomaAppBarHeight,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 0, 12, 0),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'Updates',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: -0.4,
+                      ),
+                ),
+              ),
+              const SizedBox(width: 4),
+              if (downloadCount > 0) ...[
+                Stack(
+                  clipBehavior: Clip.none,
+                  children: [
+                    IconButton(
+                      icon: Icon(
+                        Icons.downloading_rounded,
+                        size: 21,
+                        color: colors.textPrimary,
+                      ),
+                      tooltip: 'Download queue',
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints.tightFor(
+                        width: 42,
+                        height: 42,
+                      ),
+                      onPressed: () {
+                        HapticFeedback.selectionClick();
+                        Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => const DownloadQueueScreen(),
+                          ),
+                        );
+                      },
+                    ),
+                    Positioned(
+                      top: 0,
+                      right: 0,
+                      child: IgnorePointer(
+                        child: Container(
+                          padding: const EdgeInsets.all(4),
+                          decoration: BoxDecoration(
+                            color: colors.primary,
+                            shape: BoxShape.circle,
+                          ),
+                          constraints: const BoxConstraints(
+                            minWidth: 16,
+                            minHeight: 16,
+                          ),
+                          alignment: Alignment.center,
+                          child: Text(
+                            '$downloadCount',
+                            style: context.komaText.badge.copyWith(
+                              color: colors.onPrimary,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(width: 2),
+              ],
+              IconButton(
+                key: const ValueKey('updates_upcoming_button'),
+                icon: Icon(
+                  Icons.calendar_month_rounded,
+                  size: 21,
+                  color: colors.textPrimary,
+                ),
+                tooltip: 'Upcoming releases',
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints.tightFor(
+                  width: 42,
+                  height: 42,
+                ),
+                onPressed: onUpcoming,
+              ),
+              const SizedBox(width: 2),
+              IconButton(
+                key: const ValueKey('updates_settings_button'),
+                icon: Icon(
+                  Icons.tune_rounded,
+                  size: 21,
+                  color: colors.textPrimary,
+                ),
+                tooltip: 'Update settings',
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints.tightFor(
+                  width: 42,
+                  height: 42,
+                ),
+                onPressed: onSettings,
+              ),
+              if (hasUnread) ...[
+                const SizedBox(width: 2),
+                IconButton(
+                  icon: Icon(
+                    Icons.done_all_rounded,
+                    size: 21,
+                    color: colors.textPrimary,
+                  ),
+                  tooltip: 'Mark all as read',
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints.tightFor(
+                    width: 42,
+                    height: 42,
+                  ),
+                  onPressed: onMarkAllRead,
+                ),
+              ],
+            ],
+          ),
+        ),
       ),
     );
   }

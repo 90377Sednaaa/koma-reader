@@ -11,6 +11,7 @@ import 'dart:io';
 
 import 'package:http/http.dart' as http;
 
+import '../anilist/anilist_models.dart';
 import '../tracker_models.dart';
 import '../tracker_rate_limiter.dart';
 import '../tracker_service_id.dart';
@@ -203,6 +204,93 @@ class MangaUpdatesTrackerApiClient {
           mediaType: type.isNotEmpty ? type : null,
         ),
       );
+    }
+    return out;
+  }
+
+  /// Fetches all entries across MangaUpdates' five standard reading lists
+  /// (Reading=0, Wish=1, Complete=2, Unfinished=3, On Hold=4), normalized into
+  /// [AniListMediaListEntry] for unified reconciliation and import.
+  Future<List<AniListMediaListEntry>> fetchLibrary({
+    required String sessionToken,
+    int maxPagesPerList = 15,
+  }) async {
+    final out = <AniListMediaListEntry>[];
+    final seenSeriesIds = <int>{};
+    const standardListIds = [0, 1, 2, 3, 4];
+
+    for (final listId in standardListIds) {
+      final status = trackerStatusFromMangaUpdatesListId(listId);
+      final statusRaw = anilistStatusFor(status);
+      for (var page = 1; page <= maxPagesPerList; page++) {
+        final decoded = await _requestJson(
+          'POST',
+          Uri.parse('$baseUrl/lists/$listId/search'),
+          sessionToken: sessionToken,
+          body: {
+            'page': page,
+            'perpage': 100,
+          },
+          allowNotFound: true,
+        );
+        final results = decoded['results'];
+        if (results is! List || results.isEmpty) break;
+        for (final raw in results) {
+          if (raw is! Map) continue;
+          final record = raw['record'] is Map ? raw['record'] as Map : raw;
+          final series = record['series'] is Map
+              ? record['series'] as Map
+              : const {};
+          final seriesId = (series['id'] as num?)?.toInt() ??
+              int.tryParse('${series['id']}') ??
+              0;
+          final title = (series['title'] ?? '').toString().trim();
+          if (seriesId <= 0 || title.isEmpty || !seenSeriesIds.add(seriesId)) {
+            continue;
+          }
+          final image = series['image'] is Map ? series['image'] as Map : const {};
+          final urlObj = image['url'] is Map ? image['url'] as Map : const {};
+          final coverUrl =
+              (urlObj['original'] ?? urlObj['thumb'] ?? '').toString().trim();
+          final statusObj =
+              record['status'] is Map ? record['status'] as Map : const {};
+          final chapter = (statusObj['chapter'] as num?)?.toInt() ?? 0;
+          final volume = (statusObj['volume'] as num?)?.toInt() ?? 0;
+          final timeAdded = record['time_added'] is Map
+              ? record['time_added'] as Map
+              : const {};
+          final tsSeconds = (timeAdded['timestamp'] as num?)?.toInt() ?? 0;
+          final updatedAt = tsSeconds > 0
+              ? DateTime.fromMillisecondsSinceEpoch(tsSeconds * 1000, isUtc: true)
+              : DateTime.fromMillisecondsSinceEpoch(0);
+
+          out.add(
+            AniListMediaListEntry(
+              id: seriesId,
+              media: AniListMedia(
+                id: seriesId,
+                totalChapters: null,
+                totalVolumes: null,
+                titleRomaji: title,
+                titleEnglish: '',
+                titleNative: '',
+                titleUserPreferred: title,
+                synonyms: const [],
+                coverUrl: coverUrl,
+              ),
+              statusRaw: statusRaw,
+              progress: chapter,
+              progressVolumes: volume,
+              score100: 0,
+              notes: '',
+              startedAt: null,
+              completedAt: null,
+              remoteUpdatedAt: updatedAt,
+            ),
+          );
+        }
+        if (results.length < 100) break;
+      }
     }
     return out;
   }

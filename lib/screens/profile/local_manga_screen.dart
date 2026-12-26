@@ -181,63 +181,51 @@ class _LocalMangaScreenState extends State<LocalMangaScreen> {
 
     return Scaffold(
       backgroundColor: colors.background,
-      body: SafeArea(
-        bottom: false,
-        child: Column(
-          children: [
-            AppTopBar(
-              title: 'Local manga',
-              plainBack: true,
-              actions: [
-                IconButton(
-                  tooltip: 'Choose folder',
-                  icon: Icon(
-                    Icons.folder_open_rounded,
-                    color: colors.textPrimary,
-                  ),
-                  onPressed: _pickFolder,
-                ),
-                IconButton(
-                  tooltip: 'Rescan folder',
-                  icon: Icon(
-                    Icons.refresh_rounded,
-                    color: colors.textPrimary,
-                  ),
-                  onPressed: _scan,
-                ),
-              ],
-            ),
-            if (_rootDir != null)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  child: Text(
-                    _rootDir!.path,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: context.komaText.meta,
-                  ),
-                ),
+      body: KomaFrostedPageLayout(
+        topBar: AppTopBar(
+          title: 'Local manga',
+          plainBack: true,
+          actions: [
+            IconButton(
+              tooltip: 'Choose folder',
+              icon: Icon(
+                Icons.folder_open_rounded,
+                color: colors.textPrimary,
               ),
-            Expanded(
-              child: _loading
-                  ? const Center(child: CircularProgressIndicator())
-                  : _entries.isEmpty
-                      ? Center(
-                          child: Padding(
-                            padding: const EdgeInsets.all(32),
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Container(
-                                  width: 72,
-                                  height: 72,
-                                  decoration: BoxDecoration(
-                                    color: colors.surface,
-                                    borderRadius: BorderRadius.circular(22),
-                                    border: Border.all(
-                                      color: context.komaHairline(
+              onPressed: _pickFolder,
+            ),
+            IconButton(
+              tooltip: 'Rescan folder',
+              icon: Icon(
+                Icons.refresh_rounded,
+                color: colors.textPrimary,
+              ),
+              onPressed: _scan,
+            ),
+          ],
+        ),
+        bodyBuilder: (context, topInset) => _loading
+            ? Padding(
+                padding: EdgeInsets.only(top: topInset),
+                child: const Center(child: CircularProgressIndicator()),
+              )
+            : _entries.isEmpty
+                ? Padding(
+                    padding: EdgeInsets.only(top: topInset),
+                    child: Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(32),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Container(
+                              width: 72,
+                              height: 72,
+                              decoration: BoxDecoration(
+                                color: colors.surface,
+                                borderRadius: BorderRadius.circular(22),
+                                border: Border.all(
+                                  color: context.komaHairline(
                                         Colors.white.withValues(alpha: 0.08),
                                       ),
                                     ),
@@ -273,11 +261,14 @@ class _LocalMangaScreenState extends State<LocalMangaScreen> {
                               ],
                             ),
                           ),
-                        )
+                        ),
+                      )
                       : ListView.separated(
+                          clipBehavior: Clip.none,
+                          physics: const BouncingScrollPhysics(),
                           padding: EdgeInsets.fromLTRB(
                             16,
-                            8,
+                            topInset + 8,
                             16,
                             MediaQuery.paddingOf(context).bottom + 24,
                           ),
@@ -359,9 +350,6 @@ class _LocalMangaScreenState extends State<LocalMangaScreen> {
                             );
                           },
                         ),
-            ),
-          ],
-        ),
       ),
     );
   }

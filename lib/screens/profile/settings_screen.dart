@@ -521,11 +521,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
         : primarySource.$2;
 
     final isTwoPane = MediaQuery.sizeOf(context).width >= 840;
-    final listBody = SingleChildScrollView(
+    Widget buildListBody(double topInset) => SingleChildScrollView(
+      clipBehavior: Clip.none,
       physics: const BouncingScrollPhysics(),
       padding: EdgeInsets.fromLTRB(
         20,
-        12,
+        topInset + 12,
         20,
         MediaQuery.paddingOf(context).bottom + 32,
       ),
@@ -1044,36 +1045,36 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
     return Scaffold(
       backgroundColor: context.komaColors.background,
-      body: SafeArea(
-        bottom: false,
-        child: Column(
-          children: [
-            AppTopBar(
-              title: 'Settings',
-              plainBack: true,
-              actions: [
-                IconButton(
-                  key: const ValueKey('settings_search_button'),
-                  tooltip: 'Search settings',
-                  icon: Icon(
-                    Icons.search_rounded,
-                    size: 21,
-                    color: context.komaColors.textPrimary,
+      body: isTwoPane
+          ? SafeArea(
+              bottom: false,
+              child: Column(
+                children: [
+                  AppTopBar(
+                    title: 'Settings',
+                    plainBack: true,
+                    actions: [
+                      IconButton(
+                        key: const ValueKey('settings_search_button'),
+                        tooltip: 'Search settings',
+                        icon: Icon(
+                          Icons.search_rounded,
+                          size: 21,
+                          color: context.komaColors.textPrimary,
+                        ),
+                        onPressed: () => Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => const SettingsSearchScreen(),
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
-                  onPressed: () => Navigator.of(context).push(
-                    MaterialPageRoute<void>(
-                      builder: (_) => const SettingsSearchScreen(),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            Expanded(
-              child: isTwoPane
-                  ? Row(
+                  Expanded(
+                    child: Row(
                       key: const ValueKey('settings_two_pane'),
                       children: [
-                        SizedBox(width: 340, child: listBody),
+                        SizedBox(width: 340, child: buildListBody(0)),
                         VerticalDivider(
                           width: 1,
                           color: context.komaHairline(
@@ -1087,12 +1088,34 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           ),
                         ),
                       ],
-                    )
-                  : listBody,
+                    ),
+                  ),
+                ],
+              ),
+            )
+          : KomaFrostedPageLayout(
+              topBar: AppTopBar(
+                title: 'Settings',
+                plainBack: true,
+                actions: [
+                  IconButton(
+                    key: const ValueKey('settings_search_button'),
+                    tooltip: 'Search settings',
+                    icon: Icon(
+                      Icons.search_rounded,
+                      size: 21,
+                      color: context.komaColors.textPrimary,
+                    ),
+                    onPressed: () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => const SettingsSearchScreen(),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              bodyBuilder: (context, topInset) => buildListBody(topInset),
             ),
-          ],
-        ),
-      ),
     );
   }
 }

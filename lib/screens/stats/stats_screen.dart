@@ -9,6 +9,7 @@ import '../../services/read_event_store.dart';
 import '../../services/reading_history_store.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/koma_typography.dart';
+import '../../widgets/app_top_bar.dart';
 import '../../widgets/glass/glass.dart';
 import '../../widgets/koma_expressive_progress.dart';
 import 'stats_pipeline.dart';
@@ -153,15 +154,13 @@ class _StatsScreenState extends State<StatsScreen> {
 
     return Scaffold(
       backgroundColor: colors.background,
-      // Same plain themed AppBar as Manga Preferences / Integrations, with the
-      // period selector pill right-aligned so yearly/overall switching stays
-      // one tap away without scrolling.
-      appBar: AppBar(
-        title: const Text('Reading stats'),
-        actions: [
-          Padding(
-            padding: const EdgeInsets.only(right: 12),
-            child: _StatsPeriodDropdown(
+      body: KomaFrostedPageLayout(
+        topBar: AppTopBar(
+          title: 'Reading stats',
+          plainBack: true,
+          showDownloads: false,
+          actions: [
+            _StatsPeriodDropdown(
               selectedYear: selectedYear,
               currentYear: now.year,
               years: years,
@@ -171,18 +170,18 @@ class _StatsScreenState extends State<StatsScreen> {
                 setState(() => _selectedYear = nextYear);
               },
             ),
-          ),
-        ],
-      ),
-      body: SingleChildScrollView(
-        physics: const BouncingScrollPhysics(),
-        padding: EdgeInsets.fromLTRB(
-          20,
-          20,
-          20,
-          MediaQuery.paddingOf(context).bottom + 32,
+          ],
         ),
-        child: Column(
+        bodyBuilder: (context, topInset) => SingleChildScrollView(
+          clipBehavior: Clip.none,
+          physics: const BouncingScrollPhysics(),
+          padding: EdgeInsets.fromLTRB(
+            20,
+            topInset + 14,
+            20,
+            MediaQuery.paddingOf(context).bottom + 32,
+          ),
+          child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             _BentoGrid(stats: stats, currentYear: now.year),
@@ -248,6 +247,7 @@ class _StatsScreenState extends State<StatsScreen> {
             ],
             const SizedBox(height: 24),
           ],
+        ),
         ),
       ),
     );

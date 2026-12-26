@@ -9,6 +9,7 @@ import 'package:koma/theme/app_theme.dart';
 import 'package:koma/theme/cover_theme_service.dart';
 import 'package:koma/theme/koma_typography.dart';
 import 'package:koma/widgets/app_top_bar.dart';
+import 'package:koma/widgets/glass/koma_frosted_top_bar.dart';
 import 'package:koma/widgets/glass/koma_glass_card.dart';
 import 'package:koma/widgets/glass/koma_glass_sheet.dart';
 import 'package:koma/widgets/glass/koma_segmented_control.dart';
@@ -32,15 +33,18 @@ class AppearanceScreen extends StatelessWidget {
     return RepaintBoundary(
       child: Scaffold(
         backgroundColor: colors.background,
-      body: SafeArea(
-        child: Column(
-          children: [
-            const AppTopBar(title: 'Appearance', plainBack: true),
-            Expanded(
-              child: SingleChildScrollView(
-                physics: const BouncingScrollPhysics(),
-                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
-                child: Column(
+        body: KomaFrostedPageLayout(
+          topBar: const AppTopBar(title: 'Appearance', plainBack: true),
+          bodyBuilder: (context, topInset) => SingleChildScrollView(
+            clipBehavior: Clip.none,
+            physics: const BouncingScrollPhysics(),
+            padding: EdgeInsets.fromLTRB(
+              20,
+              topInset + 10,
+              20,
+              MediaQuery.paddingOf(context).bottom + 16,
+            ),
+            child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     // Theme Section Header
@@ -326,13 +330,10 @@ class AppearanceScreen extends StatelessWidget {
                     const SizedBox(height: 24),
                   ],
                 ),
-              ),
-            ),
-          ],
+          ),
         ),
       ),
-    ),
-  );
+    );
   }
 
   Future<void> _openCustomColorPicker(

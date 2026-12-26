@@ -162,19 +162,22 @@ class _AboutScreenState extends State<AboutScreen> {
 
     return Scaffold(
       backgroundColor: colors.background,
-      body: SafeArea(
-        child: Column(
-          children: [
-            const AppTopBar(
-              title: 'About',
-              plainBack: true,
-              showDownloads: false,
-            ),
-            Expanded(
-              child: SingleChildScrollView(
-                physics: const BouncingScrollPhysics(),
-                padding: const EdgeInsets.only(bottom: 32),
-                child: Column(
+      body: KomaFrostedPageLayout(
+        topBar: const AppTopBar(
+          title: 'About',
+          plainBack: true,
+          showDownloads: false,
+        ),
+        bodyBuilder: (context, topInset) => SingleChildScrollView(
+          clipBehavior: Clip.none,
+          physics: const BouncingScrollPhysics(),
+          padding: EdgeInsets.fromLTRB(
+            0,
+            topInset,
+            0,
+            MediaQuery.paddingOf(context).bottom + 32,
+          ),
+          child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     const Padding(
@@ -327,9 +330,6 @@ class _AboutScreenState extends State<AboutScreen> {
                     ),
                   ],
                 ),
-              ),
-            ),
-          ],
         ),
       ),
     );

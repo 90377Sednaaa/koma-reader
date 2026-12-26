@@ -149,32 +149,37 @@ class _ReaderSettingsScreenState extends State<ReaderSettingsScreen> {
 
     return Scaffold(
       backgroundColor: colors.background,
-      body: SafeArea(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            const AppTopBar(
-              title: 'Reader settings',
-              plainBack: true,
-              showDownloads: false,
-            ),
-            Expanded(
-              child: KomaFadeThroughSwitcher(
-                child: !_loaded
-                    ? Center(
-                        key: const ValueKey('reader_settings_loading'),
-                        child: KomaCircularProgressIndicator(
-                          size: 28,
-                          strokeWidth: 2.8,
-                          wavy: false,
-                          color: colors.primary,
-                        ),
-                      )
-                    : ListView(
-                        key: const ValueKey('reader_settings_content'),
-                        physics: const BouncingScrollPhysics(),
-                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 36),
-                      children: [
+      body: KomaFrostedPageLayout(
+        topBar: const AppTopBar(
+          title: 'Reader settings',
+          plainBack: true,
+          showDownloads: false,
+        ),
+        bodyBuilder: (context, topInset) => KomaFadeThroughSwitcher(
+          child: !_loaded
+              ? Padding(
+                  key: const ValueKey('reader_settings_loading'),
+                  padding: EdgeInsets.only(top: topInset),
+                  child: Center(
+                    child: KomaCircularProgressIndicator(
+                      size: 28,
+                      strokeWidth: 2.8,
+                      wavy: false,
+                      color: colors.primary,
+                    ),
+                  ),
+                )
+              : ListView(
+                  key: const ValueKey('reader_settings_content'),
+                  clipBehavior: Clip.none,
+                  physics: const BouncingScrollPhysics(),
+                  padding: EdgeInsets.fromLTRB(
+                    16,
+                    topInset + 8,
+                    16,
+                    MediaQuery.paddingOf(context).bottom + 36,
+                  ),
+                  children: [
                         _SectionLabel('DEFAULT READING MODE'),
                         const SizedBox(height: 8),
                         KomaGlassCard(
@@ -842,9 +847,6 @@ class _ReaderSettingsScreenState extends State<ReaderSettingsScreen> {
                         ),
                       ],
                     ),
-              ),
-            ),
-          ],
         ),
       ),
     );

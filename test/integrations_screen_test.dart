@@ -20,13 +20,22 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// suites; [account] is a plain field so widget tests can stage a
 /// connection state before the first paint.
 class _MemRepo implements TrackerRepository {
-  TrackerAccount? account;
+  final accounts = <String, TrackerAccount>{};
   final mappings = <String, TrackerMangaMapping>{};
+
+  TrackerAccount? get account => accounts['anilist'];
+  set account(TrackerAccount? value) {
+    if (value == null) {
+      accounts.remove('anilist');
+    } else {
+      accounts[value.trackerId] = value;
+    }
+  }
 
   @override
   Future<TrackerAccount?> loadAccount(String uid, String trackerId) async {
     await Future<void>.delayed(Duration.zero);
-    return account?.trackerId == trackerId ? account : null;
+    return accounts[trackerId];
   }
 
   @override
@@ -35,11 +44,11 @@ class _MemRepo implements TrackerRepository {
 
   @override
   Future<void> saveAccount(String uid, TrackerAccount value) async =>
-      account = value;
+      accounts[value.trackerId] = value;
 
   @override
   Future<void> deleteAccount(String uid, String trackerId) async =>
-      account = null;
+      accounts.remove(trackerId);
 
   @override
   Stream<List<TrackerMangaMapping>> watchMappings(
@@ -192,10 +201,16 @@ void main() {
     return provider;
   }
 
-  testWidgets('disconnected state offers Connect', (tester) async {
+  testWidgets('disconnected state offers Connect card per tracker', (tester) async {
     await pump(tester);
-    expect(find.text('AniList'), findsWidgets);
-    expect(find.text('Connect AniList'), findsOneWidget);
+    expect(find.byKey(const Key('tracker_card_anilist')), findsOneWidget);
+    expect(find.byKey(const Key('tracker_card_mal')), findsOneWidget);
+    expect(find.byKey(const Key('tracker_card_kitsu')), findsOneWidget);
+    expect(find.byKey(const Key('tracker_card_mangaupdates')), findsOneWidget);
+    expect(find.byKey(const Key('connect_tracker_anilist')), findsOneWidget);
+    expect(find.byKey(const Key('connect_tracker_mal')), findsOneWidget);
+    expect(find.byKey(const Key('connect_tracker_kitsu')), findsOneWidget);
+    expect(find.byKey(const Key('connect_tracker_mangaupdates')), findsOneWidget);
     expect(
       find.byKey(const ValueKey('integrations_auto_track_on_save_switch')),
       findsOneWidget,
@@ -208,8 +223,8 @@ void main() {
       'the public client ID', (tester) async {
     await pump(tester, null, false);
 
-    await tester.tap(find.text('Connect AniList'));
-    await tester.pump();
+    await tester.tap(find.byKey(const Key('connect_tracker_anilist')));
+    await tester.pumpAndSettle();
 
     expect(
       find.textContaining('OAuth is not configured in this build'),
@@ -219,7 +234,7 @@ void main() {
     expect(find.textContaining('no client secret needed'), findsOneWidget);
   });
 
-  testWidgets('connected state shows username and actions', (tester) async {
+  testWidgets('connected state shows username, Sync Now, Import Manga, and overflow menu', (tester) async {
     repo.account = const TrackerAccount(
         trackerId: 'anilist',
         username: 'KomaReader',
@@ -229,7 +244,12 @@ void main() {
     expect(find.text('KomaReader'), findsOneWidget);
     expect(find.text('Sync Now'), findsOneWidget);
     expect(find.text('Import Manga'), findsOneWidget);
-    expect(find.text('Disconnect'), findsOneWidget);
+    expect(find.byKey(const Key('tracker_menu_anilist')), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('tracker_menu_anilist')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('disconnect_tracker_anilist')), findsOneWidget);
+    expect(find.byKey(const Key('set_profile_tracker_anilist')), findsOneWidget);
   });
 
   testWidgets('reconnectNeeded shows the amber banner', (tester) async {
@@ -291,7 +311,7 @@ void main() {
         reason: 'no RenderFlex/overflow exceptions on a compact screen');
     expect(find.text('Sync Now'), findsOneWidget);
     expect(find.text('Import Manga'), findsOneWidget);
-    expect(find.text('Disconnect'), findsOneWidget);
+    expect(find.byKey(const Key('tracker_menu_anilist')), findsOneWidget);
 
     // Sync Now and Import Manga share one balanced horizontal row.
     final syncRect = tester.getRect(find.text('Sync Now'));
@@ -518,39 +538,55 @@ void main() {
 
   group('multi-tracker & discovery', () {
     testWidgets(
-        'renders grouped Other trackers card and Suggestion sources tile without overflow on 360x640',
+        'renders equal per-tracker cards with Sync/Import and Sync all when multiple connected, without overflow on 360x640',
         (tester) async {
       tester.view.physicalSize = const Size(360, 640);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
 
-      await pump(tester);
+      repo.accounts['anilist'] = const TrackerAccount(
+        trackerId: 'anilist',
+        username: '90377Sednaaa',
+        trackerUserId: 1,
+        avatarUrl: '',
+      );
+      repo.accounts['mal'] = const TrackerAccount(
+        trackerId: 'mal',
+        username: 'LongMalUsername',
+        trackerUserId: 2,
+        avatarUrl: '',
+      );
 
-      final trackersCard = find.byKey(const Key('additional_trackers_card'));
+      final provider = await pump(tester);
+
+      expect(find.byKey(const Key('sync_all_trackers_button')), findsOneWidget);
+      expect(find.byKey(const Key('tracker_card_anilist')), findsOneWidget);
+      expect(find.byKey(const Key('tracker_card_mal')), findsOneWidget);
+      expect(find.byKey(const Key('sync_tracker_anilist')), findsOneWidget);
+      expect(find.byKey(const Key('import_tracker_anilist')), findsOneWidget);
+      expect(find.byKey(const Key('sync_tracker_mal')), findsOneWidget);
+      expect(find.byKey(const Key('import_tracker_mal')), findsOneWidget);
+      expect(find.text('LongMalUsername'), findsOneWidget);
+
+      // Switch profile identity to MyAnimeList via overflow menu.
+      await tester.tap(find.byKey(const Key('tracker_menu_mal')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('set_profile_tracker_mal')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(provider.effectiveProfileTracker, TrackerServiceId.mal);
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pumpAndSettle();
+
+      final kitsuCard = find.byKey(const Key('tracker_card_kitsu'));
       await tester.scrollUntilVisible(
-        trackersCard,
+        kitsuCard,
         250,
         scrollable: find.byType(Scrollable).first,
       );
       await tester.pumpAndSettle();
-
-      expect(trackersCard, findsOneWidget);
-      expect(find.byKey(const Key('tracker_row_mal')), findsOneWidget);
-      expect(find.byKey(const Key('tracker_row_kitsu')), findsOneWidget);
-      expect(find.byKey(const Key('tracker_row_mangaupdates')), findsOneWidget);
-      expect(
-        find.descendant(of: trackersCard, matching: find.text('MyAnimeList')),
-        findsOneWidget,
-      );
-      expect(
-        find.descendant(of: trackersCard, matching: find.text('Kitsu')),
-        findsOneWidget,
-      );
-      expect(
-        find.descendant(of: trackersCard, matching: find.text('MangaUpdates')),
-        findsOneWidget,
-      );
-      expect(find.text('MORE TRACKERS'), findsNothing);
+      expect(kitsuCard, findsOneWidget);
+      expect(find.byKey(const Key('tracker_card_mangaupdates')), findsOneWidget);
 
       final tile = find.byKey(const Key('integrations_suggestion_sources_tile'));
       await tester.scrollUntilVisible(

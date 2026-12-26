@@ -8,6 +8,7 @@ import '../../theme/app_theme.dart';
 import '../../theme/koma_typography.dart';
 import '../../widgets/app_top_bar.dart';
 import '../../widgets/cover_image.dart';
+import '../../widgets/glass/glass.dart';
 import '../../widgets/source_logo.dart';
 import 'migration_config_screen.dart';
 
@@ -80,14 +81,11 @@ class MigrationHubScreen extends StatelessWidget {
 
     return Scaffold(
       backgroundColor: colors.background,
-      body: SafeArea(
-        bottom: false,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const AppTopBar(title: 'Migrate library', plainBack: true),
-            if (groups.isEmpty)
-              Expanded(
+      body: KomaFrostedPageLayout(
+        topBar: const AppTopBar(title: 'Migrate library', plainBack: true),
+        bodyBuilder: (context, topInset) => groups.isEmpty
+            ? Padding(
+                padding: EdgeInsets.only(top: topInset),
                 child: Center(
                   child: Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 32),
@@ -129,16 +127,15 @@ class MigrationHubScreen extends StatelessWidget {
                   ),
                 ),
               )
-            else
-              Expanded(
-                child: ListView(
-                  physics: const BouncingScrollPhysics(),
-                  padding: EdgeInsets.fromLTRB(
-                    20,
-                    6,
-                    20,
-                    MediaQuery.paddingOf(context).bottom + 24,
-                  ),
+            : ListView(
+                clipBehavior: Clip.none,
+                physics: const BouncingScrollPhysics(),
+                padding: EdgeInsets.fromLTRB(
+                  20,
+                  topInset + 6,
+                  20,
+                  MediaQuery.paddingOf(context).bottom + 24,
+                ),
                   children: [
                     Text(
                       'Choose a source to move titles from.',
@@ -181,9 +178,6 @@ class MigrationHubScreen extends StatelessWidget {
                     ),
                   ],
                 ),
-              ),
-          ],
-        ),
       ),
     );
   }
@@ -334,29 +328,26 @@ class _SourceTitlesPickerScreenState extends State<_SourceTitlesPickerScreen> {
 
     return Scaffold(
       backgroundColor: colors.background,
-      body: SafeArea(
-        bottom: false,
-        child: Column(
-          children: [
-            AppTopBar(
-              title: widget.group.displayName,
-              plainBack: true,
-              actions: [
-                TextButton(
-                  onPressed: _toggleAll,
-                  child: Text(_allSelected ? 'Clear' : 'Select all'),
-                ),
-              ],
+      body: KomaFrostedPageLayout(
+        topBar: AppTopBar(
+          title: widget.group.displayName,
+          plainBack: true,
+          actions: [
+            TextButton(
+              onPressed: _toggleAll,
+              child: Text(_allSelected ? 'Clear' : 'Select all'),
             ),
-            Expanded(
-              child: ListView.separated(
-                physics: const BouncingScrollPhysics(),
-                padding: EdgeInsets.fromLTRB(
-                  20,
-                  4,
-                  20,
-                  MediaQuery.paddingOf(context).bottom + 24,
-                ),
+          ],
+        ),
+        bodyBuilder: (context, topInset) => ListView.separated(
+          clipBehavior: Clip.none,
+          physics: const BouncingScrollPhysics(),
+          padding: EdgeInsets.fromLTRB(
+            20,
+            topInset + 4,
+            20,
+            MediaQuery.paddingOf(context).bottom + 24,
+          ),
                 itemCount: widget.group.bookmarks.length,
                 separatorBuilder: (_, _) => Divider(
                   height: 1,
@@ -435,9 +426,6 @@ class _SourceTitlesPickerScreenState extends State<_SourceTitlesPickerScreen> {
                   );
                 },
               ),
-            ),
-          ],
-        ),
       ),
       bottomNavigationBar: SafeArea(
         top: false,

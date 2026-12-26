@@ -9,6 +9,7 @@ import '../../services/mihon/mihon_extension_service.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/app_top_bar.dart';
 import '../../widgets/downloaded_manga_sheet.dart';
+import '../../widgets/glass/glass.dart';
 import '../backup/backup_screen.dart';
 import 'local_manga_screen.dart';
 import 'profile_list_widgets.dart';
@@ -169,21 +170,18 @@ class _DataStorageScreenState extends State<DataStorageScreen> {
 
     return Scaffold(
       backgroundColor: context.komaColors.background,
-      body: SafeArea(
-        bottom: false,
-        child: Column(
-          children: [
-            const AppTopBar(title: 'Data & storage', plainBack: true),
-            Expanded(
-              child: SingleChildScrollView(
-                physics: const BouncingScrollPhysics(),
-                padding: EdgeInsets.fromLTRB(
-                  20,
-                  12,
-                  20,
-                  MediaQuery.paddingOf(context).bottom + 32,
-                ),
-                child: Column(
+      body: KomaFrostedPageLayout(
+        topBar: const AppTopBar(title: 'Data & storage', plainBack: true),
+        bodyBuilder: (context, topInset) => SingleChildScrollView(
+          clipBehavior: Clip.none,
+          physics: const BouncingScrollPhysics(),
+          padding: EdgeInsets.fromLTRB(
+            20,
+            topInset + 12,
+            20,
+            MediaQuery.paddingOf(context).bottom + 32,
+          ),
+          child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     ProfileSectionGroup(
@@ -261,9 +259,6 @@ class _DataStorageScreenState extends State<DataStorageScreen> {
                   ],
                 ),
               ),
-            ),
-          ],
-        ),
       ),
     );
   }

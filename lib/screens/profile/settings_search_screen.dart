@@ -5,6 +5,7 @@ import '../../providers/catalog_provider.dart';
 import '../../services/manga_preferences.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/koma_typography.dart';
+import '../../widgets/glass/glass.dart';
 import '../appearance/appearance_screen.dart';
 import '../integrations/integrations_screen.dart';
 import '../preferences/manga_preferences_screen.dart';
@@ -284,43 +285,69 @@ class _SettingsSearchScreenState extends State<SettingsSearchScreen> {
 
     return Scaffold(
       backgroundColor: colors.background,
-      appBar: AppBar(
-        title: TextField(
-          key: const ValueKey('settings_search_field'),
-          controller: _ctrl,
-          autofocus: true,
-          onChanged: (v) => setState(() => _query = v),
-          decoration: InputDecoration(
-            hintText: 'Search settings...',
-            border: InputBorder.none,
-            suffixIcon: _query.isEmpty
-                ? null
-                : IconButton(
-                    icon: const Icon(Icons.close_rounded, size: 18),
-                    onPressed: () {
-                      _ctrl.clear();
-                      setState(() => _query = '');
-                    },
+      body: KomaFrostedPageLayout(
+        topBar: SizedBox(
+          height: kKomaAppTopBarHeight,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(8, 0, 16, 0),
+            child: Row(
+              children: [
+                IconButton(
+                  icon: Icon(
+                    Icons.arrow_back_rounded,
+                    size: 24,
+                    color: colors.textPrimary,
                   ),
+                  tooltip: 'Back',
+                  onPressed: () => Navigator.of(context).maybePop(),
+                ),
+                const SizedBox(width: 4),
+                Expanded(
+                  child: TextField(
+                    key: const ValueKey('settings_search_field'),
+                    controller: _ctrl,
+                    autofocus: true,
+                    onChanged: (v) => setState(() => _query = v),
+                    decoration: InputDecoration(
+                      hintText: 'Search settings...',
+                      border: InputBorder.none,
+                      suffixIcon: _query.isEmpty
+                          ? null
+                          : IconButton(
+                              icon: const Icon(Icons.close_rounded, size: 18),
+                              onPressed: () {
+                                _ctrl.clear();
+                                setState(() => _query = '');
+                              },
+                            ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
-      ),
-      body: hits.isEmpty
-          ? Center(
-              child: Text(
-                'No matching settings.',
-                style: context.komaText.bodySmall.copyWith(
-                  color: colors.textMuted,
+        bodyBuilder: (context, topInset) => hits.isEmpty
+            ? Padding(
+                padding: EdgeInsets.only(top: topInset),
+                child: Center(
+                  child: Text(
+                    'No matching settings.',
+                    style: context.komaText.bodySmall.copyWith(
+                      color: colors.textMuted,
+                    ),
+                  ),
                 ),
-              ),
-            )
-          : ListView.separated(
-              padding: EdgeInsets.fromLTRB(
-                16,
-                8,
-                16,
-                MediaQuery.paddingOf(context).bottom + 24,
-              ),
+              )
+            : ListView.separated(
+                clipBehavior: Clip.none,
+                physics: const BouncingScrollPhysics(),
+                padding: EdgeInsets.fromLTRB(
+                  16,
+                  topInset + 8,
+                  16,
+                  MediaQuery.paddingOf(context).bottom + 24,
+                ),
               itemCount: hits.length,
               separatorBuilder: (_, _) => const SizedBox(height: 8),
               itemBuilder: (context, index) {
@@ -359,6 +386,7 @@ class _SettingsSearchScreenState extends State<SettingsSearchScreen> {
                 );
               },
             ),
+      ),
     );
   }
 }

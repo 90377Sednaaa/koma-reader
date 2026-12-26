@@ -150,23 +150,23 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
           onPressed: _showAddDialog,
         ),
       ),
-      body: SafeArea(
-        bottom: false,
-        child: Column(
-          children: [
-            const AppTopBar(title: 'Categories', plainBack: true),
-            Expanded(
-              child: categories.isEmpty
-                  ? _EmptyCategoriesState(colors: colors)
-                  : ReorderableListView.builder(
-                      scrollController: _scrollController,
-                      buildDefaultDragHandles: false,
-                      padding: EdgeInsets.fromLTRB(
-                        16,
-                        8,
-                        16,
-                        MediaQuery.paddingOf(context).bottom + 96,
-                      ),
+      body: KomaFrostedPageLayout(
+        topBar: const AppTopBar(title: 'Categories', plainBack: true),
+        bodyBuilder: (context, topInset) => categories.isEmpty
+            ? Padding(
+                padding: EdgeInsets.only(top: topInset),
+                child: _EmptyCategoriesState(colors: colors),
+              )
+            : ReorderableListView.builder(
+                scrollController: _scrollController,
+                clipBehavior: Clip.none,
+                buildDefaultDragHandles: false,
+                padding: EdgeInsets.fromLTRB(
+                  16,
+                  topInset + 8,
+                  16,
+                  MediaQuery.paddingOf(context).bottom + 96,
+                ),
                       itemCount: categories.length,
                       onReorderStart: (_) => HapticFeedback.mediumImpact(),
                       onReorderItem: (oldIndex, newIndex) {
@@ -206,9 +206,6 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
                         );
                       },
                     ),
-            ),
-          ],
-        ),
       ),
     );
   }

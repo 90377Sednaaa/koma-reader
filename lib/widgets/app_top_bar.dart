@@ -8,6 +8,7 @@ import '../screens/profile/download_queue_screen.dart';
 import '../services/download_service.dart';
 import '../theme/app_theme.dart';
 import '../theme/koma_typography.dart';
+import 'shell_metrics.dart';
 
 /// Circular frosted-glass icon button used across top bars.
 class GlassIconButton extends StatelessWidget {
@@ -136,10 +137,13 @@ class AppTopBar extends StatelessWidget {
     }
     final hasDownloads = count > 0;
 
-    return Padding(
-      padding: EdgeInsets.fromLTRB(plainBack ? 8 : 16, 8, 16, 6),
-      child: Row(
-        children: [
+    return SizedBox(
+      height: kKomaAppBarHeight,
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(plainBack ? 8 : 16, 0, 16, 0),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
           if (showBack)
             plainBack
                 ? Semantics(
@@ -244,6 +248,7 @@ class AppTopBar extends StatelessWidget {
           ],
           ...actions,
         ],
+      ),
       ),
     );
   }

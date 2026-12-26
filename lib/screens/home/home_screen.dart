@@ -104,7 +104,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   StreamSubscription<bool>? _connectivitySub;
   bool _connectivityBound = false;
 
-  static const double _kHomeHeaderHeight = 54.0;
+  static const double _kHomeHeaderHeight = kKomaAppBarHeight;
 
   /// Tracks the active sub-page inside Home (`0` = Feed, `1` = Discover).
   late final PageController _pageController = PageController(initialPage: 0);

@@ -21,15 +21,21 @@ import '../../theme/app_theme.dart';
 import '../../theme/koma_typography.dart';
 import '../../tracker/anilist/anilist_models.dart';
 import '../../tracker/matching/match_engine.dart';
+import '../../tracker/tracker_service_id.dart';
 import '../../tracker/tracker_status.dart';
 import '../../widgets/cover_image.dart';
 import '../../widgets/form_notice.dart';
 import '../../widgets/koma_expressive_progress.dart';
 import '../../widgets/koma_morphing_loader.dart';
-import '../../widgets/tracker_badge.dart' show anilistLogoAsset;
+import '../../widgets/tracker_badge.dart' show TrackerLogo;
 
 class AniListImportScreen extends StatefulWidget {
-  const AniListImportScreen({super.key});
+  const AniListImportScreen({
+    super.key,
+    this.service = TrackerServiceId.anilist,
+  });
+
+  final TrackerServiceId service;
 
   @override
   State<AniListImportScreen> createState() => _AniListImportScreenState();
@@ -142,7 +148,8 @@ class _AniListImportScreenState extends State<AniListImportScreen> {
   Future<List<AniListMediaListEntry>> _loadLibrary() async {
     final tracker = context.read<TrackerProvider>();
     final bookmarks = _tryReadBookmarks();
-    final entries = await tracker.fetchLibraryEntries();
+    final entries =
+        await tracker.fetchLibraryEntries(service: widget.service);
     if (!mounted) return entries;
 
     final existingTitles = <String>{
@@ -151,7 +158,8 @@ class _AniListImportScreenState extends State<AniListImportScreen> {
     };
     final inLibrary = <int>{};
     for (final entry in entries) {
-      if (tracker.mappingForMediaId(entry.media.id) != null) {
+      if (tracker.mappingForMediaId(entry.media.id, service: widget.service) !=
+          null) {
         inLibrary.add(entry.media.id);
         continue;
       }
@@ -223,7 +231,9 @@ class _AniListImportScreenState extends State<AniListImportScreen> {
   Future<Map<String, SourceMatch?>> _discoveryFor(AniListMedia media) {
     return _discoveries.putIfAbsent(
       media.id,
-      () => context.read<TrackerProvider>().discoverAvailability(media),
+      () => context
+          .read<TrackerProvider>()
+          .discoverAvailability(media, service: widget.service),
     );
   }
 
@@ -281,7 +291,11 @@ class _AniListImportScreenState extends State<AniListImportScreen> {
     final chosen = _candidateFor(entry);
     if (chosen == null) return;
     final tracker = context.read<TrackerProvider>();
-    await tracker.importMedia(entry: entry, chosen: chosen);
+    await tracker.importMedia(
+      entry: entry,
+      chosen: chosen,
+      service: widget.service,
+    );
     if (!mounted) return;
     setState(() {
       _imported.add(entry.media.id);
@@ -310,7 +324,8 @@ class _AniListImportScreenState extends State<AniListImportScreen> {
     final pickedTargets = await showKomaGlassSheet<List<AniListMediaListEntry>>(
       context: context,
       title: 'Choose lists to import',
-      subtitle: 'Pick which AniList statuses to bring into your library.',
+      subtitle:
+          'Pick which ${widget.service.displayName} statuses to bring into your library.',
       maxHeightFactor: 0.80,
       builder: (sheetContext) => _ImportChecklistSheet(
         entries: _entries,
@@ -349,6 +364,7 @@ class _AniListImportScreenState extends State<AniListImportScreen> {
 
     final future = tracker.startBulkImport(
       targets: targets,
+      service: widget.service,
       bookmarks: bookmarks,
       catalog: catalog,
       cachedMatches: _matches,
@@ -406,7 +422,7 @@ class _AniListImportScreenState extends State<AniListImportScreen> {
 
     showKomaGlassSheet<void>(
       context: context,
-      title: 'Importing AniList Library',
+      title: 'Importing ${widget.service.displayName} Library',
       maxHeightFactor: 0.55,
       builder: (sheetContext) {
         return _ImportProgressSheetContent(
@@ -451,6 +467,7 @@ class _AniListImportScreenState extends State<AniListImportScreen> {
       maxHeightFactor: 0.90,
       builder: (_) => _ManualSearchSheet(
         entry: entry,
+        service: widget.service,
         initialSourceId: initialSourceId,
         onImported: () {
           if (!mounted) return;
@@ -467,46 +484,72 @@ class _AniListImportScreenState extends State<AniListImportScreen> {
     final colors = context.komaColors;
     return Scaffold(
       backgroundColor: colors.background,
-      appBar: AppBar(
-        title: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ClipRRect(
-              borderRadius: BorderRadius.circular(6),
-              child: Image.asset(anilistLogoAsset, width: 22, height: 22),
-            ),
-            const SizedBox(width: 8),
-            const Text('Import from AniList'),
-          ],
-        ),
-      ),
       floatingActionButton: _bulkFAB(),
-      body: SafeArea(
-        bottom: false,
-        child: FutureBuilder<List<AniListMediaListEntry>>(
+      body: KomaFrostedPageLayout(
+        topBar: SizedBox(
+          height: kKomaAppTopBarHeight,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(8, 0, 16, 0),
+            child: Row(
+              children: [
+                IconButton(
+                  icon: Icon(
+                    Icons.arrow_back_rounded,
+                    size: 24,
+                    color: colors.textPrimary,
+                  ),
+                  tooltip: 'Back',
+                  onPressed: () => Navigator.of(context).maybePop(),
+                ),
+                const SizedBox(width: 4),
+                TrackerLogo(service: widget.service, size: 22, borderRadius: 6),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Import from ${widget.service.displayName}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: context.komaText.title,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        bodyBuilder: (context, topInset) =>
+            FutureBuilder<List<AniListMediaListEntry>>(
           future: _library,
           builder: (context, snap) {
             if (snap.connectionState != ConnectionState.done) {
-              return Center(
-                child: KomaMorphingLoader(
-                  size: 40,
-                  contained: true,
-                  color: context.komaColors.primary,
+              return Padding(
+                padding: EdgeInsets.only(top: topInset),
+                child: Center(
+                  child: KomaMorphingLoader(
+                    size: 40,
+                    contained: true,
+                    color: context.komaColors.primary,
+                  ),
                 ),
               );
             }
             if (snap.hasError) {
-              return _LibraryError(
-                message: 'Could not load your AniList library.',
-                onRetry: () =>
-                    setState(() => _library = _loadLibrary()),
+              return Padding(
+                padding: EdgeInsets.only(top: topInset),
+                child: _LibraryError(
+                  message:
+                      'Could not load your ${widget.service.displayName} library.',
+                  onRetry: () => setState(() => _library = _loadLibrary()),
+                ),
               );
             }
             if (_entries.isEmpty) {
-              return const _LibraryError(
-                message:
-                    'Nothing to show yet. Run Sync Now from Integrations '
-                    'to fetch your AniList library.',
+              return Padding(
+                padding: EdgeInsets.only(top: topInset),
+                child: _LibraryError(
+                  message:
+                      'Nothing to show yet. Run Sync from Integrations '
+                      'to fetch your ${widget.service.displayName} library.',
+                ),
               );
             }
             return Column(
@@ -713,6 +756,8 @@ class _AniListImportScreenState extends State<AniListImportScreen> {
       );
     }
     return ListView.builder(
+      clipBehavior: Clip.none,
+      physics: const BouncingScrollPhysics(),
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 120),
       itemCount: visible.length,
       itemBuilder: (context, i) => _entryTile(visible[i]),
@@ -1406,11 +1451,13 @@ class _LibraryError extends StatelessWidget {
 class _ManualSearchSheet extends StatefulWidget {
   const _ManualSearchSheet({
     required this.entry,
+    required this.service,
     required this.onImported,
     this.initialSourceId,
   });
 
   final AniListMediaListEntry entry;
+  final TrackerServiceId service;
   final VoidCallback onImported;
   final String? initialSourceId;
 
@@ -1454,7 +1501,11 @@ class _ManualSearchSheetState extends State<_ManualSearchSheet> {
 
   Future<void> _pick(SourceEntry chosen) async {
     final tracker = context.read<TrackerProvider>();
-    await tracker.importMedia(entry: widget.entry, chosen: chosen);
+    await tracker.importMedia(
+      entry: widget.entry,
+      chosen: chosen,
+      service: widget.service,
+    );
     widget.onImported();
     if (mounted) Navigator.pop(context);
   }

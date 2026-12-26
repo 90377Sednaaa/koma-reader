@@ -26,6 +26,7 @@ import '../../models/stub_source.dart';
 import '../../services/chapter_store.dart';
 import '../../services/koma_database.dart';
 import '../../services/stub_source_store.dart';
+import '../../widgets/app_top_bar.dart';
 import '../../widgets/glass/glass.dart';
 import '../../widgets/koma_morphing_loader.dart';
 import '../../providers/bookmark_provider.dart';
@@ -1333,17 +1334,21 @@ class _BackupScreenState extends State<BackupScreen> {
     return RepaintBoundary(
       child: Scaffold(
         backgroundColor: colors.background,
-      // Same plain themed AppBar as the stats screen / Manga Preferences.
-      appBar: AppBar(title: const Text('Backup & restore')),
-      body: SingleChildScrollView(
-        physics: const BouncingScrollPhysics(),
-        padding: EdgeInsets.fromLTRB(
-          20,
-          20,
-          20,
-          MediaQuery.paddingOf(context).bottom + 32,
-        ),
-        child: Column(
+        body: KomaFrostedPageLayout(
+          topBar: const AppTopBar(
+            title: 'Backup & restore',
+            plainBack: true,
+          ),
+          bodyBuilder: (context, topInset) => SingleChildScrollView(
+            clipBehavior: Clip.none,
+            physics: const BouncingScrollPhysics(),
+            padding: EdgeInsets.fromLTRB(
+              20,
+              topInset + 14,
+              20,
+              MediaQuery.paddingOf(context).bottom + 32,
+            ),
+            child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Text(
@@ -1411,9 +1416,10 @@ class _BackupScreenState extends State<BackupScreen> {
             ),
           ],
         ),
+          ),
+        ),
       ),
-    ),
-  );
+    );
   }
 }
 

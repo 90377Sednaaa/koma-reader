@@ -194,170 +194,176 @@ class _ReadingHistoryScreenState extends State<ReadingHistoryScreen> {
       },
       child: Scaffold(
         backgroundColor: colors.background,
-        body: SafeArea(
-          bottom: false,
-          child: Column(
-            children: [
-              AnimatedSwitcher(
-                duration: reduced
-                    ? Duration.zero
-                    : const Duration(milliseconds: 160),
-                child: _searching
-                    ? Padding(
-                        key: const ValueKey('history_search_header'),
-                        padding: const EdgeInsets.fromLTRB(8, 6, 16, 6),
-                        child: Row(
-                          children: [
-                            IconButton(
-                              key: const ValueKey('history_search_close'),
-                              tooltip: 'Close search',
-                              icon: Icon(
-                                Icons.arrow_back_rounded,
-                                color: colors.textPrimary,
-                              ),
-                              onPressed: _closeSearch,
+        body: KomaFrostedPageLayout(
+          topBar: AnimatedSwitcher(
+            duration: reduced
+                ? Duration.zero
+                : const Duration(milliseconds: 160),
+            child: _searching
+                ? SizedBox(
+                    key: const ValueKey('history_search_header'),
+                    height: kKomaAppTopBarHeight,
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(8, 0, 16, 0),
+                      child: Row(
+                        children: [
+                          IconButton(
+                            key: const ValueKey('history_search_close'),
+                            tooltip: 'Close search',
+                            icon: Icon(
+                              Icons.arrow_back_rounded,
+                              color: colors.textPrimary,
                             ),
-                            Expanded(
-                              child: TextField(
-                                key: const ValueKey('history_search_field'),
-                                controller: _searchCtrl,
-                                focusNode: _searchFocus,
-                                autofocus: true,
-                                textInputAction: TextInputAction.search,
-                                onChanged: (v) => setState(() => _query = v),
-                                style: context.komaText.body,
-                                decoration: InputDecoration(
-                                  hintText: 'Search history...',
-                                  suffixIcon: _query.isEmpty
-                                      ? null
-                                      : IconButton(
-                                          tooltip: 'Clear search',
-                                          icon: const Icon(
-                                            Icons.close_rounded,
-                                            size: 18,
-                                          ),
-                                          onPressed: () {
-                                            _searchCtrl.clear();
-                                            setState(() => _query = '');
-                                          },
+                            onPressed: _closeSearch,
+                          ),
+                          Expanded(
+                            child: TextField(
+                              key: const ValueKey('history_search_field'),
+                              controller: _searchCtrl,
+                              focusNode: _searchFocus,
+                              autofocus: true,
+                              textInputAction: TextInputAction.search,
+                              onChanged: (v) => setState(() => _query = v),
+                              style: context.komaText.body,
+                              decoration: InputDecoration(
+                                hintText: 'Search history...',
+                                suffixIcon: _query.isEmpty
+                                    ? null
+                                    : IconButton(
+                                        tooltip: 'Clear search',
+                                        icon: const Icon(
+                                          Icons.close_rounded,
+                                          size: 18,
                                         ),
-                                  filled: true,
-                                  fillColor: colors.surfaceHigh,
-                                  border: OutlineInputBorder(
-                                    borderRadius: BorderRadius.circular(14),
-                                    borderSide: BorderSide.none,
-                                  ),
-                                  enabledBorder: OutlineInputBorder(
-                                    borderRadius: BorderRadius.circular(14),
-                                    borderSide: BorderSide.none,
-                                  ),
-                                  focusedBorder: OutlineInputBorder(
-                                    borderRadius: BorderRadius.circular(14),
-                                    borderSide: BorderSide(
-                                      color: colors.primary,
-                                      width: 1.5,
-                                    ),
-                                  ),
-                                  contentPadding: const EdgeInsets.symmetric(
-                                    horizontal: 14,
-                                    vertical: 10,
+                                        onPressed: () {
+                                          _searchCtrl.clear();
+                                          setState(() => _query = '');
+                                        },
+                                      ),
+                                filled: true,
+                                fillColor: colors.surfaceHigh,
+                                border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(14),
+                                  borderSide: BorderSide.none,
+                                ),
+                                enabledBorder: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(14),
+                                  borderSide: BorderSide.none,
+                                ),
+                                focusedBorder: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(14),
+                                  borderSide: BorderSide(
+                                    color: colors.primary,
+                                    width: 1.5,
                                   ),
                                 ),
+                                contentPadding: const EdgeInsets.symmetric(
+                                  horizontal: 14,
+                                  vertical: 10,
+                                ),
                               ),
-                            ),
-                          ],
-                        ),
-                      )
-                    : AppTopBar(
-                        key: const ValueKey('history_normal_header'),
-                        title: 'History',
-                        plainBack: true,
-                        showDownloads: false,
-                        actions: [
-                          SizedBox(
-                            width: 44,
-                            height: 44,
-                            child: IconButton(
-                              key: const ValueKey('history_search_toggle'),
-                              tooltip: 'Search history',
-                              icon: Icon(
-                                Icons.search_rounded,
-                                color: colors.textPrimary,
-                              ),
-                              onPressed: _openSearch,
                             ),
                           ),
-                          if (entries.isNotEmpty) ...[
-                            const SizedBox(width: 2),
-                            SizedBox(
-                              width: 44,
-                              height: 44,
-                              child: IconButton(
-                                key: const ValueKey(
-                                  'history_clear_all_button',
-                                ),
-                                tooltip: 'Clear history',
-                                icon: Icon(
-                                  Icons.delete_sweep_outlined,
-                                  color: colors.textPrimary,
-                                ),
-                                onPressed: _confirmClearAll,
-                              ),
-                            ),
-                          ],
                         ],
                       ),
-              ),
-              Expanded(
-                child: !_store.isLoaded
-                    ? const Center(child: CircularProgressIndicator())
-                    : groups.isEmpty
-                        ? Center(
-                            child: Padding(
-                              padding:
-                                  const EdgeInsets.symmetric(horizontal: 32),
-                              child: Column(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Container(
-                                    padding: const EdgeInsets.all(20),
-                                    decoration: BoxDecoration(
-                                      color: colors.surface,
-                                      shape: BoxShape.circle,
-                                    ),
-                                    child: Icon(
-                                      Icons.history_rounded,
-                                      size: 44,
-                                      color: colors.textMuted
-                                          .withValues(alpha: 0.7),
-                                    ),
-                                  ),
-                                  const SizedBox(height: 18),
-                                  Text(
-                                    _query.trim().isEmpty
-                                        ? 'No reading history yet'
-                                        : 'No matching entries',
-                                    style: context.komaText.subtitle,
-                                  ),
-                                  const SizedBox(height: 6),
-                                  Text(
-                                    _query.trim().isEmpty
-                                        ? 'Chapters you open will show up here grouped by day.'
-                                        : 'Try a different series or chapter title.',
-                                    textAlign: TextAlign.center,
-                                    style: context.komaText.bodySmall,
-                                  ),
-                                ],
-                              ),
-                            ),
-                          )
-                        : ListView.builder(
-                        padding: EdgeInsets.fromLTRB(
-                          16,
-                          4,
-                          16,
-                          MediaQuery.paddingOf(context).bottom + 24,
+                    ),
+                  )
+                : AppTopBar(
+                    key: const ValueKey('history_normal_header'),
+                    title: 'History',
+                    plainBack: true,
+                    showDownloads: false,
+                    actions: [
+                      SizedBox(
+                        width: 44,
+                        height: 44,
+                        child: IconButton(
+                          key: const ValueKey('history_search_toggle'),
+                          tooltip: 'Search history',
+                          icon: Icon(
+                            Icons.search_rounded,
+                            color: colors.textPrimary,
+                          ),
+                          onPressed: _openSearch,
                         ),
+                      ),
+                      if (entries.isNotEmpty) ...[
+                        const SizedBox(width: 2),
+                        SizedBox(
+                          width: 44,
+                          height: 44,
+                          child: IconButton(
+                            key: const ValueKey(
+                              'history_clear_all_button',
+                            ),
+                            tooltip: 'Clear history',
+                            icon: Icon(
+                              Icons.delete_sweep_outlined,
+                              color: colors.textPrimary,
+                            ),
+                            onPressed: _confirmClearAll,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+          ),
+          bodyBuilder: (context, topInset) => !_store.isLoaded
+              ? Padding(
+                  padding: EdgeInsets.only(top: topInset),
+                  child: const Center(child: CircularProgressIndicator()),
+                )
+              : groups.isEmpty
+                  ? Padding(
+                      padding: EdgeInsets.only(top: topInset),
+                      child: Center(
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 32),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.all(20),
+                                decoration: BoxDecoration(
+                                  color: colors.surface,
+                                  shape: BoxShape.circle,
+                                ),
+                                child: Icon(
+                                  Icons.history_rounded,
+                                  size: 44,
+                                  color: colors.textMuted
+                                      .withValues(alpha: 0.7),
+                                ),
+                              ),
+                              const SizedBox(height: 18),
+                              Text(
+                                _query.trim().isEmpty
+                                    ? 'No reading history yet'
+                                    : 'No matching entries',
+                                style: context.komaText.subtitle,
+                              ),
+                              const SizedBox(height: 6),
+                              Text(
+                                _query.trim().isEmpty
+                                    ? 'Chapters you open will show up here grouped by day.'
+                                    : 'Try a different series or chapter title.',
+                                textAlign: TextAlign.center,
+                                style: context.komaText.bodySmall,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    )
+                  : ListView.builder(
+                      clipBehavior: Clip.none,
+                      physics: const BouncingScrollPhysics(),
+                      padding: EdgeInsets.fromLTRB(
+                        16,
+                        topInset + 4,
+                        16,
+                        MediaQuery.paddingOf(context).bottom + 24,
+                      ),
                         itemCount: groups.length,
                         itemBuilder: (context, gIdx) {
                           final group = groups[gIdx];
@@ -489,10 +495,7 @@ class _ReadingHistoryScreenState extends State<ReadingHistoryScreen> {
                           );
                         },
                       ),
-          ),
-        ],
-      ),
-      ),
+        ),
       ),
     );
   }

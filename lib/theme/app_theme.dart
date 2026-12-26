@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../widgets/shell_metrics.dart';
 import 'cover_theme_service.dart';
 import 'koma_typography.dart';
 
@@ -779,6 +780,7 @@ class AppTheme {
         elevation: 0,
         scrolledUnderElevation: 0,
         foregroundColor: c.textPrimary,
+        toolbarHeight: kKomaAppBarHeight,
       ),
       bottomNavigationBarTheme: base.bottomNavigationBarTheme.copyWith(
         backgroundColor: c.surface,

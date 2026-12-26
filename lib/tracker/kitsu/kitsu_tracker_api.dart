@@ -11,6 +11,7 @@ import 'dart:io';
 
 import 'package:http/http.dart' as http;
 
+import '../anilist/anilist_models.dart';
 import '../tracker_models.dart';
 import '../tracker_rate_limiter.dart';
 import '../tracker_service_id.dart';
@@ -256,6 +257,156 @@ class KitsuTrackerApiClient {
           status: attrs['status']?.toString(),
         ),
       );
+    }
+    return out;
+  }
+
+  /// Fetches the authenticated user's full Kitsu manga library, normalized
+  /// into [AniListMediaListEntry] so reconciliation and import work uniformly.
+  /// Each entry's [AniListMediaListEntry.id] preserves the Kitsu library entry
+  /// ID when numeric, while `media.id` holds the Kitsu manga ID.
+  Future<List<AniListMediaListEntry>> fetchLibrary({
+    required String accessToken,
+    required String userId,
+    int maxPages = 20,
+  }) async {
+    if (userId.trim().isEmpty) return const [];
+    final out = <AniListMediaListEntry>[];
+    final seenMangaIds = <int>{};
+    Uri? nextUri = Uri.parse(
+      '$_edgeUrl/library-entries'
+      '?filter[userId]=$userId&filter[kind]=manga&include=manga&page[limit]=100',
+    );
+    var page = 0;
+    while (nextUri != null && page < maxPages) {
+      page++;
+      final decoded = await _request(
+        'GET',
+        nextUri,
+        accessToken: accessToken,
+      );
+      final includedManga = <String, Map>{};
+      final included = decoded['included'];
+      if (included is List) {
+        for (final item in included) {
+          if (item is Map && item['type'] == 'manga') {
+            final id = (item['id'] ?? '').toString();
+            if (id.isNotEmpty) includedManga[id] = item;
+          }
+        }
+      }
+
+      final data = decoded['data'];
+      if (data is List) {
+        for (final raw in data) {
+          if (raw is! Map) continue;
+          final entryIdStr = (raw['id'] ?? '').toString();
+          final entryIdInt = int.tryParse(entryIdStr) ?? 0;
+          final attrs =
+              raw['attributes'] is Map ? raw['attributes'] as Map : const {};
+          final rels = raw['relationships'] is Map
+              ? raw['relationships'] as Map
+              : const {};
+          final mangaRel = rels['manga'] is Map ? rels['manga'] as Map : const {};
+          final mangaData =
+              mangaRel['data'] is Map ? mangaRel['data'] as Map : const {};
+          final mangaIdStr = (mangaData['id'] ?? '').toString();
+          final mangaId = int.tryParse(mangaIdStr) ?? 0;
+          if (mangaId <= 0 || !seenMangaIds.add(mangaId)) continue;
+
+          final mangaObj = includedManga[mangaIdStr];
+          final mAttrs = (mangaObj != null && mangaObj['attributes'] is Map)
+              ? mangaObj['attributes'] as Map
+              : const {};
+          final titles =
+              mAttrs['titles'] is Map ? mAttrs['titles'] as Map : const {};
+          final titleEn =
+              (titles['en'] ?? titles['en_us'] ?? '').toString().trim();
+          final titleRomaji =
+              (titles['en_jp'] ?? mAttrs['canonicalTitle'] ?? '')
+                  .toString()
+                  .trim();
+          final titleNative = (titles['ja_jp'] ?? '').toString().trim();
+          final preferred = (mAttrs['canonicalTitle'] ??
+                  (titleEn.isNotEmpty ? titleEn : titleRomaji))
+              .toString()
+              .trim();
+          if (preferred.isEmpty) continue;
+
+          final synonyms = <String>[
+            if (mAttrs['abbreviatedTitles'] is List)
+              for (final s in mAttrs['abbreviatedTitles'] as List)
+                if (s != null && s.toString().trim().isNotEmpty)
+                  s.toString().trim(),
+          ];
+          final poster = mAttrs['posterImage'];
+          final coverUrl = poster is Map
+              ? (poster['large'] ??
+                      poster['medium'] ??
+                      poster['original'] ??
+                      poster['small'] ??
+                      '')
+                  .toString()
+                  .trim()
+              : '';
+          final totalChaptersRaw = (mAttrs['chapterCount'] as num?)?.toInt();
+          final totalVolumesRaw = (mAttrs['volumeCount'] as num?)?.toInt();
+
+          final reconsuming = attrs['reconsuming'] == true;
+          final rawStatus = attrs['status']?.toString();
+          final status = reconsuming && rawStatus == 'current'
+              ? TrackerStatus.repeating
+              : trackerStatusFromKitsu(rawStatus);
+          final progress = (attrs['progress'] as num?)?.toInt() ?? 0;
+          final ratingTwenty = (attrs['ratingTwenty'] as num?)?.toInt() ?? 0;
+          final startedAt = DateTime.tryParse(
+            (attrs['startedAt'] ?? '').toString(),
+          );
+          final completedAt = DateTime.tryParse(
+            (attrs['finishedAt'] ?? '').toString(),
+          );
+          final updatedAt = DateTime.tryParse(
+                (attrs['updatedAt'] ?? '').toString(),
+              ) ??
+              DateTime.fromMillisecondsSinceEpoch(0);
+
+          out.add(
+            AniListMediaListEntry(
+              id: entryIdInt,
+              media: AniListMedia(
+                id: mangaId,
+                totalChapters: (totalChaptersRaw != null && totalChaptersRaw > 0)
+                    ? totalChaptersRaw
+                    : null,
+                totalVolumes: (totalVolumesRaw != null && totalVolumesRaw > 0)
+                    ? totalVolumesRaw
+                    : null,
+                titleRomaji: titleRomaji.isNotEmpty ? titleRomaji : preferred,
+                titleEnglish: titleEn,
+                titleNative: titleNative,
+                titleUserPreferred: preferred,
+                synonyms: synonyms,
+                coverUrl: coverUrl,
+              ),
+              statusRaw: anilistStatusFor(status),
+              progress: progress,
+              progressVolumes: 0,
+              score100:
+                  ratingTwenty > 0 ? (ratingTwenty * 5).clamp(0, 100).toDouble() : 0,
+              notes: (attrs['notes'] ?? '').toString(),
+              startedAt: startedAt,
+              completedAt: completedAt,
+              remoteUpdatedAt: updatedAt,
+            ),
+          );
+        }
+      }
+
+      final links = decoded['links'];
+      final nextRaw = links is Map ? links['next']?.toString() : null;
+      nextUri = (nextRaw != null && nextRaw.isNotEmpty)
+          ? Uri.tryParse(nextRaw)
+          : null;
     }
     return out;
   }

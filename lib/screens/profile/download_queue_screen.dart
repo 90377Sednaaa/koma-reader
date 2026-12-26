@@ -31,126 +31,165 @@ class DownloadQueueScreen extends StatelessWidget {
       length: 2,
       initialIndex: initialTab.clamp(0, 1),
       child: Scaffold(
-      backgroundColor: context.komaColors.background,
-      appBar: AppBar(
         backgroundColor: context.komaColors.background,
-        elevation: 0,
-        scrolledUnderElevation: 0,
-        leading: IconButton(
-          icon: Icon(
-            Icons.arrow_back_rounded,
-            color: context.komaColors.textPrimary,
-          ),
-          onPressed: () => Navigator.of(context).maybePop(),
-        ),
-        title: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              'Download queue',
-              style: TextStyle(
-                fontSize: 18,
-                fontWeight: FontWeight.w700,
-                color: context.komaColors.textPrimary,
+        body: KomaFrostedPageLayout(
+          topBarHeight: kKomaAppTopBarHeight + 48.0,
+          extendBodyBehindTopBar: true,
+          topBar: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SizedBox(
+                height: kKomaAppTopBarHeight,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(8, 0, 12, 0),
+                  child: Row(
+                  children: [
+                    IconButton(
+                      icon: Icon(
+                        Icons.arrow_back_rounded,
+                        color: context.komaColors.textPrimary,
+                      ),
+                      tooltip: 'Back',
+                      onPressed: () => Navigator.of(context).maybePop(),
+                    ),
+                    const SizedBox(width: 4),
+                    Expanded(
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Flexible(
+                            child: Text(
+                              'Download queue',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 18,
+                                fontWeight: FontWeight.w700,
+                                color: context.komaColors.textPrimary,
+                              ),
+                            ),
+                          ),
+                          if (pendingCount > 0) ...[
+                            const SizedBox(width: 8),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: isPaused
+                                    ? const Color(0xFFFFB74D)
+                                        .withValues(alpha: 0.15)
+                                    : context.komaColors.primary
+                                        .withValues(alpha: 0.15),
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: Text(
+                                '$pendingCount',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                  color: isPaused
+                                      ? const Color(0xFFFFB74D)
+                                      : context.komaColors.primary,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                    if (pendingCount > 0 && downloads != null) ...[
+                      IconButton(
+                        icon: Icon(
+                          isPaused
+                              ? Icons.play_arrow_rounded
+                              : Icons.pause_rounded,
+                          color: isPaused
+                              ? const Color(0xFFFFB74D)
+                              : context.komaColors.primary,
+                          size: 24,
+                        ),
+                        tooltip:
+                            isPaused ? 'Resume downloads' : 'Pause downloads',
+                        onPressed: () {
+                          HapticFeedback.lightImpact();
+                          if (isPaused) {
+                            downloads.resume();
+                          } else {
+                            downloads.pause();
+                          }
+                        },
+                      ),
+                      IconButton(
+                        icon: Icon(
+                          Icons.delete_sweep_outlined,
+                          color: context.komaColors.textMuted,
+                          size: 22,
+                        ),
+                        tooltip: 'Clear queue',
+                        onPressed: () =>
+                            _confirmClearQueue(context, downloads),
+                      ),
+                    ],
+                    IconButton(
+                      key: const ValueKey('download_queue_settings_button'),
+                      icon: Icon(
+                        Icons.tune_rounded,
+                        color: context.komaColors.textPrimary,
+                        size: 21,
+                      ),
+                      tooltip: 'Download settings',
+                      onPressed: () => Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => const SettingsScreen(),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                ),
               ),
-            ),
-            if (pendingCount > 0) ...[
-              const SizedBox(width: 8),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                decoration: BoxDecoration(
-                  color: isPaused
-                      ? const Color(0xFFFFB74D).withValues(alpha: 0.15)
-                      : context.komaColors.primary.withValues(alpha: 0.15),
-                  borderRadius: BorderRadius.circular(10),
+              TabBar.secondary(
+                labelColor: context.komaColors.primary,
+                unselectedLabelColor: context.komaColors.textMuted,
+                indicatorColor: context.komaColors.primary,
+                indicatorWeight: 2.5,
+                dividerColor:
+                    context.komaColors.textMuted.withValues(alpha: 0.12),
+                labelStyle: const TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w700,
                 ),
-                child: Text(
-                  '$pendingCount',
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w700,
-                    color: isPaused
-                        ? const Color(0xFFFFB74D)
-                        : context.komaColors.primary,
-                  ),
-                ),
+                tabs: const [
+                  Tab(text: 'Queue'),
+                  Tab(text: 'Storage'),
+                ],
               ),
             ],
-          ],
-        ),
-        actions: [
-          if (pendingCount > 0 && downloads != null) ...[
-            IconButton(
-              icon: Icon(
-                isPaused ? Icons.play_arrow_rounded : Icons.pause_rounded,
-                color: isPaused
-                    ? const Color(0xFFFFB74D)
-                    : context.komaColors.primary,
-                size: 24,
-              ),
-              tooltip: isPaused ? 'Resume downloads' : 'Pause downloads',
-              onPressed: () {
-                HapticFeedback.lightImpact();
-                if (isPaused) {
-                  downloads.resume();
-                } else {
-                  downloads.pause();
-                }
-              },
-            ),
-            IconButton(
-              icon: Icon(
-                Icons.delete_sweep_outlined,
-                color: context.komaColors.textMuted,
-                size: 22,
-              ),
-              tooltip: 'Clear queue',
-              onPressed: () => _confirmClearQueue(context, downloads),
-            ),
-          ],
-          IconButton(
-            key: const ValueKey('download_queue_settings_button'),
-            icon: Icon(
-              Icons.tune_rounded,
-              color: context.komaColors.textPrimary,
-              size: 21,
-            ),
-            tooltip: 'Download settings',
-            onPressed: () => Navigator.of(context).push(
-              MaterialPageRoute<void>(
-                builder: (_) => const SettingsScreen(),
-              ),
-            ),
           ),
-          const SizedBox(width: 4),
-        ],
-        bottom: TabBar.secondary(
-          labelColor: context.komaColors.primary,
-          unselectedLabelColor: context.komaColors.textMuted,
-          indicatorColor: context.komaColors.primary,
-          indicatorWeight: 2.5,
-          dividerColor: context.komaColors.textMuted.withValues(alpha: 0.12),
-          labelStyle: const TextStyle(
-            fontSize: 13.5,
-            fontWeight: FontWeight.w700,
+          bodyBuilder: (context, topInset) => TabBarView(
+            children: [
+              downloads == null
+                  ? Padding(
+                      padding: EdgeInsets.only(top: topInset),
+                      child: _buildEmptyState(context, null),
+                    )
+                  : pendingCount == 0
+                      ? Padding(
+                          padding: EdgeInsets.only(top: topInset),
+                          child: _buildEmptyState(context, downloads),
+                        )
+                      : _buildQueueContent(
+                          context,
+                          downloads,
+                          topInset: topInset,
+                        ),
+              _DownloadStorageTab(downloads: downloads, topInset: topInset),
+            ],
           ),
-          tabs: const [
-            Tab(text: 'Queue'),
-            Tab(text: 'Storage'),
-          ],
         ),
       ),
-      body: TabBarView(
-        children: [
-          downloads == null
-              ? _buildEmptyState(context, null)
-              : pendingCount == 0
-                  ? _buildEmptyState(context, downloads)
-                  : _buildQueueContent(context, downloads),
-          _DownloadStorageTab(downloads: downloads),
-        ],
-      ),
-    ),
     );
   }
 
@@ -271,14 +310,21 @@ class DownloadQueueScreen extends StatelessWidget {
     );
   }
 
-  Widget _buildQueueContent(BuildContext context, DownloadService downloads) {
+  Widget _buildQueueContent(
+    BuildContext context,
+    DownloadService downloads, {
+    double topInset = 0,
+  }) {
     final activeItems = downloads.activeItems;
     final queue = downloads.queueItems;
     final isPaused = downloads.isPaused;
     final pausedReason = downloads.pausedReason;
 
     return CustomScrollView(
+      physics: const BouncingScrollPhysics(),
       slivers: [
+        if (topInset > 0)
+          SliverToBoxAdapter(child: SizedBox(height: topInset)),
         if (pausedReason != null)
           SliverToBoxAdapter(child: _buildPausedBanner(context, pausedReason)),
         const SliverPadding(padding: EdgeInsets.only(top: 4)),
@@ -629,9 +675,13 @@ class _QueuedChapterTile extends StatelessWidget {
 
 
 class _DownloadStorageTab extends StatelessWidget {
-  const _DownloadStorageTab({required this.downloads});
+  const _DownloadStorageTab({
+    required this.downloads,
+    this.topInset = 0,
+  });
 
   final DownloadService? downloads;
+  final double topInset;
 
   @override
   Widget build(BuildContext context) {
@@ -713,7 +763,13 @@ class _DownloadStorageTab extends StatelessWidget {
     }
 
     return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
+      physics: const BouncingScrollPhysics(),
+      padding: EdgeInsets.fromLTRB(
+        16,
+        topInset + 16,
+        16,
+        MediaQuery.paddingOf(context).bottom + 32,
+      ),
       children: [
         Container(
           padding: const EdgeInsets.all(16),

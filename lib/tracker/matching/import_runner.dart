@@ -7,6 +7,7 @@ import '../../providers/tracker_provider.dart';
 import '../../services/chapter_source.dart';
 import '../../services/title_normalizer.dart';
 import '../anilist/anilist_models.dart';
+import '../tracker_service_id.dart';
 import 'match_engine.dart';
 
 /// Progress state emitted during bulk library import.
@@ -63,6 +64,7 @@ class ImportRunner {
   ImportRunner({
     required this.targets,
     required this.tracker,
+    this.service = TrackerServiceId.anilist,
     this.bookmarks,
     required this.catalog,
     this.maxConcurrent = 3,
@@ -73,6 +75,7 @@ class ImportRunner {
 
   final List<AniListMediaListEntry> targets;
   final TrackerProvider tracker;
+  final TrackerServiceId service;
   final BookmarkProvider? bookmarks;
   final CatalogProvider catalog;
   final int maxConcurrent;
@@ -164,8 +167,8 @@ class ImportRunner {
 
         emit(title);
 
-        // Tier 1: Check if already mapped by AniList ID
-        if (tracker.mappingForMediaId(mediaId) != null) {
+        // Tier 1: Check if already mapped by tracker media ID
+        if (tracker.mappingForMediaId(mediaId, service: service) != null) {
           alreadyInLibrary.add(target);
           checked++;
           emit(title);
@@ -184,7 +187,10 @@ class ImportRunner {
         Map<String, SourceMatch?>? matches = cachedMatches[mediaId];
         if (matches == null) {
           try {
-            matches = await tracker.discoverAvailability(target.media);
+            matches = await tracker.discoverAvailability(
+              target.media,
+              service: service,
+            );
           } catch (_) {
             matches = const {};
           }
@@ -206,7 +212,11 @@ class ImportRunner {
             alreadyInLibrary.add(target);
           } else {
             try {
-              await tracker.importMedia(entry: target, chosen: candidate);
+              await tracker.importMedia(
+                entry: target,
+                chosen: candidate,
+                service: service,
+              );
               imported.add(target);
               if (normTitle.isNotEmpty) existingTitles.add(normTitle);
             } catch (_) {

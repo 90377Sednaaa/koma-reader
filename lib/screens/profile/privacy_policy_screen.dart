@@ -67,19 +67,22 @@ class PrivacyPolicyScreen extends StatelessWidget {
 
     return Scaffold(
       backgroundColor: colors.background,
-      body: SafeArea(
-        child: Column(
-          children: [
-            const AppTopBar(
-              title: 'Privacy policy',
-              plainBack: true,
-              showDownloads: false,
-            ),
-            Expanded(
-              child: SingleChildScrollView(
-                physics: const BouncingScrollPhysics(),
-                padding: const EdgeInsets.fromLTRB(20, 10, 20, 36),
-                child: Column(
+      body: KomaFrostedPageLayout(
+        topBar: const AppTopBar(
+          title: 'Privacy policy',
+          plainBack: true,
+          showDownloads: false,
+        ),
+        bodyBuilder: (context, topInset) => SingleChildScrollView(
+          clipBehavior: Clip.none,
+          physics: const BouncingScrollPhysics(),
+          padding: EdgeInsets.fromLTRB(
+            20,
+            topInset + 10,
+            20,
+            MediaQuery.paddingOf(context).bottom + 36,
+          ),
+          child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     Padding(
@@ -119,9 +122,6 @@ class PrivacyPolicyScreen extends StatelessWidget {
                     ],
                   ],
                 ),
-              ),
-            ),
-          ],
         ),
       ),
     );

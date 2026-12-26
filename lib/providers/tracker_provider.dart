@@ -24,6 +24,7 @@ import '../tracker/mangaupdates/mangaupdates_tracker_api.dart';
 import '../tracker/matching/import_runner.dart';
 import '../tracker/matching/match_engine.dart';
 import '../tracker/matching/title_matcher.dart';
+import '../tracker/sync/conflict_resolver.dart';
 import '../tracker/sync/progress_numbers.dart';
 import '../tracker/sync/sync_engine.dart';
 import '../tracker/tracker_models.dart';
@@ -98,11 +99,13 @@ class TrackerProvider extends ChangeNotifier {
     for (final s in TrackerServiceId.values) s: <String, TrackerMangaMapping>{},
   };
   final Set<String> _unmappedKeys = <String>{};
-  final Map<int, Map<String, SourceMatch?>> _availability = {};
+  final Map<String, Map<String, SourceMatch?>> _availability = {};
   final Set<String> _positionAttempts = {};
 
-  bool _syncing = false;
-  SyncReport? _lastReport;
+  final Set<TrackerServiceId> _syncingServices = {};
+  final Map<TrackerServiceId, SyncReport> _lastReports = {};
+  final Map<TrackerServiceId, String> _serviceErrors = {};
+  final Map<TrackerServiceId, Future<void>> _inFlightServiceSyncs = {};
 
   ImportRunner? _activeBulkImport;
   Future<ImportSummaryResult>? _inFlightBulkImport;
@@ -156,9 +159,57 @@ class TrackerProvider extends ChangeNotifier {
 
   bool get needsReconnect =>
       _account?.connectionState == TrackerConnectionState.reconnectNeeded;
-  bool get syncing => _syncing;
-  SyncReport? get lastReport => _lastReport;
+
+  /// True while any tracker sync cycle is running.
+  bool get syncing => _syncingServices.isNotEmpty;
+
+  /// True while [service] is running a sync cycle. Honors subclasses that
+  /// override [syncing] directly in tests.
+  bool isSyncing(TrackerServiceId service) =>
+      _syncingServices.contains(service) ||
+      (service == TrackerServiceId.anilist &&
+          syncing &&
+          _syncingServices.isEmpty);
+
+  /// Most recent sync report for [service], if any.
+  SyncReport? reportFor(TrackerServiceId service) {
+    final direct = _lastReports[service];
+    if (direct != null) return direct;
+    if (service == TrackerServiceId.anilist) return lastReport;
+    return null;
+  }
+
+  /// Backwards-compatible last report getter (prefers AniList, else latest).
+  SyncReport? get lastReport =>
+      _lastReports[TrackerServiceId.anilist] ??
+      (_lastReports.isNotEmpty ? _lastReports.values.last : null);
+
+  /// Most recent sync/auth error scoped to [service], if any.
+  String? errorFor(TrackerServiceId service) => _serviceErrors[service];
+
   String? lastError;
+
+  /// Resolves which connected tracker's profile (avatar + username) should be
+  /// shown on [ProfileScreen], honoring the user's [TrackerSettingsStore.profileDisplayTracker]
+  /// preference. Returns `null` when the user explicitly chose `'local'` or no
+  /// trackers are connected.
+  TrackerServiceId? get effectiveProfileTracker {
+    final pref = _settings.profileDisplayTracker.trim().toLowerCase();
+    if (pref == 'local') return null;
+    final parsed = TrackerServiceId.tryParse(pref);
+    if (parsed != null && isConnectedTo(parsed)) return parsed;
+    final connected = connectedTrackers;
+    return connected.isNotEmpty ? connected.first : null;
+  }
+
+  /// Updates which connected tracker's identity is displayed on [ProfileScreen]
+  /// (`'local'`, `''` for auto, or a [TrackerServiceId.id]) and notifies listeners.
+  void setProfileDisplayTracker(String value) {
+    final normalized = value.trim().toLowerCase();
+    if (_settings.profileDisplayTracker == normalized) return;
+    _settings.profileDisplayTracker = normalized;
+    notifyListeners();
+  }
 
   void reportError(String message) {
     lastError = message;
@@ -441,7 +492,8 @@ class TrackerProvider extends ChangeNotifier {
       await _settings.load();
       for (final service in TrackerServiceId.values) {
         final loaded = await _repository.loadAccount(uid, service.id);
-        if (loaded != null) {
+        if (loaded != null &&
+            (loaded.trackerId.isEmpty || loaded.trackerId == service.id)) {
           _accounts[service] = loaded;
           KomaImageCaches.prewarmAvatar(loaded.avatarUrl);
         } else {
@@ -529,7 +581,9 @@ class TrackerProvider extends ChangeNotifier {
   void reset() {
     stopListening();
     _accounts.clear();
-    _lastReport = null;
+    _lastReports.clear();
+    _serviceErrors.clear();
+    _syncingServices.clear();
     lastError = null;
     for (final map in _mappingsByTracker.values) {
       map.clear();
@@ -650,8 +704,10 @@ class TrackerProvider extends ChangeNotifier {
         connectionState: TrackerConnectionState.connected,
       );
       _accounts[TrackerServiceId.mal] = acct;
+      _serviceErrors.remove(TrackerServiceId.mal);
       await _repository.saveAccount(uid, acct);
       notifyListeners();
+      unawaited(syncService(TrackerServiceId.mal));
       return true;
     } on MalTrackerApiException catch (e) {
       lastError = e.message;
@@ -690,8 +746,10 @@ class TrackerProvider extends ChangeNotifier {
         connectionState: TrackerConnectionState.connected,
       );
       _accounts[TrackerServiceId.kitsu] = acct;
+      _serviceErrors.remove(TrackerServiceId.kitsu);
       await _repository.saveAccount(uid, acct);
       notifyListeners();
+      unawaited(syncService(TrackerServiceId.kitsu));
       return true;
     } on KitsuTrackerApiException catch (e) {
       lastError = e.message;
@@ -727,8 +785,10 @@ class TrackerProvider extends ChangeNotifier {
         connectionState: TrackerConnectionState.connected,
       );
       _accounts[TrackerServiceId.mangaupdates] = acct;
+      _serviceErrors.remove(TrackerServiceId.mangaupdates);
       await _repository.saveAccount(uid, acct);
       notifyListeners();
+      unawaited(syncService(TrackerServiceId.mangaupdates));
       return true;
     } on MangaUpdatesTrackerApiException catch (e) {
       lastError = e.message;
@@ -741,9 +801,10 @@ class TrackerProvider extends ChangeNotifier {
     await _tokens.clearTrackerTokens(service.id);
     if (service == TrackerServiceId.anilist) {
       await _sync.clearOutbox();
-      _lastReport = null;
-      _positionAttempts.clear();
     }
+    _lastReports.remove(service);
+    _serviceErrors.remove(service);
+    _positionAttempts.removeWhere((k) => k.startsWith('${service.id}:'));
     try {
       await _repository.deleteAccount(uid, service.id);
     } catch (_) {}
@@ -756,10 +817,16 @@ class TrackerProvider extends ChangeNotifier {
 
   // ---- sync ----
 
+  /// Syncs every connected tracker (AniList, MyAnimeList, Kitsu, MangaUpdates)
+  /// with independent error isolation per service.
   Future<void> syncNow() async {
     final inFlight = _inFlightSync;
     if (inFlight != null) return inFlight;
-    _inFlightSync = _runSyncCycle();
+    final services = connectedTrackers;
+    if (services.isEmpty) return;
+    _inFlightSync = Future.wait([
+      for (final s in services) syncService(s),
+    ]);
     try {
       await _inFlightSync;
     } finally {
@@ -767,14 +834,36 @@ class TrackerProvider extends ChangeNotifier {
     }
   }
 
-  Future<void> _runSyncCycle() async {
+  /// Syncs one tracker service ([service]): flushes its outbox, pulls its
+  /// remote manga library, reconciles progress/status/ratings bidirectionally,
+  /// updates `lastSyncAt`, and publishes a per-service [SyncReport].
+  Future<void> syncService(TrackerServiceId service) async {
+    final inFlight = _inFlightServiceSyncs[service];
+    if (inFlight != null) return inFlight;
+    final future = service == TrackerServiceId.anilist
+        ? _runAniListSyncCycle()
+        : _runSecondarySyncCycle(service);
+    _inFlightServiceSyncs[service] = future;
+    try {
+      await future;
+    } finally {
+      if (identical(_inFlightServiceSyncs[service], future)) {
+        unawaited(_inFlightServiceSyncs.remove(service));
+      }
+    }
+  }
+
+  Future<void> _runAniListSyncCycle() async {
     final bookmarks = _bookmarks;
     final catalog = _catalog;
     if (!isConnected || bookmarks == null || catalog == null) return;
-    _syncing = true;
+    _syncingServices.add(TrackerServiceId.anilist);
+    _serviceErrors.remove(TrackerServiceId.anilist);
+    lastError = null;
     notifyListeners();
     try {
-      _lastReport = await _sync.pullAndReconcile(
+      await _sync.flushOutbox(uid: uid).catchError((_) {});
+      final report = await _sync.pullAndReconcile(
         uid: uid,
         savedBookmarks: bookmarks.all,
         orderedSources: catalog.orderedSources,
@@ -791,6 +880,12 @@ class TrackerProvider extends ChangeNotifier {
         autoImportEntry: (entry, chosen) =>
             importMedia(entry: entry, chosen: chosen),
       );
+      _lastReports[TrackerServiceId.anilist] = report;
+      final refreshedAccount =
+          await _repository.loadAccount(uid, TrackerServiceId.anilist.id);
+      if (refreshedAccount != null) {
+        _accounts[TrackerServiceId.anilist] = refreshedAccount;
+      }
       try {
         _absorbMappingsFor(
           TrackerServiceId.anilist,
@@ -803,10 +898,343 @@ class TrackerProvider extends ChangeNotifier {
         'AniList session expired - please reconnect.',
       );
     } catch (e) {
-      lastError = e.toString();
+      final msg = e.toString();
+      _serviceErrors[TrackerServiceId.anilist] = msg;
+      lastError = msg;
     } finally {
-      _syncing = false;
+      _syncingServices.remove(TrackerServiceId.anilist);
       notifyListeners();
+    }
+  }
+
+  Future<void> _runSecondarySyncCycle(TrackerServiceId service) async {
+    final bookmarks = _bookmarks;
+    final catalog = _catalog;
+    if (!isConnectedTo(service) || bookmarks == null || catalog == null) return;
+    final account = _accounts[service];
+    if (account == null) return;
+
+    _syncingServices.add(service);
+    _serviceErrors.remove(service);
+    notifyListeners();
+    try {
+      await flushSecondaryOutbox().catchError((_) {});
+      final entries = await _fetchSecondaryLibrary(service);
+      if (entries == null) {
+        // Token wrapper already transitioned the account to reconnectNeeded.
+        return;
+      }
+
+      final byMediaId = {for (final e in entries) e.media.id: e};
+      final bookmarkByKey = {for (final b in bookmarks.all) b.key: b};
+      final syncedTitles = <String>{
+        for (final e in entries)
+          if (e.media.titleUserPreferred.isNotEmpty)
+            e.media.titleUserPreferred,
+      };
+
+      final mappings = await _repository.fetchMappings(uid, service.id);
+      final knownIds = {for (final m in mappings) m.trackerMangaId};
+
+      final errors = <String>[];
+      final pendingPositions =
+          <(TrackerMangaMapping, int, DateTime)>[];
+      final pendingPushes =
+          <(TrackerMangaMapping, int?, TrackerStatus?, int?)>[];
+      final updatedTitles = <String>{};
+      final orphanedTitles = <String>{};
+      var updated = 0;
+      var orphans = 0;
+      var positionsApplied = 0;
+      final mappingsToSave = <TrackerMangaMapping>[];
+
+      for (final mapping in mappings) {
+        final entry = byMediaId[mapping.trackerMangaId];
+        if (entry == null) {
+          orphans++;
+          if (mapping.titleSnapshot.isNotEmpty) {
+            orphanedTitles.add(mapping.titleSnapshot);
+          }
+          mappingsToSave
+              .add(mapping.copyWith(state: TrackerMappingState.orphaned));
+          continue;
+        }
+
+        final bookmark = bookmarkByKey[mapping.bookmarkKey];
+        final localProgress = bookmark == null
+            ? 0
+            : (parseChapterNumber(bookmark.lastChapterLabel)?.floor() ?? 0);
+
+        final rec = reconcileTrackerEntry(
+          remote: TrackerFieldValues(
+            progress: entry.progress,
+            progressVolumes: entry.progressVolumes,
+            statusRaw: entry.statusRaw,
+            score100: entry.score100,
+          ),
+          cachedRemoteProgress: mapping.progress,
+          cachedRemoteStatusRaw: mapping.statusRaw,
+          localProgress: localProgress,
+          lastPushedProgress: mapping.lastPushedProgress,
+          syncStatus: _settings.syncStatus,
+        );
+
+        final adoptedScore =
+            _settings.syncRatings ? rec.applyRemote.score100 : mapping.score100;
+        final resolvedRemoteEntryId = service == TrackerServiceId.kitsu &&
+                entry.id > 0 &&
+                mapping.remoteEntryId.isEmpty
+            ? '${entry.id}'
+            : (service == TrackerServiceId.mangaupdates &&
+                    mapping.remoteEntryId.isEmpty
+                ? 'exists'
+                : mapping.remoteEntryId);
+
+        final changed = adoptedScore != mapping.score100 ||
+            rec.applyRemote.progress != mapping.progress ||
+            rec.applyRemote.statusRaw != mapping.statusRaw ||
+            entry.media.titleUserPreferred != mapping.titleSnapshot ||
+            entry.media.totalChapters != mapping.mediaChapters ||
+            resolvedRemoteEntryId != mapping.remoteEntryId;
+
+        var next = mapping.copyWith(
+          titleSnapshot: entry.media.titleUserPreferred.isNotEmpty
+              ? entry.media.titleUserPreferred
+              : mapping.titleSnapshot,
+          coverUrl: entry.media.coverUrl.isNotEmpty
+              ? entry.media.coverUrl
+              : mapping.coverUrl,
+          progress: rec.applyRemote.progress,
+          progressVolumes: rec.applyRemote.progressVolumes,
+          statusRaw: rec.applyRemote.statusRaw,
+          score100: adoptedScore,
+          notes: entry.notes.isNotEmpty ? entry.notes : mapping.notes,
+          remoteEntryId: resolvedRemoteEntryId,
+          startedAt: entry.startedAt ?? mapping.startedAt,
+          completedAt: entry.completedAt ?? mapping.completedAt,
+          remoteUpdatedAt: entry.remoteUpdatedAt,
+          clearMediaChapters: entry.media.totalChapters == null,
+          mediaChapters: entry.media.totalChapters,
+          lastSyncedAt: DateTime.now(),
+          state: TrackerMappingState.ok,
+          errorMessage: '',
+        );
+
+        TrackerStatus? localStatus;
+        if (_settings.syncStatus &&
+            bookmark != null &&
+            bookmark.status.isNotEmpty) {
+          final local = trackerStatusFromLocalName(bookmark.status);
+          if (local != null &&
+              anilistStatusFor(local) != mapping.statusRaw &&
+              anilistStatusFor(local) != entry.statusRaw) {
+            localStatus = local;
+            next = next.copyWith(statusRaw: anilistStatusFor(local));
+          }
+        }
+        int? localScore;
+        if (_settings.syncRatings &&
+            bookmark != null &&
+            bookmark.score100 > 0 &&
+            bookmark.score100 != mapping.score100.round() &&
+            bookmark.score100 != entry.score100.round()) {
+          localScore = bookmark.score100;
+          next = next.copyWith(score100: localScore.toDouble());
+        }
+        final pushProgress =
+            _settings.autoSyncProgress ? rec.pushProgress : null;
+        if (pushProgress != null || localStatus != null || localScore != null) {
+          pendingPushes.add((next, pushProgress, localStatus, localScore));
+        }
+
+        if (bookmark != null &&
+            entry.progress > localProgress &&
+            entry.progress > 0) {
+          mappingsToSave.add(next);
+          if (changed || mapping.state != TrackerMappingState.ok) {
+            updated++;
+            updatedTitles.add(next.titleSnapshot);
+          }
+          pendingPositions.add((
+            next,
+            entry.progress,
+            mapping.lastSyncedAt ?? DateTime.fromMillisecondsSinceEpoch(0),
+          ));
+        } else if (changed || mapping.state != TrackerMappingState.ok) {
+          mappingsToSave.add(next);
+          updated++;
+          updatedTitles.add(next.titleSnapshot);
+        }
+
+        if (_settings.syncStatus &&
+            bookmark != null &&
+            bookmark.status != trackerStatusFor(next.statusRaw).name) {
+          await bookmarks.setStatus(
+            key: bookmark.key,
+            status: trackerStatusFor(next.statusRaw).name,
+          );
+        }
+        if (_settings.syncRatings &&
+            bookmark != null &&
+            next.score100 > 0 &&
+            bookmark.score100 != next.score100.round()) {
+          await bookmarks.setRating(
+            key: bookmark.key,
+            score100: next.score100.round(),
+          );
+        }
+      }
+
+      if (mappingsToSave.isNotEmpty) {
+        final repo = _repository;
+        if (repo is LocalTrackerRepository) {
+          await repo.saveMappingsBatch(uid, mappingsToSave);
+        } else {
+          for (final m in mappingsToSave) {
+            await repo.saveMapping(uid, m);
+          }
+        }
+      }
+
+      for (final (mapping, progress, status, scoreRaw) in pendingPushes) {
+        await _pushSecondaryUpdate(
+          service: service,
+          mapping: mapping,
+          progress: progress,
+          status: status,
+          score100: scoreRaw,
+        ).catchError((_) => false);
+      }
+
+      pendingPositions.sort((a, b) => a.$3.compareTo(b.$3));
+      for (final (mapping, target, _)
+          in pendingPositions.take(SyncEngine.maxPositionFetchesPerPull)) {
+        final src = catalog.sourceFor(mapping.sourceId);
+        if (src == null) continue;
+        try {
+          final chapters = await src.chapters(SourceEntry(
+            sourceId: mapping.sourceId,
+            key: mapping.sourceKey,
+            title: mapping.titleSnapshot,
+            coverUrl: mapping.coverUrl,
+          ));
+          final index =
+              resolveChapterIndexByNumber(chapters, target.toDouble());
+          if (index == null) continue;
+          await bookmarks.applyTrackerPosition(
+            key: mapping.bookmarkKey,
+            chapterId: chapters[index].id,
+            chapterLabel: chapters[index].label,
+            chapterIndex: index,
+          );
+          positionsApplied++;
+          updated++;
+          if (mapping.titleSnapshot.isNotEmpty) {
+            updatedTitles.add(mapping.titleSnapshot);
+          }
+        } catch (e) {
+          errors.add('${mapping.titleSnapshot}: position resolve failed ($e)');
+        }
+      }
+
+      final unmatched = [
+        for (final e in entries)
+          if (!knownIds.contains(e.media.id)) e,
+      ];
+      if (_settings.autoImportNew) {
+        final preferred = _settings.preferredSourceId.isNotEmpty
+            ? _settings.preferredSourceId
+            : (catalog.orderedSources.isNotEmpty
+                ? catalog.orderedSources.first.id
+                : '');
+        for (final entry in unmatched) {
+          try {
+            final matches = await matchAcrossSources(
+              media: entry.media,
+              orderedSources: catalog.orderedSources,
+              service: service,
+            );
+            final chosen = bestImportCandidate(matches, preferred);
+            if (chosen != null) {
+              await importMedia(
+                entry: entry,
+                chosen: chosen,
+                service: service,
+              );
+            }
+          } catch (e) {
+            errors.add('${entry.media.titleUserPreferred}: import failed ($e)');
+          }
+        }
+      }
+
+      final report = SyncReport(
+        syncedCount: entries.length,
+        updatedCount: updated,
+        unmatchedCount: unmatched.length,
+        orphanedCount: orphans,
+        positionAppliedCount: positionsApplied,
+        syncedTitles: syncedTitles.toList(growable: false),
+        updatedTitles: updatedTitles.toList(growable: false),
+        orphanedTitles: orphanedTitles.toList(growable: false),
+        unmatched: unmatched,
+        errors: errors,
+      );
+      _lastReports[service] = report;
+
+      final updatedAccount = account.copyWith(
+        lastSyncAt: DateTime.now(),
+        lastSyncSummary: SyncSummary(
+          syncedCount: report.syncedCount,
+          updatedCount: report.updatedCount,
+          unmatchedCount: report.unmatchedCount,
+          orphanedCount: report.orphanedCount,
+          errors: report.errors,
+        ),
+        connectionState: TrackerConnectionState.connected,
+      );
+      _accounts[service] = updatedAccount;
+      await _repository.saveAccount(uid, updatedAccount);
+
+      try {
+        _absorbMappingsFor(
+          service,
+          await _repository.fetchMappings(uid, service.id),
+        );
+      } catch (_) {}
+    } catch (e) {
+      final msg = e.toString();
+      _serviceErrors[service] = msg;
+      lastError = msg;
+    } finally {
+      _syncingServices.remove(service);
+      notifyListeners();
+    }
+  }
+
+  Future<List<AniListMediaListEntry>?> _fetchSecondaryLibrary(
+    TrackerServiceId service,
+  ) async {
+    switch (service) {
+      case TrackerServiceId.mal:
+        return _withMalToken(
+          (token) => _malApi.fetchLibrary(accessToken: token),
+        );
+      case TrackerServiceId.kitsu:
+        final kitsuUid = _accounts[TrackerServiceId.kitsu]?.trackerUserId ?? 0;
+        if (kitsuUid <= 0) return const [];
+        return _withKitsuToken(
+          (token) => _kitsuApi.fetchLibrary(
+            accessToken: token,
+            userId: '$kitsuUid',
+          ),
+        );
+      case TrackerServiceId.mangaupdates:
+        return _withMuToken(
+          (token) => _muApi.fetchLibrary(sessionToken: token),
+        );
+      case TrackerServiceId.anilist:
+        return fetchLibraryEntries(service: TrackerServiceId.anilist);
     }
   }
 
@@ -823,9 +1251,17 @@ class TrackerProvider extends ChangeNotifier {
     final window = _settings.frequency == TrackerSyncFrequency.onAppOpenHourly
         ? const Duration(hours: 1)
         : const Duration(minutes: 15);
-    final since = _account?.lastSyncAt;
-    if (since != null && DateTime.now().difference(since) < window) return;
-    await syncNow();
+    final now = DateTime.now();
+    final dueServices = <TrackerServiceId>[
+      for (final service in connectedTrackers)
+        if (_accounts[service]?.lastSyncAt == null ||
+            now.difference(_accounts[service]!.lastSyncAt!) >= window)
+          service,
+    ];
+    if (dueServices.isEmpty) return;
+    await Future.wait([
+      for (final service in dueServices) syncService(service),
+    ]);
   }
 
   // ---- per-manga multi-tracker management ----
@@ -1784,28 +2220,36 @@ class TrackerProvider extends ChangeNotifier {
 
   // ---- import ----
 
-  Future<List<AniListMediaListEntry>> fetchLibraryEntries() async {
-    final token = await _tokens.readAniListToken();
-    final account = _account;
-    if (token == null || account == null) return const [];
-    return _api.fetchLibrary(
-      accessToken: token,
-      userId: account.trackerUserId,
-    );
+  Future<List<AniListMediaListEntry>> fetchLibraryEntries({
+    TrackerServiceId service = TrackerServiceId.anilist,
+  }) async {
+    if (service == TrackerServiceId.anilist) {
+      final token = await _tokens.readAniListToken();
+      final account = _account;
+      if (token == null || account == null) return const [];
+      return _api.fetchLibrary(
+        accessToken: token,
+        userId: account.trackerUserId,
+      );
+    }
+    return await _fetchSecondaryLibrary(service) ?? const [];
   }
 
   Future<Map<String, SourceMatch?>> discoverAvailability(
-    AniListMedia media,
-  ) async {
-    final cached = _availability[media.id];
+    AniListMedia media, {
+    TrackerServiceId service = TrackerServiceId.anilist,
+  }) async {
+    final cacheKey = '${service.id}:${media.id}';
+    final cached = _availability[cacheKey];
     if (cached != null) return cached;
     final catalog = _catalog;
     if (catalog == null) return const {};
     final matches = await matchAcrossSources(
       media: media,
       orderedSources: catalog.orderedSources,
+      service: service,
     );
-    _availability[media.id] = matches;
+    _availability[cacheKey] = matches;
     notifyListeners();
     return matches;
   }
@@ -1813,6 +2257,7 @@ class TrackerProvider extends ChangeNotifier {
   Future<TrackerMangaMapping?> importMedia({
     required AniListMediaListEntry entry,
     required SourceEntry chosen,
+    TrackerServiceId service = TrackerServiceId.anilist,
   }) async {
     final bookmarks = _bookmarks;
     final catalog = _catalog;
@@ -1828,7 +2273,9 @@ class TrackerProvider extends ChangeNotifier {
         sourceKey: chosen.key,
         title: entry.media.titleUserPreferred,
         coverUrl: entry.media.coverUrl,
-        malId: int.tryParse(chosen.externalIds['mal'] ?? '') ?? 0,
+        malId: service == TrackerServiceId.mal
+            ? entry.media.id
+            : (int.tryParse(chosen.externalIds['mal'] ?? '') ?? 0),
       );
     }
     if (_settings.syncStatus) {
@@ -1844,8 +2291,14 @@ class TrackerProvider extends ChangeNotifier {
       );
     }
 
+    final remoteEntryId = switch (service) {
+      TrackerServiceId.kitsu => entry.id > 0 ? '${entry.id}' : '',
+      TrackerServiceId.mangaupdates => 'exists',
+      TrackerServiceId.anilist || TrackerServiceId.mal => '',
+    };
+
     final mapping = TrackerMangaMapping(
-      tracker: trackerId,
+      tracker: service.id,
       trackerMangaId: entry.media.id,
       bookmarkKey: key,
       sourceId: chosen.sourceId,
@@ -1857,6 +2310,7 @@ class TrackerProvider extends ChangeNotifier {
       progressVolumes: entry.progressVolumes,
       score100: entry.score100,
       notes: entry.notes,
+      remoteEntryId: remoteEntryId,
       startedAt: entry.startedAt,
       completedAt: entry.completedAt,
       remoteUpdatedAt: entry.remoteUpdatedAt,
@@ -1866,10 +2320,10 @@ class TrackerProvider extends ChangeNotifier {
       state: TrackerMappingState.ok,
     );
     await _repository.saveMapping(uid, mapping);
-    _mappingsByKey[key] = mapping;
+    _mappingsByTracker[service]![key] = mapping;
     notifyListeners();
 
-    unawaited(resolvePendingPosition(key));
+    unawaited(resolvePendingPosition(key, service: service));
     return mapping;
   }
 
@@ -1897,8 +2351,13 @@ class TrackerProvider extends ChangeNotifier {
     return null;
   }
 
-  TrackerMangaMapping? mappingForMediaId(int mediaId) {
-    for (final m in _mappingsByKey.values) {
+  TrackerMangaMapping? mappingForMediaId(
+    int mediaId, {
+    TrackerServiceId service = TrackerServiceId.anilist,
+  }) {
+    final map = _mappingsByTracker[service];
+    if (map == null) return null;
+    for (final m in map.values) {
       if (m.trackerMangaId == mediaId) return m;
     }
     return null;
@@ -2003,8 +2462,11 @@ class TrackerProvider extends ChangeNotifier {
     }
   }
 
-  Future<void> resolvePendingPosition(String bookmarkKey) async {
-    final mapping = _mappingsByKey[bookmarkKey];
+  Future<void> resolvePendingPosition(
+    String bookmarkKey, {
+    TrackerServiceId service = TrackerServiceId.anilist,
+  }) async {
+    final mapping = _mappingsByTracker[service]?[bookmarkKey];
     final bookmarks = _bookmarks;
     final catalog = _catalog;
     if (mapping == null || bookmarks == null || catalog == null) return;
@@ -2012,7 +2474,7 @@ class TrackerProvider extends ChangeNotifier {
     if (row == null) return;
     final localNumber = parseChapterNumber(row.lastChapterLabel)?.floor() ?? 0;
     if (mapping.progress <= localNumber) return;
-    if (!_positionAttempts.add(bookmarkKey)) return;
+    if (!_positionAttempts.add('${service.id}:$bookmarkKey')) return;
     final source = catalog.sourceFor(mapping.sourceId);
     if (source == null) return;
     try {
@@ -2042,6 +2504,7 @@ class TrackerProvider extends ChangeNotifier {
 
   Future<ImportSummaryResult> startBulkImport({
     required List<AniListMediaListEntry> targets,
+    TrackerServiceId service = TrackerServiceId.anilist,
     BookmarkProvider? bookmarks,
     CatalogProvider? catalog,
     Map<int, Map<String, SourceMatch?>> cachedMatches = const {},
@@ -2065,6 +2528,7 @@ class TrackerProvider extends ChangeNotifier {
     final runner = ImportRunner(
       targets: targets,
       tracker: this,
+      service: service,
       bookmarks: bookmarks ?? _bookmarks,
       catalog: effectiveCatalog,
       cachedMatches: Map<int, Map<String, SourceMatch?>>.from(cachedMatches),

@@ -11,6 +11,7 @@ import '../../services/migration_service.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/koma_typography.dart';
 import '../../widgets/app_top_bar.dart';
+import '../../widgets/glass/glass.dart';
 import '../../widgets/source_logo.dart';
 import 'mass_migration_queue_screen.dart';
 
@@ -94,20 +95,17 @@ class _MigrationConfigScreenState extends State<MigrationConfigScreen> {
 
     return Scaffold(
       backgroundColor: colors.background,
-      body: SafeArea(
-        bottom: false,
-        child: Column(
-          children: [
-            const AppTopBar(title: 'Migration setup', plainBack: true),
-            Expanded(
-              child: ListView(
-                physics: const BouncingScrollPhysics(),
-                padding: EdgeInsets.fromLTRB(
-                  20,
-                  8,
-                  20,
-                  MediaQuery.paddingOf(context).bottom + 24,
-                ),
+      body: KomaFrostedPageLayout(
+        topBar: const AppTopBar(title: 'Migration setup', plainBack: true),
+        bodyBuilder: (context, topInset) => ListView(
+          clipBehavior: Clip.none,
+          physics: const BouncingScrollPhysics(),
+          padding: EdgeInsets.fromLTRB(
+            20,
+            topInset + 8,
+            20,
+            MediaQuery.paddingOf(context).bottom + 24,
+          ),
                 children: [
                   Text(
                     'Target source priority',
@@ -354,9 +352,6 @@ class _MigrationConfigScreenState extends State<MigrationConfigScreen> {
                   ),
                 ],
               ),
-            ),
-          ],
-        ),
       ),
       bottomNavigationBar: SafeArea(
         top: false,

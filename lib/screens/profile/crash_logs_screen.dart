@@ -139,70 +139,70 @@ class _CrashLogsScreenState extends State<CrashLogsScreen> {
 
     return Scaffold(
       backgroundColor: colors.background,
-      body: SafeArea(
-        bottom: false,
-        child: Column(
-          children: [
-            ListenableBuilder(
-              listenable: CrashLogService.instance,
-              builder: (context, _) {
-                final logs = CrashLogService.instance.logs;
-                final hasLogs = logs.isNotEmpty;
-                return Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    AppTopBar(
-                      title: 'Crash & Error Logs',
-                      plainBack: true,
-                      actions: [
-                        if (hasLogs) ...[
-                          IconButton(
-                            icon: Icon(
-                              _exporting
-                                  ? Icons.hourglass_top_rounded
-                                  : Icons.description_outlined,
-                              size: 21,
-                              color: colors.textPrimary,
-                            ),
-                            tooltip: 'Export all errors as a text file',
-                            padding: EdgeInsets.zero,
-                            constraints: const BoxConstraints.tightFor(
-                              width: 38,
-                              height: 38,
-                            ),
-                            onPressed: () => _exportTxt(context),
+      body: ListenableBuilder(
+        listenable: CrashLogService.instance,
+        builder: (context, _) {
+          final logs = CrashLogService.instance.logs;
+          final hasLogs = logs.isNotEmpty;
+          return KomaFrostedPageLayout(
+            topBarHeight: hasLogs
+                ? kKomaAppTopBarHeight + 34.0
+                : kKomaAppTopBarHeight,
+            topBar: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                AppTopBar(
+                  title: 'Crash & Error Logs',
+                  plainBack: true,
+                  actions: [
+                    if (hasLogs) ...[
+                      IconButton(
+                        icon: Icon(
+                          _exporting
+                              ? Icons.hourglass_top_rounded
+                              : Icons.description_outlined,
+                          size: 21,
+                          color: colors.textPrimary,
+                        ),
+                        tooltip: 'Export all errors as a text file',
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints.tightFor(
+                          width: 38,
+                          height: 38,
+                        ),
+                        onPressed: () => _exportTxt(context),
+                      ),
+                      const SizedBox(width: 2),
+                      IconButton(
+                        icon: const Icon(
+                          Icons.delete_outline_rounded,
+                          size: 21,
+                          color: AppColors.danger,
+                        ),
+                        tooltip: 'Clear crash logs',
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints.tightFor(
+                          width: 38,
+                          height: 38,
+                        ),
+                        onPressed: () => _confirmClear(context),
+                      ),
+                    ],
+                  ],
+                ),
+                if (hasLogs)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 2, 16, 4),
+                    child: Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 9,
+                            vertical: 3,
                           ),
-                          const SizedBox(width: 2),
-                          IconButton(
-                            icon: const Icon(
-                              Icons.delete_outline_rounded,
-                              size: 21,
-                              color: AppColors.danger,
-                            ),
-                            tooltip: 'Clear crash logs',
-                            padding: EdgeInsets.zero,
-                            constraints: const BoxConstraints.tightFor(
-                              width: 38,
-                              height: 38,
-                            ),
-                            onPressed: () => _confirmClear(context),
-                          ),
-                        ],
-                      ],
-                    ),
-                    if (hasLogs)
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 2, 16, 4),
-                        child: Row(
-                          children: [
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 9,
-                                vertical: 3,
-                              ),
-                              decoration: BoxDecoration(
-                                color: colors.surfaceHigh,
-                                borderRadius: BorderRadius.circular(999),
+                          decoration: BoxDecoration(
+                            color: colors.surfaceHigh,
+                            borderRadius: BorderRadius.circular(999),
                               ),
                               child: Text(
                                 '${logs.length} ${logs.length == 1 ? 'event' : 'events'} captured',
@@ -228,22 +228,25 @@ class _CrashLogsScreenState extends State<CrashLogsScreen> {
                           ],
                         ),
                       ),
-                  ],
-                );
-              },
+              ],
             ),
-            Expanded(
-              child: ListenableBuilder(
-                listenable: CrashLogService.instance,
-                builder: (context, _) {
-                  final logs = CrashLogService.instance.logs;
-                  if (logs.isEmpty) {
-                    return _buildEmptyState(colors);
-                  }
+            bodyBuilder: (context, topInset) {
+              if (logs.isEmpty) {
+                return Padding(
+                  padding: EdgeInsets.only(top: topInset),
+                  child: _buildEmptyState(colors),
+                );
+              }
 
-                  return ListView.separated(
-                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
-                    physics: const BouncingScrollPhysics(),
+              return ListView.separated(
+                clipBehavior: Clip.none,
+                padding: EdgeInsets.fromLTRB(
+                  16,
+                  topInset + 12,
+                  16,
+                  MediaQuery.paddingOf(context).bottom + 32,
+                ),
+                physics: const BouncingScrollPhysics(),
                     itemCount: logs.length,
                     separatorBuilder: (_, _) => const SizedBox(height: 12),
                     itemBuilder: (context, index) {
@@ -465,11 +468,9 @@ class _CrashLogsScreenState extends State<CrashLogsScreen> {
                       );
                     },
                   );
-                },
-              ),
-            ),
-          ],
-        ),
+            },
+          );
+        },
       ),
     );
   }

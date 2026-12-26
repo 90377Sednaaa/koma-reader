@@ -116,8 +116,12 @@ class _OpenSourceLicensesScreenState extends State<OpenSourceLicensesScreen> {
 
     return Scaffold(
       backgroundColor: colors.background,
-      body: SafeArea(
-        child: Column(
+      body: KomaFrostedPageLayout(
+        topBarHeight: _searching
+            ? kKomaAppTopBarHeight + 62.0
+            : kKomaAppTopBarHeight,
+        topBar: Column(
+          mainAxisSize: MainAxisSize.min,
           children: [
             AppTopBar(
               title: 'Open source licenses',
@@ -184,52 +188,69 @@ class _OpenSourceLicensesScreenState extends State<OpenSourceLicensesScreen> {
                     )
                   : const SizedBox.shrink(),
             ),
-            Expanded(
-              child: FutureBuilder<List<LibraryLicenseInfo>>(
-                future: _licensesFuture,
-                builder: (context, snapshot) {
-                  if (snapshot.connectionState != ConnectionState.done) {
-                    return Center(
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2.5,
-                        color: colors.primary,
+          ],
+        ),
+        bodyBuilder: (context, topInset) =>
+            FutureBuilder<List<LibraryLicenseInfo>>(
+          future: _licensesFuture,
+          builder: (context, snapshot) {
+            if (snapshot.connectionState != ConnectionState.done) {
+              return Padding(
+                padding: EdgeInsets.only(top: topInset),
+                child: Center(
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2.5,
+                    color: colors.primary,
+                  ),
+                ),
+              );
+            }
+            if (snapshot.hasError) {
+              return Padding(
+                padding: EdgeInsets.only(top: topInset),
+                child: Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Text(
+                      'Could not load open-source licenses.',
+                      style: context.komaText.body.copyWith(
+                        color: colors.textMuted,
                       ),
-                    );
-                  }
-                  if (snapshot.hasError) {
-                    return Center(
-                      child: Padding(
-                        padding: const EdgeInsets.all(24),
-                        child: Text(
-                          'Could not load open-source licenses.',
-                          style: context.komaText.body.copyWith(
-                            color: colors.textMuted,
-                          ),
-                          textAlign: TextAlign.center,
-                        ),
-                      ),
-                    );
-                  }
+                      textAlign: TextAlign.center,
+                    ),
+                  ),
+                ),
+              );
+            }
 
-                  final filtered = _filter(snapshot.data ?? const []);
-                  if (filtered.isEmpty) {
-                    return Center(
-                      child: Padding(
-                        padding: const EdgeInsets.all(24),
-                        child: Text(
-                          'No matching libraries found.',
-                          style: context.komaText.body.copyWith(
-                            color: colors.textMuted,
-                          ),
-                          textAlign: TextAlign.center,
-                        ),
+            final filtered = _filter(snapshot.data ?? const []);
+            if (filtered.isEmpty) {
+              return Padding(
+                padding: EdgeInsets.only(top: topInset),
+                child: Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Text(
+                      'No matching libraries found.',
+                      style: context.komaText.body.copyWith(
+                        color: colors.textMuted,
                       ),
-                    );
-                  }
+                      textAlign: TextAlign.center,
+                    ),
+                  ),
+                ),
+              );
+            }
 
-                  return ListView.separated(
-                    physics: const BouncingScrollPhysics(),
-                    padding: const EdgeInsets.only(bottom: 24),
+            return ListView.separated(
+              clipBehavior: Clip.none,
+              physics: const BouncingScrollPhysics(),
+              padding: EdgeInsets.fromLTRB(
+                0,
+                topInset,
+                0,
+                MediaQuery.paddingOf(context).bottom + 24,
+              ),
                     itemCount: filtered.length,
                     separatorBuilder: (_, _) => Divider(
                       height: 1,
@@ -306,10 +327,7 @@ class _OpenSourceLicensesScreenState extends State<OpenSourceLicensesScreen> {
                       );
                     },
                   );
-                },
-              ),
-            ),
-          ],
+          },
         ),
       ),
     );

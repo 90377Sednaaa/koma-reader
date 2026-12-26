@@ -25,6 +25,8 @@ class TrackerSettingsStore {
   static const String _syncRatingsKey = '${_prefix}sync_ratings';
   static const String _preferredSourceKey = '${_prefix}preferred_source_id';
   static const String _frequencyKey = '${_prefix}sync_frequency';
+  static const String _profileDisplayTrackerKey =
+      '${_prefix}profile_display_service';
 
   final SharedPreferences? _prefsOverride;
   SharedPreferences? _prefs;
@@ -37,6 +39,7 @@ class TrackerSettingsStore {
   bool _syncRatings = false;
   String _preferredSourceId = '';
   TrackerSyncFrequency _frequency = TrackerSyncFrequency.onAppOpen;
+  String _profileDisplayTracker = '';
 
   Future<SharedPreferences> _ensurePrefs() async =>
       _prefs ??= _prefsOverride ?? await SharedPreferences.getInstance();
@@ -63,6 +66,8 @@ class TrackerSettingsStore {
       (f) => f.name == prefs.getString(_frequencyKey),
       orElse: () => TrackerSyncFrequency.onAppOpen,
     );
+    _profileDisplayTracker =
+        prefs.getString(_profileDisplayTrackerKey) ?? '';
   }
 
   bool get autoSyncProgress => _autoSyncProgress;
@@ -78,6 +83,12 @@ class TrackerSettingsStore {
   /// Empty string means "follow the app's primary source".
   String get preferredSourceId => _preferredSourceId;
   TrackerSyncFrequency get frequency => _frequency;
+
+  /// Which connected tracker's profile to display on [ProfileScreen].
+  ///
+  /// Empty string = automatic (first connected tracker); `'local'` = always
+  /// display the local Koma mark; otherwise a [TrackerServiceId.id].
+  String get profileDisplayTracker => _profileDisplayTracker;
 
   set autoSyncProgress(bool value) {
     _autoSyncProgress = value;
@@ -128,6 +139,11 @@ class TrackerSettingsStore {
   set frequency(TrackerSyncFrequency value) {
     _frequency = value;
     _persist((prefs) => prefs.setString(_frequencyKey, value.name));
+  }
+
+  set profileDisplayTracker(String value) {
+    _profileDisplayTracker = value;
+    _persist((prefs) => prefs.setString(_profileDisplayTrackerKey, value));
   }
 
   Future<void> _persist(

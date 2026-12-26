@@ -7,6 +7,7 @@ import 'dart:io';
 
 import 'package:http/http.dart' as http;
 
+import '../anilist/anilist_models.dart';
 import '../tracker_models.dart';
 import '../tracker_rate_limiter.dart';
 import '../tracker_service_id.dart';
@@ -247,6 +248,121 @@ class MalTrackerApiClient {
           status: node['status']?.toString(),
         ),
       );
+    }
+    return out;
+  }
+
+  /// Fetches the authenticated user's full MyAnimeList manga list, normalized
+  /// into [AniListMediaListEntry] so reconciliation and import work uniformly
+  /// across every tracker.
+  Future<List<AniListMediaListEntry>> fetchLibrary({
+    required String accessToken,
+    int maxPages = 20,
+  }) async {
+    final out = <AniListMediaListEntry>[];
+    final seenIds = <int>{};
+    Uri? nextUri = Uri.parse(
+      '$apiBaseUrl/users/@me/mangalist'
+      '?fields=list_status,num_chapters,num_volumes,alternative_titles,main_picture'
+      '&limit=100&nsfw=true',
+    );
+    var page = 0;
+    while (nextUri != null && page < maxPages) {
+      page++;
+      final decoded = await _sendJson(
+        'GET',
+        nextUri,
+        accessToken: accessToken,
+      );
+      final data = decoded['data'];
+      if (data is List) {
+        for (final raw in data) {
+          if (raw is! Map) continue;
+          final node = raw['node'];
+          if (node is! Map) continue;
+          final mangaId = (node['id'] as num?)?.toInt() ?? 0;
+          final title = (node['title'] ?? '').toString().trim();
+          if (mangaId <= 0 || title.isEmpty || !seenIds.add(mangaId)) continue;
+
+          final pic = node['main_picture'];
+          final coverUrl = pic is Map
+              ? (pic['large'] ?? pic['medium'] ?? '').toString().trim()
+              : '';
+          final alt = node['alternative_titles'] is Map
+              ? node['alternative_titles'] as Map
+              : const {};
+          final titleEnglish = (alt['en'] ?? '').toString().trim();
+          final titleNative = (alt['ja'] ?? '').toString().trim();
+          final synonyms = <String>[
+            if (alt['synonyms'] is List)
+              for (final s in alt['synonyms'] as List)
+                if (s != null && s.toString().trim().isNotEmpty)
+                  s.toString().trim(),
+          ];
+
+          final totalChaptersRaw = (node['num_chapters'] as num?)?.toInt();
+          final totalVolumesRaw = (node['num_volumes'] as num?)?.toInt();
+
+          final ls = raw['list_status'] is Map
+              ? raw['list_status'] as Map
+              : const {};
+          final isRereading = ls['is_rereading'] == true;
+          final rawStatus = ls['status']?.toString();
+          final status = isRereading &&
+                  (rawStatus == null || rawStatus == 'reading')
+              ? TrackerStatus.repeating
+              : trackerStatusFromMal(rawStatus);
+          final progress = (ls['num_chapters_read'] as num?)?.toInt() ?? 0;
+          final progressVolumes =
+              (ls['num_volumes_read'] as num?)?.toInt() ?? 0;
+          final score10 = (ls['score'] as num?)?.toInt() ?? 0;
+          final startedAt = DateTime.tryParse(
+            (ls['start_date'] ?? '').toString(),
+          );
+          final completedAt = DateTime.tryParse(
+            (ls['finish_date'] ?? '').toString(),
+          );
+          final updatedAt = DateTime.tryParse(
+                (ls['updated_at'] ?? '').toString(),
+              ) ??
+              DateTime.fromMillisecondsSinceEpoch(0);
+
+          out.add(
+            AniListMediaListEntry(
+              id: mangaId,
+              media: AniListMedia(
+                id: mangaId,
+                totalChapters: (totalChaptersRaw != null && totalChaptersRaw > 0)
+                    ? totalChaptersRaw
+                    : null,
+                totalVolumes: (totalVolumesRaw != null && totalVolumesRaw > 0)
+                    ? totalVolumesRaw
+                    : null,
+                titleRomaji: title,
+                titleEnglish: titleEnglish,
+                titleNative: titleNative,
+                titleUserPreferred:
+                    titleEnglish.isNotEmpty ? titleEnglish : title,
+                synonyms: synonyms,
+                coverUrl: coverUrl,
+              ),
+              statusRaw: anilistStatusFor(status),
+              progress: progress,
+              progressVolumes: progressVolumes,
+              score100: (score10 * 10).clamp(0, 100).toDouble(),
+              notes: (ls['comments'] ?? '').toString(),
+              startedAt: startedAt,
+              completedAt: completedAt,
+              remoteUpdatedAt: updatedAt,
+            ),
+          );
+        }
+      }
+      final paging = decoded['paging'];
+      final nextRaw = paging is Map ? paging['next']?.toString() : null;
+      nextUri = (nextRaw != null && nextRaw.isNotEmpty)
+          ? Uri.tryParse(nextRaw)
+          : null;
     }
     return out;
   }

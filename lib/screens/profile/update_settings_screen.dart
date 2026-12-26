@@ -168,20 +168,22 @@ class _UpdateSettingsScreenState extends State<UpdateSettingsScreen> {
       builder: (context, _) {
         return Scaffold(
           backgroundColor: colors.background,
-          body: SafeArea(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
+          body: KomaFrostedPageLayout(
+            topBar: const AppTopBar(
+              title: 'Library & Chapter Updates',
+              plainBack: true,
+              showDownloads: false,
+            ),
+            bodyBuilder: (context, topInset) => ListView(
+              clipBehavior: Clip.none,
+              physics: const BouncingScrollPhysics(),
+              padding: EdgeInsets.fromLTRB(
+                16,
+                topInset + 8,
+                16,
+                MediaQuery.paddingOf(context).bottom + 32,
+              ),
               children: [
-                const AppTopBar(
-                  title: 'Library & Chapter Updates',
-                  plainBack: true,
-                  showDownloads: false,
-                ),
-                Expanded(
-                  child: ListView(
-                    physics: const BouncingScrollPhysics(),
-                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
-                    children: [
                       _SectionLabel('AUTOMATIC SCHEDULE'),
                       const SizedBox(height: 8),
                       KomaGlassCard(
@@ -414,9 +416,6 @@ class _UpdateSettingsScreenState extends State<UpdateSettingsScreen> {
                       ),
                     ],
                   ),
-                ),
-              ],
-            ),
           ),
         );
       },

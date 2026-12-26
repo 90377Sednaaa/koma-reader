@@ -9,9 +9,12 @@ import '../../services/koma_image_caches.dart';
 import '../../services/mihon/mihon_extension_service.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/koma_typography.dart';
+import '../../tracker/tracker_service_id.dart';
 import '../../widgets/app_top_bar.dart';
+import '../../widgets/glass/glass.dart';
 import '../../widgets/koma_vector_logo.dart';
 import '../../widgets/shell_metrics.dart';
+import '../../widgets/tracker_badge.dart' show TrackerLogo;
 import '../extensions/extensions_screen.dart';
 import '../history/reading_history_screen.dart';
 import '../integrations/integrations_screen.dart';
@@ -111,21 +114,49 @@ class ProfileScreen extends StatelessWidget {
     );
     final trackerSummary = context.select<
         TrackerProvider?,
-        ({int count, String? serviceName, String? username, String avatarUrl})>(
+        ({
+          int count,
+          TrackerServiceId? activeService,
+          String? serviceName,
+          String? username,
+          String avatarUrl,
+        })>(
       (tracker) {
         if (tracker == null) {
-          return (count: 0, serviceName: null, username: null, avatarUrl: '');
+          return (
+            count: 0,
+            activeService: null,
+            serviceName: null,
+            username: null,
+            avatarUrl: '',
+          );
         }
         final connected = tracker.connectedTrackers;
         if (connected.isEmpty) {
-          return (count: 0, serviceName: null, username: null, avatarUrl: '');
+          return (
+            count: 0,
+            activeService: null,
+            serviceName: null,
+            username: null,
+            avatarUrl: '',
+          );
         }
-        final primary = connected.first;
-        final account = tracker.accountFor(primary);
+        final active = tracker.effectiveProfileTracker;
+        if (active == null) {
+          return (
+            count: connected.length,
+            activeService: null,
+            serviceName: null,
+            username: null,
+            avatarUrl: '',
+          );
+        }
+        final account = tracker.accountFor(active);
         final name = account?.username.trim() ?? '';
         return (
           count: connected.length,
-          serviceName: primary.displayName,
+          activeService: active,
+          serviceName: active.displayName,
           username: name.isNotEmpty ? name : null,
           avatarUrl: account?.avatarUrl.trim() ?? '',
         );
@@ -134,39 +165,42 @@ class ProfileScreen extends StatelessWidget {
     final headerTitle = trackerSummary.username;
     final headerSubtitle = switch (trackerSummary.count) {
       0 => 'Local library',
+      1 when trackerSummary.activeService == null =>
+        'Local library • 1 tracker',
       1 => 'Connected to ${trackerSummary.serviceName}',
-      final count => '$count trackers connected',
+      final count when trackerSummary.activeService == null =>
+        'Local library • $count trackers',
+      final count =>
+        '${trackerSummary.serviceName} • $count trackers connected',
     };
-    final aniListAvatarUrl = trackerSummary.avatarUrl;
+    final activeAvatarUrl = trackerSummary.avatarUrl;
     final hasDownloads = context.select<DownloadService?, bool>(
       (d) => d != null,
     );
 
     return Scaffold(
       backgroundColor: context.komaColors.background,
-      body: SingleChildScrollView(
-        physics: const BouncingScrollPhysics(),
-        // Bottom clears the floating nav pill: with extendBody the shell
-        // inflates MediaQuery's bottom inset to the bar's full height.
-        padding: EdgeInsets.fromLTRB(
-          20,
-          embedded ? MediaQuery.paddingOf(context).top + 16 : 0,
-          20,
-          MediaQuery.paddingOf(context).bottom + kShellBottomClearance,
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            if (embedded)
-              const SizedBox(height: 16)
-            else
-              const SafeArea(
-                bottom: false,
-                child: AppTopBar(title: 'Profile', plainBack: true),
-              ),
-            const SizedBox(height: 6),
-            _ProfileBanner(
-              avatarUrl: aniListAvatarUrl,
+      body: KomaFrostedPageLayout(
+        topBarHeight: embedded ? 0.0 : kKomaAppTopBarHeight,
+        topBar: embedded
+            ? const SizedBox.shrink()
+            : const AppTopBar(title: 'Profile', plainBack: true),
+        bodyBuilder: (context, topInset) => SingleChildScrollView(
+          clipBehavior: Clip.none,
+          physics: const BouncingScrollPhysics(),
+          // Bottom clears the floating nav pill: with extendBody the shell
+          // inflates MediaQuery's bottom inset to the bar's full height.
+          padding: EdgeInsets.fromLTRB(
+            20,
+            embedded ? topInset + 32 : topInset + 6,
+            20,
+            MediaQuery.paddingOf(context).bottom + kShellBottomClearance,
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _ProfileBanner(
+              avatarUrl: activeAvatarUrl,
               title: headerTitle,
               subtitle: headerSubtitle,
               onTap: () => Navigator.of(context).push(
@@ -175,6 +209,15 @@ class ProfileScreen extends StatelessWidget {
                 ),
               ),
             ),
+            if (trackerSummary.count >= 1) ...[
+              const SizedBox(height: 6),
+              Center(
+                child: _ProfileIdentitySwitcherPill(
+                  activeService: trackerSummary.activeService,
+                  onTap: () => _showProfileDisplaySheet(context),
+                ),
+              ),
+            ],
             const SizedBox(height: 22),
             Row(
               children: [
@@ -415,6 +458,216 @@ class ProfileScreen extends StatelessWidget {
               ],
             ),
           ],
+        ),
+        ),
+      ),
+    );
+  }
+  Future<void> _showProfileDisplaySheet(BuildContext context) async {
+    final tracker = context.read<TrackerProvider?>();
+    if (tracker == null) return;
+    final connected = tracker.connectedTrackers;
+    if (connected.isEmpty) return;
+
+    await showKomaGlassSheet<void>(
+      context: context,
+      title: 'Profile display',
+      subtitle: 'Choose which tracker profile appears at the top of Profile.',
+      builder: (sheetCtx) {
+        final colors = sheetCtx.komaColors;
+        final active = tracker.effectiveProfileTracker;
+        final divider = sheetCtx.komaHairline(
+          Colors.white.withValues(alpha: 0.08),
+        );
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (final service in connected) ...[
+                Builder(
+                  builder: (_) {
+                    final acct = tracker.accountFor(service);
+                    final username = acct?.username.trim() ?? '';
+                    final avatarUrl = acct?.avatarUrl.trim() ?? '';
+                    final selected = active == service;
+                    return ListTile(
+                      key: Key('profile_display_option_${service.id}'),
+                      leading: avatarUrl.isNotEmpty
+                          ? CircleAvatar(
+                              radius: 19,
+                              backgroundColor: colors.surfaceHigh,
+                              backgroundImage:
+                                  KomaImageCaches.avatarImageProvider(
+                                avatarUrl,
+                              ),
+                            )
+                          : TrackerLogo(
+                              service: service,
+                              size: 38,
+                              borderRadius: 10,
+                            ),
+                      title: Text(
+                        username.isNotEmpty ? username : service.displayName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: sheetCtx.komaText.bodyStrong,
+                      ),
+                      subtitle: Text(
+                        service.displayName,
+                        style: sheetCtx.komaText.meta,
+                      ),
+                      trailing: selected
+                          ? Icon(
+                              Icons.check_circle_rounded,
+                              size: 20,
+                              color: colors.primary,
+                            )
+                          : null,
+                      onTap: () {
+                        tracker.setProfileDisplayTracker(service.id);
+                        Navigator.of(sheetCtx).pop();
+                      },
+                    );
+                  },
+                ),
+              ],
+              ListTile(
+                key: const Key('profile_display_option_local'),
+                leading: SizedBox(
+                  width: 38,
+                  height: 38,
+                  child: Center(
+                    child: const KomaVectorLogo(
+                      width: 34,
+                      showWordmark: false,
+                    ),
+                  ),
+                ),
+                title: Text(
+                  'Local library',
+                  style: sheetCtx.komaText.bodyStrong,
+                ),
+                subtitle: Text(
+                  'Default Koma mark',
+                  style: sheetCtx.komaText.meta,
+                ),
+                trailing: active == null
+                    ? Icon(
+                        Icons.check_circle_rounded,
+                        size: 20,
+                        color: colors.primary,
+                      )
+                    : null,
+                onTap: () {
+                  tracker.setProfileDisplayTracker('local');
+                  Navigator.of(sheetCtx).pop();
+                },
+              ),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: Divider(height: 16, color: divider),
+              ),
+              ListTile(
+                key: const Key('profile_display_manage_integrations'),
+                leading: Icon(
+                  Icons.tune_rounded,
+                  size: 20,
+                  color: colors.textMuted,
+                ),
+                title: Text(
+                  'Manage integrations',
+                  style: sheetCtx.komaText.bodyStrong,
+                ),
+                trailing: Icon(
+                  Icons.chevron_right_rounded,
+                  size: 20,
+                  color: colors.textMuted,
+                ),
+                onTap: () {
+                  Navigator.of(sheetCtx).pop();
+                  Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => const IntegrationsScreen(),
+                    ),
+                  );
+                },
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _ProfileIdentitySwitcherPill extends StatelessWidget {
+  const _ProfileIdentitySwitcherPill({
+    required this.activeService,
+    required this.onTap,
+  });
+
+  final TrackerServiceId? activeService;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.komaColors;
+    final label =
+        activeService != null ? activeService!.displayName : 'Local library';
+
+    return Semantics(
+      button: true,
+      label: 'Switch displayed profile, currently $label',
+      child: Material(
+        color: colors.surface,
+        shape: StadiumBorder(
+          side: BorderSide(
+            color: context.komaHairline(Colors.white.withValues(alpha: 0.08)),
+          ),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          key: const ValueKey('profile_switch_identity_pill'),
+          onTap: onTap,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 40),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (activeService != null)
+                    TrackerLogo(
+                      service: activeService!,
+                      size: 16,
+                      borderRadius: 4,
+                    )
+                  else
+                    Icon(
+                      Icons.menu_book_rounded,
+                      size: 15,
+                      color: colors.textMuted,
+                    ),
+                  const SizedBox(width: 7),
+                  Text(
+                    label,
+                    style: TextStyle(
+                      color: colors.textPrimary,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  Icon(
+                    Icons.unfold_more_rounded,
+                    size: 15,
+                    color: colors.textMuted,
+                  ),
+                ],
+              ),
+            ),
+          ),
         ),
       ),
     );

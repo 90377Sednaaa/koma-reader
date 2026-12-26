@@ -14,6 +14,7 @@ library;
 
 import '../../services/chapter_source.dart';
 import '../anilist/anilist_models.dart';
+import '../tracker_service_id.dart';
 import 'title_matcher.dart';
 
 enum MatchTier { idLink, exactTitle, fuzzy, none }
@@ -106,6 +107,7 @@ List<String> buildAniListFallbackQueries(
 Future<SourceMatch?> matchOnSource({
   required AniListMedia media,
   required ChapterSource source,
+  TrackerServiceId service = TrackerServiceId.anilist,
   double fuzzyThreshold = 0.65,
   int maxFallbacks = 4,
 }) async {
@@ -135,6 +137,7 @@ Future<SourceMatch?> matchOnSource({
           media: media,
           cluster: cluster,
           sourceId: source.id,
+          service: service,
           fuzzyThreshold: fuzzyThreshold,
         );
   if (initialMatch != null) return initialMatch;
@@ -176,6 +179,7 @@ Future<SourceMatch?> matchOnSource({
       media: media,
       cluster: cluster,
       sourceId: source.id,
+      service: service,
       fuzzyThreshold: fuzzyThreshold,
     );
     if (match != null) return match;
@@ -198,14 +202,21 @@ SourceMatch? _evaluateCandidates(
   required AniListMedia media,
   required TitleCluster cluster,
   required String sourceId,
+  required TrackerServiceId service,
   required double fuzzyThreshold,
 }) {
   final mediaId = media.id.toString();
+  final externalKey = switch (service) {
+    TrackerServiceId.anilist => 'al',
+    TrackerServiceId.mal => 'mal',
+    TrackerServiceId.kitsu => 'kt',
+    TrackerServiceId.mangaupdates => 'mu',
+  };
   SourceMatch? best;
   double bestScore = 0;
 
   for (final entry in candidates) {
-    if (entry.externalIds['al'] == mediaId) {
+    if (entry.externalIds[externalKey] == mediaId) {
       return SourceMatch(
           sourceId: sourceId, entry: entry, tier: MatchTier.idLink);
     }
@@ -243,10 +254,15 @@ double _runnerUpScore(List<SourceEntry> candidates, TitleCluster cluster,
 Future<Map<String, SourceMatch?>> matchAcrossSources({
   required AniListMedia media,
   required List<ChapterSource> orderedSources,
+  TrackerServiceId service = TrackerServiceId.anilist,
 }) async {
   final matches = <String, SourceMatch?>{};
   for (final source in orderedSources) {
-    matches[source.id] = await matchOnSource(media: media, source: source);
+    matches[source.id] = await matchOnSource(
+      media: media,
+      source: source,
+      service: service,
+    );
   }
   return matches;
 }

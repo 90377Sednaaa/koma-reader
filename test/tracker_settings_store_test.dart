@@ -18,6 +18,23 @@ void main() {
     expect(store.syncRatings, isFalse);
     expect(store.preferredSourceId, '');
     expect(store.frequency, TrackerSyncFrequency.onAppOpen);
+    expect(store.profileDisplayTracker, '');
+  });
+
+  test('profileDisplayTracker persists across instances', () async {
+    SharedPreferences.setMockInitialValues({});
+    final store = TrackerSettingsStore();
+    await store.load();
+    store.profileDisplayTracker = 'mal';
+
+    final reloaded = TrackerSettingsStore();
+    await reloaded.load();
+    expect(reloaded.profileDisplayTracker, 'mal');
+
+    reloaded.profileDisplayTracker = 'local';
+    final reloadedLocal = TrackerSettingsStore();
+    await reloadedLocal.load();
+    expect(reloadedLocal.profileDisplayTracker, 'local');
   });
 
   test('setters persist across instances', () async {

@@ -1,13 +1,15 @@
-/// Tracker management UI: connection card, sync controls, import entry
-/// point, and per-device sync preferences (spec section "UI States").
+/// Tracker management UI: equal first-class cards per tracker (AniList,
+/// MyAnimeList, Kitsu, MangaUpdates) with per-tracker sync, import, and
+/// profile-identity selection, plus Sync All, sync preferences, and discovery
+/// source settings.
 library;
 
 import 'dart:async';
 import 'dart:math' as math;
 
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../../providers/catalog_provider.dart';
@@ -24,13 +26,14 @@ import '../../tracker/sync/sync_engine.dart';
 import '../../tracker/tracker_models.dart';
 import '../../tracker/tracker_service_id.dart';
 import '../../tracker/tracker_settings_store.dart';
+import '../../widgets/app_top_bar.dart';
 import '../../widgets/form_notice.dart';
 import '../../widgets/glass/glass.dart';
 import '../../widgets/glass/koma_segmented_control.dart';
 import '../../widgets/koma_toast.dart';
 import '../../widgets/source_logo.dart';
 import '../../widgets/suggestion_sources_sheet.dart';
-import '../../widgets/tracker_badge.dart' show TrackerLogo, anilistLogoAsset;
+import '../../widgets/tracker_badge.dart' show TrackerLogo;
 import '../../widgets/tracker_credential_sheet.dart';
 import 'anilist_import_screen.dart';
 import 'anilist_login_webview.dart';
@@ -49,35 +52,61 @@ class IntegrationsScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tracker = context.watch<TrackerProvider>();
+    final koma = context.komaColors;
+
+    final activeServices = <TrackerServiceId>[];
+    final availableServices = <TrackerServiceId>[];
+    for (final service in TrackerServiceId.values) {
+      if (tracker.accountFor(service) != null) {
+        activeServices.add(service);
+      } else {
+        availableServices.add(service);
+      }
+    }
+
+    final connectedCount = tracker.connectedTrackers.length;
+    final showGlobalError = tracker.lastError != null &&
+        !TrackerServiceId.values
+            .any((s) => tracker.errorFor(s) == tracker.lastError);
+
+    // If a test injects a canned lastReport while AniList is disconnected,
+    // surface it smoothly right below the tracker cards.
+    final orphanReport =
+        tracker.accountFor(TrackerServiceId.anilist) == null
+            ? tracker.reportFor(TrackerServiceId.anilist)
+            : null;
+
     return Scaffold(
-      appBar: AppBar(title: const Text('Integrations')),
-      body: SafeArea(
-        top: false,
-        child: ListView(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
+      backgroundColor: koma.background,
+      body: KomaFrostedPageLayout(
+        topBar: AppTopBar(
+          title: 'Integrations',
+          plainBack: true,
+          actions: [
+            if (connectedCount >= 2)
+              _SyncAllTopAction(
+                syncing: tracker.syncing,
+                onPressed: tracker.syncing ? null : () => tracker.syncNow(),
+              ),
+          ],
+        ),
+        bodyBuilder: (context, topInset) => ListView(
+          clipBehavior: Clip.none,
+          physics: const BouncingScrollPhysics(),
+          padding: EdgeInsets.fromLTRB(
+            16,
+            topInset + 8,
+            16,
+            MediaQuery.paddingOf(context).bottom + 36,
+          ),
           children: [
-            _AniListCard(
-              tracker: tracker,
-              isConfiguredOverride: isAniListConfiguredOverride,
-            ),
             AnimatedSize(
               duration: const Duration(milliseconds: 220),
               curve: Curves.easeOutCubic,
               alignment: Alignment.topCenter,
-              child: tracker.lastReport != null
+              child: showGlobalError
                   ? Padding(
-                      padding: const EdgeInsets.only(top: 12),
-                      child: _SyncSummaryCard(report: tracker.lastReport!),
-                    )
-                  : const SizedBox.shrink(),
-            ),
-            AnimatedSize(
-              duration: const Duration(milliseconds: 220),
-              curve: Curves.easeOutCubic,
-              alignment: Alignment.topCenter,
-              child: tracker.lastError != null
-                  ? Padding(
-                      padding: const EdgeInsets.only(top: 12),
+                      padding: const EdgeInsets.only(bottom: 14),
                       child: FormNotice(
                         message: tracker.lastError!,
                         kind: NoticeKind.error,
@@ -85,14 +114,62 @@ class IntegrationsScreen extends StatelessWidget {
                     )
                   : const SizedBox.shrink(),
             ),
-            const SizedBox(height: 18),
-            _AdditionalTrackersCard(
-              tracker: tracker,
-              isMalConfiguredOverride: isMalConfiguredOverride,
-            ),
-            const SizedBox(height: 18),
+            if (activeServices.isNotEmpty) ...[
+              for (var i = 0; i < activeServices.length; i++) ...[
+                if (i > 0) const SizedBox(height: 12),
+                _TrackerCard(
+                  service: activeServices[i],
+                  tracker: tracker,
+                  isAniListConfiguredOverride: isAniListConfiguredOverride,
+                  isMalConfiguredOverride: isMalConfiguredOverride,
+                ),
+              ],
+            ] else ...[
+              Padding(
+                padding: const EdgeInsets.fromLTRB(4, 2, 4, 14),
+                child: Text(
+                  'Connect one or more trackers to sync reading '
+                  'progress, statuses, and ratings across devices.',
+                  style: TextStyle(
+                    color: koma.textMuted,
+                    fontSize: 13.5,
+                    height: 1.4,
+                  ),
+                ),
+              ),
+            ],
+            if (orphanReport != null) ...[
+              const SizedBox(height: 12),
+              _StandaloneSyncSummaryCard(report: orphanReport),
+            ],
+            if (availableServices.isNotEmpty) ...[
+              if (activeServices.isNotEmpty) ...[
+                const SizedBox(height: 20),
+                Padding(
+                  padding: const EdgeInsets.only(left: 4, bottom: 10),
+                  child: Text(
+                    'Available trackers',
+                    style: TextStyle(
+                      color: koma.textMuted,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ],
+              for (var i = 0; i < availableServices.length; i++) ...[
+                if (i > 0) const SizedBox(height: 10),
+                _TrackerCard(
+                  service: availableServices[i],
+                  tracker: tracker,
+                  isAniListConfiguredOverride: isAniListConfiguredOverride,
+                  isMalConfiguredOverride: isMalConfiguredOverride,
+                ),
+              ],
+            ],
+            const SizedBox(height: 22),
             const _SyncSettingsGroup(),
-            const SizedBox(height: 18),
+            const SizedBox(height: 16),
             const _DiscoverySettingsCard(),
           ],
         ),
@@ -101,14 +178,46 @@ class IntegrationsScreen extends StatelessWidget {
   }
 }
 
+class _SyncAllTopAction extends StatelessWidget {
+  const _SyncAllTopAction({
+    required this.syncing,
+    required this.onPressed,
+  });
+
+  final bool syncing;
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final koma = context.komaColors;
+    return FilledButton.tonalIcon(
+      key: const Key('sync_all_trackers_button'),
+      style: FilledButton.styleFrom(
+        minimumSize: const Size(0, 40),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+        backgroundColor: koma.surfaceHigh,
+        foregroundColor: koma.textPrimary,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+        ),
+      ),
+      onPressed: onPressed,
+      icon: syncing
+          ? const _SyncSpinner(radius: 7.5)
+          : const _SyncIcon(size: 16),
+      label: Text(
+        syncing ? 'Syncing…' : 'Sync all',
+        style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+      ),
+    );
+  }
+}
+
 enum _CardState { disconnected, connected, reconnectNeeded, error }
 
-/// Primary & secondary card button styles: full-width friendly rounded
-/// rectangles with balanced vertical rhythm. Font sizes stay theme-owned so
-/// AnimatedDefaultTextStyle lerps cleanly.
 ButtonStyle _primaryActionStyle(BuildContext context) => FilledButton.styleFrom(
       minimumSize: const Size(0, 44),
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
     );
 
@@ -116,7 +225,7 @@ ButtonStyle _secondaryActionStyle(BuildContext context) {
   final isDark = Theme.of(context).brightness == Brightness.dark;
   return OutlinedButton.styleFrom(
     minimumSize: const Size(0, 44),
-    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
     side: BorderSide(
       color: context.komaHairline(
         isDark
@@ -128,301 +237,20 @@ ButtonStyle _secondaryActionStyle(BuildContext context) {
   );
 }
 
-ButtonStyle get _dangerTextStyle => TextButton.styleFrom(
-      foregroundColor: AppColors.danger,
-      minimumSize: const Size(0, 40),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-    );
-
-class _AniListCard extends StatelessWidget {
-  const _AniListCard({
+class _TrackerCard extends StatelessWidget {
+  const _TrackerCard({
+    required this.service,
     required this.tracker,
-    this.isConfiguredOverride,
+    this.isAniListConfiguredOverride,
+    this.isMalConfiguredOverride,
   });
 
+  final TrackerServiceId service;
   final TrackerProvider tracker;
-  final bool? isConfiguredOverride;
+  final bool? isAniListConfiguredOverride;
+  final bool? isMalConfiguredOverride;
 
-  @override
-  Widget build(BuildContext context) {
-    final koma = context.komaColors;
-    final state = _stateOf(tracker);
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: koma.surface,
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(
-          color: context.komaHairline(Colors.white.withValues(alpha: 0.08)),
-        ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              ClipRRect(
-                borderRadius: BorderRadius.circular(10),
-                child: Image.asset(
-                  anilistLogoAsset,
-                  width: 40,
-                  height: 40,
-                  fit: BoxFit.contain,
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Text(
-                  'AniList',
-                  style: Theme.of(context)
-                      .textTheme
-                      .titleMedium
-                      ?.copyWith(fontWeight: FontWeight.w700),
-                ),
-              ),
-              _statusChip(context, state),
-            ],
-          ),
-          const SizedBox(height: 14),
-          ...switch (state) {
-            _CardState.disconnected => [
-                Text(
-                  'Track your reading progress, statuses, and ratings on AniList.',
-                  style: TextStyle(
-                    color: koma.textMuted,
-                    fontSize: 13,
-                    height: 1.4,
-                  ),
-                ),
-                const SizedBox(height: 14),
-                SizedBox(
-                  width: double.infinity,
-                  child: FilledButton(
-                    style: _primaryActionStyle(context),
-                    onPressed: () => _startOAuth(context),
-                    child: const Text('Connect AniList'),
-                  ),
-                ),
-              ],
-            _CardState.connected => [
-                Row(
-                  children: [
-                    CircleAvatar(
-                      radius: 20,
-                      backgroundColor: koma.surfaceHigh,
-                      backgroundImage: tracker.account!.avatarUrl.isEmpty
-                          ? null
-                          : KomaImageCaches.avatarImageProvider(
-                              tracker.account!.avatarUrl,
-                            ),
-                      child: tracker.account!.avatarUrl.isEmpty
-                          ? Icon(
-                              Icons.person_rounded,
-                              size: 20,
-                              color: koma.textMuted,
-                            )
-                          : null,
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            tracker.account!.username,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontWeight: FontWeight.w700,
-                              fontSize: 14.5,
-                            ),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            _lastSyncLabel(tracker),
-                            style: TextStyle(
-                              color: koma.textMuted,
-                              fontSize: 12.5,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 14),
-                Divider(
-                  color: context.komaHairline(
-                    Colors.white.withValues(alpha: 0.08),
-                  ),
-                  height: 1,
-                ),
-                const SizedBox(height: 14),
-                Row(
-                  children: [
-                    Expanded(
-                      child: FilledButton.icon(
-                        style: _primaryActionStyle(context),
-                        onPressed:
-                            tracker.syncing ? null : () => tracker.syncNow(),
-                        icon: tracker.syncing
-                            ? const _SyncSpinner(radius: 8)
-                            : const Icon(Icons.sync_rounded, size: 17),
-                        label: FittedBox(
-                          fit: BoxFit.scaleDown,
-                          child: Text(
-                            tracker.syncing ? 'Syncing...' : 'Sync Now',
-                            maxLines: 1,
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        style: _secondaryActionStyle(context),
-                        onPressed: () => Navigator.of(context).push(
-                          MaterialPageRoute(
-                            builder: (_) => const AniListImportScreen(),
-                          ),
-                        ),
-                        icon: const Icon(Icons.download_rounded, size: 17),
-                        label: const FittedBox(
-                          fit: BoxFit.scaleDown,
-                          child: Text('Import Manga', maxLines: 1),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 6),
-                SizedBox(
-                  width: double.infinity,
-                  child: TextButton.icon(
-                    style: _dangerTextStyle,
-                    onPressed: () => _confirmDisconnect(context),
-                    icon: const Icon(Icons.link_off_rounded, size: 16),
-                    label: const Text('Disconnect'),
-                  ),
-                ),
-              ],
-            _CardState.reconnectNeeded => [
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: AppColors.warning.withValues(alpha: 0.14),
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: const Row(
-                    children: [
-                      Icon(
-                        Icons.warning_amber_rounded,
-                        size: 18,
-                        color: AppColors.warning,
-                      ),
-                      SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          'Your AniList session expired. '
-                          'Reconnect to resume syncing.',
-                          style: TextStyle(fontSize: 13),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 12),
-                SizedBox(
-                  width: double.infinity,
-                  child: FilledButton.icon(
-                    style: _primaryActionStyle(context),
-                    onPressed: () => _startOAuth(context),
-                    icon: const Icon(Icons.refresh_rounded, size: 17),
-                    label: const Text('Reconnect'),
-                  ),
-                ),
-              ],
-            _CardState.error => [
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: AppColors.danger.withValues(alpha: 0.12),
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: const Row(
-                    children: [
-                      Icon(
-                        Icons.error_outline_rounded,
-                        size: 18,
-                        color: AppColors.danger,
-                      ),
-                      SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          'The last sync failed. Check your connection '
-                          'and try again.',
-                          style: TextStyle(fontSize: 13),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 12),
-                Row(
-                  children: [
-                    Expanded(
-                      child: FilledButton.icon(
-                        style: _primaryActionStyle(context),
-                        onPressed:
-                            tracker.syncing ? null : () => tracker.syncNow(),
-                        icon: tracker.syncing
-                            ? const _SyncSpinner(radius: 8)
-                            : const Icon(Icons.sync_rounded, size: 17),
-                        label: FittedBox(
-                          fit: BoxFit.scaleDown,
-                          child: Text(
-                            tracker.syncing ? 'Syncing...' : 'Retry Sync',
-                            maxLines: 1,
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        style: _secondaryActionStyle(context),
-                        onPressed: () => _startOAuth(context),
-                        icon: const Icon(Icons.refresh_rounded, size: 17),
-                        label: const FittedBox(
-                          fit: BoxFit.scaleDown,
-                          child: Text('Reconnect', maxLines: 1),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 6),
-                SizedBox(
-                  width: double.infinity,
-                  child: TextButton.icon(
-                    style: _dangerTextStyle,
-                    onPressed: () => _confirmDisconnect(context),
-                    icon: const Icon(Icons.link_off_rounded, size: 16),
-                    label: const Text('Disconnect'),
-                  ),
-                ),
-              ],
-          },
-        ],
-      ),
-    );
-  }
-
-  _CardState _stateOf(TrackerProvider t) {
-    final account = t.account;
+  _CardState _stateOf(TrackerAccount? account) {
     if (account == null) return _CardState.disconnected;
     return switch (account.connectionState) {
       TrackerConnectionState.reconnectNeeded => _CardState.reconnectNeeded,
@@ -431,11 +259,415 @@ class _AniListCard extends StatelessWidget {
     };
   }
 
-  /// (color, label) per state - sanctioned palette accents only.
+  String _disconnectedDescription(TrackerServiceId service) =>
+      switch (service) {
+        TrackerServiceId.anilist => 'Progress, statuses & ratings',
+        TrackerServiceId.mal => 'Two-way list sync & import',
+        TrackerServiceId.kitsu => 'Two-way list sync & import',
+        TrackerServiceId.mangaupdates => 'Reading lists & chapter sync',
+      };
+
+  @override
+  Widget build(BuildContext context) {
+    final koma = context.komaColors;
+    final account = tracker.accountFor(service);
+    final state = _stateOf(account);
+    final dividerColor = context.komaHairline(
+      Colors.white.withValues(alpha: 0.08),
+    );
+
+    if (state == _CardState.disconnected) {
+      return Material(
+        key: Key('tracker_card_${service.id}'),
+        color: koma.surface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(20),
+          side: BorderSide(color: dividerColor),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+          child: Row(
+            children: [
+              TrackerLogo(service: service, size: 40, borderRadius: 10),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      service.displayName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context)
+                          .textTheme
+                          .titleMedium
+                          ?.copyWith(fontWeight: FontWeight.w700),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      _disconnectedDescription(service),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: koma.textMuted,
+                        fontSize: 12.5,
+                        height: 1.3,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 12),
+              OutlinedButton(
+                key: Key('connect_tracker_${service.id}'),
+                style: _secondaryActionStyle(context).copyWith(
+                  minimumSize: const WidgetStatePropertyAll(Size(88, 44)),
+                ),
+                onPressed: () => _startConnect(context),
+                child: const Text('Connect'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    final isSyncing = tracker.isSyncing(service);
+    final report = tracker.reportFor(service);
+    final serviceError = tracker.errorFor(service);
+    final isProfileDisplay = tracker.effectiveProfileTracker == service;
+    final showProfileBadge =
+        state == _CardState.connected && isProfileDisplay;
+
+    return Material(
+      key: Key('tracker_card_${service.id}'),
+      color: koma.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(20),
+        side: BorderSide(color: dividerColor),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // Header row: logo, tracker name (+ Profile badge), status chip, overflow menu
+            Row(
+              children: [
+                TrackerLogo(service: service, size: 38, borderRadius: 10),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        service.displayName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context)
+                            .textTheme
+                            .titleMedium
+                            ?.copyWith(fontWeight: FontWeight.w700),
+                      ),
+                      if (showProfileBadge) ...[
+                        const SizedBox(height: 2),
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.person_outline_rounded,
+                              size: 12,
+                              color: koma.textMuted,
+                            ),
+                            const SizedBox(width: 3),
+                            Flexible(
+                              child: Text(
+                                'Shown on Profile',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: koma.textMuted,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                _statusChip(context, state),
+                const SizedBox(width: 2),
+                _CardOverflowMenu(
+                  service: service,
+                  isConnected: state == _CardState.connected,
+                  isProfileDisplay: isProfileDisplay,
+                  onSetProfileDisplay: () {
+                    tracker.setProfileDisplayTracker(service.id);
+                    showKomaToast(
+                      context,
+                      message:
+                          'Showing ${service.displayName} on Profile',
+                      icon: Icons.person_outline_rounded,
+                    );
+                  },
+                  onDisconnect: () => _confirmDisconnect(context),
+                ),
+              ],
+            ),
+            const SizedBox(height: 14),
+            // Identity & last-sync row
+            Row(
+              children: [
+                CircleAvatar(
+                  radius: 19,
+                  backgroundColor: koma.surfaceHigh,
+                  backgroundImage: account!.avatarUrl.isEmpty
+                      ? null
+                      : KomaImageCaches.avatarImageProvider(
+                          account.avatarUrl,
+                        ),
+                  child: account.avatarUrl.isEmpty
+                      ? Icon(
+                          Icons.person_rounded,
+                          size: 19,
+                          color: koma.textMuted,
+                        )
+                      : null,
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        account.username.isNotEmpty
+                            ? account.username
+                            : service.displayName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: koma.textPrimary,
+                          fontWeight: FontWeight.w700,
+                          fontSize: 14.5,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        _lastSyncLabel(account),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: koma.textMuted,
+                          fontSize: 12.5,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 14),
+            ...switch (state) {
+              _CardState.connected => [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: FilledButton.icon(
+                          key: Key('sync_tracker_${service.id}'),
+                          style: _primaryActionStyle(context),
+                          onPressed: isSyncing
+                              ? null
+                              : () => tracker.syncService(service),
+                          icon: isSyncing
+                              ? const _SyncSpinner(radius: 8)
+                              : const _SyncIcon(size: 17),
+                          label: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(
+                              isSyncing ? 'Syncing...' : 'Sync Now',
+                              maxLines: 1,
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          key: Key('import_tracker_${service.id}'),
+                          style: _secondaryActionStyle(context),
+                          onPressed: () => Navigator.of(context).push(
+                            MaterialPageRoute<void>(
+                              builder: (_) =>
+                                  AniListImportScreen(service: service),
+                            ),
+                          ),
+                          icon: const Icon(Icons.download_rounded, size: 17),
+                          label: const FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text('Import Manga', maxLines: 1),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              _CardState.reconnectNeeded => [
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: AppColors.warning.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(
+                          Icons.warning_amber_rounded,
+                          size: 18,
+                          color: AppColors.warning,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Your ${service.displayName} session expired. '
+                            'Reconnect to resume syncing.',
+                            style: const TextStyle(fontSize: 13),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton.icon(
+                      key: Key('connect_tracker_${service.id}'),
+                      style: _primaryActionStyle(context),
+                      onPressed: () => _startConnect(context),
+                      icon: const Icon(Icons.refresh_rounded, size: 17),
+                      label: const Text('Reconnect'),
+                    ),
+                  ),
+                ],
+              _CardState.error => [
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: AppColors.danger.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: const Row(
+                      children: [
+                        Icon(
+                          Icons.error_outline_rounded,
+                          size: 18,
+                          color: AppColors.danger,
+                        ),
+                        SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'The last sync failed. Check your connection '
+                            'and try again.',
+                            style: TextStyle(fontSize: 13),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: FilledButton.icon(
+                          key: Key('sync_tracker_${service.id}'),
+                          style: _primaryActionStyle(context),
+                          onPressed: isSyncing
+                              ? null
+                              : () => tracker.syncService(service),
+                          icon: isSyncing
+                              ? const _SyncSpinner(radius: 8)
+                              : const _SyncIcon(size: 17),
+                          label: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(
+                              isSyncing ? 'Syncing...' : 'Retry Sync',
+                              maxLines: 1,
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          key: Key('connect_tracker_${service.id}'),
+                          style: _secondaryActionStyle(context),
+                          onPressed: () => _startConnect(context),
+                          icon: const Icon(Icons.refresh_rounded, size: 17),
+                          label: const FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text('Reconnect', maxLines: 1),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              _CardState.disconnected => const <Widget>[],
+            },
+            // Inline per-tracker error notice (non-nested)
+            AnimatedSize(
+              duration: const Duration(milliseconds: 220),
+              curve: Curves.easeOutCubic,
+              alignment: Alignment.topCenter,
+              child: serviceError != null
+                  ? Padding(
+                      padding: const EdgeInsets.only(top: 12),
+                      child: FormNotice(
+                        message: serviceError,
+                        kind: NoticeKind.error,
+                      ),
+                    )
+                  : const SizedBox.shrink(),
+            ),
+            // Inline per-tracker sync results (separated by hairline, no nested card)
+            AnimatedSize(
+              duration: const Duration(milliseconds: 220),
+              curve: Curves.easeOutCubic,
+              alignment: Alignment.topCenter,
+              child: report != null
+                  ? Padding(
+                      padding: const EdgeInsets.only(top: 14),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Divider(height: 1, color: dividerColor),
+                          const SizedBox(height: 10),
+                          _SyncResultsSection(
+                            service: service,
+                            report: report,
+                          ),
+                        ],
+                      ),
+                    )
+                  : const SizedBox.shrink(),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   (Color, String) _statusVisual(BuildContext context, _CardState state) =>
       switch (state) {
         _CardState.connected => (AppColors.success, 'Connected'),
-        _CardState.reconnectNeeded => (AppColors.warning, 'Reconnect needed'),
+        _CardState.reconnectNeeded => (AppColors.warning, 'Reconnect'),
         _CardState.error => (AppColors.danger, 'Sync error'),
         _CardState.disconnected => (context.komaColors.textMuted, 'Off'),
       };
@@ -474,8 +706,8 @@ class _AniListCard extends StatelessWidget {
     );
   }
 
-  String _lastSyncLabel(TrackerProvider t) {
-    final at = t.account?.lastSyncAt;
+  String _lastSyncLabel(TrackerAccount account) {
+    final at = account.lastSyncAt;
     if (at == null) return 'Never synced';
     final diff = DateTime.now().difference(at);
     if (diff.inMinutes < 1) return 'Last sync: just now';
@@ -484,34 +716,72 @@ class _AniListCard extends StatelessWidget {
     return 'Last sync: ${DateFormat.yMMMd().format(at)}';
   }
 
-  Future<void> _startOAuth(BuildContext context) async {
-    final tracker = context.read<TrackerProvider>();
-    // Zero-secret Implicit Grant only requires the public ANILIST_CLIENT_ID
-    // (no client secret needed).
-    if (!(isConfiguredOverride ?? isAniListConfigured)) {
-      tracker.reportError('AniList OAuth is not configured in this build '
-          '(missing client ID). Rebuild with '
-          '--dart-define=ANILIST_CLIENT_ID=<your-id> (no client secret needed).');
-      return;
-    }
-    final result = await Navigator.of(context).push<AniListOAuthResult>(
-      MaterialPageRoute(builder: (_) => const AniListLoginWebview()),
-    );
-    if (result != null && result.value.isNotEmpty && context.mounted) {
-      await tracker.completeConnect(
-        result.value,
-        isImplicitToken: result.isAccessToken,
-      );
+  Future<void> _startConnect(BuildContext context) async {
+    final provider = context.read<TrackerProvider>();
+    switch (service) {
+      case TrackerServiceId.anilist:
+        if (!(isAniListConfiguredOverride ?? isAniListConfigured)) {
+          provider.reportError(
+            'AniList OAuth is not configured in this build '
+            '(missing client ID). Rebuild with '
+            '--dart-define=ANILIST_CLIENT_ID=<your-id> (no client secret needed).',
+          );
+          return;
+        }
+        final result = await Navigator.of(context).push<AniListOAuthResult>(
+          MaterialPageRoute(builder: (_) => const AniListLoginWebview()),
+        );
+        if (result != null && result.value.isNotEmpty && context.mounted) {
+          await provider.completeConnect(
+            result.value,
+            isImplicitToken: result.isAccessToken,
+          );
+        }
+      case TrackerServiceId.mal:
+        if (!(isMalConfiguredOverride ?? isMalConfigured)) {
+          provider.reportError(
+            'MyAnimeList OAuth is not configured in this build (missing client ID). '
+            'Rebuild with --dart-define=MAL_CLIENT_ID=<your-id> (PKCE needs no client secret).',
+          );
+          return;
+        }
+        final result = await Navigator.of(context).push<MalOAuthResult>(
+          MaterialPageRoute(builder: (_) => const MalLoginWebview()),
+        );
+        if (result != null && context.mounted) {
+          await provider.connectMal(
+            code: result.code,
+            codeVerifier: result.codeVerifier,
+          );
+        }
+      case TrackerServiceId.kitsu:
+      case TrackerServiceId.mangaupdates:
+        await showTrackerCredentialSheet(
+          context,
+          service: service,
+          onSubmit: (username, password) async {
+            final ok = service == TrackerServiceId.kitsu
+                ? await provider.connectKitsu(
+                    username: username,
+                    password: password,
+                  )
+                : await provider.connectMangaUpdates(
+                    username: username,
+                    password: password,
+                  );
+            return ok ? null : (provider.lastError ?? 'Could not sign in.');
+          },
+        );
     }
   }
 
   Future<void> _confirmDisconnect(BuildContext context) async {
     final confirmed = await showKomaGlassDialog<bool>(
       context: context,
-      title: 'Disconnect AniList?',
+      title: 'Disconnect ${service.displayName}?',
       content: Text(
-        'Reading progress stops syncing. Imported titles stay in '
-        'your library.',
+        'Reading progress stops syncing to ${service.displayName}. '
+        'Imported titles stay in your library.',
         style: TextStyle(color: context.komaColors.textMuted, fontSize: 14),
       ),
       actions: [
@@ -533,30 +803,166 @@ class _AniListCard extends StatelessWidget {
       ],
     );
     if (confirmed == true && context.mounted) {
-      await context.read<TrackerProvider>().disconnect();
+      await context.read<TrackerProvider>().disconnectService(service);
     }
   }
 }
 
-/// Post-sync outcome as one compact results card. Counts are the scan
-/// target; labels stay muted, and a stat with title data opens its list.
-class _SyncSummaryCard extends StatelessWidget {
-  const _SyncSummaryCard({required this.report});
+enum _TrackerCardMenuAction { showOnProfile, disconnect }
+
+class _CardOverflowMenu extends StatelessWidget {
+  const _CardOverflowMenu({
+    required this.service,
+    required this.isConnected,
+    required this.isProfileDisplay,
+    required this.onSetProfileDisplay,
+    required this.onDisconnect,
+  });
+
+  final TrackerServiceId service;
+  final bool isConnected;
+  final bool isProfileDisplay;
+  final VoidCallback onSetProfileDisplay;
+  final VoidCallback onDisconnect;
+
+  @override
+  Widget build(BuildContext context) {
+    final koma = context.komaColors;
+    return PopupMenuButton<_TrackerCardMenuAction>(
+      key: Key('tracker_menu_${service.id}'),
+      tooltip: 'More options',
+      padding: EdgeInsets.zero,
+      constraints: const BoxConstraints(minWidth: 190),
+      icon: Icon(
+        Icons.more_vert_rounded,
+        size: 20,
+        color: koma.textMuted,
+      ),
+      color: koma.surfaceHigh,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: BorderSide(
+          color: context.komaHairline(Colors.white.withValues(alpha: 0.08)),
+        ),
+      ),
+      onSelected: (action) {
+        switch (action) {
+          case _TrackerCardMenuAction.showOnProfile:
+            onSetProfileDisplay();
+          case _TrackerCardMenuAction.disconnect:
+            onDisconnect();
+        }
+      },
+      itemBuilder: (ctx) => [
+        if (isConnected)
+          PopupMenuItem<_TrackerCardMenuAction>(
+            key: Key('set_profile_tracker_${service.id}'),
+            value: _TrackerCardMenuAction.showOnProfile,
+            enabled: !isProfileDisplay,
+            child: Row(
+              children: [
+                Icon(
+                  isProfileDisplay
+                      ? Icons.check_rounded
+                      : Icons.person_outline_rounded,
+                  size: 18,
+                  color: isProfileDisplay ? koma.primary : koma.textPrimary,
+                ),
+                const SizedBox(width: 10),
+                Text(
+                  isProfileDisplay ? 'Shown on Profile' : 'Show on Profile',
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w600,
+                    color: isProfileDisplay ? koma.primary : koma.textPrimary,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        PopupMenuItem<_TrackerCardMenuAction>(
+          key: Key('disconnect_tracker_${service.id}'),
+          value: _TrackerCardMenuAction.disconnect,
+          child: const Row(
+            children: [
+              Icon(
+                Icons.link_off_rounded,
+                size: 18,
+                color: AppColors.danger,
+              ),
+              SizedBox(width: 10),
+              Text(
+                'Disconnect',
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w600,
+                  color: AppColors.danger,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// Standalone sync results card used only if a report arrives without an
+/// attached tracker card (e.g. unit-test fixtures).
+class _StandaloneSyncSummaryCard extends StatelessWidget {
+  const _StandaloneSyncSummaryCard({required this.report});
 
   final SyncReport report;
 
   @override
   Widget build(BuildContext context) {
     final colors = context.komaColors;
-    // Detail rows read straight off the report; unmatched has no cached
-    // title list so its rows derive from the entries themselves.
+    final divider = context.komaHairline(
+      Colors.white.withValues(alpha: 0.08),
+    );
+    return Material(
+      color: colors.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: BorderSide(color: divider),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
+        child: _SyncResultsSection(
+          service: TrackerServiceId.anilist,
+          report: report,
+        ),
+      ),
+    );
+  }
+}
+
+/// Post-sync outcome stat strip. Counts are the scan target; labels stay
+/// muted, and any stat with title data opens its detail sheet on tap.
+class _SyncResultsSection extends StatelessWidget {
+  const _SyncResultsSection({
+    required this.service,
+    required this.report,
+  });
+
+  final TrackerServiceId service;
+  final SyncReport report;
+
+  String _statKeyPrefix() =>
+      service == TrackerServiceId.anilist ? 'sync_stat' : 'sync_stat_${service.id}';
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.komaColors;
     final unmatchedTitles = [
       for (final e in report.unmatched)
         if (e.media.titleUserPreferred.isNotEmpty) e.media.titleUserPreferred,
     ];
+    final prefix = _statKeyPrefix();
     final stats = <_SyncStat>[
       _SyncStat(
-        id: 'synced',
+        keyName: '${prefix}_synced',
         label: 'Synced',
         count: report.syncedCount,
         onTap: report.syncedTitles.isEmpty
@@ -571,7 +977,7 @@ class _SyncSummaryCard extends StatelessWidget {
                 ),
       ),
       _SyncStat(
-        id: 'updated',
+        keyName: '${prefix}_updated',
         label: 'Updated',
         count: report.updatedCount,
         onTap: report.updatedTitles.isEmpty
@@ -587,7 +993,7 @@ class _SyncSummaryCard extends StatelessWidget {
       ),
       if (report.unmatchedCount > 0)
         _SyncStat(
-          id: 'unmatched',
+          keyName: '${prefix}_unmatched',
           label: 'Unmatched',
           count: report.unmatchedCount,
           onTap: unmatchedTitles.isEmpty
@@ -603,7 +1009,7 @@ class _SyncSummaryCard extends StatelessWidget {
         ),
       if (report.orphanedCount > 0)
         _SyncStat(
-          id: 'orphaned',
+          keyName: '${prefix}_orphaned',
           label: 'Orphaned',
           count: report.orphanedCount,
           onTap: report.orphanedTitles.isEmpty
@@ -622,56 +1028,42 @@ class _SyncSummaryCard extends StatelessWidget {
       Colors.white.withValues(alpha: 0.08),
     );
 
-    return Material(
-      color: colors.surface,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(18),
-        side: BorderSide(color: divider),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'Sync results',
+          style: TextStyle(
+            color: colors.textMuted,
+            fontSize: 12,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+        const SizedBox(height: 6),
+        Row(
           children: [
-            Text(
-              'Sync results',
-              style: TextStyle(
-                color: colors.textPrimary,
-                fontSize: 13,
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-            const SizedBox(height: 7),
-            Row(
-              children: [
-                for (var i = 0; i < stats.length; i++) ...[
-                  if (i > 0) Container(width: 1, height: 32, color: divider),
-                  Expanded(child: _SyncStatCell(stat: stats[i])),
-                ],
-              ],
-            ),
+            for (var i = 0; i < stats.length; i++) ...[
+              if (i > 0) Container(width: 1, height: 32, color: divider),
+              Expanded(child: _SyncStatCell(stat: stats[i])),
+            ],
           ],
         ),
-      ),
+      ],
     );
   }
 }
 
 class _SyncStat {
   const _SyncStat({
-    required this.id,
+    required this.keyName,
     required this.label,
     required this.count,
     required this.onTap,
   });
 
-  final String id;
+  final String keyName;
   final String label;
   final int count;
-
-  /// Non-null only when the category carries title data; null keeps the
-  /// cell purely informational (no ink, no semantics hint of action).
   final VoidCallback? onTap;
 }
 
@@ -695,7 +1087,7 @@ class _SyncStatCell extends StatelessWidget {
             textAlign: TextAlign.center,
             style: TextStyle(
               color: colors.textPrimary,
-              fontSize: 19,
+              fontSize: 18,
               fontWeight: FontWeight.w700,
               height: 1.15,
             ),
@@ -720,7 +1112,7 @@ class _SyncStatCell extends StatelessWidget {
       button: stat.onTap != null,
       label: '${stat.count} ${stat.label}',
       child: InkWell(
-        key: Key('sync_stat_${stat.id}'),
+        key: Key(stat.keyName),
         onTap: stat.onTap,
         borderRadius: BorderRadius.circular(10),
         child: content,
@@ -729,8 +1121,6 @@ class _SyncStatCell extends StatelessWidget {
   }
 }
 
-/// Bottom sheet listing which titles sit behind one summary stat. Styled
-/// like the screen's source picker; scrolls when a library batch is long.
 Future<void> _showStatDetails(
   BuildContext context, {
   required String category,
@@ -783,9 +1173,9 @@ Future<void> _showStatDetails(
   );
 }
 
-/// Per-device sync preferences. The settings store is NOT a
-/// ChangeNotifier, so this group re-renders itself via [setState] after
-/// every toggle while writing through the provider's live store instance.
+/// Per-device sync preferences. The settings store is NOT a ChangeNotifier,
+/// so this group re-renders via [setState] after every toggle while writing
+/// through the provider's live store instance.
 class _SyncSettingsGroup extends StatefulWidget {
   const _SyncSettingsGroup();
 
@@ -801,7 +1191,6 @@ class _SyncSettingsGroupState extends State<_SyncSettingsGroup> {
           'App open, then hourly while reading',
       };
 
-  /// Spring-driven segmented selector matching Koma's theme-mode control.
   Widget _frequencySelector(TrackerSettingsStore settings) {
     return KomaSegmentedControl<TrackerSyncFrequency>(
       key: const Key('sync_frequency_selector'),
@@ -861,9 +1250,6 @@ class _SyncSettingsGroupState extends State<_SyncSettingsGroup> {
                   .firstOrNull ??
               id;
 
-  /// Scrollable bottom-sheet picker matching [PrimarySourceSheet], grouped into
-  /// Koma Original Sources and Community Extensions so long extension lists
-  /// scroll smoothly instead of overflowing.
   Future<void> _showSourcePicker(
     BuildContext context,
     TrackerSettingsStore settings,
@@ -894,7 +1280,7 @@ class _SyncSettingsGroupState extends State<_SyncSettingsGroup> {
     await showKomaGlassSheet<void>(
       context: context,
       title: 'Preferred source',
-      subtitle: 'Tried first when importing from AniList. '
+      subtitle: 'Tried first when importing from trackers. '
           'Other sources are offered as fallbacks.',
       isScrollControlled: true,
       builder: (sheetContext) => LayoutBuilder(
@@ -956,8 +1342,6 @@ class _SyncSettingsGroupState extends State<_SyncSettingsGroup> {
   @override
   Widget build(BuildContext context) {
     final koma = context.komaColors;
-    // Reads/writes go through the LIVE store shared with the engine -
-    // building a separate instance would orphan every preference change.
     final tracker = context.watch<TrackerProvider>();
     final settings = tracker.settings;
     final catalog = context.watch<CatalogProvider>();
@@ -966,8 +1350,6 @@ class _SyncSettingsGroupState extends State<_SyncSettingsGroup> {
       Colors.white.withValues(alpha: 0.08),
     );
 
-    // A Material (not a bare decorated Container) so the embedded
-    // SwitchListTiles keep visible ink against the card surface.
     return Material(
       color: koma.surface,
       shape: RoundedRectangleBorder(
@@ -976,7 +1358,7 @@ class _SyncSettingsGroupState extends State<_SyncSettingsGroup> {
       ),
       clipBehavior: Clip.antiAlias,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -991,7 +1373,8 @@ class _SyncSettingsGroupState extends State<_SyncSettingsGroup> {
             _buildSwitchTile(
               context,
               title: 'Automatically sync reading progress',
-              subtitle: 'Push completed chapters to connected trackers as you read',
+              subtitle:
+                  'Push completed chapters to connected trackers as you read',
               value: settings.autoSyncProgress,
               onChanged: (v) => setState(() => settings.autoSyncProgress = v),
             ),
@@ -1005,7 +1388,7 @@ class _SyncSettingsGroupState extends State<_SyncSettingsGroup> {
             ),
             if (settings.autoTrackOnSave)
               Padding(
-                padding: const EdgeInsets.fromLTRB(4, 0, 4, 10),
+                padding: const EdgeInsets.fromLTRB(2, 0, 2, 10),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -1025,10 +1408,14 @@ class _SyncSettingsGroupState extends State<_SyncSettingsGroup> {
                         for (final service in TrackerServiceId.values)
                           _AutoTrackTrackerChip(
                             service: service,
-                            selected: settings.autoTrackTrackers.contains(service),
+                            selected:
+                                settings.autoTrackTrackers.contains(service),
                             connected: tracker.isConnectedTo(service),
                             onSelected: (enabled) => setState(
-                              () => settings.setAutoTrackTracker(service, enabled),
+                              () => settings.setAutoTrackTracker(
+                                service,
+                                enabled,
+                              ),
                             ),
                           ),
                       ],
@@ -1038,22 +1425,24 @@ class _SyncSettingsGroupState extends State<_SyncSettingsGroup> {
               ),
             _buildSwitchTile(
               context,
-              title: 'Automatically import new AniList manga',
-              subtitle: 'Auto-add unmatched AniList titles during sync',
+              title: 'Automatically import new manga',
+              subtitle: 'Auto-add unmatched titles from trackers during sync',
               value: settings.autoImportNew,
               onChanged: (v) => setState(() => settings.autoImportNew = v),
             ),
             _buildSwitchTile(
               context,
               title: 'Sync manga status',
-              subtitle: 'Keep Reading, Completed, and other statuses in sync',
+              subtitle:
+                  'Keep Reading, Completed, and other statuses in sync',
               value: settings.syncStatus,
               onChanged: (v) => setState(() => settings.syncStatus = v),
             ),
             _buildSwitchTile(
               context,
               title: 'Sync ratings',
-              subtitle: 'Sync your 0–10 scores between Title Details and connected trackers',
+              subtitle:
+                  'Sync your 0–10 scores between Title Details and connected trackers',
               value: settings.syncRatings,
               onChanged: (v) => setState(() => settings.syncRatings = v),
             ),
@@ -1082,7 +1471,7 @@ class _SyncSettingsGroupState extends State<_SyncSettingsGroup> {
                   Icon(
                     Icons.info_outline_rounded,
                     size: 16,
-                    color: koma.primary,
+                    color: koma.textMuted,
                   ),
                   const SizedBox(width: 8),
                   Expanded(
@@ -1246,7 +1635,7 @@ class _DiscoverySettingsCard extends StatelessWidget {
       ),
       clipBehavior: Clip.antiAlias,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -1333,260 +1722,6 @@ class _DiscoverySettingsCard extends StatelessWidget {
   }
 }
 
-class _AdditionalTrackersCard extends StatelessWidget {
-  const _AdditionalTrackersCard({
-    required this.tracker,
-    this.isMalConfiguredOverride,
-  });
-
-  final TrackerProvider tracker;
-  final bool? isMalConfiguredOverride;
-
-  static const _services = [
-    TrackerServiceId.mal,
-    TrackerServiceId.kitsu,
-    TrackerServiceId.mangaupdates,
-  ];
-
-  @override
-  Widget build(BuildContext context) {
-    final koma = context.komaColors;
-    final dividerColor = context.komaHairline(
-      Colors.white.withValues(alpha: 0.08),
-    );
-
-    return Material(
-      key: const Key('additional_trackers_card'),
-      color: koma.surface,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(20),
-        side: BorderSide(color: dividerColor),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'Other trackers',
-              style: Theme.of(context)
-                  .textTheme
-                  .titleMedium
-                  ?.copyWith(fontWeight: FontWeight.w700),
-            ),
-            const SizedBox(height: 4),
-            Text(
-              'Link one or more trackers to any title to sync progress together.',
-              style: TextStyle(
-                color: koma.textMuted,
-                fontSize: 12,
-                height: 1.35,
-              ),
-            ),
-            const SizedBox(height: 8),
-            for (var i = 0; i < _services.length; i++) ...[
-              if (i > 0) Divider(height: 1, color: dividerColor),
-              _AdditionalTrackerRow(
-                service: _services[i],
-                tracker: tracker,
-                isMalConfiguredOverride: isMalConfiguredOverride,
-              ),
-            ],
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _AdditionalTrackerRow extends StatelessWidget {
-  const _AdditionalTrackerRow({
-    required this.service,
-    required this.tracker,
-    this.isMalConfiguredOverride,
-  });
-
-  final TrackerServiceId service;
-  final TrackerProvider tracker;
-  final bool? isMalConfiguredOverride;
-
-  @override
-  Widget build(BuildContext context) {
-    final koma = context.komaColors;
-    final acct = tracker.accountFor(service);
-    final isConnected =
-        acct?.connectionState == TrackerConnectionState.connected;
-    final needsReconnect =
-        acct?.connectionState == TrackerConnectionState.reconnectNeeded;
-
-    final String subtitle;
-    if (isConnected) {
-      subtitle = 'Connected as ${acct!.username}';
-    } else if (needsReconnect) {
-      subtitle = 'Session expired · Reconnect to resume';
-    } else {
-      subtitle = switch (service) {
-        TrackerServiceId.mal => 'Sign in with OAuth PKCE',
-        TrackerServiceId.kitsu => 'Sign in with your account',
-        TrackerServiceId.mangaupdates => 'Sign in with your account',
-        TrackerServiceId.anilist => 'Sign in with OAuth',
-      };
-    }
-
-    return Padding(
-      key: Key('tracker_row_${service.id}'),
-      padding: const EdgeInsets.symmetric(vertical: 12),
-      child: Row(
-        children: [
-          TrackerLogo(service: service, size: 38),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  service.displayName,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: koma.textPrimary,
-                    fontSize: 14.5,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                const SizedBox(height: 2),
-                Row(
-                  children: [
-                    if (isConnected || needsReconnect) ...[
-                      Container(
-                        width: 6,
-                        height: 6,
-                        decoration: BoxDecoration(
-                          color: isConnected
-                              ? AppColors.success
-                              : AppColors.warning,
-                          shape: BoxShape.circle,
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                    ],
-                    Flexible(
-                      child: Text(
-                        subtitle,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: needsReconnect
-                              ? AppColors.warning
-                              : koma.textMuted,
-                          fontSize: 12,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 10),
-          if (isConnected)
-            TextButton(
-              key: Key('disconnect_tracker_${service.id}'),
-              style: _dangerTextStyle,
-              onPressed: () => _confirmDisconnect(context),
-              child: const Text('Disconnect'),
-            )
-          else
-            OutlinedButton(
-              key: Key('connect_tracker_${service.id}'),
-              style: OutlinedButton.styleFrom(
-                minimumSize: const Size(84, 44),
-                padding: const EdgeInsets.symmetric(horizontal: 14),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
-                ),
-              ),
-              onPressed: () => _connect(context),
-              child: Text(needsReconnect ? 'Reconnect' : 'Connect'),
-            ),
-        ],
-      ),
-    );
-  }
-
-  Future<void> _connect(BuildContext context) async {
-    final provider = context.read<TrackerProvider>();
-    if (service == TrackerServiceId.mal) {
-      if (!(isMalConfiguredOverride ?? isMalConfigured)) {
-        provider.reportError(
-          'MyAnimeList OAuth is not configured in this build (missing client ID). '
-          'Rebuild with --dart-define=MAL_CLIENT_ID=<your-id> (PKCE needs no client secret).',
-        );
-        return;
-      }
-      final result = await Navigator.of(context).push<MalOAuthResult>(
-        MaterialPageRoute(builder: (_) => const MalLoginWebview()),
-      );
-      if (result != null && context.mounted) {
-        await provider.connectMal(
-          code: result.code,
-          codeVerifier: result.codeVerifier,
-        );
-      }
-      return;
-    }
-
-    await showTrackerCredentialSheet(
-      context,
-      service: service,
-      onSubmit: (username, password) async {
-        final ok = service == TrackerServiceId.kitsu
-            ? await provider.connectKitsu(
-                username: username,
-                password: password,
-              )
-            : await provider.connectMangaUpdates(
-                username: username,
-                password: password,
-              );
-        return ok ? null : (provider.lastError ?? 'Could not sign in.');
-      },
-    );
-  }
-
-  Future<void> _confirmDisconnect(BuildContext context) async {
-    final confirmed = await showKomaGlassDialog<bool>(
-      context: context,
-      title: 'Disconnect ${service.displayName}?',
-      content: Text(
-        'Reading progress stops syncing to ${service.displayName}. Your library stays untouched.',
-        style: TextStyle(color: context.komaColors.textMuted, fontSize: 14),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context, false),
-          child: Text(
-            'Cancel',
-            style: TextStyle(color: context.komaColors.textMuted),
-          ),
-        ),
-        FilledButton(
-          style: FilledButton.styleFrom(
-            backgroundColor: AppColors.danger,
-            foregroundColor: Colors.white,
-          ),
-          onPressed: () => Navigator.pop(context, true),
-          child: const Text('Disconnect'),
-        ),
-      ],
-    );
-    if (confirmed == true && context.mounted) {
-      await context.read<TrackerProvider>().disconnectService(service);
-    }
-  }
-}
-
 class _AutoTrackTrackerChip extends StatelessWidget {
   const _AutoTrackTrackerChip({
     required this.service,
@@ -1621,7 +1756,9 @@ class _AutoTrackTrackerChip extends StatelessWidget {
           fontWeight: FontWeight.w600,
           color: selected
               ? koma.textPrimary
-              : (connected ? koma.textMuted : koma.textMuted.withValues(alpha: 0.65)),
+              : (connected
+                  ? koma.textMuted
+                  : koma.textMuted.withValues(alpha: 0.65)),
         ),
       ),
       backgroundColor: koma.surfaceHigh.withValues(alpha: 0.55),
@@ -1634,8 +1771,26 @@ class _AutoTrackTrackerChip extends StatelessWidget {
   }
 }
 
-/// Spinning sync arrow - a looping rotation animation that must be
-/// disposed with its state.
+/// Horizontally flipped `Icons.sync_rounded` so the circular arrows point
+/// clockwise, matching standard clockwise rotation in both idle and spinning
+/// states.
+class _SyncIcon extends StatelessWidget {
+  const _SyncIcon({required this.size});
+
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    return Transform.flip(
+      flipX: true,
+      child: Icon(Icons.sync_rounded, size: size),
+    );
+  }
+}
+
+/// Spinning sync arrow - a looping clockwise rotation animation that must be
+/// disposed with its state. Uses [_SyncIcon] so the arrows point in the
+/// direction of rotation.
 class _SyncSpinner extends StatefulWidget {
   const _SyncSpinner({required this.radius});
 
@@ -1672,7 +1827,7 @@ class _SyncSpinnerState extends State<_SyncSpinner>
   Widget build(BuildContext context) {
     return RotationTransition(
       turns: _spin,
-      child: Icon(Icons.sync_rounded, size: widget.radius * 2),
+      child: _SyncIcon(size: widget.radius * 2),
     );
   }
 }

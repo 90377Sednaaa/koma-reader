@@ -77,9 +77,9 @@ class _LibraryTopBar extends StatelessWidget {
     return Material(
       type: MaterialType.transparency,
       child: SizedBox(
-        height: 54,
+        height: kKomaAppBarHeight,
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(20, 4, 12, 0),
+          padding: const EdgeInsets.fromLTRB(20, 0, 12, 0),
           child: AnimatedSwitcher(
             duration: const Duration(milliseconds: 190),
             switchInCurve: Curves.easeOutCubic,

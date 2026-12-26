@@ -149,14 +149,18 @@ class _MangaPreferencesScreenState extends State<MangaPreferencesScreen> {
 
     return Scaffold(
       backgroundColor: colors.background,
-      body: SafeArea(
-        child: Column(
+      body: KomaFrostedPageLayout(
+        topBar: const AppTopBar(title: 'Manga Preferences', plainBack: true),
+        bodyBuilder: (context, topInset) => ListView(
+          clipBehavior: Clip.none,
+          physics: const BouncingScrollPhysics(),
+          padding: EdgeInsets.fromLTRB(
+            16,
+            topInset + 8,
+            16,
+            MediaQuery.paddingOf(context).bottom + 24,
+          ),
           children: [
-            const AppTopBar(title: 'Manga Preferences', plainBack: true),
-            Expanded(
-              child: ListView(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-                children: [
                   KomaGlassCard(
                     child: SwitchListTile(
                       key: const Key('manga_prefs_show_nsfw_switch'),
@@ -351,9 +355,6 @@ class _MangaPreferencesScreenState extends State<MangaPreferencesScreen> {
                   ),
                 ],
               ),
-            ),
-          ],
-        ),
       ),
     );
   }
