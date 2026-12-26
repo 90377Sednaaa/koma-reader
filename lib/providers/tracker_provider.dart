@@ -177,10 +177,17 @@ class TrackerProvider extends ChangeNotifier {
           _syncingServices.isEmpty);
 
   /// Most recent sync report for [service], if any.
+  ///
+  /// Strictly scoped per tracker so another service's report (e.g. MAL
+  /// finishing before AniList) can never bleed onto AniList's card.
+  /// Falls back to [lastReport] for AniList ONLY when `_lastReports` is empty
+  /// (so test subclasses overriding `lastReport` directly keep working).
   SyncReport? reportFor(TrackerServiceId service) {
     final direct = _lastReports[service];
     if (direct != null) return direct;
-    if (service == TrackerServiceId.anilist) return lastReport;
+    if (service == TrackerServiceId.anilist && _lastReports.isEmpty) {
+      return lastReport;
+    }
     return null;
   }
 
@@ -1158,17 +1165,43 @@ class TrackerProvider extends ChangeNotifier {
       }
 
       pendingPositions.sort((a, b) => a.$3.compareTo(b.$3));
-      for (final (mapping, target, _)
-          in pendingPositions.take(SyncEngine.maxPositionFetchesPerPull)) {
-        final src = catalog.sourceFor(mapping.sourceId);
-        if (src == null) continue;
-        try {
-          final chapters = await src.chapters(SourceEntry(
-            sourceId: mapping.sourceId,
-            key: mapping.sourceKey,
-            title: mapping.titleSnapshot,
-            coverUrl: mapping.coverUrl,
-          ));
+      final secondaryQueue = pendingPositions
+          .take(SyncEngine.maxPositionFetchesPerPull)
+          .toList(growable: false);
+      const posConcurrency = 4;
+      const posTimeout = Duration(seconds: 6);
+      for (var i = 0; i < secondaryQueue.length; i += posConcurrency) {
+        final slice = secondaryQueue.sublist(
+          i,
+          (i + posConcurrency).clamp(0, secondaryQueue.length),
+        );
+        final resolved = await Future.wait(
+          slice.map((item) async {
+            final (mapping, _, _) = item;
+            final src = catalog.sourceFor(mapping.sourceId);
+            if (src == null) return (item, null, null);
+            try {
+              final chapters = await src
+                  .chapters(SourceEntry(
+                    sourceId: mapping.sourceId,
+                    key: mapping.sourceKey,
+                    title: mapping.titleSnapshot,
+                    coverUrl: mapping.coverUrl,
+                  ))
+                  .timeout(posTimeout);
+              return (item, chapters, null);
+            } catch (e) {
+              return (item, null, e);
+            }
+          }),
+        );
+        for (final (item, chapters, err) in resolved) {
+          final (mapping, target, _) = item;
+          if (err != null) {
+            errors.add('${mapping.titleSnapshot}: position resolve failed ($err)');
+            continue;
+          }
+          if (chapters == null) continue;
           final index =
               resolveChapterIndexByNumber(chapters, target.toDouble());
           if (index == null) continue;
@@ -1183,8 +1216,6 @@ class TrackerProvider extends ChangeNotifier {
           if (mapping.titleSnapshot.isNotEmpty) {
             updatedTitles.add(mapping.titleSnapshot);
           }
-        } catch (e) {
-          errors.add('${mapping.titleSnapshot}: position resolve failed ($e)');
         }
       }
 
@@ -1376,6 +1407,8 @@ class TrackerProvider extends ChangeNotifier {
     required TrackerServiceId service,
     required String bookmarkKey,
     required TrackerSearchResult target,
+    AniListMediaListEntry? prefetchedRemote,
+    bool skipRemoteRead = false,
   }) async {
     final row = _bookmarks?.progressFor(bookmarkKey);
     final localStatus = trackerStatusFromLocalName(row?.status) ??
@@ -1389,7 +1422,22 @@ class TrackerProvider extends ChangeNotifier {
     var score100 = localScore;
     var remoteEntryId = '';
 
-    if (isConnectedTo(service)) {
+    if (prefetchedRemote != null) {
+      if (prefetchedRemote.progress > progress) {
+        progress = prefetchedRemote.progress;
+      }
+      if (score100 <= 0 && prefetchedRemote.score100 > 0) {
+        score100 = prefetchedRemote.score100.round();
+      }
+      if (row?.status.isEmpty == true && prefetchedRemote.statusRaw.isNotEmpty) {
+        status = trackerStatusFor(prefetchedRemote.statusRaw);
+      }
+      if (service == TrackerServiceId.kitsu && prefetchedRemote.id > 0) {
+        remoteEntryId = '${prefetchedRemote.id}';
+      } else if (service == TrackerServiceId.mangaupdates) {
+        remoteEntryId = 'exists';
+      }
+    } else if (!skipRemoteRead && isConnectedTo(service)) {
       try {
         switch (service) {
           case TrackerServiceId.mal:
@@ -2760,11 +2808,16 @@ class TrackerProvider extends ChangeNotifier {
     emit(targets.first.title);
 
     // Fetch existing remote list once so titles already on the tracker link
-    // immediately without per-title search requests.
+    // immediately without per-title search or GET requests.
     List<AniListMediaListEntry> remoteEntries = const [];
+    var remoteListLoaded = false;
     try {
       remoteEntries = await fetchLibraryEntries(service: service);
+      remoteListLoaded = true;
     } catch (_) {}
+    final remoteByMediaId = {
+      for (final e in remoteEntries) e.media.id: e,
+    };
     final remoteClusters = <(AniListMediaListEntry, TitleCluster)>[
       for (final e in remoteEntries)
         (e, TitleCluster(e.media.searchableTitles)),
@@ -2801,6 +2854,8 @@ class TrackerProvider extends ChangeNotifier {
                 title: bookmark.title,
                 coverUrl: bookmark.coverUrl,
               ),
+              prefetchedRemote: remoteByMediaId[bookmark.malId],
+              skipRemoteRead: remoteListLoaded,
             );
             didLink = bound != null;
           }
@@ -2845,6 +2900,8 @@ class TrackerProvider extends ChangeNotifier {
                     coverUrl: matchedRemote.media.coverUrl,
                     totalChapters: matchedRemote.media.totalChapters,
                   ),
+                  prefetchedRemote: matchedRemote,
+                  skipRemoteRead: true,
                 );
                 didLink = bound != null;
               }
@@ -2897,6 +2954,8 @@ class TrackerProvider extends ChangeNotifier {
                   service: service,
                   bookmarkKey: bookmark.key,
                   target: bestHit,
+                  prefetchedRemote: remoteByMediaId[bestHit.remoteId],
+                  skipRemoteRead: remoteListLoaded,
                 );
                 didLink = bound != null;
               }

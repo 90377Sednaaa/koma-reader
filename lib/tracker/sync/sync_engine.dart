@@ -879,19 +879,46 @@ class SyncEngine {
       );
     }
 
-    // Resolve queued positions oldest-synced-first, capped per cycle.
+    // Resolve queued positions oldest-synced-first in bounded concurrent
+    // batches with a per-title timeout so one slow or Cloudflare-blocked
+    // extension never stalls the whole sync cycle.
     pendingPositions.sort((a, b) => a.requestedAt.compareTo(b.requestedAt));
-    for (final request in pendingPositions.take(maxPositionFetchesPerPull)) {
-      final mapping = request.mapping;
-      final src = sourceResolver?.call(mapping.sourceId);
-      if (src == null) continue;
-      try {
-        final chapters = await src.chapters(SourceEntry(
-          sourceId: mapping.sourceId,
-          key: mapping.sourceKey,
-          title: mapping.titleSnapshot,
-          coverUrl: mapping.coverUrl,
-        ));
+    final batchQueue =
+        pendingPositions.take(maxPositionFetchesPerPull).toList(growable: false);
+    const positionConcurrency = 4;
+    const positionTimeout = Duration(seconds: 6);
+    for (var i = 0; i < batchQueue.length; i += positionConcurrency) {
+      final slice = batchQueue.sublist(
+        i,
+        (i + positionConcurrency).clamp(0, batchQueue.length),
+      );
+      final resolved = await Future.wait(
+        slice.map((request) async {
+          final mapping = request.mapping;
+          final src = sourceResolver?.call(mapping.sourceId);
+          if (src == null) return (request, null as List<Chapter>?, null as Object?);
+          try {
+            final chapters = await src
+                .chapters(SourceEntry(
+                  sourceId: mapping.sourceId,
+                  key: mapping.sourceKey,
+                  title: mapping.titleSnapshot,
+                  coverUrl: mapping.coverUrl,
+                ))
+                .timeout(positionTimeout);
+            return (request, chapters, null as Object?);
+          } catch (e) {
+            return (request, null as List<Chapter>?, e);
+          }
+        }),
+      );
+      for (final (request, chapters, err) in resolved) {
+        final mapping = request.mapping;
+        if (err != null) {
+          errors.add('${mapping.titleSnapshot}: position resolve failed ($err)');
+          continue;
+        }
+        if (chapters == null) continue;
         final index =
             resolveChapterIndexByNumber(chapters, request.target.toDouble());
         if (index == null) continue;
@@ -906,8 +933,6 @@ class SyncEngine {
         if (mapping.titleSnapshot.isNotEmpty) {
           updatedTitles.add(mapping.titleSnapshot);
         }
-      } catch (e) {
-        errors.add('${mapping.titleSnapshot}: position resolve failed ($e)');
       }
     }
 

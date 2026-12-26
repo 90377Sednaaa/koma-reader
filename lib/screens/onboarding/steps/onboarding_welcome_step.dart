@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../theme/app_theme.dart';
 import '../../../theme/koma_typography.dart';
+import '../../../widgets/koma_vector_logo.dart';
 
 /// Step 1: Brand welcome, local-first pillars, and a fast-track backup
 /// restore shortcut for users migrating from Mihon/Tachiyomi or another phone.
@@ -29,22 +30,11 @@ class OnboardingWelcomeStep extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           const SizedBox(height: 8),
-          Container(
-            width: 68,
-            height: 68,
-            decoration: BoxDecoration(
-              color: colors.surfaceHigh,
-              borderRadius: BorderRadius.circular(18),
-              border: Border.all(color: hairline),
-            ),
-            clipBehavior: Clip.antiAlias,
-            padding: const EdgeInsets.all(10),
-            child: Image.asset(
-              'assets/logo/Koma.png',
-              fit: BoxFit.contain,
-            ),
+          const KomaVectorLogo(
+            width: 84,
+            showWordmark: false,
           ),
-          const SizedBox(height: 20),
+          const SizedBox(height: 18),
           Text(
             'Welcome to Koma',
             style: context.komaText.display.copyWith(

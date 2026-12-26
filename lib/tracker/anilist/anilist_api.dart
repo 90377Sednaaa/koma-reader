@@ -189,14 +189,23 @@ class AniListApiClient {
   }
 
   Future<AniListViewer> fetchViewer(String accessToken) async =>
-      parseViewer(await _run(anilistViewerQuery, const {}, accessToken));
+      parseViewer(await _run(
+        anilistViewerQuery,
+        const {},
+        accessToken,
+        priority: true,
+      ));
 
   Future<List<AniListMediaListEntry>> fetchLibrary({
     required String accessToken,
     required int userId,
   }) async =>
       parseLibrary(await _run(
-          anilistLibraryQuery, {'userId': userId}, accessToken));
+        anilistLibraryQuery,
+        {'userId': userId},
+        accessToken,
+        priority: true,
+      ));
 
   Map<String, int>? _fuzzyDate(DateTime? d) => d == null
       ? null
@@ -224,6 +233,7 @@ class AniListApiClient {
         'private': ?isPrivate,
       },
       accessToken,
+      priority: true,
     );
   }
 
@@ -236,6 +246,7 @@ class AniListApiClient {
       anilistDeleteEntryMutation,
       {'id': entryId},
       accessToken,
+      priority: true,
     );
     final data = (envelope['data'] as Map<String, dynamic>?) ?? envelope;
     final res = data['DeleteMediaListEntry'];

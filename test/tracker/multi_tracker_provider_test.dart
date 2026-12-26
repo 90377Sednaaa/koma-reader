@@ -1156,5 +1156,9 @@ void main() {
     expect(pushedMalIds, containsAll([2, 333, 121496]));
     expect(provider.unlinkedLibraryCount(TrackerServiceId.mal), 0);
     expect(provider.mappedCountFor(TrackerServiceId.mal), 3);
+
+    // Regression guard: MAL's SyncReport must never bleed into reportFor(anilist).
+    expect(provider.reportFor(TrackerServiceId.mal)?.syncedCount, 1);
+    expect(provider.reportFor(TrackerServiceId.anilist), isNull);
   });
 }

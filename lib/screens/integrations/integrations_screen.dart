@@ -411,6 +411,7 @@ class _TrackerCard extends StatelessWidget {
                 const SizedBox(width: 2),
                 _CardOverflowMenu(
                   service: service,
+                  username: account?.username ?? '',
                   isConnected: state == _CardState.connected,
                   isProfileDisplay: isProfileDisplay,
                   unlinkedCount: unlinkedCount,
@@ -844,11 +845,10 @@ class _TrackerCard extends StatelessWidget {
   }
 }
 
-enum _TrackerCardMenuAction { showOnProfile, pushLibrary, disconnect }
-
 class _CardOverflowMenu extends StatelessWidget {
   const _CardOverflowMenu({
     required this.service,
+    required this.username,
     required this.isConnected,
     required this.isProfileDisplay,
     required this.unlinkedCount,
@@ -859,6 +859,7 @@ class _CardOverflowMenu extends StatelessWidget {
   });
 
   final TrackerServiceId service;
+  final String username;
   final bool isConnected;
   final bool isProfileDisplay;
   final int unlinkedCount;
@@ -867,110 +868,248 @@ class _CardOverflowMenu extends StatelessWidget {
   final VoidCallback onPushLibrary;
   final VoidCallback onDisconnect;
 
+  Future<void> _openActionsSheet(BuildContext context) async {
+    unawaited(HapticFeedback.selectionClick());
+    await showKomaGlassSheet<void>(
+      context: context,
+      builder: (sheetCtx) {
+        final koma = sheetCtx.komaColors;
+        final hairline = sheetCtx.komaHairline(
+          Colors.white.withValues(alpha: 0.08),
+        );
+        return Padding(
+          padding: EdgeInsets.fromLTRB(
+            16,
+            4,
+            16,
+            MediaQuery.paddingOf(sheetCtx).bottom + 14,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(4, 2, 4, 14),
+                child: Row(
+                  children: [
+                    TrackerLogo(service: service, size: 36, borderRadius: 10),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            service.displayName,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: sheetCtx.komaText.subtitle.copyWith(
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          if (username.isNotEmpty) ...[
+                            const SizedBox(height: 1),
+                            Text(
+                              username,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: sheetCtx.komaText.meta.copyWith(
+                                color: koma.textMuted,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (isConnected) ...[
+                _TrackerSheetActionRow(
+                  key: Key('set_profile_tracker_${service.id}'),
+                  icon: isProfileDisplay
+                      ? Icons.check_rounded
+                      : Icons.person_outline_rounded,
+                  title: isProfileDisplay
+                      ? 'Shown on Profile'
+                      : 'Show on Profile',
+                  subtitle: isProfileDisplay
+                      ? 'Currently displayed in your Profile header'
+                      : 'Display this tracker’s avatar and name on Profile',
+                  trailingBadge: isProfileDisplay ? 'Active' : null,
+                  onTap: isProfileDisplay
+                      ? null
+                      : () {
+                          Navigator.of(sheetCtx).pop();
+                          onSetProfileDisplay();
+                        },
+                ),
+                if (unlinkedCount > 0) ...[
+                  const SizedBox(height: 6),
+                  _TrackerSheetActionRow(
+                    key: Key('push_library_menu_${service.id}'),
+                    icon: Icons.upload_rounded,
+                    title: 'Push library ($unlinkedCount)',
+                    subtitle: isPushing
+                        ? 'Pushing library in progress...'
+                        : 'Auto-link & push unlinked titles to ${service.displayName}',
+                    showChevron: !isPushing,
+                    onTap: isPushing
+                        ? null
+                        : () {
+                            Navigator.of(sheetCtx).pop();
+                            onPushLibrary();
+                          },
+                  ),
+                ],
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 10),
+                  child: Divider(height: 1, color: hairline),
+                ),
+              ],
+              _TrackerSheetActionRow(
+                key: Key('disconnect_tracker_${service.id}'),
+                icon: Icons.link_off_rounded,
+                title: 'Disconnect',
+                subtitle: 'Stops syncing; keeps your local Koma library',
+                destructive: true,
+                onTap: () {
+                  Navigator.of(sheetCtx).pop();
+                  onDisconnect();
+                },
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final koma = context.komaColors;
-    return PopupMenuButton<_TrackerCardMenuAction>(
+    return IconButton(
       key: Key('tracker_menu_${service.id}'),
-      tooltip: 'More options',
+      tooltip: '${service.displayName} options',
       padding: EdgeInsets.zero,
-      constraints: const BoxConstraints(minWidth: 210),
+      constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
       icon: Icon(
         Icons.more_vert_rounded,
         size: 20,
         color: koma.textMuted,
       ),
-      color: koma.surfaceHigh,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(14),
-        side: BorderSide(
-          color: context.komaHairline(Colors.white.withValues(alpha: 0.08)),
-        ),
-      ),
-      onSelected: (action) {
-        switch (action) {
-          case _TrackerCardMenuAction.showOnProfile:
-            onSetProfileDisplay();
-          case _TrackerCardMenuAction.pushLibrary:
-            onPushLibrary();
-          case _TrackerCardMenuAction.disconnect:
-            onDisconnect();
-        }
-      },
-      itemBuilder: (ctx) => [
-        if (isConnected)
-          PopupMenuItem<_TrackerCardMenuAction>(
-            key: Key('set_profile_tracker_${service.id}'),
-            value: _TrackerCardMenuAction.showOnProfile,
-            enabled: !isProfileDisplay,
-            child: Row(
-              children: [
-                Icon(
-                  isProfileDisplay
-                      ? Icons.check_rounded
-                      : Icons.person_outline_rounded,
-                  size: 18,
-                  color: isProfileDisplay ? koma.primary : koma.textPrimary,
-                ),
-                const SizedBox(width: 10),
-                Text(
-                  isProfileDisplay ? 'Shown on Profile' : 'Show on Profile',
-                  style: TextStyle(
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w600,
-                    color: isProfileDisplay ? koma.primary : koma.textPrimary,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        if (isConnected && unlinkedCount > 0)
-          PopupMenuItem<_TrackerCardMenuAction>(
-            key: Key('push_library_menu_${service.id}'),
-            value: _TrackerCardMenuAction.pushLibrary,
-            enabled: !isPushing,
-            child: Row(
-              children: [
-                Icon(
-                  Icons.upload_rounded,
-                  size: 18,
-                  color: isPushing ? koma.textMuted : koma.textPrimary,
-                ),
-                const SizedBox(width: 10),
-                Text(
-                  'Push library ($unlinkedCount)',
-                  style: TextStyle(
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w600,
-                    color: isPushing ? koma.textMuted : koma.textPrimary,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        PopupMenuItem<_TrackerCardMenuAction>(
-          key: Key('disconnect_tracker_${service.id}'),
-          value: _TrackerCardMenuAction.disconnect,
-          child: const Row(
+      onPressed: () => _openActionsSheet(context),
+    );
+  }
+}
+
+class _TrackerSheetActionRow extends StatelessWidget {
+  const _TrackerSheetActionRow({
+    super.key,
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    this.trailingBadge,
+    this.showChevron = false,
+    this.destructive = false,
+    this.onTap,
+  });
+
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final String? trailingBadge;
+  final bool showChevron;
+  final bool destructive;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final koma = context.komaColors;
+    final fg = destructive ? AppColors.danger : koma.textPrimary;
+    return Material(
+      color: Colors.transparent,
+      borderRadius: BorderRadius.circular(14),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 10),
+          child: Row(
             children: [
-              Icon(
-                Icons.link_off_rounded,
-                size: 18,
-                color: AppColors.danger,
-              ),
-              SizedBox(width: 10),
-              Text(
-                'Disconnect',
-                style: TextStyle(
-                  fontSize: 13.5,
-                  fontWeight: FontWeight.w600,
-                  color: AppColors.danger,
+              Container(
+                width: 38,
+                height: 38,
+                decoration: BoxDecoration(
+                  color: koma.surfaceHigh,
+                  borderRadius: BorderRadius.circular(11),
+                ),
+                alignment: Alignment.center,
+                child: Icon(
+                  icon,
+                  size: 19,
+                  color: destructive ? AppColors.danger : koma.textPrimary,
                 ),
               ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: fg,
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 1),
+                    Text(
+                      subtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: koma.textMuted,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (trailingBadge != null) ...[
+                const SizedBox(width: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 9,
+                    vertical: 4,
+                  ),
+                  decoration: BoxDecoration(
+                    color: koma.surfaceHigh,
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Text(
+                    trailingBadge!,
+                    style: TextStyle(
+                      color: koma.primary,
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ] else if (showChevron) ...[
+                const SizedBox(width: 6),
+                Icon(
+                  Icons.chevron_right_rounded,
+                  size: 18,
+                  color: koma.textMuted,
+                ),
+              ],
             ],
           ),
         ),
-      ],
+      ),
     );
   }
 }
