@@ -38,31 +38,31 @@ jobs:
           flutter analyze
           flutter test
 
-      - name: Configure Maven Central mirror fallback (avoid CI HTTP 429)
+      - name: Configure Maven Central mirror redirect (avoid CI HTTP 429)
         run: |
           mkdir -p "$HOME/.gradle/init.d"
           cat <<'EOF' > "$HOME/.gradle/init.d/maven-mirror.gradle"
           def mirrorUrl = "https://maven-central.storage-download.googleapis.com/maven2/"
-          gradle.beforeSettings { settings ->
-              settings.pluginManagement.repositories {
-                  maven { url = uri(mirrorUrl) }
-                  google()
-                  gradlePluginPortal()
-                  mavenCentral()
+          def redirectMavenCentral = { repos ->
+              repos.all { repo ->
+                  if (repo instanceof org.gradle.api.artifacts.repositories.MavenArtifactRepository) {
+                      def url = repo.url?.toString() ?: ""
+                      if (url.startsWith("https://repo.maven.apache.org/maven2")
+                          || url.startsWith("https://repo1.maven.org/maven2")
+                          || url.startsWith("http://repo.maven.apache.org/maven2")
+                          || url.startsWith("http://repo1.maven.org/maven2")) {
+                          repo.setUrl(mirrorUrl)
+                      }
+                  }
               }
           }
+          gradle.beforeSettings { settings ->
+              redirectMavenCentral(settings.pluginManagement.repositories)
+              redirectMavenCentral(settings.dependencyResolutionManagement.repositories)
+          }
           allprojects {
-              buildscript {
-                  repositories {
-                      maven { url = uri(mirrorUrl) }
-                  }
-              }
-              try {
-                  repositories {
-                      maven { url = uri(mirrorUrl) }
-                  }
-              } catch (ignored) {
-              }
+              redirectMavenCentral(buildscript.repositories)
+              redirectMavenCentral(repositories)
           }
           EOF
 
@@ -101,31 +101,31 @@ jobs:
           flutter-version: 3.50.4
           cache: true
 
-      - name: Configure Maven Central mirror fallback (avoid CI HTTP 429)
+      - name: Configure Maven Central mirror redirect (avoid CI HTTP 429)
         run: |
           mkdir -p "$HOME/.gradle/init.d"
           cat <<'EOF' > "$HOME/.gradle/init.d/maven-mirror.gradle"
           def mirrorUrl = "https://maven-central.storage-download.googleapis.com/maven2/"
-          gradle.beforeSettings { settings ->
-              settings.pluginManagement.repositories {
-                  maven { url = uri(mirrorUrl) }
-                  google()
-                  gradlePluginPortal()
-                  mavenCentral()
+          def redirectMavenCentral = { repos ->
+              repos.all { repo ->
+                  if (repo instanceof org.gradle.api.artifacts.repositories.MavenArtifactRepository) {
+                      def url = repo.url?.toString() ?: ""
+                      if (url.startsWith("https://repo.maven.apache.org/maven2")
+                          || url.startsWith("https://repo1.maven.org/maven2")
+                          || url.startsWith("http://repo.maven.apache.org/maven2")
+                          || url.startsWith("http://repo1.maven.org/maven2")) {
+                          repo.setUrl(mirrorUrl)
+                      }
+                  }
               }
           }
+          gradle.beforeSettings { settings ->
+              redirectMavenCentral(settings.pluginManagement.repositories)
+              redirectMavenCentral(settings.dependencyResolutionManagement.repositories)
+          }
           allprojects {
-              buildscript {
-                  repositories {
-                      maven { url = uri(mirrorUrl) }
-                  }
-              }
-              try {
-                  repositories {
-                      maven { url = uri(mirrorUrl) }
-                  }
-              } catch (ignored) {
-              }
+              redirectMavenCentral(buildscript.repositories)
+              redirectMavenCentral(repositories)
           }
           EOF
 

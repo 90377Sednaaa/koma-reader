@@ -59,6 +59,33 @@ jobs:
           flutter pub get
           FLUTTER_ROOT="$(dirname "$(dirname "$(which flutter)")")"
           echo "flutter.sdk=${FLUTTER_ROOT}" > android/local.properties
+      - name: Configure Maven Central mirror redirect (avoid CI HTTP 429)
+        run: |
+          mkdir -p "$HOME/.gradle/init.d"
+          cat <<'EOF' > "$HOME/.gradle/init.d/maven-mirror.gradle"
+          def mirrorUrl = "https://maven-central.storage-download.googleapis.com/maven2/"
+          def redirectMavenCentral = { repos ->
+              repos.all { repo ->
+                  if (repo instanceof org.gradle.api.artifacts.repositories.MavenArtifactRepository) {
+                      def url = repo.url?.toString() ?: ""
+                      if (url.startsWith("https://repo.maven.apache.org/maven2")
+                          || url.startsWith("https://repo1.maven.org/maven2")
+                          || url.startsWith("http://repo.maven.apache.org/maven2")
+                          || url.startsWith("http://repo1.maven.org/maven2")) {
+                          repo.setUrl(mirrorUrl)
+                      }
+                  }
+              }
+          }
+          gradle.beforeSettings { settings ->
+              redirectMavenCentral(settings.pluginManagement.repositories)
+              redirectMavenCentral(settings.dependencyResolutionManagement.repositories)
+          }
+          allprojects {
+              redirectMavenCentral(buildscript.repositories)
+              redirectMavenCentral(repositories)
+          }
+          EOF
       - name: Run pure-JVM Kotlin unit tests
         working-directory: android
         run: gradle :app:testDebugUnitTest
