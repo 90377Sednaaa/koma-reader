@@ -304,7 +304,7 @@ class _MassMigrationQueueScreenState extends State<MassMigrationQueueScreen> {
                           ),
                         SingleChildScrollView(
                           scrollDirection: Axis.horizontal,
-                          padding: const EdgeInsets.fromLTRB(20, 0, 20, 10),
+                          padding: const EdgeInsets.fromLTRB(20, 8, 20, 14),
                           child: Row(
                             children: [
                               _FilterChipButton(
@@ -392,31 +392,33 @@ class _MassMigrationQueueScreenState extends State<MassMigrationQueueScreen> {
                 color: colors.background,
                 border: Border(top: BorderSide(color: dividerColor)),
               ),
-              child: SizedBox(
-                height: 48,
-                child: FilledButton(
-                  key: const ValueKey('mass_migrate_commit_all'),
-                  onPressed: (!_engine.isCommitting && matchedCount > 0)
-                      ? _commitAll
-                      : null,
-                  style: FilledButton.styleFrom(
-                    backgroundColor: colors.primary,
-                    foregroundColor: colors.onPrimary,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(14),
-                    ),
+              child: FilledButton(
+                key: const ValueKey('mass_migrate_commit_all'),
+                onPressed: (!_engine.isCommitting && matchedCount > 0)
+                    ? _commitAll
+                    : null,
+                style: FilledButton.styleFrom(
+                  backgroundColor: colors.primary,
+                  foregroundColor: colors.onPrimary,
+                  minimumSize: const Size(double.infinity, 48),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 20,
+                    vertical: 12,
                   ),
-                  child: _engine.isCommitting
-                      ? SizedBox(
-                          width: 20,
-                          height: 20,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: colors.onPrimary,
-                          ),
-                        )
-                      : Text('Migrate matched ($matchedCount)'),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14),
+                  ),
                 ),
+                child: _engine.isCommitting
+                    ? SizedBox(
+                        width: 20,
+                        height: 20,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: colors.onPrimary,
+                        ),
+                      )
+                    : Text('Migrate matched ($matchedCount)'),
               ),
             ),
           ),
@@ -442,26 +444,25 @@ class _FilterChipButton extends StatelessWidget {
     final colors = context.komaColors;
     return Material(
       color: active ? colors.primary : colors.surface,
-      borderRadius: BorderRadius.circular(18),
+      shape: StadiumBorder(
+        side: BorderSide(
+          color: active
+              ? colors.primary
+              : context.komaHairline(Colors.white.withValues(alpha: 0.08)),
+        ),
+      ),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onTap,
         child: Container(
-          constraints: const BoxConstraints(minHeight: 36),
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(
-              color: active
-                  ? colors.primary
-                  : context.komaHairline(Colors.white.withValues(alpha: 0.08)),
-            ),
-          ),
+          height: 36,
+          alignment: Alignment.center,
+          padding: const EdgeInsets.symmetric(horizontal: 14),
           child: Text(
             label,
             style: context.komaText.label.copyWith(
               color: active ? colors.onPrimary : colors.textPrimary,
-              fontWeight: FontWeight.w600,
+              fontWeight: active ? FontWeight.w600 : FontWeight.w500,
             ),
           ),
         ),
@@ -525,6 +526,11 @@ class _MigrationComparisonCard extends StatelessWidget {
     final isMigrated = row.status == MassMigrationStatus.migrated;
     final isSkipped = row.status == MassMigrationStatus.skipped;
 
+    final hasActions = row.status == MassMigrationStatus.notFound ||
+        row.status == MassMigrationStatus.error ||
+        row.status == MassMigrationStatus.matched ||
+        row.status == MassMigrationStatus.skipped;
+
     return Container(
       decoration: BoxDecoration(
         color: colors.surface,
@@ -534,9 +540,53 @@ class _MigrationComparisonCard extends StatelessWidget {
       child: Opacity(
         opacity: isSkipped ? 0.6 : 1.0,
         child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            // Top status header strip so the match badge breathes above the
+            // comparison instead of competing with the action buttons.
             Padding(
-              padding: const EdgeInsets.all(14),
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+              child: Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 4,
+                    ),
+                    decoration: BoxDecoration(
+                      color: isError
+                          ? AppColors.danger.withValues(alpha: 0.14)
+                          : (isMigrated
+                              ? colors.primary.withValues(alpha: 0.16)
+                              : colors.surfaceHigh),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(
+                      _statusLabel(),
+                      style: context.komaText.meta.copyWith(
+                        fontWeight: FontWeight.w600,
+                        color: isError
+                            ? AppColors.danger
+                            : (isMigrated
+                                ? colors.primary
+                                : colors.textMuted),
+                      ),
+                    ),
+                  ),
+                  const Spacer(),
+                  if (row.status == MassMigrationStatus.matched &&
+                      row.matchedCandidate != null)
+                    Text(
+                      '${(row.matchedCandidate!.score * 100).round()}% confidence',
+                      style: context.komaText.meta.copyWith(
+                        color: colors.textMuted,
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -551,107 +601,74 @@ class _MigrationComparisonCard extends StatelessWidget {
                     ),
                   ),
                   Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 20,
-                    ),
-                    child: Icon(
-                      Icons.arrow_forward_rounded,
-                      size: 18,
-                      color: colors.textMuted,
+                    padding: const EdgeInsets.fromLTRB(10, 18, 10, 0),
+                    child: Container(
+                      width: 26,
+                      height: 26,
+                      decoration: BoxDecoration(
+                        color: colors.surfaceHigh,
+                        shape: BoxShape.circle,
+                      ),
+                      child: Icon(
+                        Icons.arrow_forward_rounded,
+                        size: 14,
+                        color: colors.textMuted,
+                      ),
                     ),
                   ),
                   Expanded(child: _buildTargetSide(context, colors)),
                 ],
               ),
             ),
-            Divider(height: 1, thickness: 1, color: dividerColor),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(14, 6, 8, 6),
-              child: Row(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 3,
-                    ),
-                    decoration: BoxDecoration(
-                      color: isError
-                          ? AppColors.danger.withValues(alpha: 0.14)
-                          : (isMigrated
-                              ? colors.primary.withValues(alpha: 0.16)
-                              : colors.surfaceHigh),
-                      borderRadius: BorderRadius.circular(7),
-                    ),
-                    child: Text(
-                      _statusLabel(),
-                      style: context.komaText.meta.copyWith(
-                        fontWeight: FontWeight.w700,
-                        color: isError
-                            ? AppColors.danger
-                            : (isMigrated
-                                ? colors.primary
-                                : colors.textMuted),
+            if (hasActions) ...[
+              Divider(height: 1, thickness: 1, color: dividerColor),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+                child: Row(
+                  children: [
+                    if (row.status == MassMigrationStatus.notFound ||
+                        row.status == MassMigrationStatus.error) ...[
+                      _QueueActionButton(
+                        label: 'Retry',
+                        icon: Icons.refresh_rounded,
+                        onTap: onRetry,
                       ),
-                    ),
-                  ),
-                  const Spacer(),
-                  if (row.status == MassMigrationStatus.notFound ||
-                      row.status == MassMigrationStatus.error) ...[
-                    TextButton(
-                      onPressed: onRetry,
-                      style: TextButton.styleFrom(
-                        minimumSize: const Size(44, 40),
-                        foregroundColor: colors.textMuted,
+                      const Spacer(),
+                      _QueueActionButton(
+                        label: 'Manual',
+                        icon: Icons.search_rounded,
+                        primary: true,
+                        onTap: onManual,
                       ),
-                      child: const Text('Retry'),
-                    ),
-                    TextButton(
-                      onPressed: onManual,
-                      style: TextButton.styleFrom(
-                        minimumSize: const Size(44, 40),
-                        foregroundColor: colors.textPrimary,
+                    ] else if (row.status == MassMigrationStatus.matched) ...[
+                      _QueueActionButton(
+                        label: 'Swap',
+                        icon: Icons.swap_horiz_rounded,
+                        onTap: onSwap,
                       ),
-                      child: const Text('Manual'),
-                    ),
-                  ] else if (row.status == MassMigrationStatus.matched) ...[
-                    TextButton(
-                      onPressed: onSwap,
-                      style: TextButton.styleFrom(
-                        minimumSize: const Size(44, 40),
-                        foregroundColor: colors.textMuted,
+                      const SizedBox(width: 8),
+                      _QueueActionButton(
+                        label: 'Skip',
+                        onTap: onSkip,
                       ),
-                      child: const Text('Swap'),
-                    ),
-                    TextButton(
-                      onPressed: onSkip,
-                      style: TextButton.styleFrom(
-                        minimumSize: const Size(44, 40),
-                        foregroundColor: colors.textMuted,
+                      const Spacer(),
+                      _QueueActionButton(
+                        label: 'Migrate',
+                        primary: true,
+                        onTap: onCommit,
                       ),
-                      child: const Text('Skip'),
-                    ),
-                    TextButton(
-                      onPressed: onCommit,
-                      style: TextButton.styleFrom(
-                        minimumSize: const Size(44, 40),
-                        foregroundColor: colors.primary,
+                    ] else if (row.status == MassMigrationStatus.skipped) ...[
+                      const Spacer(),
+                      _QueueActionButton(
+                        label: 'Restore',
+                        icon: Icons.undo_rounded,
+                        onTap: onSkip,
                       ),
-                      child: const Text('Migrate'),
-                    ),
-                  ] else if (row.status == MassMigrationStatus.skipped) ...[
-                    TextButton(
-                      onPressed: onSkip,
-                      style: TextButton.styleFrom(
-                        minimumSize: const Size(44, 40),
-                        foregroundColor: colors.textPrimary,
-                      ),
-                      child: const Text('Restore'),
-                    ),
+                    ],
                   ],
-                ],
+                ),
               ),
-            ),
+            ],
           ],
         ),
       ),
@@ -792,13 +809,75 @@ class _SideEntry extends StatelessWidget {
                 overflow: TextOverflow.ellipsis,
                 style: context.komaText.meta.copyWith(
                   color: colors.textMuted,
-                  fontWeight: FontWeight.w600,
+                  fontWeight: FontWeight.w500,
                 ),
               ),
             ],
           ),
         ),
       ],
+    );
+  }
+}
+
+class _QueueActionButton extends StatelessWidget {
+  const _QueueActionButton({
+    required this.label,
+    required this.onTap,
+    this.icon,
+    this.primary = false,
+  });
+
+  final String label;
+  final VoidCallback onTap;
+  final IconData? icon;
+  final bool primary;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.komaColors;
+    final bg = primary
+        ? colors.primary.withValues(alpha: 0.16)
+        : colors.surfaceHigh;
+    final fg = primary ? colors.primary : colors.textPrimary;
+    final border = primary
+        ? colors.primary.withValues(alpha: 0.34)
+        : context.komaHairline(Colors.white.withValues(alpha: 0.06));
+
+    return Material(
+      color: bg,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(10),
+        side: BorderSide(color: border),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Container(
+          constraints: const BoxConstraints(minHeight: 36),
+          padding: EdgeInsets.symmetric(
+            horizontal: primary ? 14 : 12,
+            vertical: 8,
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (icon != null) ...[
+                Icon(icon, size: 15, color: fg),
+                const SizedBox(width: 5),
+              ],
+              Text(
+                label,
+                style: context.komaText.label.copyWith(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: fg,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

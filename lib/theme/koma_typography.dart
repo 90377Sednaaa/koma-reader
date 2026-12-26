@@ -21,8 +21,8 @@ const String kKomaFontFamily = 'Poppins';
 /// | 11   | [meta] |
 /// | 12   | [label] |
 /// | 13   | [bodySmall], [bodySmallStrong] |
-/// | 14   | [body], [bodyStrong] |
-/// | 16   | [field], [button], [subtitle] |
+/// | 14   | [body], [bodyStrong], [button] |
+/// | 16   | [field], [subtitle] |
 /// | 18   | [title] |
 /// | 22   | [headline] |
 /// | 26   | [display] |
@@ -40,8 +40,9 @@ class KomaText {
   static const double sizeBody = 14;
   static const double sizeSubtitle = 16;
 
-  /// The 16px rung reused for typed text and button labels.
+  /// The 16px rung reused for typed text.
   static const double sizeField = sizeSubtitle;
+  static const double sizeButton = sizeBody;
   static const double sizeTitle = 18;
   static const double sizeHeadline = 22;
   static const double sizeDisplay = 26;
@@ -51,8 +52,8 @@ class KomaText {
   static const TextStyle eyebrow = TextStyle(
     fontFamily: kKomaFontFamily,
     fontSize: sizeEyebrow,
-    fontWeight: FontWeight.w800,
-    letterSpacing: 1.0,
+    fontWeight: FontWeight.w700,
+    letterSpacing: 0.9,
     height: 1.2,
   );
 
@@ -60,7 +61,7 @@ class KomaText {
   static const TextStyle badge = TextStyle(
     fontFamily: kKomaFontFamily,
     fontSize: sizeEyebrow,
-    fontWeight: FontWeight.w800,
+    fontWeight: FontWeight.w700,
     height: 1.1,
   );
 
@@ -68,7 +69,7 @@ class KomaText {
   static const TextStyle meta = TextStyle(
     fontFamily: kKomaFontFamily,
     fontSize: sizeMeta,
-    fontWeight: FontWeight.w500,
+    fontWeight: FontWeight.w400,
     height: 1.3,
   );
 
@@ -76,7 +77,7 @@ class KomaText {
   static const TextStyle label = TextStyle(
     fontFamily: kKomaFontFamily,
     fontSize: sizeLabel,
-    fontWeight: FontWeight.w600,
+    fontWeight: FontWeight.w500,
     height: 1.25,
   );
 
@@ -116,15 +117,15 @@ class KomaText {
   static const TextStyle field = TextStyle(
     fontFamily: kKomaFontFamily,
     fontSize: sizeField,
-    fontWeight: FontWeight.w500,
+    fontWeight: FontWeight.w400,
     height: 1.3,
   );
 
-  /// Primary button label.
+  /// Button label across Filled, Tonal, Outlined, and Text buttons.
   static const TextStyle button = TextStyle(
     fontFamily: kKomaFontFamily,
-    fontSize: sizeField,
-    fontWeight: FontWeight.w700,
+    fontSize: sizeButton,
+    fontWeight: FontWeight.w600,
     height: 1.2,
   );
 
@@ -140,7 +141,7 @@ class KomaText {
   static const TextStyle title = TextStyle(
     fontFamily: kKomaFontFamily,
     fontSize: sizeTitle,
-    fontWeight: FontWeight.w700,
+    fontWeight: FontWeight.w600,
     letterSpacing: -0.2,
     height: 1.25,
   );
@@ -149,7 +150,7 @@ class KomaText {
   static const TextStyle headline = TextStyle(
     fontFamily: kKomaFontFamily,
     fontSize: sizeHeadline,
-    fontWeight: FontWeight.w800,
+    fontWeight: FontWeight.w700,
     letterSpacing: -0.3,
     height: 1.2,
   );
@@ -158,8 +159,8 @@ class KomaText {
   static const TextStyle display = TextStyle(
     fontFamily: kKomaFontFamily,
     fontSize: sizeDisplay,
-    fontWeight: FontWeight.w800,
-    letterSpacing: -0.5,
+    fontWeight: FontWeight.w700,
+    letterSpacing: -0.4,
     height: 1.12,
   );
 }

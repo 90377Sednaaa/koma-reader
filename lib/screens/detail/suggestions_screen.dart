@@ -73,12 +73,14 @@ DetailArgs detailArgsForSuggestion(
             : suggestion.coverUrl,
       ),
       anilistId: anilistId,
+      initialMetadata: suggestion.metadata,
     );
   }
   return DetailArgs(
     manga: suggestion.toManga(),
     preferredSourceId: preferredSourceId,
     anilistId: anilistId,
+    initialMetadata: suggestion.metadata,
   );
 }
 

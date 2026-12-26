@@ -25,6 +25,8 @@ import '../../widgets/glass/glass.dart';
 import '../../widgets/koma_snackbar.dart';
 import '../../widgets/source_logo.dart';
 import '../appearance/appearance_screen.dart';
+import '../extensions/extension_languages_screen.dart';
+import '../extensions/extension_repos_screen.dart';
 import '../integrations/integrations_screen.dart';
 import '../preferences/manga_preferences_screen.dart';
 import '../search/global_search_controller.dart';
@@ -42,28 +44,6 @@ const List<({String id, String label, String subtitle})> _kDohOptions = [
   (id: 'quad9', label: 'Quad9', subtitle: '9.9.9.9'),
   (id: 'adguard', label: 'AdGuard', subtitle: '94.140.14.14'),
 ];
-
-const Map<String, String> _kLanguageNames = {
-  'en': 'English',
-  'id': 'Indonesian',
-  'es': 'Spanish',
-  'pt-br': 'Portuguese (Brazil)',
-  'pt': 'Portuguese',
-  'fr': 'French',
-  'ja': 'Japanese',
-  'ko': 'Korean',
-  'zh': 'Chinese',
-  'zh-hans': 'Chinese (Simplified)',
-  'zh-hant': 'Chinese (Traditional)',
-  'de': 'German',
-  'it': 'Italian',
-  'ru': 'Russian',
-  'vi': 'Vietnamese',
-  'th': 'Thai',
-  'ar': 'Arabic',
-  'tr': 'Turkish',
-  'pl': 'Polish',
-};
 
 /// Dedicated Settings screen holding setup-once configuration separated from
 /// the daily-action [ProfileScreen] hub.
@@ -185,113 +165,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
           if (navigator.mounted) navigator.pop();
           await Future<void>.delayed(const Duration(milliseconds: 200));
           await catalog.setPrimarySource(id);
-        },
-      ),
-    );
-  }
-
-  String _enabledLanguagesSummary(Set<String> enabled) {
-    if (enabled.isEmpty) return 'All languages';
-    final sorted = enabled.toList()
-      ..sort((a, b) {
-        if (a == 'en') return -1;
-        if (b == 'en') return 1;
-        return a.compareTo(b);
-      });
-    final acronyms = sorted.map((c) => c.toUpperCase()).toList();
-    if (acronyms.length <= 4) return acronyms.join(', ');
-    return '${acronyms.take(3).join(', ')} +${acronyms.length - 3}';
-  }
-
-  Future<void> _showEnabledLanguagesSheet() async {
-    final extService = MihonExtensionService.instance;
-    final installedCodes = extService.installedLanguageCodes();
-    final allCodes = <String>[
-      ...installedCodes,
-      for (final code in _kLanguageNames.keys)
-        if (!installedCodes.contains(code)) code,
-    ];
-    final selected = Set<String>.of(extService.enabledLanguages);
-
-    await showKomaGlassSheet<void>(
-      context: context,
-      title: 'Enabled languages',
-      builder: (sheetCtx) => StatefulBuilder(
-        builder: (ctx, setSheetState) {
-          final colors = ctx.komaColors;
-          return ConstrainedBox(
-            constraints: BoxConstraints(
-              maxHeight: MediaQuery.sizeOf(ctx).height * 0.62,
-            ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          selected.isEmpty
-                              ? 'Showing sources in all languages.'
-                              : 'Only selected languages appear in source pickers.',
-                          style: ctx.komaText.bodySmall,
-                        ),
-                      ),
-                      if (selected.isNotEmpty)
-                        TextButton(
-                          onPressed: () {
-                            selected.clear();
-                            unawaited(extService.setEnabledLanguages(selected));
-                            setSheetState(() {});
-                          },
-                          child: const Text('Show all'),
-                        ),
-                    ],
-                  ),
-                ),
-                Flexible(
-                  child: ListView.builder(
-                    shrinkWrap: true,
-                    padding: const EdgeInsets.only(bottom: 12),
-                    itemCount: allCodes.length,
-                    itemBuilder: (_, index) {
-                      final code = allCodes[index];
-                      final isChecked = selected.contains(code);
-                      final label = _kLanguageNames[code] ?? code.toUpperCase();
-                      return CheckboxListTile(
-                        value: isChecked,
-                        activeColor: colors.primary,
-                        controlAffinity: ListTileControlAffinity.trailing,
-                        title: Row(
-                          children: [
-                            Text(label, style: ctx.komaText.bodyStrong),
-                            const SizedBox(width: 8),
-                            Text(
-                              code.toUpperCase(),
-                              style: ctx.komaText.meta.copyWith(
-                                color: colors.textMuted,
-                              ),
-                            ),
-                          ],
-                        ),
-                        onChanged: (checked) {
-                          if (checked == true) {
-                            selected.add(code);
-                          } else {
-                            selected.remove(code);
-                          }
-                          unawaited(extService.setEnabledLanguages(selected));
-                          setSheetState(() {});
-                        },
-                      );
-                    },
-                  ),
-                ),
-              ],
-            ),
-          );
         },
       ),
     );
@@ -597,19 +470,54 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         const ProfileListDivider(),
                         ListenableBuilder(
                           listenable: MihonExtensionService.instance,
-                          builder: (context, _) => ProfileListTile(
-                            icon: Icons.translate_rounded,
-                            title: 'Enabled languages',
-                            subtitle: _enabledLanguagesSummary(
-                              MihonExtensionService.instance.enabledLanguages,
-                            ),
-                            onTap: _showEnabledLanguagesSheet,
-                          ),
+                          builder: (context, _) {
+                            final ext = MihonExtensionService.instance;
+                            return ProfileListTile(
+                              key: const ValueKey(
+                                'settings_enabled_languages_tile',
+                              ),
+                              icon: Icons.translate_rounded,
+                              title: 'Enabled languages',
+                              subtitle: formatEnabledLanguagesSummary(
+                                ext.enabledLanguages,
+                                multiLanguageEnabled: ext.multiLanguageEnabled,
+                              ),
+                              onTap: () => Navigator.of(context).push(
+                                MaterialPageRoute<void>(
+                                  builder: (_) =>
+                                      const ExtensionLanguagesScreen(),
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                        const ProfileListDivider(),
+                        ListenableBuilder(
+                          listenable: MihonExtensionService.instance,
+                          builder: (context, _) {
+                            final repoCount =
+                                MihonExtensionService.instance.repositories.length;
+                            return ProfileListTile(
+                              key: const ValueKey(
+                                'settings_extension_store_tile',
+                              ),
+                              icon: Icons.storefront_outlined,
+                              title: 'Extension store',
+                              subtitle: repoCount == 0
+                                  ? 'Add extension repository links'
+                                  : '$repoCount ${repoCount == 1 ? 'repository' : 'repositories'}',
+                              onTap: () => Navigator.of(context).push(
+                                MaterialPageRoute<void>(
+                                  builder: (_) => const ExtensionReposScreen(),
+                                ),
+                              ),
+                            );
+                          },
                         ),
                         const ProfileListDivider(),
                         ProfileListTile(
                           icon: Icons.tune_rounded,
-                          title: 'Manga Preferences',
+                          title: 'Comic Preferences',
                           subtitle: 'Choose what shows while browsing',
                           onTap: () {
                             final catalog = context.read<CatalogProvider>();

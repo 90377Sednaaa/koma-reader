@@ -251,13 +251,23 @@ void main() {
       genres: genres,
     ));
     await tester.pump();
-    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pumpAndSettle();
 
     final chips = find.byKey(const Key('detail_genre_chips'));
     expect(chips, findsOneWidget);
     expect(tester.widget(chips), isA<Wrap>());
     expect(find.byKey(const Key('detail_genre_chips_scroll')), findsNothing,
         reason: 'chips must wrap, not hide overflow behind a sideways scroll');
+
+    // Collapsed to 2 rows with a More chip when genres spill onto a 3rd row.
+    final moreChip = find.byKey(const Key('detail_genre_more_chip'));
+    expect(moreChip, findsOneWidget);
+    expect(find.text('Supernatural'), findsNothing);
+
+    // Expanding via the More chip reveals every genre chip cleanly.
+    await tester.ensureVisible(moreChip);
+    await tester.tap(moreChip);
+    await tester.pumpAndSettle();
 
     for (final genre in genres) {
       expect(find.text(genre), findsOneWidget, reason: '$genre stays visible');
@@ -269,5 +279,9 @@ void main() {
     final lastTop = tester.getTopLeft(find.text('Supernatural')).dy;
     expect(lastTop, greaterThan(firstTop),
         reason: 'overflowing chips move to the next line');
+
+    // Also verifies missing authors fall back to Unknown once details finish.
+    expect(find.text('Author'), findsOneWidget);
+    expect(find.text('Unknown'), findsOneWidget);
   });
 }

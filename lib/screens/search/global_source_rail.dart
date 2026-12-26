@@ -551,7 +551,7 @@ class _GlobalSourceRailState extends State<GlobalSourceRail>
                   const SizedBox(width: 8),
                   Flexible(
                     child: Text(
-                      'Hidden by Manga Preferences',
+                      'Hidden by Comic Preferences',
                       style: TextStyle(
                         fontSize: 13,
                         color: colors.textPrimary,

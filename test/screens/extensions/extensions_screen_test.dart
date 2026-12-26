@@ -109,35 +109,67 @@ void main() {
 
     await tester.pumpAndSettle();
 
-    // Verify Installed tab
+    // Verify Installed tab has no in-tab TextField
     expect(find.text('Extensions'), findsOneWidget);
     expect(find.text('Installed (1)'), findsOneWidget);
     expect(find.text('Discover'), findsOneWidget);
     expect(find.text('Asura Scans'), findsOneWidget);
     expect(find.textContaining('1.4.35'), findsOneWidget);
+    expect(find.byType(TextField), findsNothing);
 
-    // Switch to Discover tab
+    // Verify 3 app bar icons (Search, Filter, 3-dot menu)
+    expect(find.byKey(const Key('extensions_search_button')), findsOneWidget);
+    expect(find.byKey(const Key('extensions_filter_button')), findsOneWidget);
+    expect(find.byKey(const Key('extensions_more_menu')), findsOneWidget);
+
+    // Switch to Discover tab — no in-tab search box or language chip row
     await tester.tap(find.text('Discover'));
     await tester.pumpAndSettle();
 
-    // Verify discover controls
-    expect(find.byType(TextField), findsOneWidget);
-    expect(find.text('English'), findsOneWidget);
+    expect(find.byType(TextField), findsNothing);
+    expect(find.text('English'), findsNothing);
     expect(find.text('Flame Comics'), findsOneWidget);
     expect(find.text('TuMangaOnline'), findsOneWidget);
 
-    // Filter by search query
-    await tester.enterText(find.byType(TextField), 'Flame');
+    // Open App Bar search — clean borderless TextField
+    await tester.tap(find.byKey(const Key('extensions_search_button')));
+    await tester.pumpAndSettle();
+
+    final searchFieldFinder =
+        find.byKey(const Key('extensions_appbar_search_field'));
+    expect(searchFieldFinder, findsOneWidget);
+    final searchField = tester.widget<TextField>(searchFieldFinder);
+    expect(searchField.decoration?.filled, isFalse);
+    expect(searchField.decoration?.border, InputBorder.none);
+    expect(searchField.decoration?.enabledBorder, InputBorder.none);
+    expect(searchField.decoration?.focusedBorder, InputBorder.none);
+
+    // Filter by App Bar search query
+    await tester.enterText(searchFieldFinder, 'Flame');
     await tester.pumpAndSettle();
 
     expect(find.text('Flame Comics'), findsOneWidget);
     expect(find.text('TuMangaOnline'), findsNothing);
 
-    // Clear search and filter by language chip
-    await tester.enterText(find.byType(TextField), '');
+    // Close App Bar search
+    await tester.tap(find.byKey(const Key('extensions_search_close_button')));
+    await tester.pumpAndSettle();
+    expect(find.text('Flame Comics'), findsOneWidget);
+    expect(find.text('TuMangaOnline'), findsOneWidget);
+
+    // Open dedicated Language Filter page and enable English only
+    await tester.tap(find.byKey(const Key('extensions_filter_button')));
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('English'));
+    expect(find.text('Enabled languages'), findsOneWidget);
+    expect(find.text('English'), findsOneWidget);
+    expect(find.text('Multi'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('language_toggle_en')));
+    await tester.pumpAndSettle();
+
+    // Navigate back to Discover and confirm reactive language filtering
+    await tester.tap(find.byIcon(Icons.arrow_back_rounded));
     await tester.pumpAndSettle();
 
     expect(find.text('Flame Comics'), findsOneWidget);
@@ -177,15 +209,18 @@ void main() {
 
     await tester.pumpAndSettle();
 
-    // Tap Manage Repositories action button in top bar
-    await tester.tap(find.byIcon(Icons.add_link_rounded));
+    // Open 3-dot menu and tap Manage Repositories
+    await tester.tap(find.byKey(const Key('extensions_more_menu')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Manage Repositories'));
     await tester.pumpAndSettle();
 
-    // Verify KomaGlassSheet appears for Extension Repositories (no preconfigured repos)
+    // Verify Extension store page opens with Extension Repositories card
+    expect(find.text('Extension store'), findsOneWidget);
     expect(find.text('Extension Repositories'), findsOneWidget);
     expect(find.text('Add'), findsOneWidget);
 
-    // Dismiss sheet
+    // Navigate back
     Navigator.of(tester.element(find.text('Extension Repositories'))).pop();
     await tester.pumpAndSettle();
     expect(find.text('Extension Repositories'), findsNothing);
@@ -542,10 +577,12 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    await tester.tap(find.byTooltip('Manage Repositories'));
+    await tester.tap(find.byKey(const Key('extensions_more_menu')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Manage Repositories'));
     await tester.pumpAndSettle();
 
-    // Invalid URL renders an inline error directly in the sheet.
+    // Invalid URL renders an inline error directly on the page.
     await tester.enterText(find.byType(TextField).last, 'javascript:alert(1)');
     await tester.tap(find.text('Add'));
     await tester.pumpAndSettle();
@@ -569,7 +606,8 @@ void main() {
     expect(find.text('That repository is already added.'), findsOneWidget);
   });
 
-  testWidgets('ExtensionsScreen top bar omits the Global Incognito toggle',
+  testWidgets(
+      'ExtensionsScreen top bar has Search, Filter, and 3-dot menu without Global Incognito',
       (tester) async {
     SharedPreferences.setMockInitialValues({});
     final fakeService = FakeMihonExtensionService();
@@ -589,8 +627,65 @@ void main() {
 
     expect(find.byIcon(Icons.visibility_rounded), findsNothing);
     expect(find.byIcon(Icons.visibility_off_rounded), findsNothing);
-    expect(find.byTooltip('Manage Repositories'), findsOneWidget);
-    expect(find.byTooltip('Install .apk from device'), findsOneWidget);
+    expect(find.byKey(const Key('extensions_search_button')), findsOneWidget);
+    expect(find.byKey(const Key('extensions_filter_button')), findsOneWidget);
+    expect(find.byKey(const Key('extensions_more_menu')), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('extensions_more_menu')));
+    await tester.pumpAndSettle();
+    expect(find.text('Manage Repositories'), findsOneWidget);
+    expect(find.text('Install from .apk'), findsOneWidget);
+    expect(find.text('Filter languages'), findsOneWidget);
+  });
+
+  testWidgets('Discover filters Multi extensions when Multi toggle is turned off',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final fakeService = FakeMihonExtensionService(
+      mockDiscover: [
+        const MihonExtension(
+          pkg: 'eu.kanade.tachiyomi.extension.en.flamecomics',
+          name: 'Flame Comics',
+          versionName: '1.2.1',
+          versionCode: 21,
+          lang: 'en',
+        ),
+        const MihonExtension(
+          pkg: 'eu.kanade.tachiyomi.extension.all.mangadex',
+          name: 'Multi Source',
+          versionName: '1.0.0',
+          versionCode: 10,
+          lang: 'all',
+        ),
+      ],
+    );
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider(create: (_) => CatalogProvider()),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.pureDark,
+          home: ExtensionsScreen(service: fakeService, initialTab: 1),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Flame Comics'), findsOneWidget);
+    expect(find.text('Multi Source'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('extensions_filter_button')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('language_toggle_multi')));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byIcon(Icons.arrow_back_rounded));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Flame Comics'), findsOneWidget);
+    expect(find.text('Multi Source'), findsNothing);
   });
 
   testWidgets('ExtensionsScreen shows update notification banner, inline badge, and Update All button',

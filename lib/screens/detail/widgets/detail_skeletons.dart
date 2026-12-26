@@ -1,5 +1,24 @@
 part of '../detail_screen.dart';
 
+/// Soft fade-in wrapper used when detail sections replace their loading
+/// skeletons so transitions feel smooth rather than flashing abruptly.
+class _SmoothContentReveal extends StatelessWidget {
+  const _SmoothContentReveal({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return TweenAnimationBuilder<double>(
+      tween: Tween<double>(begin: 0.0, end: 1.0),
+      duration: const Duration(milliseconds: 220),
+      curve: Curves.easeOutCubic,
+      builder: (context, value, child) => Opacity(opacity: value, child: child),
+      child: child,
+    );
+  }
+}
+
 // -----------------------------------------------------------------------------
 // Skeletons
 // -----------------------------------------------------------------------------

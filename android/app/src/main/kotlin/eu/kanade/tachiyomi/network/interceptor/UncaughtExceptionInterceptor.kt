@@ -1,5 +1,6 @@
 package eu.kanade.tachiyomi.network.interceptor
 
+import android.util.Log
 import okhttp3.Interceptor
 import okhttp3.Response
 import java.io.IOException
@@ -18,7 +19,13 @@ class UncaughtExceptionInterceptor : Interceptor {
             if (e is IOException) {
                 throw e
             } else {
-                throw IOException(e.message ?: e.toString(), e)
+                val topFrame = e.stackTrace.firstOrNull()?.let { " at ${it.className}.${it.methodName}:${it.lineNumber}" } ?: ""
+                Log.w(
+                    "UncaughtException",
+                    "Interceptor failed for ${chain.request().url}: ${e.javaClass.simpleName}: ${e.message}$topFrame",
+                    e,
+                )
+                throw IOException("${e.javaClass.simpleName}: ${e.message ?: e.toString()}$topFrame", e)
             }
         }
 }

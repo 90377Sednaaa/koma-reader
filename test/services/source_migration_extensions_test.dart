@@ -210,7 +210,7 @@ void main() {
 
       await tester.pumpAndSettle();
 
-      expect(find.text('Select Destination Source'), findsOneWidget);
+      expect(find.text('Select destination source'), findsOneWidget);
       expect(find.text('COMMUNITY EXTENSIONS'), findsOneWidget);
       expect(find.text('Flame Comics'), findsOneWidget);
     });

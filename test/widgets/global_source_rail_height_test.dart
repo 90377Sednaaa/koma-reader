@@ -234,7 +234,7 @@ void main() {
     final loading = tester.getSize(find.byType(GlobalSourceRail));
     await tester.pump(const Duration(milliseconds: 100));
 
-    expect(find.text('Hidden by Manga Preferences'), findsOneWidget);
+    expect(find.text('Hidden by Comic Preferences'), findsOneWidget);
     expect(find.text('No results found'), findsNothing,
         reason: 'the source answered - this device chose not to show it');
     expect(find.text('Solo Leveling'), findsNothing);

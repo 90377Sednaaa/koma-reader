@@ -124,6 +124,7 @@ class _DetailsCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final sameStoryAndArt =
         manga.authors.isNotEmpty && _samePeople(manga.authors, manga.artists);
+    final hasAnyCreator = manga.authors.isNotEmpty || manga.artists.isNotEmpty;
     final rows = <_DetailRowData>[
       if (sameStoryAndArt)
         _DetailRowData(
@@ -136,7 +137,7 @@ class _DetailsCard extends StatelessWidget {
             sheetTitle: 'Search by Creator',
           ),
         )
-      else ...[
+      else if (hasAnyCreator) ...[
         if (manga.authors.isNotEmpty)
           _DetailRowData(
             icon: Icons.person_outline_rounded,
@@ -159,7 +160,12 @@ class _DetailsCard extends StatelessWidget {
               sheetTitle: 'Search by Art',
             ),
           ),
-      ],
+      ] else if (!loading)
+        const _DetailRowData(
+          icon: Icons.person_outline_rounded,
+          label: 'Author',
+          value: 'Unknown',
+        ),
       _DetailRowData(
         icon: Icons.book_rounded,
         label: 'Volumes',
@@ -191,35 +197,42 @@ class _DetailsCard extends StatelessWidget {
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-        decoration: BoxDecoration(
-          color: context.komaColors.surface.withValues(alpha: 0.85),
-          borderRadius: BorderRadius.circular(20),
-          border: Border.all(
-            color: context.komaHairline(
-              Colors.white.withValues(alpha: 0.05),
+      child: AnimatedSize(
+        duration: const Duration(milliseconds: 200),
+        curve: Curves.easeOutCubic,
+        alignment: Alignment.topCenter,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+          decoration: BoxDecoration(
+            color: context.komaColors.surface.withValues(alpha: 0.85),
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(
+              color: context.komaHairline(
+                Colors.white.withValues(alpha: 0.05),
+              ),
             ),
           ),
+          child: showSkeleton
+              ? const _DetailsCardSkeleton()
+              : _SmoothContentReveal(
+                  child: Column(
+                    children: [
+                      for (final row in rows)
+                        _DetailRow(
+                          icon: row.icon,
+                          label: row.label,
+                          value: row.value,
+                          loadingValue: row.loadingValue,
+                          // The date keeps the card's font size: the compact
+                          // format fits, and the fitted box is only a last
+                          // resort on very narrow screens.
+                          scaleToFit: row.label == 'Updated at',
+                          onTapValue: row.onTap,
+                        ),
+                    ],
+                  ),
+                ),
         ),
-        child: showSkeleton
-            ? const _DetailsCardSkeleton()
-            : Column(
-                children: [
-                  for (final row in rows)
-                    _DetailRow(
-                      icon: row.icon,
-                      label: row.label,
-                      value: row.value,
-                      loadingValue: row.loadingValue,
-                      // The date keeps the card's font size: the compact
-                      // format fits, and the fitted box is only a last
-                      // resort on very narrow screens.
-                      scaleToFit: row.label == 'Updated at',
-                      onTapValue: row.onTap,
-                    ),
-                ],
-              ),
       ),
     );
   }
@@ -262,10 +275,13 @@ class _DetailRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = context.komaColors;
     final isClickable = onTapValue != null;
+    final isUnknown = !isClickable && value == 'Unknown';
     final valueStyle = KomaText.label.copyWith(
-      fontWeight: FontWeight.w700,
+      fontWeight: isClickable ? FontWeight.w600 : FontWeight.w500,
       height: 1.25,
-      color: isClickable ? colors.primary : colors.textPrimary,
+      color: isClickable
+          ? colors.primary
+          : (isUnknown ? colors.textMuted : colors.textPrimary),
       decoration: isClickable ? TextDecoration.underline : null,
       decorationColor: isClickable
           ? colors.primary.withValues(alpha: 0.4)
@@ -295,7 +311,7 @@ class _DetailRow extends StatelessWidget {
             style: TextStyle(
               color: context.komaColors.textMuted,
               fontSize: KomaText.sizeLabel,
-              fontWeight: FontWeight.w600,
+              fontWeight: FontWeight.w500,
               height: 1.25,
             ),
           ),

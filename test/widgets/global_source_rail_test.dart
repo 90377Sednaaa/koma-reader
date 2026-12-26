@@ -246,7 +246,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
 
     expect(find.text('Solo Leveling'), findsNothing);
-    expect(find.text('Hidden by Manga Preferences'), findsOneWidget);
+    expect(find.text('Hidden by Comic Preferences'), findsOneWidget);
   });
 
   testWidgets('GlobalSourceRail ignores stale response when query updates mid-flight', (tester) async {

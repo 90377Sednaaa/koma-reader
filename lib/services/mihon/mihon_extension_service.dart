@@ -628,7 +628,11 @@ class MihonExtensionService extends ChangeNotifier {
   /// User-selected extension languages (lowercase codes like `en`, `id`).
   /// Empty means all languages are enabled.
   Set<String> _enabledLanguages = {};
+  bool _multiLanguageEnabled = true;
   Set<String> get enabledLanguages => Set.unmodifiable(_enabledLanguages);
+  bool get multiLanguageEnabled => _multiLanguageEnabled;
+  bool get hasActiveLanguageFilter =>
+      _enabledLanguages.isNotEmpty || !_multiLanguageEnabled;
 
   bool _initialized = false;
   bool get isInitialized => _initialized;
@@ -672,6 +676,7 @@ class MihonExtensionService extends ChangeNotifier {
       _incognitoExtensions = snap.incognitoExtensions;
       _disabledSources = snap.disabledSources;
       _enabledLanguages = snap.enabledLanguages;
+      _multiLanguageEnabled = snap.multiLanguageEnabled;
       _repoSourcesByPkg.addAll(snap.repoSourcesByPkg);
       _repoNamesByPkg.addAll(snap.repoNamesByPkg);
       for (final sources in _repoSourcesByPkg.values) {
@@ -742,14 +747,26 @@ class MihonExtensionService extends ChangeNotifier {
   /// Whether a community source with language code [lang] passes the user's
   /// enabled-languages filter.
   ///
-  /// When [enabledLanguages] is empty, every language is allowed (default).
-  /// `all`, `multi`, and blank codes always pass so multi-language meta-sources
-  /// are never hidden unexpectedly.
+  /// When [enabledLanguages] is empty, every specific language is allowed.
+  /// `all` and `multi` are governed by [multiLanguageEnabled] (default `true`)
+  /// so users can toggle Multi-language extensions on or off independently.
   bool isLanguageEnabled(String lang) {
-    if (_enabledLanguages.isEmpty) return true;
     final clean = lang.trim().toLowerCase();
-    if (clean.isEmpty || clean == 'all' || clean == 'multi') return true;
+    if (clean.isEmpty) return true;
+    if (clean == 'all' || clean == 'multi') return _multiLanguageEnabled;
+    if (_enabledLanguages.isEmpty) return true;
     return _enabledLanguages.contains(clean);
+  }
+
+  /// Whether [ext] (either its package language or any of its declared sources)
+  /// passes the active enabled-languages filter.
+  bool isExtensionLanguageEnabled(MihonExtension ext) {
+    if (!hasActiveLanguageFilter) return true;
+    if (isLanguageEnabled(ext.lang)) return true;
+    if (ext.sources.isNotEmpty) {
+      return ext.sources.any((s) => isLanguageEnabled(s.lang));
+    }
+    return false;
   }
 
   /// Persists the enabled language codes (empty set = all languages) and
@@ -760,6 +777,15 @@ class MihonExtensionService extends ChangeNotifier {
         .where((l) => l.isNotEmpty)
         .toSet();
     await _prefs.setEnabledLanguages(_enabledLanguages);
+    notifyListeners();
+  }
+
+  /// Persists whether multi-language (`all` / `multi`) extensions and sources
+  /// are shown, and notifies listeners immediately.
+  Future<void> setMultiLanguageEnabled(bool enabled) async {
+    if (_multiLanguageEnabled == enabled) return;
+    _multiLanguageEnabled = enabled;
+    await _prefs.setMultiLanguageEnabled(enabled);
     notifyListeners();
   }
 

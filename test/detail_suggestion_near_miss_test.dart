@@ -11,6 +11,7 @@ import 'package:koma/models/bookmark.dart';
 import 'package:koma/models/chapter.dart';
 import 'package:koma/models/detail_args.dart';
 import 'package:koma/models/manga.dart';
+import 'package:koma/models/unified_manga_metadata.dart';
 import 'package:koma/providers/bookmark_provider.dart';
 import 'package:koma/providers/catalog_provider.dart';
 import 'package:koma/providers/tracker_provider.dart';
@@ -18,6 +19,7 @@ import 'package:koma/screens/detail/detail_screen.dart';
 import 'package:koma/services/bookmark_store.dart';
 import 'package:koma/services/chapter_source.dart';
 import 'package:koma/services/local_progress_store.dart';
+import 'package:koma/services/metadata/manga_metadata_service.dart';
 import 'package:koma/services/metadata/suggestion_match_store.dart';
 import 'package:koma/tracker/tracker_models.dart';
 import 'package:koma/tracker/tracker_repository.dart';
@@ -388,4 +390,106 @@ void main() {
       expect(store.entries, isEmpty);
     });
   });
+
+  group('Bidirectional single-title alias fallback', () {
+    testWidgets(
+      'resolves Romaji-only suggestion on English-only source and English-only suggestion on Romaji-only source even when AniList metadata is off',
+      (tester) async {
+        SuggestionMatchStore.instanceForTesting =
+            SuggestionMatchStore(seed: const {});
+        final metaService = MangaMetadataService(
+          resolveRemote: (query) async {
+            if (query == 'Sousou no Frieren' ||
+                query == "Frieren: Beyond Journey's End") {
+              return const [
+                UnifiedMangaMetadata(
+                  id: 118586,
+                  coverUrl: '',
+                  titleEnglish: "Frieren: Beyond Journey's End",
+                  titleRomaji: 'Sousou no Frieren',
+                  titleUserPreferred: 'Sousou no Frieren',
+                ),
+              ];
+            }
+            return const [];
+          },
+        );
+        await metaService.setUseAniListMetadata(false);
+        MangaMetadataService.instanceForTesting = metaService;
+        addTearDown(MangaMetadataService.resetInstanceForTesting);
+
+        // 1. Romaji-only suggestion -> source only returns results for English.
+        final englishOnlySource = _QueryMatchSource(
+          byQuery: const {
+            "Frieren: Beyond Journey's End": [
+              SourceEntry(
+                sourceId: 'sample_ext',
+                key: 'frieren-en',
+                title: "Frieren: Beyond Journey's End",
+                coverUrl: '',
+              ),
+            ],
+          },
+        );
+        await pumpDetail(
+          tester,
+          source: englishOnlySource,
+          args: const DetailArgs(
+            manga: Manga(
+              id: 0,
+              title: 'Sousou no Frieren',
+              coverUrl: '',
+            ),
+            preferredSourceId: 'sample_ext',
+          ),
+        );
+        expect(find.textContaining('Ch. 1'), findsOneWidget);
+        expect(englishOnlySource.chaptersCalls, 1);
+
+        // 2. English-only suggestion -> source only returns results for Romaji.
+        final romajiOnlySource = _QueryMatchSource(
+          byQuery: const {
+            'Sousou no Frieren': [
+              SourceEntry(
+                sourceId: 'sample_ext',
+                key: 'frieren-ro',
+                title: 'Sousou no Frieren',
+                coverUrl: '',
+              ),
+            ],
+          },
+        );
+        await pumpDetail(
+          tester,
+          source: romajiOnlySource,
+          args: const DetailArgs(
+            manga: Manga(
+              id: 0,
+              title: "Frieren: Beyond Journey's End",
+              coverUrl: '',
+            ),
+            preferredSourceId: 'sample_ext',
+          ),
+        );
+        expect(find.textContaining('Ch. 1'), findsOneWidget);
+        expect(romajiOnlySource.chaptersCalls, 1);
+      },
+    );
+  });
+}
+
+class _QueryMatchSource extends _StubSource {
+  _QueryMatchSource({required this.byQuery});
+
+  final Map<String, List<SourceEntry>> byQuery;
+
+  @override
+  Future<List<SourceEntry>> search(
+    String q, {
+    Map<String, dynamic> extraParams = const {},
+  }) async {
+    searchCalls++;
+    queries.add(q);
+    return byQuery[q] ?? const [];
+  }
 }

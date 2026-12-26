@@ -49,6 +49,14 @@
               android:name="io.flutter.embedding.android.NormalTheme"
               android:resource="@style/NormalTheme"
               />
+            <!-- Deep links (tachiyomi://add-repo, mihon://add-repo, koma://mal,
+                 koma://anilist) are handled natively in MainActivity via MethodChannel.
+                 Disable Flutter's automatic route-pushing so ACTION_VIEW URIs never
+                 crash Navigator._onUnknownRoute. -->
+            <meta-data
+              android:name="flutter_deeplinking_enabled"
+              android:value="false"
+              />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>

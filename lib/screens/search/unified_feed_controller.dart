@@ -285,42 +285,64 @@ class UnifiedFeedController extends ChangeNotifier {
     }
 
     try {
-      final SourceFeedPage page;
-      switch (cfg.kind) {
-        case FeedKind.popular:
-          page = await source.discover(feed: SourceFeed.trending, page: 1);
-          break;
-        case FeedKind.latest:
-          page = await source.discover(feed: SourceFeed.latest, page: 1);
-          break;
-        case FeedKind.savedSearch:
-          final saved = cfg.savedSearchId != null
-              ? savedSearches.byId(cfg.savedSearchId!)
-              : null;
-          if (saved == null) {
-            if (_disposed || gen != _generation) return;
-            _states[cfg.id] =
-                (_states[cfg.id] ?? FeedRailState(config: cfg)).copyWith(
-              isLoading: false,
-              error: 'Saved search was removed',
+      final prefs = _catalog?.mangaPreferences;
+      final hasActiveFilters = prefs != null && !prefs.isDefault;
+      final maxPages = hasActiveFilters ? 4 : 1;
+      const targetFilteredCount = 16;
+
+      final saved = cfg.kind == FeedKind.savedSearch && cfg.savedSearchId != null
+          ? savedSearches.byId(cfg.savedSearchId!)
+          : null;
+      if (cfg.kind == FeedKind.savedSearch && saved == null) {
+        if (_disposed || gen != _generation) return;
+        _states[cfg.id] =
+            (_states[cfg.id] ?? FeedRailState(config: cfg)).copyWith(
+          isLoading: false,
+          error: 'Saved search was removed',
+        );
+        _safeNotify();
+        return;
+      }
+
+      Future<SourceFeedPage> fetchPage(int pageNum) {
+        switch (cfg.kind) {
+          case FeedKind.popular:
+            return source.discover(feed: SourceFeed.trending, page: pageNum);
+          case FeedKind.latest:
+            return source.discover(feed: SourceFeed.latest, page: pageNum);
+          case FeedKind.savedSearch:
+            return source.searchPage(
+              saved!.query,
+              page: pageNum,
+              extraParams: saved.filters.isNotEmpty
+                  ? {'filters': saved.filters}
+                  : const {},
             );
-            _safeNotify();
-            return;
+        }
+      }
+
+      final collected = <SourceEntry>[];
+      final seenKeys = <String>{};
+      var pageNum = 1;
+      var hasMore = true;
+      while (hasMore && pageNum <= maxPages) {
+        final page = await fetchPage(pageNum);
+        if (_disposed || gen != _generation) return;
+        for (final entry in page.entries) {
+          final dedupeKey = '${entry.sourceId}:${entry.key}';
+          if (seenKeys.add(dedupeKey)) {
+            collected.add(entry);
           }
-          page = await source.searchPage(
-            saved.query,
-            page: 1,
-            extraParams: saved.filters.isNotEmpty
-                ? {'filters': saved.filters}
-                : const {},
-          );
-          break;
+        }
+        hasMore = page.hasMore && page.entries.isNotEmpty;
+        pageNum++;
+        if (_applyPreferences(collected).length >= targetFilteredCount) break;
       }
 
       if (_disposed || gen != _generation) return;
-      final sourceErr = page.entries.isEmpty ? source.lastError : null;
-      final rawEntries = page.entries.isNotEmpty
-          ? page.entries
+      final sourceErr = collected.isEmpty ? source.lastError : null;
+      final rawEntries = collected.isNotEmpty
+          ? collected
           : (_rawEntriesByFeedId[cfg.id] ?? const []);
       _rawEntriesByFeedId[cfg.id] = rawEntries;
       _prefetchUntagged(rawEntries);
@@ -329,7 +351,7 @@ class UnifiedFeedController extends ChangeNotifier {
         config: cfg,
         entries: filteredEntries,
         isLoading: false,
-        isStale: page.entries.isEmpty && rawEntries.isNotEmpty,
+        isStale: collected.isEmpty && rawEntries.isNotEmpty,
         error: sourceErr != null && sourceErr.trim().isNotEmpty
             ? sourceErr.trim()
             : null,
@@ -337,16 +359,16 @@ class UnifiedFeedController extends ChangeNotifier {
       _safeNotify();
 
       // Persist SWR snapshot for Popular/Latest rails when live data arrives.
-      if (page.entries.isNotEmpty &&
+      if (collected.isNotEmpty &&
           (cfg.kind == FeedKind.popular || cfg.kind == FeedKind.latest)) {
         final existing = _snapshots[cfg.sourceId] ?? const KomaSourceSnapshot();
         final updated = cfg.kind == FeedKind.popular
             ? existing.copyWith(
-                trending: page.entries,
+                trending: collected,
                 savedAt: DateTime.now(),
               )
             : existing.copyWith(
-                newReleases: page.entries,
+                newReleases: collected,
                 savedAt: DateTime.now(),
               );
         unawaited(snapshotStore.saveSource(cfg.sourceId, updated));

@@ -1,4 +1,5 @@
 import '../models/manga.dart';
+import '../models/unified_manga_metadata.dart';
 import '../services/chapter_source.dart';
 
 /// Arguments passed to the '/detail' route.
@@ -13,6 +14,7 @@ class DetailArgs {
     this.heroTag,
     this.preferredSourceId,
     this.anilistId,
+    this.initialMetadata,
   });
 
   final SourceEntry? entry;
@@ -26,4 +28,9 @@ class DetailArgs {
   /// Canonical AniList Media ID when [manga] originated from AniList
   /// (e.g. Suggestions) rather than a legacy MAL/Jikan record.
   final int? anilistId;
+
+  /// Pre-known metadata (English/Romaji/synonyms/synopsis) carried from a
+  /// suggestion card so source matching keeps all title variants even when
+  /// AniList metadata enrichment is disabled.
+  final UnifiedMangaMetadata? initialMetadata;
 }

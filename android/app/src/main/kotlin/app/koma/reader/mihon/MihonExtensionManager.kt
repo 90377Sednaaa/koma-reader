@@ -146,6 +146,8 @@ class MihonExtensionManager(private val context: Context) {
             }
             Injekt.addSingleton<NetworkHelper>(NetworkHelper.INSTANCE)
             Injekt.addSingleton(NetworkHelper.INSTANCE)
+            Injekt.addSingleton<okhttp3.CookieJar>(NetworkHelper.INSTANCE.cookieJar)
+            Injekt.addSingleton(NetworkHelper.INSTANCE.cookieJar)
             Injekt.addSingletonFactory<okhttp3.OkHttpClient> { NetworkHelper.INSTANCE.client }
             val prefs = context.getSharedPreferences("extension_preferences", Context.MODE_PRIVATE)
             Injekt.addSingleton<SharedPreferences>(prefs)

@@ -100,11 +100,10 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      final ink = tester.widget<Ink>(find.byType(Ink));
-      final deco = ink.decoration! as BoxDecoration;
-      // REMOVED: the violet glow read like a misplaced drop shadow on dim
-      // surfaces; the gradient alone carries the brand accent.
-      expect(deco.boxShadow, isNull);
+      final button = tester.widget<FilledButton>(find.byType(FilledButton));
+      final elevation = button.style?.elevation?.resolve(const <WidgetState>{});
+      // Clean flat FilledButton with zero drop shadow / glow decoration.
+      expect(elevation ?? 0.0, 0.0);
     });
   });
 }

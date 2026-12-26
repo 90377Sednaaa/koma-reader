@@ -1,5 +1,8 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../providers/bookmark_provider.dart';
 import '../../providers/tracker_provider.dart';
@@ -12,6 +15,7 @@ import '../../theme/koma_typography.dart';
 import '../../tracker/tracker_service_id.dart';
 import '../../widgets/app_top_bar.dart';
 import '../../widgets/glass/glass.dart';
+import '../../widgets/koma_snackbar.dart';
 import '../../widgets/koma_vector_logo.dart';
 import '../../widgets/shell_metrics.dart';
 import '../extensions/extensions_screen.dart';
@@ -32,6 +36,10 @@ import 'settings_screen.dart';
 /// Release label shown in Profile > About Koma and the About dialog. Dynamically
 /// resolved from pubspec.yaml via [AppVersionService].
 String get kKomaVersion => AppVersionService.instance.displayVersion;
+
+/// External documentation URL opened by the Profile > Help button.
+const String kKomaHelpUrl =
+    'https://koma-site.sedna90377.workers.dev/docs/guides/troubleshooting/common-issues/';
 
 /// Compact local profile hub: identity & library counts, Koma Unfold, daily
 /// toggles/tools, and 1-tap access to [SettingsScreen] and [DataStorageScreen].
@@ -98,6 +106,29 @@ class ProfileScreen extends StatelessWidget {
     final chapters = store.totalChapterCount;
     if (chapters == 0) return 'Backup, downloads & local manga';
     return '$chapters downloaded (${formatStorageBytes(store.totalBytes)}) • Backup';
+  }
+
+  Future<void> _openHelpDocs(BuildContext context) async {
+    final uri = Uri.parse(kKomaHelpUrl);
+    try {
+      final launched = await launchUrl(
+        uri,
+        mode: LaunchMode.externalApplication,
+      );
+      if (!launched && context.mounted) {
+        showKomaSnackbar(
+          context,
+          message: 'Could not open help link in browser.',
+        );
+      }
+    } catch (_) {
+      if (context.mounted) {
+        showKomaSnackbar(
+          context,
+          message: 'Could not open help link in browser.',
+        );
+      }
+    }
   }
 
   @override
@@ -432,6 +463,20 @@ class ProfileScreen extends StatelessWidget {
                       builder: (_) => const SettingsScreen(),
                     ),
                   ),
+                ),
+                const ProfileListDivider(),
+                ProfileListTile(
+                  key: const ValueKey('profile_help_tile'),
+                  dense: true,
+                  icon: Icons.help_outline_rounded,
+                  title: 'Help',
+                  subtitle: 'Troubleshooting & common issues',
+                  trailing: Icon(
+                    Icons.open_in_new_rounded,
+                    size: 18,
+                    color: context.komaColors.textMuted,
+                  ),
+                  onTap: () => unawaited(_openHelpDocs(context)),
                 ),
                 const ProfileListDivider(),
                 ProfileListTile(

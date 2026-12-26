@@ -217,4 +217,94 @@ void main() {
       expect(picked, ['Sorcery Fight', '呪術廻戦']);
     });
   });
+
+  group('Part B: hardened Romaji/English matching and query planning', () {
+    test('matches Romaji phonetic spelling variants (ou/o, uu/u, wo/o)', () {
+      const manga = Manga(id: 30, title: 'Sousou no Frieren', coverUrl: '');
+      final match = matchSuggestionSearchHit(
+        [_hit('Soso no Frieren', key: 'soso')],
+        manga: manga,
+      );
+      expect(match?.key, 'soso');
+    });
+
+    test('buildSuggestionSearchQueries includes English, Romaji, cleaned, and synonyms', () {
+      const manga = Manga(
+        id: 31,
+        title: 'Sousou no Frieren',
+        titleEnglish: "Frieren: Beyond Journey's End",
+        coverUrl: '',
+      );
+      const meta = UnifiedMangaMetadata(
+        id: 118586,
+        coverUrl: '',
+        titleEnglish: "Frieren: Beyond Journey's End",
+        titleRomaji: 'Sousou no Frieren',
+        titleUserPreferred: 'Sousou no Frieren',
+        synonyms: ['Frieren at the Funeral'],
+      );
+      final queries = buildSuggestionSearchQueries(
+        manga: manga,
+        metadata: meta,
+      );
+      expect(queries, contains("Frieren: Beyond Journey's End"));
+      expect(queries, contains('Sousou no Frieren'));
+      expect(queries, contains('Frieren at the Funeral'));
+    });
+
+    test(
+      'resolveTitleAliases resolves Romaji <-> English aliases even when AniList metadata is disabled without populating display cache',
+      () async {
+        SharedPreferences.setMockInitialValues({});
+        final service = MangaMetadataService(
+          resolveRemote: (query) async {
+            if (query == 'Sousou no Frieren' ||
+                query == "Frieren: Beyond Journey's End") {
+              return const [
+                UnifiedMangaMetadata(
+                  id: 118586,
+                  coverUrl: 'https://img/frieren.jpg',
+                  titleEnglish: "Frieren: Beyond Journey's End",
+                  titleRomaji: 'Sousou no Frieren',
+                  titleUserPreferred: 'Sousou no Frieren',
+                  synonyms: ['Frieren at the Funeral'],
+                ),
+              ];
+            }
+            return const [];
+          },
+        );
+        await service.setUseAniListMetadata(false);
+
+        // Romaji -> English
+        final fromRomaji =
+            await service.resolveTitleAliases('Sousou no Frieren');
+        expect(fromRomaji, isNotNull);
+        expect(fromRomaji!.titleEnglish, "Frieren: Beyond Journey's End");
+        expect(fromRomaji.titleRomaji, 'Sousou no Frieren');
+        expect(fromRomaji.synonyms, contains('Frieren at the Funeral'));
+
+        // English -> Romaji
+        final fromEnglish =
+            await service.resolveTitleAliases("Frieren: Beyond Journey's End");
+        expect(fromEnglish, isNotNull);
+        expect(fromEnglish!.titleRomaji, 'Sousou no Frieren');
+        expect(fromEnglish.titleEnglish, "Frieren: Beyond Journey's End");
+
+        // Display metadata cache remains untouched while AniList metadata is off.
+        expect(service.getCached('al', '118586'), isNull);
+        expect(
+          service.getCachedForEntry(
+            const SourceEntry(
+              sourceId: 's',
+              key: 'k',
+              title: 'Sousou no Frieren',
+              coverUrl: '',
+            ),
+          ),
+          isNull,
+        );
+      },
+    );
+  });
 }

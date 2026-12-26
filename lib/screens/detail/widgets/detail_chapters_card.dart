@@ -42,6 +42,8 @@ class _ChaptersCard extends StatefulWidget {
     this.errorHint,
     this.errorActionLabel,
     this.onErrorAction,
+    this.nearMissPreview = const [],
+    this.onPickNearMiss,
     this.missingSource = false,
     this.missingSourceLabel = '',
     this.onOpenExtensions,
@@ -80,6 +82,11 @@ class _ChaptersCard extends StatefulWidget {
   /// that no title match confirmed.
   final String? errorActionLabel;
   final VoidCallback? onErrorAction;
+
+  /// Top refused search hits surfaced inline so the reader can pick the right
+  /// comic in one tap without opening an extra sheet when it is right there.
+  final List<NearMissCandidate> nearMissPreview;
+  final ValueChanged<NearMissCandidate>? onPickNearMiss;
 
   /// The title's source extension is not installed on this device.
   ///
@@ -514,85 +521,215 @@ class _ChaptersCardState extends State<_ChaptersCard> {
                   onMatchSource: widget.onMatchSource,
                 )
               else if (widget.error != null && chapters == null)
-                SizedBox(
-                  height: 340,
-                  child: Center(
-                    child: Padding(
-                      padding: const EdgeInsets.all(16),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
+                _SmoothContentReveal(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 12, 20, 22),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Container(
+                          width: 48,
+                          height: 48,
+                          decoration: BoxDecoration(
+                            color: colors.surfaceHigh,
+                            shape: BoxShape.circle,
+                          ),
+                          child: Icon(
                             widget.onErrorAction != null
                                 ? Icons.manage_search_rounded
-                                : Icons.cloud_off_rounded,
-                            size: 34,
+                                : (widget.onSearchAllSources != null
+                                    ? Icons.search_off_rounded
+                                    : Icons.cloud_off_rounded),
+                            size: 24,
                             color: colors.textMuted,
                           ),
-                          const SizedBox(height: 12),
-                          Text(
-                            widget.error!,
-                            textAlign: TextAlign.center,
-                            style: context.komaText.bodySmall,
+                        ),
+                        const SizedBox(height: 14),
+                        Text(
+                          widget.error!,
+                          textAlign: TextAlign.center,
+                          style: context.komaText.bodyStrong.copyWith(
+                            color: colors.textPrimary,
                           ),
-                          if (widget.errorHint != null) ...[
-                            const SizedBox(height: 6),
-                            ConstrainedBox(
-                              constraints: const BoxConstraints(maxWidth: 300),
-                              child: Text(
-                                widget.errorHint!,
-                                textAlign: TextAlign.center,
-                                style: context.komaText.meta.copyWith(
-                                  color: colors.textMuted,
-                                  height: 1.45,
+                        ),
+                        if (widget.errorHint != null) ...[
+                          const SizedBox(height: 6),
+                          ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 300),
+                            child: Text(
+                              widget.errorHint!,
+                              textAlign: TextAlign.center,
+                              style: context.komaText.bodySmall.copyWith(
+                                color: colors.textMuted,
+                                height: 1.45,
+                              ),
+                            ),
+                          ),
+                        ],
+                        if (widget.nearMissPreview.isNotEmpty &&
+                            widget.onPickNearMiss != null) ...[
+                          const SizedBox(height: 14),
+                          Container(
+                            decoration: BoxDecoration(
+                              color: colors.background.withValues(alpha: 0.55),
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(
+                                color: context.komaHairline(
+                                  Colors.white.withValues(alpha: 0.06),
                                 ),
                               ),
                             ),
-                          ],
-                          const SizedBox(height: 14),
+                            child: Column(
+                              children: [
+                                for (var i = 0;
+                                    i < widget.nearMissPreview.length;
+                                    i++) ...[
+                                  if (i > 0)
+                                    Divider(
+                                      height: 1,
+                                      indent: 58,
+                                      color: context.komaHairline(
+                                        Colors.white.withValues(alpha: 0.06),
+                                      ),
+                                    ),
+                                  InkWell(
+                                    borderRadius: BorderRadius.vertical(
+                                      top: i == 0
+                                          ? const Radius.circular(14)
+                                          : Radius.zero,
+                                      bottom:
+                                          i == widget.nearMissPreview.length - 1
+                                              ? const Radius.circular(14)
+                                              : Radius.zero,
+                                    ),
+                                    onTap: () => widget.onPickNearMiss!(
+                                      widget.nearMissPreview[i],
+                                    ),
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 10,
+                                        vertical: 8,
+                                      ),
+                                      child: Row(
+                                        children: [
+                                          CoverImage(
+                                            url: widget.nearMissPreview[i].entry
+                                                .coverUrl,
+                                            width: 34,
+                                            height: 48,
+                                            borderRadius: 6,
+                                          ),
+                                          const SizedBox(width: 10),
+                                          Expanded(
+                                            child: Column(
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.start,
+                                              children: [
+                                                Text(
+                                                  widget
+                                                      .nearMissPreview[i].title,
+                                                  maxLines: 1,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  style: context
+                                                      .komaText.bodySmallStrong,
+                                                ),
+                                                const SizedBox(height: 2),
+                                                Text(
+                                                  widget.nearMissPreview[i]
+                                                      .source.name,
+                                                  maxLines: 1,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  style: context.komaText.meta,
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                          Icon(
+                                            Icons.chevron_right_rounded,
+                                            size: 18,
+                                            color: colors.textMuted,
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                        ],
+                        const SizedBox(height: 16),
+                        if (widget.onErrorAction != null) ...[
+                          SizedBox(
+                            width: double.infinity,
+                            child: FilledButton.icon(
+                              key: const ValueKey('chapters_pick_match'),
+                              onPressed: widget.onErrorAction,
+                              icon: const Icon(
+                                Icons.manage_search_rounded,
+                                size: 17,
+                              ),
+                              label: Text(
+                                widget.errorActionLabel ??
+                                    'Choose the right title',
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 8),
                           Wrap(
-                            spacing: 10,
-                            runSpacing: 10,
+                            spacing: 8,
+                            runSpacing: 8,
                             alignment: WrapAlignment.center,
                             children: [
-                              if (widget.onErrorAction != null)
-                                FilledButton.icon(
-                                  key: const ValueKey('chapters_pick_match'),
-                                  onPressed: widget.onErrorAction,
-                                  icon: const Icon(
-                                      Icons.manage_search_rounded,
-                                      size: 17),
-                                  label: Text(widget.errorActionLabel ??
-                                      'Choose the right title'),
-                                )
-                              else
-                                FilledButton.icon(
-                                  onPressed: widget.onRetry,
-                                  icon: const Icon(Icons.refresh_rounded,
-                                      size: 17),
-                                  label: const Text('Retry'),
-                                ),
                               if (widget.onSearchAllSources != null)
                                 OutlinedButton.icon(
                                   onPressed: widget.onSearchAllSources,
-                                  icon: const Icon(Icons.search_rounded,
-                                      size: 17),
+                                  icon: const Icon(
+                                    Icons.search_rounded,
+                                    size: 16,
+                                  ),
                                   label: const Text('Search all sources'),
                                 ),
-                              if (widget.onErrorAction != null)
-                                TextButton(
-                                  onPressed: widget.onRetry,
-                                  child: const Text('Retry'),
+                              TextButton.icon(
+                                onPressed: widget.onRetry,
+                                icon: const Icon(
+                                  Icons.refresh_rounded,
+                                  size: 16,
                                 ),
+                                label: const Text('Retry'),
+                              ),
                             ],
                           ),
-                        ],
-                      ),
+                        ] else if (widget.onSearchAllSources != null) ...[
+                          SizedBox(
+                            width: double.infinity,
+                            child: FilledButton.icon(
+                              onPressed: widget.onSearchAllSources,
+                              icon: const Icon(Icons.search_rounded, size: 17),
+                              label: const Text('Search all sources'),
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          TextButton.icon(
+                            onPressed: widget.onRetry,
+                            icon: const Icon(Icons.refresh_rounded, size: 16),
+                            label: const Text('Retry'),
+                          ),
+                        ] else
+                          FilledButton.icon(
+                            onPressed: widget.onRetry,
+                            icon: const Icon(Icons.refresh_rounded, size: 17),
+                            label: const Text('Retry'),
+                          ),
+                      ],
                     ),
                   ),
                 )
               else
-                Column(
+                _SmoothContentReveal(
+                  child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     if (chapters != null && chapters.isNotEmpty)
@@ -1033,6 +1170,7 @@ class _ChaptersCardState extends State<_ChaptersCard> {
                               _openPagePicker(visible, safePage, pageCount),
                         ),
                   ],
+                ),
                 ),
             ],
           ),

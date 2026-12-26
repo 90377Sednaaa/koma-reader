@@ -150,7 +150,7 @@ class _MangaPreferencesScreenState extends State<MangaPreferencesScreen> {
     return Scaffold(
       backgroundColor: colors.background,
       body: KomaFrostedPageLayout(
-        topBar: const AppTopBar(title: 'Manga Preferences', plainBack: true),
+        topBar: const AppTopBar(title: 'Comic Preferences', plainBack: true),
         bodyBuilder: (context, topInset) => ListView(
           clipBehavior: Clip.none,
           physics: const BouncingScrollPhysics(),

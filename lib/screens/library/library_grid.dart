@@ -354,13 +354,10 @@ class _LibraryGridState extends State<_LibraryGrid> {
                 style: context.komaText.bodySmall,
               ),
               const SizedBox(height: 22),
-              GlowButton(
-                label: 'Find titles',
-                icon: Icons.explore_rounded,
-                // Compact pill: hugging the icon + label keeps this CTA
-                // from rendering as a full-width box under the copy.
-                expanded: false,
+              FilledButton.icon(
                 onPressed: () => widget.onExplore?.call(1),
+                icon: const Icon(Icons.explore_rounded, size: 18),
+                label: const Text('Find titles'),
               ),
             ],
           ),

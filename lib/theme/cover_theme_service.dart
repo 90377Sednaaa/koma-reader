@@ -271,16 +271,22 @@ class _CoverThemeScopeState extends State<CoverThemeScope> {
 
   @override
   Widget build(BuildContext context) {
-    if (!widget.enabled || _seed == null) return widget.child;
-    final themed = buildCoverThemedData(
-      Theme.of(context),
-      _seed!,
-      style: widget.style,
-      pureBlack: widget.pureBlack,
-    );
+    final baseTheme = Theme.of(context);
+    final effectiveTheme = (!widget.enabled || _seed == null)
+        ? baseTheme
+        : buildCoverThemedData(
+            baseTheme,
+            _seed!,
+            style: widget.style,
+            pureBlack: widget.pureBlack,
+          );
+    // Keep AnimatedTheme unconditionally in the widget tree so resolving `_seed`
+    // asynchronously never changes tree depth or remounts `widget.child`
+    // (which previously caused a full-screen blink after Title Details loaded).
     return AnimatedTheme(
-      data: themed,
+      data: effectiveTheme,
       duration: const Duration(milliseconds: 280),
+      curve: Curves.easeOutCubic,
       child: widget.child,
     );
   }

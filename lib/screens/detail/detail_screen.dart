@@ -86,9 +86,140 @@ part 'widgets/detail_chapters_card.dart';
 part 'widgets/detail_skeletons.dart';
 
 final RegExp _kTrailingTagPattern = RegExp(
-  r'(?:\s*(?:\([^)]*\)|\[[^\]]*\]|\-\s*official))+\s*$',
+  r'(?:\s*(?:\([^)]*\)|\[[^\]]*\]|\-\s*(?:official|colored|digital\s+colored\s+comics|manga|manhwa|manhua|webtoon)))+\s*$',
   caseSensitive: false,
 );
+
+final RegExp _kQueryPunctuationPattern = RegExp(r"[:!?\u2014\u2013\u2018\u2019\u201C\u201D'\x22~]+");
+
+/// Folds common Hepburn/Kunrei Romaji romanization differences so titles like
+/// "Sousou no Frieren" and "Soso no Frieren" or "Shounen" and "Shonen" align
+/// without loosening sequel guards or word-count checks.
+@visibleForTesting
+String foldRomajiForMatch(String input) {
+  var s = normalizeMangaTitle(input);
+  if (s.isEmpty) return '';
+  s = s
+      .replaceAll('ō', 'o')
+      .replaceAll('ū', 'u')
+      .replaceAll('ā', 'a')
+      .replaceAll('ē', 'e')
+      .replaceAll('ī', 'i')
+      .replaceAll('ou', 'o')
+      .replaceAll('oo', 'o')
+      .replaceAll('uu', 'u');
+  final words = [
+    for (final w in s.split(' '))
+      if (w.isNotEmpty) (w == 'wo' ? 'o' : w),
+  ];
+  return words.join(' ');
+}
+
+/// True when [manga] + [metadata] currently only carry a single distinct
+/// normalized title (e.g. MAL-only or MangaUpdates-only suggestion cards that
+/// did not include both Romaji and English titles).
+bool _hasSingleTitleLanguage(Manga manga, UnifiedMangaMetadata? metadata) {
+  final norms = <String>{
+    for (final raw in <String?>[
+      manga.displayTitle,
+      manga.title,
+      manga.titleEnglish,
+      metadata?.titleEnglish,
+      metadata?.titleRomaji,
+      metadata?.titleUserPreferred,
+      if (metadata != null) ...metadata.synonyms,
+    ])
+      if (raw != null && raw.trim().isNotEmpty) normalizeTitleForMatch(raw),
+  }..removeWhere((n) => n.isEmpty);
+  return norms.length <= 1;
+}
+
+/// Builds an ordered, deduplicated list of high-signal search queries for a
+/// suggestion across its English, Romaji, userPreferred, punctuation-cleaned,
+/// subtitle-stripped, and synonym variants.
+@visibleForTesting
+List<String> buildSuggestionSearchQueries({
+  required Manga manga,
+  UnifiedMangaMetadata? metadata,
+  int maxQueries = 6,
+}) {
+  final out = <String>[];
+  final seenNorms = <String>{};
+  final seenRaw = <String>{};
+
+  void addQuery(String? raw, {bool allowPunctuationVariant = false}) {
+    if (raw == null || out.length >= maxQueries) return;
+    final trimmed = raw.trim();
+    if (trimmed.length < 2) return;
+    final norm = normalizeTitleForMatch(trimmed);
+    if (norm.isEmpty) return;
+    final rawKey = trimmed.toLowerCase();
+    if (seenNorms.add(norm)) {
+      seenRaw.add(rawKey);
+      out.add(trimmed);
+      return;
+    }
+    // Some extension search endpoints choke on colons/apostrophes/exclamation
+    // marks even though they index the same normalized title.
+    if (allowPunctuationVariant && seenRaw.add(rawKey)) {
+      out.add(trimmed);
+    }
+  }
+
+  // 1. Primary display title, English title, Romaji title, userPreferred title.
+  addQuery(manga.displayTitle);
+  addQuery(manga.titleEnglish);
+  addQuery(metadata?.titleEnglish);
+  addQuery(manga.title);
+  addQuery(metadata?.titleRomaji);
+  addQuery(metadata?.titleUserPreferred);
+
+  // 2. Clean punctuation variant if the primary title contains symbols that
+  // often yield 0 results on strict site search engines (e.g. "Re:Zero" / "Title!").
+  final primaryRaw = manga.displayTitle.trim();
+  if (_kQueryPunctuationPattern.hasMatch(primaryRaw)) {
+    final cleaned = primaryRaw
+        .replaceAll(_kQueryPunctuationPattern, ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    if (cleaned.length >= 3 &&
+        cleaned.toLowerCase() != primaryRaw.toLowerCase()) {
+      addQuery(cleaned, allowPunctuationVariant: true);
+    }
+  }
+
+  // 3. High-signal Latin synonyms (up to 3).
+  if (metadata != null && metadata.synonyms.isNotEmpty) {
+    final synonyms = selectSuggestionFallbackSynonyms(
+      metadata.synonyms,
+      alreadySearchedNorms: seenNorms,
+      maxSynonyms: 3,
+    );
+    for (final syn in synonyms) {
+      addQuery(syn);
+    }
+  }
+
+  // 4. Subtitle-stripped prefixes of English & Romaji titles + shortened query.
+  for (final candidate in <String?>[
+    manga.displayTitle,
+    manga.titleEnglish,
+    metadata?.titleEnglish,
+    manga.title,
+    metadata?.titleRomaji,
+  ]) {
+    if (candidate == null || candidate.trim().isEmpty) continue;
+    final prefix = _stripSubtitlePrefix(candidate.trim());
+    if (prefix != null) {
+      addQuery(prefix);
+    } else if (candidate.trim().split(RegExp(r'\s+')).length >= 4) {
+      final shortened = shortSearchQuery(candidate.trim());
+      if (shortened != null) addQuery(shortened);
+    }
+  }
+
+  return out;
+}
 
 final RegExp _kSubtitleSplitPattern = RegExp(r'\s*(?::|—|–|\s-\s)\s*');
 final RegExp _kLatinWordPattern = RegExp(r'[A-Za-z]{3,}');
@@ -325,9 +456,26 @@ SourceEntry? matchSuggestionSearchHit(
     }
   }
 
-  // Tier 2: Bidirectional sequel/variant guard + asymmetric subtitle-stripped
-  // exact prefix match + strict full-title fuzzy match.
+  // Tier 2: Bidirectional sequel/variant guard + Romaji phonetic exact match +
+  // asymmetric subtitle-stripped exact prefix match + strict full-title fuzzy match.
   final allowedSequels = _sequelTokensOf(candidates);
+  final wantedRomajiFolded = <String>{
+    for (final t in candidates) foldRomajiForMatch(t),
+  }..removeWhere((t) => t.isEmpty);
+
+  for (final hit in hits) {
+    final stripped = hit.title.replaceAll(_kTrailingTagPattern, '').trim();
+    final hitSequels = _sequelTokensOf([hit.title, stripped]);
+    if (!setEquals(hitSequels, allowedSequels)) continue;
+    final foldedHit = foldRomajiForMatch(hit.title);
+    final foldedStripped = foldRomajiForMatch(stripped);
+    if ((foldedHit.isNotEmpty && wantedRomajiFolded.contains(foldedHit)) ||
+        (foldedStripped.isNotEmpty &&
+            wantedRomajiFolded.contains(foldedStripped))) {
+      return hit;
+    }
+  }
+
   final candidatePrefixes = <String>{
     for (final t in candidates)
       if (_stripSubtitlePrefix(t) case final p?) normalizeMangaTitle(p),
@@ -842,7 +990,8 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
 
   bool get _hasMetadataDetails =>
       _metadata != null &&
-      (_metadata!.authors.isNotEmpty || _metadata!.description.isNotEmpty);
+      (_metadata!.authors.isNotEmpty || _metadata!.artists.isNotEmpty) &&
+      _metadata!.description.isNotEmpty;
 
   String _detailIdentityKey(Manga? manga, SourceEntry? entry, {int? anilistId}) {
     if (entry != null) return '${entry.sourceId}:${entry.key}';
@@ -852,7 +1001,12 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
     return 'suggestion:$norm';
   }
 
-  void _loadUnifiedMetadata(Manga? manga, SourceEntry? entry, {int? anilistId}) {
+  void _loadUnifiedMetadata(
+    Manga? manga,
+    SourceEntry? entry, {
+    int? anilistId,
+    UnifiedMangaMetadata? initialMetadata,
+  }) {
     final hasExplicitAniList = anilistId != null && anilistId > 0;
     final identityKey = _detailIdentityKey(manga, entry, anilistId: anilistId);
     if (_metadataIdentityKey == identityKey && _metadata != null) return;
@@ -884,7 +1038,8 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
     }
     if (sourceEntry == null) return;
 
-    final cached = (hasExplicitAniList
+    final cached = initialMetadata ??
+        (hasExplicitAniList
             ? MangaMetadataService.instance.getCached('al', '$anilistId')
             : null) ??
         MangaMetadataService.instance.getCachedForEntry(sourceEntry);
@@ -1271,16 +1426,20 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
   /// Reader-facing copy for a chapter fetch failure. Raw socket/Dio text
   /// ("SocketException: Failed host lookup") tells a reader nothing.
   String _friendlyChapterError(Object error) {
-    // The native host's typed reason ("chapters timed out after 20s",
-    // "Source blocked by Cloudflare", the source's own crash message) is
-    // already user-appropriate - render it verbatim instead of a generic
-    // line that hides what went wrong.
+    // Translate raw JVM/extension crashes (such as NullPointerException inside
+    // an outdated extension's parser/interceptor) into actionable reader copy,
+    // while keeping typed host messages ("chapters timed out", "Cloudflare").
+    final String message =
+        error is MihonSourceCallException ? error.message : error.toString();
+    if (message.contains('Attempt to invoke virtual method') ||
+        message.contains('NullPointerException')) {
+      return 'This extension ran into an internal error loading this title. Try updating the extension, opening the series page, or migrating to another source.';
+    }
     if (error is MihonSourceCallException) return error.message;
-    final raw = error.toString();
-    if (raw.contains('TimeoutException')) {
+    if (message.contains('TimeoutException')) {
       return 'The chapter list took too long to load. Check your connection and retry.';
     }
-    if (raw.contains('SocketException') || raw.contains('Connection')) {
+    if (message.contains('SocketException') || message.contains('Connection')) {
       return 'Can\'t reach this source right now. Check your connection and retry.';
     }
     return 'Couldn\'t load the chapter list. Please retry.';
@@ -1483,73 +1642,33 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
       // us which entry this title is on this source.
       final remembered = await _rememberedEntryFor(s, manga!);
       if (remembered != null) return (s, remembered);
-      // Generic fallback: search by displayTitle first, then Romaji fallback
-      // when displayTitle is English, then top clean synonym from metadata.
-      //
-      // Every hit a query returns is kept: when nothing passes the matcher the
-      // screen needs them to tell "no exact match" apart from "this source has
-      // never heard of it", and to offer them for a manual pick.
+      // Search across all known title variants (English, Romaji, userPreferred,
+      // punctuation-cleaned, synonyms, subtitle-stripped) stopping as soon as
+      // a confirmed match lands. Every refused hit is preserved as a near miss.
       final hits = <SourceEntry>[];
       try {
-        final primaryHits = await s.search(manga.displayTitle);
-        hits.addAll(primaryHits);
-        var match = matchSuggestionSearchHit(
-          primaryHits,
+        final queries = buildSuggestionSearchQueries(
           manga: manga,
           metadata: _metadata,
         );
-        final searchedNorms = <String>{
-          normalizeTitleForMatch(manga.displayTitle),
-        };
-        if (match == null && manga.title.trim().isNotEmpty) {
-          final romajiNorm = normalizeTitleForMatch(manga.title);
-          if (romajiNorm.isNotEmpty && searchedNorms.add(romajiNorm)) {
-            final romajiHits = await s.search(manga.title);
-            hits.addAll(romajiHits);
-            match = matchSuggestionSearchHit(
-              romajiHits,
-              manga: manga,
-              metadata: _metadata,
-            );
-          }
-        }
-        if (match == null && _metadata != null) {
-          final fallbackSynonyms = selectSuggestionFallbackSynonyms(
-            _metadata!.synonyms,
-            alreadySearchedNorms: searchedNorms,
-            maxSynonyms: 2,
+        SourceEntry? match;
+        for (final query in queries) {
+          final queryHits = await s.search(query);
+          if (queryHits.isEmpty) continue;
+          hits.addAll(queryHits);
+          match = matchSuggestionSearchHit(
+            queryHits,
+            manga: manga,
+            metadata: _metadata,
           );
-          for (final syn in fallbackSynonyms) {
-            searchedNorms.add(normalizeTitleForMatch(syn));
-            final synonymHits = await s.search(syn);
-            hits.addAll(synonymHits);
-            match = matchSuggestionSearchHit(
-              synonymHits,
-              manga: manga,
-              metadata: _metadata,
-            );
-            if (match != null) break;
-          }
+          if (match != null) break;
         }
-        if (match == null) {
-          final display = manga.displayTitle.trim();
-          final hasSubtitleOrLong =
-              _stripSubtitlePrefix(display) != null ||
-                  display.split(RegExp(r'\s+')).length >= 4;
-          if (hasSubtitleOrLong) {
-            final shortQuery =
-                _stripSubtitlePrefix(display) ?? shortSearchQuery(display);
-            if (shortQuery != null &&
-                searchedNorms.add(normalizeTitleForMatch(shortQuery))) {
-              final shortHits = await s.search(shortQuery);
-              hits.addAll(shortHits);
-              match = matchSuggestionSearchHit(
-                shortHits,
-                manga: manga,
-                metadata: _metadata,
-              );
-            }
-          }
+        if (match == null && hits.isNotEmpty) {
+          match = matchSuggestionSearchHit(
+            hits,
+            manga: manga,
+            metadata: _metadata,
+          );
         }
         if (match == null && isPreferred) {
           final err = s.lastError;
@@ -1738,6 +1857,136 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
             if (resolvedEntry != null)
               fetchSourceChapters(source, resolvedEntry),
         ]);
+      }
+
+      // Bidirectional Romaji <-> English alias fallback for single-title
+      // suggestions (e.g. MAL-only or MangaUpdates-only cards) when the first
+      // pass found nothing. Runs strictly for source matching without turning
+      // on AniList display metadata.
+      if (entry == null &&
+          manga != null &&
+          loaded.isEmpty &&
+          _hasSingleTitleLanguage(manga, _metadata)) {
+        final aliases = await MangaMetadataService.instance
+            .resolveTitleAliases(manga.displayTitle);
+        if (!mounted || gen != _loadGeneration || _identityKey != identityKey) {
+          return;
+        }
+        if (aliases != null && !aliases.isEmpty) {
+          final baseMeta = _metadata;
+          final aliasMeta = UnifiedMangaMetadata(
+            id: baseMeta?.id ?? 0,
+            coverUrl: baseMeta?.coverUrl ?? manga.coverUrl,
+            titleEnglish: aliases.titleEnglish.isNotEmpty
+                ? aliases.titleEnglish
+                : (baseMeta?.titleEnglish ?? ''),
+            titleRomaji: aliases.titleRomaji.isNotEmpty
+                ? aliases.titleRomaji
+                : (baseMeta?.titleRomaji ?? ''),
+            titleUserPreferred: aliases.titleUserPreferred.isNotEmpty
+                ? aliases.titleUserPreferred
+                : (baseMeta?.titleUserPreferred ?? ''),
+            synonyms: <String>{
+              if (baseMeta != null) ...baseMeta.synonyms,
+              ...aliases.synonyms,
+            }.toList(),
+          );
+
+          final alreadySearchedNorms = <String>{
+            for (final q in buildSuggestionSearchQueries(
+              manga: manga,
+              metadata: _metadata,
+            ))
+              normalizeTitleForMatch(q),
+          }..removeWhere((n) => n.isEmpty);
+
+          final extraQueries = <String>[
+            for (final q in buildSuggestionSearchQueries(
+              manga: manga,
+              metadata: aliasMeta,
+            ))
+              if (!alreadySearchedNorms.contains(normalizeTitleForMatch(q))) q,
+          ];
+
+          if (extraQueries.isNotEmpty) {
+            Future<(ChapterSource, SourceEntry?)> resolveWithAliases(
+              ChapterSource s,
+            ) async {
+              final isPreferred =
+                  preferredSourceId != null && s.id == preferredSourceId;
+              if (s is MihonSourceAdapter &&
+                  !isPreferred &&
+                  !MihonExtensionService.instance
+                      .isIncludedInGlobalSearch(s.sourceId)) {
+                return (s, null);
+              }
+              // First re-check any near-miss hits from pass 1 against the new
+              // English/Romaji aliases (0 extra network calls if already returned).
+              final priorHits = _nearMissHits[s.id];
+              if (priorHits != null && priorHits.isNotEmpty) {
+                final fromPrior = matchSuggestionSearchHit(
+                  priorHits,
+                  manga: manga,
+                  metadata: aliasMeta,
+                );
+                if (fromPrior != null) {
+                  _nearMissHits.remove(s.id);
+                  return (s, fromPrior);
+                }
+              }
+              final newHits = <SourceEntry>[];
+              try {
+                SourceEntry? match;
+                for (final query in extraQueries) {
+                  final queryHits = await s.search(query);
+                  if (queryHits.isEmpty) continue;
+                  newHits.addAll(queryHits);
+                  match = matchSuggestionSearchHit(
+                    queryHits,
+                    manga: manga,
+                    metadata: aliasMeta,
+                  );
+                  if (match != null) break;
+                }
+                if (match == null && newHits.isNotEmpty) {
+                  match = matchSuggestionSearchHit(
+                    newHits,
+                    manga: manga,
+                    metadata: aliasMeta,
+                  );
+                }
+                if (match != null) {
+                  _nearMissHits.remove(s.id);
+                } else if (newHits.isNotEmpty) {
+                  _recordNearMisses(s.id, [
+                    ...?_nearMissHits[s.id],
+                    ...newHits,
+                  ]);
+                }
+                return (s, match);
+              } catch (_) {
+                return (s, null);
+              }
+            }
+
+            final aliasPairs = await Future.wait([
+              for (final s in sources) resolveWithAliases(s),
+            ]);
+            final matchedAliases = [
+              for (final p in aliasPairs)
+                if (p.$2 != null) p,
+            ];
+            if (matchedAliases.isNotEmpty) {
+              for (final (source, resolved) in matchedAliases) {
+                unawaited(enrichSourceEntry(source, resolved!));
+              }
+              await Future.wait([
+                for (final (source, resolved) in matchedAliases)
+                  fetchSourceChapters(source, resolved!),
+              ]);
+            }
+          }
+        }
       }
 
       // Offline fallback: when online sources fail or produce no chapters,
@@ -2354,7 +2603,12 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
             fallback: '');
 
     // Reading position saved by the reader for any title.
-    _loadUnifiedMetadata(manga, entry, anilistId: detailArgs?.anilistId);
+    _loadUnifiedMetadata(
+      manga,
+      entry,
+      anilistId: detailArgs?.anilistId,
+      initialMetadata: detailArgs?.initialMetadata,
+    );
     _loadChapters(
       manga,
       entry,
@@ -2525,10 +2779,14 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
                 genres: activeEntry?.genres ?? const [],
                 status: activeEntry?.status,
               ));
-    final bool hasDetails = _hasMetadataDetails ||
-        (display.authors.isNotEmpty && (display.synopsis?.isNotEmpty ?? false));
-    final bool cardLoading =
-        !hasDetails && (entry != null ? _detailsLoading : _resolved == null);
+    final bool hasCreatorInfo =
+        display.authors.isNotEmpty || display.artists.isNotEmpty;
+    final bool hasSynopsis = display.synopsis?.trim().isNotEmpty ?? false;
+    final bool hasGenres = display.genres.isNotEmpty;
+    final bool detailsPending = _detailsLoading || (entry == null && _resolved == null);
+    final bool genresLoading = !hasGenres && detailsPending;
+    final bool authorCardLoading = !hasCreatorInfo && detailsPending;
+    final bool synopsisLoading = !hasSynopsis && detailsPending;
     final heroTag = detailArgs?.heroTag ??
         coverHeroTag(
           sourceId: entry?.sourceId ?? activeEntry?.sourceId ?? '',
@@ -2709,7 +2967,7 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
     final headerIconColor = isDark ? Colors.white : colors.textPrimary;
 
     return CoverThemeScope(
-      coverUrl: manga?.coverUrl ?? '',
+      coverUrl: display.coverUrl,
       cacheKey: bookmarkKey,
       enabled: dynamicCoverTheme,
       style: coverPaletteStyle,
@@ -3033,24 +3291,40 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
                       activeSourceName: activeSource.name,
                       nativeSourceId: mihonNativeSourceIdFrom(activeSource.id),
                     ),
-                    if (display.genres.isNotEmpty)
-                      _MetaChips(manga: display)
-                    else if (cardLoading)
-                      const _MetaChipsSkeleton(),
+                    AnimatedSize(
+                      duration: const Duration(milliseconds: 200),
+                      curve: Curves.easeOutCubic,
+                      alignment: Alignment.topLeft,
+                      child: display.genres.isNotEmpty
+                          ? _SmoothContentReveal(
+                              child: _MetaChips(manga: display),
+                            )
+                          : (genresLoading
+                              ? const _MetaChipsSkeleton()
+                              : const SizedBox.shrink()),
+                    ),
                     _DetailsCard(
                       manga: display,
-                      loading: cardLoading,
+                      loading: authorCardLoading,
                       chaptersLoading: _chaptersLoading,
                       updatedAt: updatedAt,
                     ),
-                    if (display.synopsis?.isNotEmpty == true)
-                      _Synopsis(
-                        synopsis: display.synopsis!,
-                        expanded: _synopsisExpanded,
-                        onToggle: _toggleSynopsis,
-                      )
-                    else if (cardLoading)
-                      const _SynopsisSkeleton(),
+                    AnimatedSize(
+                      duration: const Duration(milliseconds: 200),
+                      curve: Curves.easeOutCubic,
+                      alignment: Alignment.topLeft,
+                      child: display.synopsis?.isNotEmpty == true
+                          ? _SmoothContentReveal(
+                              child: _Synopsis(
+                                synopsis: display.synopsis!,
+                                expanded: _synopsisExpanded,
+                                onToggle: _toggleSynopsis,
+                              ),
+                            )
+                          : (synopsisLoading
+                              ? const _SynopsisSkeleton()
+                              : const SizedBox.shrink()),
+                    ),
                     const SizedBox(height: 18),
                     Padding(
                       // Same 20dp horizontal inset as the surrounding blocks
@@ -3379,11 +3653,25 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
                                   ? 'No source carries this title yet.'
                                   : 'No exact match found.')
                               : null),
-                      errorHint: activeEntry == null &&
+                      errorHint: activeEntry == null && _chaptersError == null
+                          ? (nearMissCandidates.isNotEmpty
+                              ? _nearMissHint(nearMissCandidates)
+                              : 'Sources may list this comic under an alternate English or Romaji title. Search across your sources or install another extension.')
+                          : null,
+                      nearMissPreview: activeEntry == null &&
                               _chaptersError == null &&
                               nearMissCandidates.isNotEmpty
-                          ? _nearMissHint(nearMissCandidates)
-                          : null,
+                          ? nearMissCandidates.take(3).toList()
+                          : const [],
+                      onPickNearMiss: nearMissCandidates.isEmpty
+                          ? null
+                          : (picked) => unawaited(
+                                _adoptNearMiss(
+                                  picked.source,
+                                  picked.entry,
+                                  titles: matchTitles,
+                                ),
+                              ),
                       errorActionLabel: nearMissCandidates.isEmpty
                           ? null
                           : 'Choose the right title',

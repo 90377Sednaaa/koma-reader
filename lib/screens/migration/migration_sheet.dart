@@ -17,7 +17,6 @@ import '../../theme/app_theme.dart';
 import '../../theme/koma_typography.dart';
 import '../../tracker/matching/match_engine.dart';
 import '../../widgets/cover_image.dart';
-import '../../widgets/glow_button.dart';
 import '../../widgets/koma_morphing_loader.dart';
 import 'migration_config_screen.dart';
 
@@ -99,6 +98,7 @@ class MigrationSheet extends StatefulWidget {
 class _MigrationSheetState extends State<MigrationSheet> {
   int _currentIndex = 0;
   ChapterSource? _selectedTarget;
+  bool _pickingSource = true;
   final TextEditingController _searchController = TextEditingController();
 
   MigrationTargetItem get _currentItem => widget.items[_currentIndex];
@@ -112,6 +112,7 @@ class _MigrationSheetState extends State<MigrationSheet> {
 
   MigrationCandidate? _selectedCandidate;
   bool _loadingTargetChapters = false;
+  String? _candidateChapterWarning;
   List<Chapter>? _targetChapters;
   ChapterMigrationResult? _migrationResult;
 
@@ -147,6 +148,7 @@ class _MigrationSheetState extends State<MigrationSheet> {
         _selectedCandidate = null;
         _targetChapters = null;
         _migrationResult = null;
+        _candidateChapterWarning = null;
         _searchError = null;
         _committing = false;
       });
@@ -183,12 +185,14 @@ class _MigrationSheetState extends State<MigrationSheet> {
       if (cached != null) {
         setState(() {
           _selectedTarget = target;
+          _pickingSource = false;
           _searching = false;
           _candidates = cached.candidates;
           _searchError = cached.candidates.isEmpty ? cached.error : null;
           _selectedCandidate = null;
           _targetChapters = null;
           _migrationResult = null;
+          _candidateChapterWarning = null;
         });
         return;
       }
@@ -196,12 +200,14 @@ class _MigrationSheetState extends State<MigrationSheet> {
 
     setState(() {
       _selectedTarget = target;
+      _pickingSource = false;
       _searching = true;
       _searchError = null;
       _candidates = [];
       _selectedCandidate = null;
       _targetChapters = null;
       _migrationResult = null;
+      _candidateChapterWarning = null;
     });
 
     try {
@@ -241,74 +247,70 @@ class _MigrationSheetState extends State<MigrationSheet> {
     setState(() {
       _selectedCandidate = candidate;
       _loadingTargetChapters = true;
+      _candidateChapterWarning = null;
+      _targetChapters = null;
+      _migrationResult = null;
     });
 
-    try {
-      final catalog = context.read<CatalogProvider>();
-      final bookmarks = context.read<BookmarkProvider>();
-      final originSource = catalog.sourceFor(_currentOriginEntry.sourceId);
-      final targetSource = _selectedTarget!;
+    final catalog = context.read<CatalogProvider>();
+    final bookmarks = context.read<BookmarkProvider>();
+    final originSource = catalog.sourceFor(_currentOriginEntry.sourceId);
+    final targetSource = _selectedTarget!;
 
-      // Load origin and target chapters in parallel when origin chapters aren't preloaded.
-      final needsOriginChapters =
-          (_currentSourceChapters ?? const []).isEmpty && originSource != null;
-      final List<Chapter> srcChapters;
-      final List<Chapter> tgtChapters;
-      if (needsOriginChapters) {
-        final pair = await Future.wait<List<Chapter>>([
-          originSource.chapters(_currentOriginEntry),
-          targetSource.chapters(candidate.entry),
-        ]);
-        if (!mounted || token != _candidateToken) return;
-        srcChapters = pair[0];
-        tgtChapters = pair[1];
-      } else {
-        srcChapters = _currentSourceChapters ?? const [];
-        tgtChapters = await targetSource.chapters(candidate.entry);
-        if (!mounted || token != _candidateToken) return;
-      }
+    final originBookmark = _currentOriginBookmark ??
+        bookmarks.progressFor(
+          Bookmark.keyFor(
+            prefix: originSource?.keyPrefix,
+            key: _currentOriginEntry.key,
+          ),
+        ) ??
+        Bookmark(
+          key: Bookmark.keyFor(
+            prefix: originSource?.keyPrefix,
+            key: _currentOriginEntry.key,
+          ),
+          title: _currentOriginEntry.title,
+          sourceId: _currentOriginEntry.sourceId,
+          sourceKey: _currentOriginEntry.key,
+        );
 
-      final originBookmark = _currentOriginBookmark ??
-          bookmarks.progressFor(
-            Bookmark.keyFor(
-              prefix: originSource?.keyPrefix,
-              key: _currentOriginEntry.key,
-            ),
-          ) ??
-          Bookmark(
-            key: Bookmark.keyFor(
-              prefix: originSource?.keyPrefix,
-              key: _currentOriginEntry.key,
-            ),
-            title: _currentOriginEntry.title,
-            sourceId: _currentOriginEntry.sourceId,
-            sourceKey: _currentOriginEntry.key,
-          );
+    // Fetch origin and target chapters independently: a dead/broken origin
+    // source (the most common reason to migrate!) must NEVER block target
+    // chapter loading or hide the Confirm Migration button.
+    final needsOriginChapters =
+        (_currentSourceChapters ?? const []).isEmpty && originSource != null;
+    final Future<List<Chapter>> srcFuture = needsOriginChapters
+        ? originSource
+            .chapters(_currentOriginEntry)
+            .catchError((Object _) => const <Chapter>[])
+        : Future.value(_currentSourceChapters ?? const <Chapter>[]);
 
-      final result = remapProgress(
-        sourceChapters: srcChapters,
-        targetChapters: tgtChapters,
-        originBookmark: originBookmark,
-      );
+    String? targetWarning;
+    final Future<List<Chapter>> tgtFuture = targetSource
+        .chapters(candidate.entry)
+        .catchError((Object e) {
+      targetWarning =
+          'Could not preview target chapters. You can still migrate now.';
+      return const <Chapter>[];
+    });
 
-      if (!mounted || token != _candidateToken) return;
-      setState(() {
-        _targetChapters = tgtChapters;
-        _migrationResult = result;
-        _loadingTargetChapters = false;
-      });
-    } catch (e) {
-      if (!mounted || token != _candidateToken) return;
-      setState(() {
-        _loadingTargetChapters = false;
-      });
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Failed to load candidate chapters: $e'),
-          backgroundColor: AppColors.danger,
-        ),
-      );
-    }
+    final pair = await Future.wait<List<Chapter>>([srcFuture, tgtFuture]);
+    if (!mounted || token != _candidateToken) return;
+
+    final srcChapters = pair[0];
+    final tgtChapters = pair[1];
+    final result = remapProgress(
+      sourceChapters: srcChapters,
+      targetChapters: tgtChapters,
+      originBookmark: originBookmark,
+    );
+
+    setState(() {
+      _targetChapters = tgtChapters;
+      _migrationResult = result;
+      _candidateChapterWarning = targetWarning;
+      _loadingTargetChapters = false;
+    });
   }
 
   Future<void> _commitMigration() async {
@@ -423,15 +425,15 @@ class _MigrationSheetState extends State<MigrationSheet> {
     }
 
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
       decoration: BoxDecoration(
         color: bg,
-        borderRadius: BorderRadius.circular(6),
+        borderRadius: BorderRadius.circular(999),
       ),
       child: Text(
         label,
         style: context.komaText.meta.copyWith(
-          fontWeight: FontWeight.w700,
+          fontWeight: FontWeight.w600,
           color: fg,
         ),
       ),
@@ -445,7 +447,7 @@ class _MigrationSheetState extends State<MigrationSheet> {
     final komaTargets = catalog.komaSources
         .where((s) => s.id != _currentOriginEntry.sourceId)
         .toList();
-    final extTargets = catalog.extensionSources
+    final extTargets = catalog.visibleExtensionSources
         .where((s) => s.id != _currentOriginEntry.sourceId)
         .toList();
 
@@ -491,183 +493,304 @@ class _MigrationSheetState extends State<MigrationSheet> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // Origin series summary strip
-            Row(
-              children: [
-                if (_currentOriginEntry.coverUrl.isNotEmpty)
-                  CoverImage(
-                    url: _currentOriginEntry.coverUrl,
-                    width: 44,
-                    height: 60,
-                    borderRadius: 8,
-                  )
-                else
-                  Container(
-                    width: 44,
-                    height: 60,
-                    decoration: BoxDecoration(
-                      color: colors.surface,
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: Icon(Icons.book_rounded, color: colors.textMuted),
+            // Origin series summary card
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: colors.surface,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(
+                  color: context.komaHairline(
+                    Colors.white.withValues(alpha: 0.06),
                   ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Flexible(
-                            child: Text(
-                              'Migrate from $originSourceName',
-                              style: context.komaText.bodySmallStrong.copyWith(
-                                color: context.komaColors.primary,
-                              ),
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                          if (widget.items.length > 1) ...[
-                            const SizedBox(width: 8),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: 6, vertical: 1),
-                              decoration: BoxDecoration(
-                                color: context.komaColors.primary
-                                    .withValues(alpha: 0.2),
-                                borderRadius: BorderRadius.circular(4),
-                              ),
+                ),
+              ),
+              child: Row(
+                children: [
+                  if (_currentOriginEntry.coverUrl.isNotEmpty)
+                    CoverImage(
+                      url: _currentOriginEntry.coverUrl,
+                      width: 40,
+                      height: 56,
+                      borderRadius: 7,
+                    )
+                  else
+                    Container(
+                      width: 40,
+                      height: 56,
+                      decoration: BoxDecoration(
+                        color: colors.surfaceHigh,
+                        borderRadius: BorderRadius.circular(7),
+                      ),
+                      child: Icon(
+                        Icons.book_rounded,
+                        size: 20,
+                        color: colors.textMuted,
+                      ),
+                    ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Flexible(
                               child: Text(
-                                '${_currentIndex + 1} of ${widget.items.length}',
-                                style: context.komaText.meta.copyWith(
-                                  fontWeight: FontWeight.w700,
-                                  color: context.komaColors.primary,
+                                'Migrate from $originSourceName',
+                                style: context.komaText.label.copyWith(
+                                  color: colors.primary,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            if (widget.items.length > 1) ...[
+                              const SizedBox(width: 8),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 7,
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: colors.primary.withValues(alpha: 0.16),
+                                  borderRadius: BorderRadius.circular(999),
+                                ),
+                                child: Text(
+                                  '${_currentIndex + 1} of ${widget.items.length}',
+                                  style: context.komaText.meta.copyWith(
+                                    fontWeight: FontWeight.w600,
+                                    color: colors.primary,
+                                  ),
                                 ),
                               ),
-                            ),
+                            ],
                           ],
-                        ],
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        _currentOriginEntry.title,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: context.komaText.subtitle.copyWith(
-                          fontWeight: FontWeight.w700,
                         ),
-                      ),
-                    ],
+                        const SizedBox(height: 3),
+                        Text(
+                          _currentOriginEntry.title,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: context.komaText.bodyStrong.copyWith(
+                            fontSize: 14.5,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 16),
-
-            // Target source chips
-            Text(
-              'Select Destination Source',
-              style: context.komaText.bodySmallStrong.copyWith(
-                fontWeight: FontWeight.w700,
-                color: colors.textMuted,
+                ],
               ),
             ),
-            const SizedBox(height: 8),
-            if (extTargets.isEmpty)
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  for (final target in komaTargets)
-                    KomaGlassPill(
-                      label: target.name,
-                      leading: SourceLogo(sourceId: target.id, size: 16),
-                      selected: _selectedTarget?.id == target.id,
-                      onTap: () => _startSearch(target),
-                    ),
-                ],
-              )
-            else ...[
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  for (final target in komaTargets)
-                    KomaGlassPill(
-                      label: target.name,
-                      leading: SourceLogo(sourceId: target.id, size: 16),
-                      selected: _selectedTarget?.id == target.id,
-                      onTap: () => _startSearch(target),
-                    ),
-                ],
-              ),
-              const SizedBox(height: 10),
-              Text(
-                'COMMUNITY EXTENSIONS',
-                style: TextStyle(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 0.6,
-                  color: colors.textMuted,
-                ),
-              ),
-              const SizedBox(height: 6),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  for (final target in extTargets)
-                    KomaGlassPill(
-                      label: target.name,
-                      leading: SourceLogo(sourceId: target.id, size: 16),
-                      selected: _selectedTarget?.id == target.id,
-                      onTap: () => _startSearch(target),
-                    ),
-                ],
-              ),
-            ],
             const SizedBox(height: 14),
 
-            // Search Bar
-            if (_selectedTarget != null) ...[
+            // Two-step collapsible destination picker:
+            // Step 1: pick a target source from a clean scrollable grid.
+            // Step 2: once chosen, collapse to a single compact bar so search,
+            // results, and the sticky Migrate bar have full room to breathe.
+            if (_selectedTarget == null || _pickingSource) ...[
+              Expanded(
+                child: _buildSourcePicker(
+                  colors,
+                  komaTargets: komaTargets,
+                  extTargets: extTargets,
+                ),
+              ),
+            ] else ...[
+              Container(
+                padding: const EdgeInsets.fromLTRB(12, 6, 6, 6),
+                decoration: BoxDecoration(
+                  color: colors.surface,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: context.komaHairline(
+                      Colors.white.withValues(alpha: 0.07),
+                    ),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    SourceLogo(sourceId: _selectedTarget!.id, size: 20),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            'Destination',
+                            style: context.komaText.meta.copyWith(
+                              color: colors.textMuted,
+                            ),
+                          ),
+                          Text(
+                            _selectedTarget!.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: context.komaText.bodySmallStrong,
+                          ),
+                        ],
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: () => setState(() => _pickingSource = true),
+                      style: TextButton.styleFrom(
+                        minimumSize: const Size(0, 36),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 6,
+                        ),
+                      ),
+                      child: const Text('Change'),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 10),
+
+              // Search Bar
               TextField(
                 controller: _searchController,
-                style: TextStyle(color: colors.textPrimary, fontSize: 14),
+                style: context.komaText.body,
                 decoration: InputDecoration(
                   hintText: 'Search ${_selectedTarget!.name}...',
-                  hintStyle: TextStyle(color: colors.textMuted, fontSize: 14),
-                  prefixIcon: Icon(Icons.search_rounded, color: colors.textMuted, size: 20),
+                  hintStyle: context.komaText.body.copyWith(
+                    color: colors.textMuted,
+                  ),
+                  prefixIcon: Icon(
+                    Icons.search_rounded,
+                    color: colors.textMuted,
+                    size: 20,
+                  ),
                   suffixIcon: IconButton(
-                    icon: Icon(Icons.arrow_forward_rounded, color: colors.primary, size: 20),
+                    icon: Icon(
+                      Icons.arrow_forward_rounded,
+                      color: colors.primary,
+                      size: 20,
+                    ),
                     onPressed: () =>
                         _startSearch(_selectedTarget!, forceRefresh: true),
                   ),
                   filled: true,
                   fillColor: colors.surface,
                   isDense: true,
-                  contentPadding: const EdgeInsets.symmetric(vertical: 10, horizontal: 12),
+                  contentPadding: const EdgeInsets.symmetric(
+                    vertical: 11,
+                    horizontal: 12,
+                  ),
                   border: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(12),
-                    borderSide: BorderSide.none,
+                    borderSide: BorderSide(
+                      color: context.komaHairline(
+                        Colors.white.withValues(alpha: 0.07),
+                      ),
+                    ),
+                  ),
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: BorderSide(
+                      color: context.komaHairline(
+                        Colors.white.withValues(alpha: 0.07),
+                      ),
+                    ),
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: BorderSide(color: colors.primary, width: 1.5),
                   ),
                 ),
                 onSubmitted: (_) =>
                     _startSearch(_selectedTarget!, forceRefresh: true),
               ),
-              const SizedBox(height: 10),
+              const SizedBox(height: 12),
+
+              // Body: Candidate List
+              Expanded(
+                child: _buildBody(colors),
+              ),
+
+              // Sticky Confirmation Bar (appears as soon as a comic is tapped)
+              if (_selectedCandidate != null)
+                _buildConfirmationCard(colors),
             ],
-
-            // Body: Candidate List or Preview
-            Expanded(
-              child: _buildBody(colors),
-            ),
-
-            // Confirmation Bar
-            if (_selectedCandidate != null && _migrationResult != null)
-              _buildConfirmationCard(colors),
           ],
         ),
       ),
+    );
+  }
+
+  Widget _buildSourcePicker(
+    KomaColors colors, {
+    required List<ChapterSource> komaTargets,
+    required List<ChapterSource> extTargets,
+  }) {
+    return ListView(
+      padding: const EdgeInsets.only(bottom: 12),
+      children: [
+        Row(
+          children: [
+            Text(
+              'Select destination source',
+              style: context.komaText.bodySmallStrong.copyWith(
+                color: colors.textMuted,
+              ),
+            ),
+            const Spacer(),
+            if (_selectedTarget != null)
+              TextButton(
+                onPressed: () => setState(() => _pickingSource = false),
+                style: TextButton.styleFrom(
+                  minimumSize: const Size(0, 32),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 4,
+                  ),
+                ),
+                child: const Text('Back to results'),
+              ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        if (komaTargets.isNotEmpty)
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final target in komaTargets)
+                _SourceOptionChip(
+                  target: target,
+                  selected: _selectedTarget?.id == target.id,
+                  onTap: () => _startSearch(target),
+                ),
+            ],
+          ),
+        if (extTargets.isNotEmpty) ...[
+          if (komaTargets.isNotEmpty) const SizedBox(height: 18),
+          Text(
+            'COMMUNITY EXTENSIONS',
+            style: context.komaText.eyebrow,
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final target in extTargets)
+                _SourceOptionChip(
+                  target: target,
+                  selected: _selectedTarget?.id == target.id,
+                  onTap: () => _startSearch(target),
+                ),
+            ],
+          ),
+        ],
+        const SizedBox(height: 24),
+        Text(
+          'Choose a target source above to find matches.',
+          textAlign: TextAlign.center,
+          style: context.komaText.bodySmall,
+        ),
+      ],
     );
   }
 
@@ -838,11 +961,12 @@ class _MigrationSheetState extends State<MigrationSheet> {
   }
 
   Widget _buildConfirmationCard(KomaColors colors) {
-    final result = _migrationResult!;
-    final lastCh = result.newLastChapter;
+    final result = _migrationResult;
+    final lastCh = result?.newLastChapter;
+    final ready = !_loadingTargetChapters && result != null;
 
     return Padding(
-      padding: const EdgeInsets.only(top: 10),
+      padding: const EdgeInsets.only(top: 12),
       child: Material(
         color: colors.surface,
         shape: RoundedRectangleBorder(
@@ -851,33 +975,71 @@ class _MigrationSheetState extends State<MigrationSheet> {
         ),
         clipBehavior: Clip.antiAlias,
         child: Padding(
-          padding: const EdgeInsets.all(12),
+          padding: const EdgeInsets.all(14),
           child: Column(
             mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Row(
-                children: [
-                  const Icon(Icons.check_circle_outline_rounded, color: Colors.greenAccent, size: 18),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      '${result.matchedCompletedCount} of ${result.totalSourceCompletedCount} read chapters mapped',
-                      style: context.komaText.bodySmallStrong,
+              if (_loadingTargetChapters)
+                Row(
+                  children: [
+                    KomaMorphingLoader(size: 16, color: colors.primary),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        'Checking chapters on ${_selectedTarget?.name ?? 'destination'}…',
+                        style: context.komaText.bodySmall,
+                      ),
                     ),
-                  ),
-                ],
-              ),
-              if (lastCh != null) ...[
-                const SizedBox(height: 4),
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: Text(
+                  ],
+                )
+              else if (_candidateChapterWarning != null)
+                Row(
+                  children: [
+                    Icon(
+                      Icons.info_outline_rounded,
+                      color: colors.textMuted,
+                      size: 17,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        _candidateChapterWarning!,
+                        style: context.komaText.bodySmall,
+                      ),
+                    ),
+                  ],
+                )
+              else if (result != null) ...[
+                Row(
+                  children: [
+                    const Icon(
+                      Icons.check_circle_outline_rounded,
+                      color: AppColors.success,
+                      size: 17,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        result.totalSourceCompletedCount > 0
+                            ? '${result.matchedCompletedCount} of ${result.totalSourceCompletedCount} read chapters mapped'
+                            : '${_targetChapters?.length ?? 0} chapters found on ${_selectedTarget?.name ?? 'destination'}',
+                        style: context.komaText.bodySmallStrong,
+                      ),
+                    ),
+                  ],
+                ),
+                if (lastCh != null) ...[
+                  const SizedBox(height: 3),
+                  Text(
                     'Resume point: ${lastCh.title}${result.page > 0 ? " - p.${result.page + 1}" : ""}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: context.komaText.meta,
                   ),
-                ),
+                ],
               ],
-              const SizedBox(height: 6),
+              const SizedBox(height: 4),
               SwitchListTile(
                 dense: true,
                 contentPadding: EdgeInsets.zero,
@@ -890,13 +1052,86 @@ class _MigrationSheetState extends State<MigrationSheet> {
                 value: _removeOriginal,
                 onChanged: (val) => setState(() => _removeOriginal = val),
               ),
-              const SizedBox(height: 6),
+              const SizedBox(height: 8),
               SizedBox(
                 width: double.infinity,
-                child: GlowButton(
-                  onPressed: _committing ? null : _commitMigration,
-                  busy: _committing,
-                  label: 'Confirm Migration',
+                child: FilledButton(
+                  key: const ValueKey('migration_confirm_button'),
+                  onPressed: (ready && !_committing) ? _commitMigration : null,
+                  style: FilledButton.styleFrom(
+                    backgroundColor: colors.primary,
+                    foregroundColor: colors.onPrimary,
+                    minimumSize: const Size(double.infinity, 46),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 20,
+                      vertical: 12,
+                    ),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                  ),
+                  child: _committing
+                      ? SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: colors.onPrimary,
+                          ),
+                        )
+                      : const Text('Confirm Migration'),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SourceOptionChip extends StatelessWidget {
+  const _SourceOptionChip({
+    required this.target,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final ChapterSource target;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.komaColors;
+    return Material(
+      color: selected
+          ? colors.primary.withValues(alpha: 0.16)
+          : colors.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: BorderSide(
+          color: selected
+              ? colors.primary.withValues(alpha: 0.45)
+              : context.komaHairline(Colors.white.withValues(alpha: 0.08)),
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Container(
+          constraints: const BoxConstraints(minHeight: 40),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SourceLogo(sourceId: target.id, size: 18),
+              const SizedBox(width: 8),
+              Text(
+                target.name,
+                style: context.komaText.bodySmall.copyWith(
+                  color: selected ? colors.primary : colors.textPrimary,
+                  fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
                 ),
               ),
             ],

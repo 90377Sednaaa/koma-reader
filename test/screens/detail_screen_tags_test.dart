@@ -192,7 +192,7 @@ void main() {
     final bullet = tester.widget<Text>(find.text('•'));
     expect(bullet.style?.fontWeight, FontWeight.w400);
     final text = tester.widget<Text>(find.text('Official'));
-    expect(text.style?.fontWeight, FontWeight.w500);
+    expect(text.style?.fontWeight, FontWeight.w400);
     // Neutral muted text color (not bold, no accent/gradient)
     expect(text.style?.color, const Color(0xFF9AA0A6));
   });

@@ -111,6 +111,8 @@ Future<void> main() async {
   // adapters from existing bookmarks, downloads, or chapter updates).
   var lastEnabledLanguages =
       Set<String>.of(MihonExtensionService.instance.enabledLanguages);
+  var lastMultiLanguageEnabled =
+      MihonExtensionService.instance.multiLanguageEnabled;
 
   Future<void> warmExtensions() async {
     try {
@@ -126,6 +128,7 @@ Future<void> main() async {
       }
       unawaited(extService.checkForUpdatesIfDue());
       lastEnabledLanguages = Set<String>.of(extService.enabledLanguages);
+      lastMultiLanguageEnabled = extService.multiLanguageEnabled;
       final installed = extService.installed;
       final adapters = <MihonSourceAdapter>[];
       for (final ext in installed) {
@@ -170,9 +173,12 @@ Future<void> main() async {
       }
     }
     final currentLangs = extService.enabledLanguages;
-    final langsChanged = !setEquals(lastEnabledLanguages, currentLangs);
+    final currentMulti = extService.multiLanguageEnabled;
+    final langsChanged = !setEquals(lastEnabledLanguages, currentLangs) ||
+        lastMultiLanguageEnabled != currentMulti;
     if (langsChanged) {
       lastEnabledLanguages = Set<String>.of(currentLangs);
+      lastMultiLanguageEnabled = currentMulti;
     }
     final nsfwChanged = extService.showNsfw != mangaPrefs.showNsfw;
     if (nsfwChanged) {
@@ -577,6 +583,20 @@ class _KomaAppState extends State<KomaApp> with WidgetsBindingObserver {
           routes: {
             '/detail': (_) => const MangaDetailScreen(),
           },
+          onUnknownRoute: (settings) => PageRouteBuilder<void>(
+            settings: settings,
+            transitionDuration: Duration.zero,
+            reverseTransitionDuration: Duration.zero,
+            pageBuilder: (context, _, _) {
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                final nav = Navigator.maybeOf(context);
+                if (nav != null && nav.canPop()) {
+                  nav.pop();
+                }
+              });
+              return const SizedBox.shrink();
+            },
+          ),
           home: boot == null
               ? const RootScreen()
               : ListenableBuilder(

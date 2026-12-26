@@ -150,7 +150,12 @@ void main() {
     expect(find.text('Safe Manga'), findsOneWidget);
     expect(find.text('Adult Secret'), findsNothing);
 
-    await tester.enterText(find.byType(TextField).first, 'Adult');
+    await tester.tap(find.byKey(const Key('extensions_search_button')));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const Key('extensions_appbar_search_field')),
+      'Adult',
+    );
     await tester.pumpAndSettle();
     // Must stay hidden while Show NSFW is off.
     expect(find.text('Adult Secret'), findsNothing);

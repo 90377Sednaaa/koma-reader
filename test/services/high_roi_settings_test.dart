@@ -9,7 +9,9 @@ import 'package:koma/providers/bookmark_provider.dart';
 import 'package:koma/providers/catalog_provider.dart';
 import 'package:koma/providers/theme_provider.dart';
 import 'package:koma/screens/profile/data_storage_screen.dart';
+import 'package:koma/screens/profile/profile_screen.dart';
 import 'package:koma/screens/profile/settings_screen.dart';
+import 'package:koma/screens/profile/settings_search_screen.dart';
 import 'package:koma/services/bookmark_store.dart';
 import 'package:koma/services/download_cleanup_prefs.dart';
 import 'package:koma/services/local_progress_store.dart';
@@ -24,6 +26,7 @@ void main() {
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
     await MihonExtensionService.instance.setEnabledLanguages(const {});
+    await MihonExtensionService.instance.setMultiLanguageEnabled(true);
     await MihonExtensionService.instance.setGlobalIncognito(false);
     await MihonExtensionService.instance.setDohProvider('off');
     await SecureScreenService.instance.setMode(SecureScreenMode.off);
@@ -48,14 +51,21 @@ void main() {
       expect(service.isLanguageEnabled('en'), isTrue);
       expect(service.isLanguageEnabled('id'), isTrue);
       expect(service.isLanguageEnabled('ja'), isFalse);
-      // Meta/multi-language sources stay accessible.
+      // Meta/multi-language sources stay accessible by default, and can be toggled off.
       expect(service.isLanguageEnabled('all'), isTrue);
       expect(service.isLanguageEnabled('multi'), isTrue);
+
+      await service.setMultiLanguageEnabled(false);
+      expect(service.isLanguageEnabled('all'), isFalse);
+      expect(service.isLanguageEnabled('multi'), isFalse);
+      expect(service.isLanguageEnabled('en'), isTrue);
 
       // Persists across a fresh service instance.
       final reloaded = MihonExtensionService();
       await reloaded.initialize();
       expect(reloaded.enabledLanguages, {'en', 'id'});
+      expect(reloaded.multiLanguageEnabled, isFalse);
+      expect(reloaded.isLanguageEnabled('all'), isFalse);
       expect(reloaded.isLanguageEnabled('fr'), isFalse);
     });
 
@@ -370,6 +380,7 @@ void main() {
 
       expect(find.text('Enabled languages'), findsOneWidget);
       expect(find.text('All languages'), findsOneWidget);
+      expect(find.text('Extension store'), findsOneWidget);
       expect(find.text('Secure screen'), findsOneWidget);
       expect(find.text('DNS over HTTPS'), findsOneWidget);
       expect(find.text('Clear cookies & WebView data'), findsOneWidget);
@@ -393,6 +404,111 @@ void main() {
         await MihonExtensionService.instance.getDohProvider(),
         'google',
       );
+    });
+
+    testWidgets(
+        'Extension store and Enabled languages open their dedicated pages',
+        (tester) async {
+      tester.view.physicalSize = const Size(800, 1600);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider(create: (_) => CatalogProvider()),
+            ChangeNotifierProvider(create: (_) => ThemeProvider()),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.pureDark,
+            home: const SettingsScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey('settings_extension_store_tile')));
+      await tester.pumpAndSettle();
+      expect(find.text('Extension Repositories'), findsOneWidget);
+
+      await tester.tap(find.byIcon(Icons.arrow_back_rounded));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey('settings_enabled_languages_tile')));
+      await tester.pumpAndSettle();
+      expect(find.text('Multi'), findsOneWidget);
+      expect(find.text('English'), findsOneWidget);
+    });
+
+    testWidgets(
+        'SettingsSearchScreen uses borderless App Bar search and indexes Extension store',
+        (tester) async {
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider(create: (_) => CatalogProvider()),
+            ChangeNotifierProvider(create: (_) => ThemeProvider()),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.pureDark,
+            home: const SettingsSearchScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final field = tester.widget<TextField>(
+        find.byKey(const ValueKey('settings_search_field')),
+      );
+      expect(field.decoration?.filled, isFalse);
+      expect(field.decoration?.border, InputBorder.none);
+      expect(field.decoration?.enabledBorder, InputBorder.none);
+      expect(field.decoration?.focusedBorder, InputBorder.none);
+
+      await tester.enterText(
+        find.byKey(const ValueKey('settings_search_field')),
+        'extension store',
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Extension store'), findsOneWidget);
+    });
+
+    testWidgets('ProfileScreen shows Help button wired to troubleshooting docs URL',
+        (tester) async {
+      tester.view.physicalSize = const Size(800, 1800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      expect(
+        kKomaHelpUrl,
+        'https://koma-site.sedna90377.workers.dev/docs/guides/troubleshooting/common-issues/',
+      );
+
+      final bookmarks = BookmarkProvider(
+        store: BookmarkStore.inMemory(),
+        localProgress: LocalProgressStore(),
+      );
+      addTearDown(bookmarks.dispose);
+
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider<BookmarkProvider>.value(value: bookmarks),
+            ChangeNotifierProvider(create: (_) => CatalogProvider()),
+            ChangeNotifierProvider(create: (_) => ThemeProvider()),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.pureDark,
+            home: const ProfileScreen(),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+
+      expect(find.byKey(const ValueKey('profile_help_tile')), findsOneWidget);
+      expect(find.text('Help'), findsOneWidget);
+      expect(find.text('Troubleshooting & common issues'), findsOneWidget);
     });
   });
 }

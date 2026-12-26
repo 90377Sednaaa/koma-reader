@@ -7,6 +7,8 @@ import '../../theme/app_theme.dart';
 import '../../theme/koma_typography.dart';
 import '../../widgets/glass/glass.dart';
 import '../appearance/appearance_screen.dart';
+import '../extensions/extension_languages_screen.dart';
+import '../extensions/extension_repos_screen.dart';
 import '../integrations/integrations_screen.dart';
 import '../preferences/manga_preferences_screen.dart';
 import 'about_screen.dart';
@@ -137,11 +139,42 @@ const List<SettingsSearchEntry> kSettingsSearchIndex = [
     destination: 'updates',
   ),
   SettingsSearchEntry(
+    id: 'enabled_languages',
+    title: 'Enabled languages',
+    subtitle: 'Toggle English, Multi, and source languages',
+    breadcrumb: 'Library & browsing',
+    keywords: [
+      'language',
+      'languages',
+      'english',
+      'multi',
+      'filter',
+      'translate',
+    ],
+    destination: 'enabled_languages',
+  ),
+  SettingsSearchEntry(
+    id: 'extension_store',
+    title: 'Extension store',
+    subtitle: 'Manage extension repository links for browsing',
+    breadcrumb: 'Library & browsing',
+    keywords: [
+      'extension',
+      'store',
+      'repo',
+      'repository',
+      'links',
+      'browse',
+      'sources',
+    ],
+    destination: 'extension_store',
+  ),
+  SettingsSearchEntry(
     id: 'content_preferences',
-    title: 'Content & manga preferences',
+    title: 'Content & comic preferences',
     subtitle: 'Content rating filters and hidden tags',
     breadcrumb: 'Browse • Preferences',
-    keywords: ['nsfw', 'adult', 'filter', 'tags', 'genres', 'language'],
+    keywords: ['nsfw', 'adult', 'filter', 'tags', 'genres', 'language', 'comic', 'manga'],
     destination: 'preferences',
   ),
   SettingsSearchEntry(
@@ -258,6 +291,8 @@ class _SettingsSearchScreenState extends State<SettingsSearchScreen> {
       'appearance' => const AppearanceScreen(),
       'reader' => const ReaderSettingsScreen(),
       'updates' => const UpdateSettingsScreen(),
+      'enabled_languages' => const ExtensionLanguagesScreen(),
+      'extension_store' => const ExtensionReposScreen(),
       'preferences' => MangaPreferencesScreen(
           store: catalog?.mangaPreferences ?? MangaPreferencesStore(),
           catalog: catalog,
@@ -310,7 +345,16 @@ class _SettingsSearchScreenState extends State<SettingsSearchScreen> {
                     onChanged: (v) => setState(() => _query = v),
                     decoration: InputDecoration(
                       hintText: 'Search settings...',
+                      filled: false,
+                      fillColor: Colors.transparent,
                       border: InputBorder.none,
+                      enabledBorder: InputBorder.none,
+                      focusedBorder: InputBorder.none,
+                      disabledBorder: InputBorder.none,
+                      errorBorder: InputBorder.none,
+                      focusedErrorBorder: InputBorder.none,
+                      isDense: true,
+                      contentPadding: const EdgeInsets.symmetric(vertical: 12),
                       suffixIcon: _query.isEmpty
                           ? null
                           : IconButton(

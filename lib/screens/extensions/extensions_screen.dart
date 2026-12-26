@@ -9,7 +9,6 @@ import 'package:flutter/services.dart';
 import '../../services/koma_image_caches.dart';
 import '../../services/mihon/mihon_extension_model.dart';
 import '../../services/mihon/mihon_extension_service.dart';
-import '../../services/mihon/mihon_repo_url.dart';
 import '../../services/update_notification_service.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/koma_typography.dart';
@@ -18,7 +17,10 @@ import '../../widgets/glass/glass.dart';
 import '../../widgets/koma_expressive_progress.dart';
 import '../../widgets/koma_morphing_loader.dart';
 import '../../widgets/pressable.dart';
+import '../../widgets/shell_metrics.dart';
 import 'extension_info_screen.dart';
+import 'extension_languages_screen.dart';
+import 'extension_repos_screen.dart';
 
 /// Screen allowing users to browse, install, and manage community manga
 /// extensions powered by real Tachiyomi / Mihon APKs.
@@ -52,10 +54,9 @@ class _ExtensionsScreenState extends State<ExtensionsScreen> with SingleTickerPr
   late final MihonExtensionService _service;
 
   final TextEditingController _searchController = TextEditingController();
-  final TextEditingController _installedSearchController = TextEditingController();
+  final FocusNode _searchFocusNode = FocusNode();
+  bool _isSearching = false;
   String _searchQuery = '';
-  String _installedSearchQuery = '';
-  String _selectedLang = 'all';
 
   List<MihonExtension> _discoverList = [];
   bool _loadingDiscover = false;
@@ -171,9 +172,6 @@ class _ExtensionsScreenState extends State<ExtensionsScreen> with SingleTickerPr
   void initState() {
     super.initState();
     _service = widget.service ?? MihonExtensionService.instance;
-    if (_service.enabledLanguages.length == 1) {
-      _selectedLang = _service.enabledLanguages.first;
-    }
     _tabController = TabController(
       length: 2,
       vsync: this,
@@ -194,8 +192,48 @@ class _ExtensionsScreenState extends State<ExtensionsScreen> with SingleTickerPr
     _service.removeListener(_onServiceChanged);
     _tabController.dispose();
     _searchController.dispose();
-    _installedSearchController.dispose();
+    _searchFocusNode.dispose();
     super.dispose();
+  }
+
+  void _enterSearchMode() {
+    setState(() => _isSearching = true);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _searchFocusNode.requestFocus();
+    });
+  }
+
+  void _exitSearchMode() {
+    _searchFocusNode.unfocus();
+    _searchController.clear();
+    setState(() {
+      _isSearching = false;
+      _searchQuery = '';
+    });
+  }
+
+  Future<void> _openLanguageFilter() async {
+    unawaited(HapticFeedback.selectionClick());
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => ExtensionLanguagesScreen(
+          service: _service,
+          extraLanguageCodes: _allDiscoverLanguages(),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openExtensionRepos() async {
+    unawaited(HapticFeedback.selectionClick());
+    final changed = await Navigator.of(context).push<bool>(
+      MaterialPageRoute<bool>(
+        builder: (_) => ExtensionReposScreen(service: _service),
+      ),
+    );
+    if (changed == true && mounted) {
+      unawaited(_loadDiscover(forceRefresh: true));
+    }
   }
 
   void _onServiceChanged() {
@@ -311,415 +349,174 @@ class _ExtensionsScreenState extends State<ExtensionsScreen> with SingleTickerPr
     );
   }
 
-  Future<void> _showManageReposSheet() async {
-    final controller = TextEditingController();
-    var changed = false;
-    String? inputError;
-    // Resolve real repository names/logos for any repos missing cached metadata.
-    unawaited(_service.refreshMissingRepoMetadata());
-    try {
-      await showKomaSheetModal<void>(
-        context: context,
-        builder: (sheetCtx) {
-          final colors = sheetCtx.komaColors;
-          return StatefulBuilder(
-            builder: (ctx, setSheetState) {
-              return ListenableBuilder(
-                listenable: _service,
-                builder: (ctx, _) {
-                  final repos = _service.repositories;
-                  final borderColor = inputError != null
-                      ? AppColors.danger
-                      : colors.textMuted.withValues(alpha: 0.28);
-                  final focusedBorderColor =
-                      inputError != null ? AppColors.danger : colors.primary;
-                  return KomaGlassSheet(
-                    title: 'Extension Repositories',
-                    subtitle: '${repos.length} configured',
-                    maxHeight: MediaQuery.sizeOf(ctx).height * 0.72,
-                    avoidKeyboard: true,
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          Row(
-                            crossAxisAlignment: CrossAxisAlignment.center,
-                            children: [
-                              Expanded(
-                                child: TextField(
-                                  controller: controller,
-                                  style: TextStyle(
-                                    color: colors.textPrimary,
-                                    fontSize: 13.5,
-                                  ),
-                                  onChanged: (_) {
-                                    if (inputError != null) {
-                                      setSheetState(() => inputError = null);
-                                    }
-                                  },
-                                  decoration: InputDecoration(
-                                    hintText: 'https://.../raw/repo/index.pb',
-                                    hintStyle: TextStyle(
-                                      color: colors.textMuted,
-                                      fontSize: 13,
-                                    ),
-                                    isDense: true,
-                                    filled: true,
-                                    fillColor: colors.surfaceHigh
-                                        .withValues(alpha: 0.35),
-                                    contentPadding: const EdgeInsets.symmetric(
-                                      horizontal: 12,
-                                      vertical: 10,
-                                    ),
-                                    border: OutlineInputBorder(
-                                      borderRadius: BorderRadius.circular(12),
-                                      borderSide: BorderSide(
-                                        color: borderColor,
-                                        width: 1,
-                                      ),
-                                    ),
-                                    enabledBorder: OutlineInputBorder(
-                                      borderRadius: BorderRadius.circular(12),
-                                      borderSide: BorderSide(
-                                        color: borderColor,
-                                        width: 1,
-                                      ),
-                                    ),
-                                    focusedBorder: OutlineInputBorder(
-                                      borderRadius: BorderRadius.circular(12),
-                                      borderSide: BorderSide(
-                                        color: focusedBorderColor,
-                                        width: 1.5,
-                                      ),
-                                    ),
-                                    errorBorder: OutlineInputBorder(
-                                      borderRadius: BorderRadius.circular(12),
-                                      borderSide: const BorderSide(
-                                        color: AppColors.danger,
-                                        width: 1.5,
-                                      ),
-                                    ),
-                                    focusedErrorBorder: OutlineInputBorder(
-                                      borderRadius: BorderRadius.circular(12),
-                                      borderSide: const BorderSide(
-                                        color: AppColors.danger,
-                                        width: 1.5,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              FilledButton(
-                                style: FilledButton.styleFrom(
-                                  minimumSize: const Size(0, 40),
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 14,
-                                    vertical: 8,
-                                  ),
-                                  tapTargetSize:
-                                      MaterialTapTargetSize.shrinkWrap,
-                                  shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(11),
-                                  ),
-                                  textStyle: const TextStyle(
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                                onPressed: () async {
-                                  final url = controller.text.trim();
-                                  if (url.isEmpty) return;
-                                  if (normalizeRepoUrl(url) == null) {
-                                    setSheetState(
-                                      () => inputError =
-                                          'Enter a valid http(s) repository URL.',
-                                    );
-                                    return;
-                                  }
-                                  // addRepository validates and normalizes; report
-                                  // rejection inline inside the sheet so it is not
-                                  // hidden behind the modal or keyboard.
-                                  final added = await _service.addRepository(url);
-                                  if (!ctx.mounted) return;
-                                  if (!added) {
-                                    setSheetState(
-                                      () => inputError =
-                                          'That repository is already added.',
-                                    );
-                                    return;
-                                  }
-                                  inputError = null;
-                                  controller.clear();
-                                  changed = true;
-                                  setSheetState(() {});
-                                },
-                                child: const Text('Add'),
-                              ),
-                            ],
-                          ),
-                          if (inputError != null) ...[
-                            const SizedBox(height: 8),
-                            Text(
-                              inputError!,
-                              style: const TextStyle(
-                                color: AppColors.danger,
-                                fontSize: 12,
-                                fontWeight: FontWeight.w500,
-                              ),
-                            ),
-                          ],
-                          const SizedBox(height: 14),
-                          Flexible(
-                            child: ListView.separated(
-                              shrinkWrap: true,
-                              itemCount: repos.length,
-                              separatorBuilder: (_, _) =>
-                                  const SizedBox(height: 8),
-                              itemBuilder: (_, index) {
-                                final url = repos[index];
-                                final displayName =
-                                    _service.repoDisplayName(url);
-                                final iconUrl = _service.repoIconUrl(url);
-                                final normalized =
-                                    normalizeRepoUrl(url) ?? url.trim();
-                                final extCount =
-                                    _service.repoExtensionCounts[normalized];
-                                final repoError =
-                                    _service.repoLastErrors[normalized];
-                                return Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 12,
-                                    vertical: 10,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: colors.surfaceHigh
-                                        .withValues(alpha: 0.4),
-                                    borderRadius: BorderRadius.circular(12),
-                                  ),
-                                  child: Row(
-                                    children: [
-                                      _RepoLogoAvatar(
-                                        displayName: displayName,
-                                        iconUrl: iconUrl,
-                                      ),
-                                      const SizedBox(width: 12),
-                                      Expanded(
-                                        child: Column(
-                                          crossAxisAlignment:
-                                              CrossAxisAlignment.start,
-                                          children: [
-                                            Text(
-                                              displayName,
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: context
-                                                  .komaText.bodySmallStrong,
-                                            ),
-                                            const SizedBox(height: 2),
-                                            Text(
-                                              url,
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: context.komaText.meta
-                                                  .copyWith(
-                                                color: colors.textMuted,
-                                              ),
-                                            ),
-                                            if (repoError != null) ...[
-                                              const SizedBox(height: 2),
-                                              Text(
-                                                repoError,
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: context.komaText.meta
-                                                    .copyWith(
-                                                  color: AppColors.danger,
-                                                ),
-                                              ),
-                                            ] else if (extCount != null) ...[
-                                              const SizedBox(height: 2),
-                                              Text(
-                                                '$extCount extensions',
-                                                style: context.komaText.meta
-                                                    .copyWith(
-                                                  color: colors.textMuted,
-                                                ),
-                                              ),
-                                            ],
-                                          ],
-                                        ),
-                                      ),
-                                      if (repos.length > 1) ...[
-                                        IconButton(
-                                          icon: Icon(
-                                            Icons.arrow_upward_rounded,
-                                            size: 17,
-                                            color: index == 0
-                                                ? colors.textMuted
-                                                    .withValues(alpha: 0.3)
-                                                : colors.textMuted,
-                                          ),
-                                          tooltip: 'Move up',
-                                          constraints:
-                                              const BoxConstraints.tightFor(
-                                            width: 32,
-                                            height: 32,
-                                          ),
-                                          padding: EdgeInsets.zero,
-                                          onPressed: index == 0
-                                              ? null
-                                              : () async {
-                                                  await _service
-                                                      .reorderRepositories(
-                                                    index,
-                                                    index - 1,
-                                                  );
-                                                  if (!ctx.mounted) return;
-                                                  changed = true;
-                                                  setSheetState(() {});
-                                                },
-                                        ),
-                                        IconButton(
-                                          icon: Icon(
-                                            Icons.arrow_downward_rounded,
-                                            size: 17,
-                                            color: index == repos.length - 1
-                                                ? colors.textMuted
-                                                    .withValues(alpha: 0.3)
-                                                : colors.textMuted,
-                                          ),
-                                          tooltip: 'Move down',
-                                          constraints:
-                                              const BoxConstraints.tightFor(
-                                            width: 32,
-                                            height: 32,
-                                          ),
-                                          padding: EdgeInsets.zero,
-                                          onPressed: index == repos.length - 1
-                                              ? null
-                                              : () async {
-                                                  await _service
-                                                      .reorderRepositories(
-                                                    index,
-                                                    index + 2,
-                                                  );
-                                                  if (!ctx.mounted) return;
-                                                  changed = true;
-                                                  setSheetState(() {});
-                                                },
-                                        ),
-                                      ],
-                                      IconButton(
-                                        icon: Icon(
-                                          Icons.copy_rounded,
-                                          size: 17,
-                                          color: colors.textMuted,
-                                        ),
-                                        tooltip: 'Copy repository URL',
-                                        constraints:
-                                            const BoxConstraints.tightFor(
-                                          width: 32,
-                                          height: 32,
-                                        ),
-                                        padding: EdgeInsets.zero,
-                                        onPressed: () {
-                                          unawaited(
-                                            Clipboard.setData(
-                                              ClipboardData(text: url),
-                                            ),
-                                          );
-                                          ScaffoldMessenger.of(context)
-                                            ..hideCurrentSnackBar()
-                                            ..showSnackBar(
-                                              const SnackBar(
-                                                content: Text(
-                                                  'Copied repository URL',
-                                                ),
-                                                behavior:
-                                                    SnackBarBehavior.floating,
-                                              ),
-                                            );
-                                        },
-                                      ),
-                                      IconButton(
-                                        icon: const Icon(
-                                          Icons.delete_outline_rounded,
-                                          size: 19,
-                                          color: AppColors.danger,
-                                        ),
-                                        tooltip: 'Remove repository',
-                                        constraints:
-                                            const BoxConstraints.tightFor(
-                                          width: 34,
-                                          height: 34,
-                                        ),
-                                        padding: EdgeInsets.zero,
-                                        onPressed: () async {
-                                          final confirmed =
-                                              await showKomaGlassDialog<bool>(
-                                            context: ctx,
-                                            title: 'Remove repository?',
-                                            content: Text(
-                                              'Remove $displayName? Already installed extensions stay installed.',
-                                              style: context.komaText.bodySmall
-                                                  .copyWith(
-                                                color: colors.textMuted,
-                                              ),
-                                            ),
-                                            actions: [
-                                              TextButton(
-                                                onPressed: () =>
-                                                    Navigator.pop(ctx, false),
-                                                child: const Text('Cancel'),
-                                              ),
-                                              FilledButton(
-                                                style: FilledButton.styleFrom(
-                                                  backgroundColor:
-                                                      AppColors.danger,
-                                                  foregroundColor: Colors.white,
-                                                ),
-                                                onPressed: () =>
-                                                    Navigator.pop(ctx, true),
-                                                child: const Text('Remove'),
-                                              ),
-                                            ],
-                                          );
-                                          if (confirmed != true ||
-                                              !ctx.mounted) {
-                                            return;
-                                          }
-                                          await _service.removeRepository(url);
-                                          if (!ctx.mounted) return;
-                                          changed = true;
-                                          setSheetState(() {});
-                                        },
-                                      ),
-                                    ],
-                                  ),
-                                );
-                              },
-                            ),
-                          ),
-                        ],
-                      ),
+  Widget _buildTopBar(KomaColors colors) {
+    if (_isSearching) {
+      return SizedBox(
+        height: kKomaAppBarHeight,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(8, 0, 8, 0),
+          child: Row(
+            children: [
+              IconButton(
+                key: const Key('extensions_search_close_button'),
+                icon: Icon(
+                  Icons.arrow_back_rounded,
+                  size: 24,
+                  color: colors.textPrimary,
+                ),
+                tooltip: 'Close search',
+                onPressed: _exitSearchMode,
+              ),
+              const SizedBox(width: 4),
+              Expanded(
+                child: TextField(
+                  key: const Key('extensions_appbar_search_field'),
+                  controller: _searchController,
+                  focusNode: _searchFocusNode,
+                  autofocus: true,
+                  style: context.komaText.body.copyWith(
+                    color: colors.textPrimary,
+                  ),
+                  cursorColor: colors.primary,
+                  textInputAction: TextInputAction.search,
+                  decoration: InputDecoration(
+                    hintText: 'Search extensions...',
+                    hintStyle: context.komaText.body.copyWith(
+                      color: colors.textMuted,
                     ),
-                  );
-                },
-              );
-            },
-          );
-        },
+                    filled: false,
+                    fillColor: Colors.transparent,
+                    border: InputBorder.none,
+                    enabledBorder: InputBorder.none,
+                    focusedBorder: InputBorder.none,
+                    disabledBorder: InputBorder.none,
+                    errorBorder: InputBorder.none,
+                    focusedErrorBorder: InputBorder.none,
+                    isDense: true,
+                    contentPadding: const EdgeInsets.symmetric(vertical: 10),
+                  ),
+                  onChanged: (value) => setState(() => _searchQuery = value),
+                ),
+              ),
+              if (_searchQuery.isNotEmpty)
+                IconButton(
+                  key: const Key('extensions_search_clear_button'),
+                  icon: Icon(
+                    Icons.close_rounded,
+                    size: 20,
+                    color: colors.textMuted,
+                  ),
+                  tooltip: 'Clear search',
+                  onPressed: () {
+                    _searchController.clear();
+                    setState(() => _searchQuery = '');
+                  },
+                ),
+            ],
+          ),
+        ),
       );
-    } finally {
-      controller.dispose();
     }
 
-    if (changed && mounted) {
-      unawaited(_loadDiscover(forceRefresh: true));
-    }
+    final hasLangFilter = _service.hasActiveLanguageFilter;
+    return AppTopBar(
+      title: 'Extensions',
+      plainBack: true,
+      actions: [
+        IconButton(
+          key: const Key('extensions_search_button'),
+          icon: const Icon(Icons.search_rounded, size: 22),
+          tooltip: 'Search extensions',
+          onPressed: _enterSearchMode,
+        ),
+        IconButton(
+          key: const Key('extensions_filter_button'),
+          tooltip: 'Filter languages',
+          onPressed: _openLanguageFilter,
+          icon: Stack(
+            clipBehavior: Clip.none,
+            children: [
+              const Icon(Icons.filter_list_rounded, size: 22),
+              if (hasLangFilter)
+                Positioned(
+                  right: -2,
+                  top: -2,
+                  child: Container(
+                    width: 7,
+                    height: 7,
+                    decoration: BoxDecoration(
+                      color: colors.primary,
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        PopupMenuButton<String>(
+          key: const Key('extensions_more_menu'),
+          icon: const Icon(Icons.more_vert_rounded, size: 22),
+          tooltip: 'More options',
+          color: colors.surfaceHigh,
+          elevation: 8,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+            side: BorderSide(
+              color: context.komaHairline(
+                Theme.of(context).brightness == Brightness.dark
+                    ? Colors.white.withValues(alpha: 0.12)
+                    : Colors.black.withValues(alpha: 0.08),
+              ),
+            ),
+          ),
+          onSelected: (value) {
+            switch (value) {
+              case 'repos':
+                unawaited(_openExtensionRepos());
+                break;
+              case 'apk':
+                unawaited(_pickAndInstallApk());
+                break;
+              case 'filter':
+                unawaited(_openLanguageFilter());
+                break;
+            }
+          },
+          itemBuilder: (ctx) => [
+            const PopupMenuItem<String>(
+              value: 'repos',
+              child: Row(
+                children: [
+                  Icon(Icons.storefront_outlined, size: 20),
+                  SizedBox(width: 10),
+                  Expanded(child: Text('Manage Repositories')),
+                ],
+              ),
+            ),
+            const PopupMenuItem<String>(
+              value: 'apk',
+              child: Row(
+                children: [
+                  Icon(Icons.file_open_outlined, size: 20),
+                  SizedBox(width: 10),
+                  Expanded(child: Text('Install from .apk')),
+                ],
+              ),
+            ),
+            const PopupMenuItem<String>(
+              value: 'filter',
+              child: Row(
+                children: [
+                  Icon(Icons.translate_rounded, size: 20),
+                  SizedBox(width: 10),
+                  Expanded(child: Text('Filter languages')),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
   }
 
   @override
@@ -729,93 +526,86 @@ class _ExtensionsScreenState extends State<ExtensionsScreen> with SingleTickerPr
     final pendingUpdateCount =
         installed.where((e) => e.hasUpdate && e.apk != null).length;
 
-    return Scaffold(
-      backgroundColor: colors.background,
-      body: SafeArea(
-        child: Column(
-          children: [
-            AppTopBar(
-              title: 'Extensions',
-              plainBack: true,
-              actions: [
-                IconButton(
-                  icon: const Icon(Icons.add_link_rounded, size: 22),
-                  tooltip: 'Manage Repositories',
-                  onPressed: _showManageReposSheet,
-                ),
-                IconButton(
-                  icon: const Icon(Icons.file_open_rounded, size: 20),
-                  tooltip: 'Install .apk from device',
-                  onPressed: _pickAndInstallApk,
-                ),
-              ],
-            ),
-          // Material 3 Secondary Tab Bar
-          Padding(
-            padding: const EdgeInsets.only(top: 4),
-            child: TabBar.secondary(
-              controller: _tabController,
-              dividerColor: context.komaHairline(
-                Colors.white.withValues(alpha: 0.08),
-              ),
-              indicatorColor: colors.primary,
-              indicatorWeight: 2.5,
-              labelColor: colors.textPrimary,
-              unselectedLabelColor: colors.textMuted,
-              labelStyle: KomaText.bodySmallStrong.copyWith(
-                fontWeight: FontWeight.w700,
-              ),
-              unselectedLabelStyle: KomaText.bodySmallStrong,
-              tabs: [
-                Tab(
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text('Installed (${installed.length})'),
-                      if (pendingUpdateCount > 0) ...[
-                        const SizedBox(width: 6),
-                        Container(
-                          key: const Key('extensions_installed_update_badge'),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 6,
-                            vertical: 1.5,
-                          ),
-                          decoration: BoxDecoration(
-                            color: colors.primary.withValues(alpha: 0.18),
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                          child: Text(
-                            '$pendingUpdateCount',
-                            style: TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w700,
-                              color: colors.primary,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ],
+    return PopScope(
+      canPop: !_isSearching,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _isSearching) {
+          _exitSearchMode();
+        }
+      },
+      child: Scaffold(
+        backgroundColor: colors.background,
+        body: SafeArea(
+          child: Column(
+            children: [
+              _buildTopBar(colors),
+              // Material 3 Secondary Tab Bar
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: TabBar.secondary(
+                  controller: _tabController,
+                  dividerColor: context.komaHairline(
+                    Colors.white.withValues(alpha: 0.08),
                   ),
+                  indicatorColor: colors.primary,
+                  indicatorWeight: 2.5,
+                  labelColor: colors.textPrimary,
+                  unselectedLabelColor: colors.textMuted,
+                  labelStyle: KomaText.bodySmallStrong.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
+                  unselectedLabelStyle: KomaText.bodySmallStrong,
+                  tabs: [
+                    Tab(
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text('Installed (${installed.length})'),
+                          if (pendingUpdateCount > 0) ...[
+                            const SizedBox(width: 6),
+                            Container(
+                              key: const Key('extensions_installed_update_badge'),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 1.5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: colors.primary.withValues(alpha: 0.18),
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: Text(
+                                '$pendingUpdateCount',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                  color: colors.primary,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                    const Tab(text: 'Discover'),
+                  ],
                 ),
-                const Tab(text: 'Discover'),
-              ],
-            ),
-          ),
+              ),
 
-          // Tab Content
-          Expanded(
-            child: TabBarView(
-              controller: _tabController,
-              children: [
-                _buildInstalledTab(installed, colors),
-                _buildDiscoverTab(colors),
-              ],
-            ),
+              // Tab Content
+              Expanded(
+                child: TabBarView(
+                  controller: _tabController,
+                  children: [
+                    _buildInstalledTab(installed, colors),
+                    _buildDiscoverTab(colors),
+                  ],
+                ),
+              ),
+            ],
           ),
-        ],
+        ),
       ),
-    ),
-  );
+    );
   }
 
   // ----------------------------------------------------------- Installed Tab
@@ -908,7 +698,7 @@ class _ExtensionsScreenState extends State<ExtensionsScreen> with SingleTickerPr
       );
     }
 
-    final q = _installedSearchQuery.trim().toLowerCase();
+    final q = _searchQuery.trim().toLowerCase();
     final filteredInstalled = q.isEmpty
         ? installed
         : installed.where((ext) {
@@ -986,57 +776,6 @@ class _ExtensionsScreenState extends State<ExtensionsScreen> with SingleTickerPr
                   child: const Text('Uninstall'),
                 ),
               ],
-            ),
-          )
-        else if (installed.length > 3 || _installedSearchQuery.isNotEmpty)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 10, 20, 4),
-            child: Container(
-              height: 42,
-              padding: const EdgeInsets.symmetric(horizontal: 14),
-              decoration: BoxDecoration(
-                color: colors.surface,
-                borderRadius: BorderRadius.circular(22),
-                border: Border.all(
-                  color: colors.surfaceHigh.withValues(alpha: 0.25),
-                ),
-              ),
-              child: Row(
-                children: [
-                  Icon(Icons.search_rounded, size: 18, color: colors.textMuted),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: TextField(
-                      key: const Key('extensions_installed_search_field'),
-                      controller: _installedSearchController,
-                      style: context.komaText.bodySmall,
-                      decoration: InputDecoration(
-                        hintText: 'Filter installed extensions...',
-                        hintStyle: context.komaText.meta,
-                        border: InputBorder.none,
-                        enabledBorder: InputBorder.none,
-                        focusedBorder: InputBorder.none,
-                        isDense: true,
-                        contentPadding: const EdgeInsets.symmetric(vertical: 10),
-                      ),
-                      onChanged: (v) =>
-                          setState(() => _installedSearchQuery = v),
-                    ),
-                  ),
-                  if (_installedSearchQuery.isNotEmpty)
-                    GestureDetector(
-                      onTap: () {
-                        _installedSearchController.clear();
-                        setState(() => _installedSearchQuery = '');
-                      },
-                      child: Icon(
-                        Icons.close_rounded,
-                        size: 16,
-                        color: colors.textMuted,
-                      ),
-                    ),
-                ],
-              ),
             ),
           ),
         Expanded(
@@ -1213,71 +952,7 @@ class _ExtensionsScreenState extends State<ExtensionsScreen> with SingleTickerPr
     return sorted;
   }
 
-  Future<void> _showAllLanguagesSheet(List<String> allLangs) async {
-    await showKomaGlassSheet<void>(
-      context: context,
-      title: 'Filter by language',
-      builder: (sheetCtx) {
-        final colors = sheetCtx.komaColors;
-        return ConstrainedBox(
-          constraints: BoxConstraints(
-            maxHeight: MediaQuery.sizeOf(sheetCtx).height * 0.55,
-          ),
-          child: ListView(
-            shrinkWrap: true,
-            children: [
-              ListTile(
-                title: const Text('All languages'),
-                trailing: _selectedLang == 'all'
-                    ? Icon(Icons.check_rounded, color: colors.primary)
-                    : null,
-                onTap: () {
-                  setState(() => _selectedLang = 'all');
-                  Navigator.of(sheetCtx).pop();
-                },
-              ),
-              for (final code in allLangs)
-                ListTile(
-                  title: Text(_formatLang(code)),
-                  subtitle: Text(code.toUpperCase()),
-                  trailing: _selectedLang == code
-                      ? Icon(Icons.check_rounded, color: colors.primary)
-                      : null,
-                  onTap: () {
-                    setState(() => _selectedLang = code);
-                    Navigator.of(sheetCtx).pop();
-                  },
-                ),
-            ],
-          ),
-        );
-      },
-    );
-  }
-
-  static String _formatLang(String lang) {
-    if (lang.isEmpty || lang.toLowerCase() == 'all') return 'All';
-    if (lang.toLowerCase() == 'multi') return 'Multi';
-    switch (lang.toLowerCase()) {
-      case 'en': return 'English';
-      case 'es': return 'Spanish';
-      case 'pt': case 'pt-br': return 'Portuguese';
-      case 'fr': return 'French';
-      case 'ja': return 'Japanese';
-      case 'zh': case 'zh-hans': case 'zh-hant': return 'Chinese';
-      case 'ko': return 'Korean';
-      case 'id': return 'Indonesian';
-      case 'ru': return 'Russian';
-      case 'it': return 'Italian';
-      case 'de': return 'German';
-      case 'vi': return 'Vietnamese';
-      case 'tr': return 'Turkish';
-      case 'ar': return 'Arabic';
-      case 'th': return 'Thai';
-      case 'pl': return 'Polish';
-      default: return lang.toUpperCase();
-    }
-  }
+  static String _formatLang(String lang) => formatExtensionLanguageName(lang);
 
   Widget _buildInstalledCard(MihonExtension ext, KomaColors colors) {
     final progressListenable = _service.downloadProgressFor(ext.pkg);
@@ -1555,19 +1230,12 @@ class _ExtensionsScreenState extends State<ExtensionsScreen> with SingleTickerPr
       // Enforce NSFW gate even when searching so 18+ extensions never leak
       // while "Show NSFW" is disabled.
       if (!_service.showNsfw && ext.isNsfw) return false;
-      if (_selectedLang != 'all') {
-        final extLang = ext.lang.toLowerCase();
-        final matchesExt = extLang == _selectedLang || extLang == 'all' || extLang == 'multi' || extLang.isEmpty;
-        final matchesSource = ext.sources.any((s) {
-          final sLang = s.lang.toLowerCase();
-          return sLang == _selectedLang || sLang == 'all' || sLang == 'multi' || sLang.isEmpty;
-        });
-        if (query.isEmpty && !matchesExt && !matchesSource) return false;
-      }
+      if (!_service.isExtensionLanguageEnabled(ext)) return false;
       if (query.isNotEmpty) {
         final nameMatch = ext.displayName.toLowerCase().contains(query);
         final pkgMatch = ext.pkg.toLowerCase().contains(query);
-        final sourceMatch = ext.sources.any((s) => s.name.toLowerCase().contains(query));
+        final sourceMatch =
+            ext.sources.any((s) => s.name.toLowerCase().contains(query));
         if (!nameMatch && !pkgMatch && !sourceMatch) return false;
       }
       return true;
@@ -1576,13 +1244,6 @@ class _ExtensionsScreenState extends State<ExtensionsScreen> with SingleTickerPr
     final installedByPkg = <String, MihonExtension>{
       for (final e in _service.installed) e.pkg: e,
     };
-    final allLangs = _allDiscoverLanguages();
-    final topLangs = allLangs.take(12).toList();
-    if (_selectedLang != 'all' &&
-        !topLangs.contains(_selectedLang) &&
-        allLangs.contains(_selectedLang)) {
-      topLangs.insert(0, _selectedLang);
-    }
 
     final pendingUpdates = _service.installed
         .where((e) => e.hasUpdate && e.apk != null)
@@ -1597,112 +1258,6 @@ class _ExtensionsScreenState extends State<ExtensionsScreen> with SingleTickerPr
             colors,
             margin: const EdgeInsets.fromLTRB(20, 10, 20, 0),
           ),
-        // Search & Language Chips
-        Padding(
-          padding: const EdgeInsets.fromLTRB(20, 14, 20, 0),
-          child: Column(
-            children: [
-              Container(
-                height: 46,
-                padding: const EdgeInsets.symmetric(horizontal: 14),
-                decoration: BoxDecoration(
-                  color: colors.surface,
-                  borderRadius: BorderRadius.circular(24),
-                  border: Border.all(
-                    color: colors.surfaceHigh.withValues(alpha: 0.25),
-                  ),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.08),
-                      blurRadius: 10,
-                      offset: const Offset(0, 3),
-                    ),
-                  ],
-                ),
-                child: Row(
-                  children: [
-                    Icon(
-                      Icons.search_rounded,
-                      size: 20,
-                      color: colors.textMuted,
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: TextField(
-                        controller: _searchController,
-                        style: context.komaText.body,
-                        decoration: InputDecoration(
-                          hintText: 'Search community extensions...',
-                          hintStyle: context.komaText.bodySmall,
-                          border: InputBorder.none,
-                          enabledBorder: InputBorder.none,
-                          focusedBorder: InputBorder.none,
-                          disabledBorder: InputBorder.none,
-                          errorBorder: InputBorder.none,
-                          contentPadding: const EdgeInsets.symmetric(vertical: 12),
-                          isDense: true,
-                        ),
-                        onChanged: (text) => setState(() => _searchQuery = text),
-                      ),
-                    ),
-                    if (_searchQuery.isNotEmpty)
-                      GestureDetector(
-                        onTap: () {
-                          _searchController.clear();
-                          setState(() => _searchQuery = '');
-                        },
-                        child: Icon(Icons.close_rounded, size: 18, color: colors.textMuted),
-                      ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 10),
-              SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
-                  children: [
-                    _buildLangChip('all', 'All', colors),
-                    for (final code in topLangs) ...[
-                      const SizedBox(width: 8),
-                      _buildLangChip(code, _formatLang(code), colors),
-                    ],
-                    if (allLangs.length > 12) ...[
-                      const SizedBox(width: 8),
-                      PressableScale(
-                        onTap: () => _showAllLanguagesSheet(allLangs),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 5,
-                          ),
-                          decoration: BoxDecoration(
-                            color: colors.surface.withValues(alpha: 0.8),
-                            borderRadius: BorderRadius.circular(10),
-                            border: Border.all(
-                              color: colors.surfaceHigh.withValues(alpha: 0.25),
-                            ),
-                          ),
-                          child: Text(
-                            'More…',
-                            style: TextStyle(
-                              fontSize: KomaText.sizeLabel,
-                              fontWeight: FontWeight.w500,
-                              color: colors.textMuted,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
-                    const SizedBox(width: 8),
-                    _buildNsfwChip(colors),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
-
-        const SizedBox(height: 12),
 
         Expanded(
           child: RefreshIndicator(
@@ -1711,18 +1266,40 @@ class _ExtensionsScreenState extends State<ExtensionsScreen> with SingleTickerPr
                 ? ListView(
                     physics: const AlwaysScrollableScrollPhysics(),
                     children: [
-                      const SizedBox(height: 120),
+                      const SizedBox(height: 110),
                       Center(
-                        child: Text(
-                          query.isEmpty ? 'No extensions found' : 'No extensions match "$query"',
-                          style: context.komaText.bodySmall,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 28),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                query.isNotEmpty
+                                    ? 'No extensions match "$query"'
+                                    : (_discoverList.isNotEmpty &&
+                                            _service.hasActiveLanguageFilter
+                                        ? 'No extensions match your enabled languages'
+                                        : 'No extensions found'),
+                                textAlign: TextAlign.center,
+                                style: context.komaText.bodySmall,
+                              ),
+                              if (_discoverList.isNotEmpty &&
+                                  _service.hasActiveLanguageFilter) ...[
+                                const SizedBox(height: 12),
+                                OutlinedButton(
+                                  onPressed: _openLanguageFilter,
+                                  child: const Text('Filter languages'),
+                                ),
+                              ],
+                            ],
+                          ),
                         ),
                       ),
                     ],
                   )
                 : ListView.separated(
                     physics: const AlwaysScrollableScrollPhysics(),
-                    padding: const EdgeInsets.fromLTRB(20, 4, 20, 32),
+                    padding: const EdgeInsets.fromLTRB(20, 12, 20, 32),
                     itemCount: filtered.length,
                     separatorBuilder: (_, _) => const SizedBox(height: 10),
                   itemBuilder: (context, index) {
@@ -2091,79 +1668,6 @@ class _ExtensionsScreenState extends State<ExtensionsScreen> with SingleTickerPr
     }
   }
 
-  Widget _buildLangChip(String key, String label, KomaColors colors) {
-    final isSelected = _selectedLang == key;
-    return PressableScale(
-      onTap: () {
-        unawaited(HapticFeedback.selectionClick());
-        setState(() => _selectedLang = key);
-      },
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
-        decoration: BoxDecoration(
-          color: isSelected ? colors.primary : colors.surface.withValues(alpha: 0.8),
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(
-            color: isSelected ? colors.primary : colors.surfaceHigh.withValues(alpha: 0.25),
-          ),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            fontSize: KomaText.sizeLabel,
-            fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
-            color: isSelected ? Colors.white : colors.textMuted,
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildNsfwChip(KomaColors colors) {
-    final active = _service.showNsfw;
-    const warningColor = AppColors.danger;
-    return PressableScale(
-      onTap: () {
-        unawaited(HapticFeedback.selectionClick());
-        _service.setShowNsfw(!active);
-      },
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
-        decoration: BoxDecoration(
-          color: active
-              ? warningColor.withValues(alpha: 0.18)
-              : colors.surface.withValues(alpha: 0.8),
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(
-            color: active
-                ? warningColor.withValues(alpha: 0.55)
-                : colors.surfaceHigh.withValues(alpha: 0.25),
-            width: active ? 1.2 : 1,
-          ),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              Icons.explicit_rounded,
-              size: 14,
-              color: active ? warningColor : colors.textMuted,
-            ),
-            const SizedBox(width: 4),
-            Text(
-              '18+',
-              style: TextStyle(
-                fontSize: KomaText.sizeLabel,
-                fontWeight: active ? FontWeight.w700 : FontWeight.w500,
-                color: active ? warningColor : colors.textMuted,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
   Widget? _buildWarningBadge(MihonExtension ext, KomaColors colors) {
     if (!ext.isNsfw && !ext.isMixed) return null;
     final isMixed = ext.isMixed;
@@ -2236,82 +1740,5 @@ class _ExtensionsScreenState extends State<ExtensionsScreen> with SingleTickerPr
     if (bytes < 1024) return '$bytes B';
     if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
     return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
-  }
-}
-
-/// Repository logo/avatar shown on rows inside the Extension Repositories
-/// sheet. Loads the resolved repository icon (explicit `repo.json` icon,
-/// GitHub owner avatar, or site favicon) and falls back to a neutral
-/// monochrome monogram.
-class _RepoLogoAvatar extends StatelessWidget {
-  const _RepoLogoAvatar({
-    required this.displayName,
-    required this.iconUrl,
-  });
-
-  final String displayName;
-  final String? iconUrl;
-
-  static String _initialFor(String name) {
-    final trimmed = name.trim();
-    if (trimmed.isEmpty) return '';
-    for (final rune in trimmed.runes) {
-      final ch = String.fromCharCode(rune);
-      if (RegExp(r'[A-Za-z0-9]').hasMatch(ch)) {
-        return ch.toUpperCase();
-      }
-    }
-    return trimmed.substring(0, 1).toUpperCase();
-  }
-
-  Widget _buildMonogramContent(KomaColors colors) {
-    final initial = _initialFor(displayName);
-    return Center(
-      child: initial.isNotEmpty
-          ? Text(
-              initial,
-              style: TextStyle(
-                color: colors.textPrimary,
-                fontSize: 15,
-                fontWeight: FontWeight.w700,
-              ),
-            )
-          : Icon(
-              Icons.extension_outlined,
-              size: 18,
-              color: colors.textMuted,
-            ),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.komaColors;
-    final url = iconUrl?.trim();
-    return Container(
-      width: 36,
-      height: 36,
-      decoration: BoxDecoration(
-        color: colors.surfaceHigh,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(
-          color: colors.textMuted.withValues(alpha: 0.16),
-        ),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: (url == null || url.isEmpty)
-          ? _buildMonogramContent(colors)
-          : CachedNetworkImage(
-              imageUrl: url,
-              cacheManager: KomaImageCaches.icons,
-              width: 36,
-              height: 36,
-              fit: BoxFit.cover,
-              memCacheWidth: 96,
-              memCacheHeight: 96,
-              placeholder: (_, _) => _buildMonogramContent(colors),
-              errorWidget: (_, _, _) => _buildMonogramContent(colors),
-            ),
-    );
   }
 }

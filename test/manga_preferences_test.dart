@@ -421,6 +421,31 @@ void main() {
       );
       expect(inferEntryFormat(e), 'manhua');
     });
+
+    test('hiding Boys Love / Girls Love also hides common BL/GL aliases across sources', () {
+      for (final tag in const ['Boys\' Love', 'BL', 'Yaoi', 'Shounen Ai', 'Shonen Ai']) {
+        expect(
+          isEntryVisible(
+            entry(genres: ['Romance', tag]),
+            hiddenTypes: const {},
+            hiddenGenres: {'boyslove'},
+          ),
+          isFalse,
+          reason: '$tag should be hidden when Boys\' Love is disabled',
+        );
+      }
+      for (final tag in const ['Girls\' Love', 'GL', 'Yuri', 'Shoujo Ai', 'Shojo Ai']) {
+        expect(
+          isEntryVisible(
+            entry(genres: ['Romance', tag]),
+            hiddenTypes: const {},
+            hiddenGenres: {'girlslove'},
+          ),
+          isFalse,
+          reason: '$tag should be hidden when Girls\' Love is disabled',
+        );
+      }
+    });
   });
 
   group('splitGenreTags', () {

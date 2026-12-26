@@ -36,7 +36,6 @@ import '../search/unified_feed_controller.dart';
 import '../search/unified_feed_view.dart';
 import '../updates/updates_screen.dart';
 import 'catalog_list_screen.dart';
-import '../../widgets/glow_button.dart';
 import '../../widgets/home_source_switcher_pill.dart';
 import '../../widgets/app_update_dialog.dart';
 import '../../widgets/koma_mark.dart';
@@ -1775,12 +1774,10 @@ class _ErrorPanel extends StatelessWidget {
                     style: context.komaText.bodySmall,
                   ),
                   const SizedBox(height: 22),
-                  GlowButton(
-                    label: 'Try again',
-                    icon: Icons.refresh_rounded,
-                    // Compact pill to match the library empty state.
-                    expanded: false,
+                  FilledButton.icon(
                     onPressed: onRetry,
+                    icon: const Icon(Icons.refresh_rounded, size: 18),
+                    label: const Text('Try again'),
                   ),
                 ],
               ),

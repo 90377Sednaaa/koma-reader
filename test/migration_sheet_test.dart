@@ -465,4 +465,94 @@ void main() {
     expect(find.textContaining('Cloudflare'), findsOneWidget);
     expect(find.text('Solve challenge'), findsOneWidget);
   });
+
+  testWidgets(
+      'MigrationSheet still shows Confirm Migration when origin source chapters fail',
+      (tester) async {
+    final brokenOrigin = _BrokenChaptersSource(
+      id: 'source_broken',
+      name: 'BrokenSource',
+    );
+    final workingTarget = _FakeSource(
+      id: 'source_alpha',
+      name: 'SourceAlpha',
+      results: const [
+        SourceEntry(
+          sourceId: 'source_alpha',
+          key: '01J76XY',
+          title: 'Working Target Title',
+          coverUrl: '',
+        ),
+      ],
+    );
+
+    final catalog = CatalogProvider(
+      chapterSources: [brokenOrigin, workingTarget],
+    );
+    final bookmarks = BookmarkProvider(
+      uid: 'u1',
+      store: _FakeFirestoreService(),
+      localProgress: _FakeLocalProgressStore(),
+    );
+
+    const origin = SourceEntry(
+      sourceId: 'source_broken',
+      key: 'bk_1',
+      title: 'Working Title',
+      coverUrl: '',
+    );
+
+    Bookmark? migrated;
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider.value(value: catalog),
+          ChangeNotifierProvider.value(value: bookmarks),
+        ],
+        child: MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (ctx) => TextButton(
+                onPressed: () => showMigrationSheet(
+                  context: ctx,
+                  originEntry: origin,
+                  onMigrated: (b, _) => migrated = b,
+                ),
+                child: const Text('Open Migration'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('Open Migration'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('SourceAlpha'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+
+    await tester.tap(find.text('Working Target Title'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+
+    expect(find.text('Confirm Migration'), findsOneWidget);
+
+    await tester.tap(find.text('Confirm Migration'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+
+    expect(migrated, isNotNull);
+    expect(migrated!.sourceId, 'source_alpha');
+  });
+}
+
+class _BrokenChaptersSource extends _FakeSource {
+  _BrokenChaptersSource({required super.id, required super.name});
+
+  @override
+  Future<List<Chapter>> chapters(SourceEntry entry) async {
+    throw Exception('IOException: origin source broken');
+  }
 }

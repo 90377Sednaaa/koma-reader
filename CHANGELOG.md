@@ -4,6 +4,23 @@ All notable user-facing changes to Koma are documented in this file.
 
 ## [Unreleased]
 
+## [1.1.4] - 2026-12-26
+
+### Added
+- **Dedicated Extension Store & Language Filter pages:** Added **Settings → Extension store** to manage extension repository links and a full-page **Enabled languages** screen (accessible from **Extensions → Filter** and **Settings → Enabled languages**) with switches for **All languages**, **Multi**, **English**, and all available source languages.
+- **Profile → Help shortcut:** Added a **Help** button in **Profile** that opens the Koma troubleshooting guide in your default browser.
+
+### Improved
+- **Extensions screen redesign & clean borderless app-bar search:** Removed in-tab search boxes and the Discover language chip bar in favor of a 3-icon app bar (**Search**, **Filter**, and **3-dot menu** with **Manage Repositories**, **Install from .apk**, and **Filter languages**), and made app-bar search inputs across **Extensions**, **Settings Search**, and **Reading History** clean and borderless without active focus outlines.
+- **Migration Queue & Migrate Source UX:** Improved spacing and pill alignment in **Migration Queue** (moving match badges to the top row with cleaner flat action buttons) and redesigned the **Migrate Source** bottom sheet for better readability.
+- **Title Details polish & typography scale:** Eliminated post-load flashing on Title Details, restored author/synopsis loading skeletons, defaulted missing authors to `Unknown`, capped genre chips to two rows with an expandable **More** chip, and refined app-wide button and text sizing and font weights.
+- **Comic Preferences, Feeds & Suggestions:** Renamed **Manga Preferences** to **Comic Preferences** with expanded Boys' Love / Girls' Love tag aliases and auto-paginating unified Feed rails so filtered feeds stay evenly populated; hardened bidirectional Romaji ↔ English suggestion matching (even with AniList Metadata off) and improved the source-not-found recovery UI.
+
+### Fixed
+- **Missing Migrate confirmation button:** Fixed a bug in **Migrate Source** where picking a matching comic did not show a **Migrate** button to confirm and complete the migration.
+- **Enabled Languages filtering:** Added a persistent **Multi** toggle and wired **Enabled languages** reactively across **Extensions → Discover**, **Global Search**, and **Migrate Source**.
+- **Mihon extension & deep-link stability:** Guarded null-object exceptions in `MihonExtensionManager` and `UncaughtExceptionInterceptor` and tightened deep-link manifest handling.
+
 ## [1.1.3] - 2026-12-25
 
 ### Added

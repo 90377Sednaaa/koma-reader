@@ -14,6 +14,7 @@ class MihonPreferencesSnapshot {
     required this.incognitoExtensions,
     required this.disabledSources,
     required this.enabledLanguages,
+    this.multiLanguageEnabled = true,
     required this.repoSourcesByPkg,
     required this.signaturesByPkg,
     this.repoMetadataByUrl = const {},
@@ -27,6 +28,7 @@ class MihonPreferencesSnapshot {
   final Set<String> incognitoExtensions;
   final Set<String> disabledSources;
   final Set<String> enabledLanguages;
+  final bool multiLanguageEnabled;
   final Map<String, List<MihonSourceInfo>> repoSourcesByPkg;
   final Map<String, String> signaturesByPkg;
   final Map<String, MihonRepoMetadata> repoMetadataByUrl;
@@ -47,6 +49,8 @@ class MihonPreferences {
       'koma_disabled_extension_sources';
   static const String enabledLanguagesPrefKey =
       'koma_enabled_extension_languages';
+  static const String multiLanguageEnabledPrefKey =
+      'koma_multi_language_enabled';
   static const String pkgSourcesCachePrefKey = 'mihon_pkg_sources_cache';
   static const String pkgSignaturesCachePrefKey = 'mihon_pkg_signatures';
   static const String repoMetadataCachePrefKey = 'mihon_repo_metadata_v1';
@@ -67,6 +71,8 @@ class MihonPreferences {
     final savedIncognito = prefs.getStringList(incognitoExtensionsPrefKey);
     final savedDisabled = prefs.getStringList(disabledSourcesPrefKey);
     final savedEnabledLanguages = prefs.getStringList(enabledLanguagesPrefKey);
+    final multiLanguageEnabled =
+        prefs.getBool(multiLanguageEnabledPrefKey) ?? true;
 
     final repoSourcesByPkg = <String, List<MihonSourceInfo>>{};
     final cachedSourcesJson = prefs.getString(pkgSourcesCachePrefKey);
@@ -156,6 +162,7 @@ class MihonPreferences {
               .where((l) => l.isNotEmpty)
               .toSet() ??
           <String>{},
+      multiLanguageEnabled: multiLanguageEnabled,
       repoSourcesByPkg: repoSourcesByPkg,
       signaturesByPkg: signaturesByPkg,
       repoMetadataByUrl: repoMetadataByUrl,
@@ -181,6 +188,11 @@ class MihonPreferences {
   Future<void> setEnabledLanguages(Set<String> languages) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setStringList(enabledLanguagesPrefKey, languages.toList());
+  }
+
+  Future<void> setMultiLanguageEnabled(bool value) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(multiLanguageEnabledPrefKey, value);
   }
 
   Future<void> setShowNsfw(bool value) async {

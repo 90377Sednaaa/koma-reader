@@ -24,53 +24,32 @@ class GlowButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.komaColors;
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: busy ? null : onPressed,
-        borderRadius: BorderRadius.circular(28),
-        child: Ink(
-          height: 52,
-          padding: const EdgeInsets.symmetric(horizontal: 24),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(28),
-            gradient: LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: [
-                Color.lerp(colors.primary, Colors.white, 0.15)!,
-                colors.primary,
-                Color.lerp(colors.primary, Colors.black, 0.20)!,
+    final button = FilledButton(
+      onPressed: busy ? null : onPressed,
+      style: FilledButton.styleFrom(
+        backgroundColor: colors.primary,
+        foregroundColor: colors.onPrimary,
+        minimumSize: Size(expanded ? double.infinity : 0, 48),
+        padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 12),
+        shape: const StadiumBorder(),
+      ),
+      child: busy
+          ? KomaMorphingLoader(size: 18, color: colors.onPrimary)
+          : Row(
+              mainAxisSize: expanded ? MainAxisSize.max : MainAxisSize.min,
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                if (icon != null) ...[
+                  Icon(icon, size: 18, color: colors.onPrimary),
+                  const SizedBox(width: 8),
+                ],
+                Text(
+                  label,
+                  style: KomaText.button.copyWith(color: colors.onPrimary),
+                ),
               ],
             ),
-          ),
-          child: Center(
-            // widthFactor 1 keeps the compact variant hugging its content;
-            // without it Center expands to the full available width.
-            widthFactor: expanded ? null : 1,
-            child: busy
-                ? KomaMorphingLoader(size: 20, color: colors.onPrimary)
-                : Row(
-                    mainAxisSize:
-                        expanded ? MainAxisSize.max : MainAxisSize.min,
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      if (icon != null) ...[
-                        Icon(icon, size: 19, color: colors.onPrimary),
-                        const SizedBox(width: 8),
-                      ],
-                      Text(
-                        label,
-                        style: KomaText.button.copyWith(
-                          letterSpacing: 0.2,
-                          color: colors.onPrimary,
-                        ),
-                      ),
-                    ],
-                  ),
-          ),
-        ),
-      ),
     );
+    return expanded ? SizedBox(width: double.infinity, child: button) : button;
   }
 }

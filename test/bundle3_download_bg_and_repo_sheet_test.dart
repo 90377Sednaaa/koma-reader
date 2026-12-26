@@ -481,7 +481,9 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        await tester.tap(find.byTooltip('Manage Repositories'));
+        await tester.tap(find.byKey(const Key('extensions_more_menu')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Manage Repositories'));
         await tester.pumpAndSettle();
 
         expect(find.text('Extension Repositories'), findsOneWidget);

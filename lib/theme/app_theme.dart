@@ -686,7 +686,11 @@ class AppTheme {
         foregroundColor: c.onPrimary,
       ),
       textButtonTheme: TextButtonThemeData(
-        style: TextButton.styleFrom(foregroundColor: c.primary),
+        style: TextButton.styleFrom(
+          foregroundColor: c.primary,
+          textStyle: KomaText.button,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        ),
       ),
       tabBarTheme: TabBarThemeData(
         labelColor: c.primary,
@@ -837,8 +841,9 @@ class AppTheme {
         style: (base.filledButtonTheme.style ?? const ButtonStyle()).copyWith(
           backgroundColor: WidgetStatePropertyAll(c.primary),
           foregroundColor: WidgetStatePropertyAll(filledForeground),
+          minimumSize: const WidgetStatePropertyAll(Size(64, 44)),
           padding: const WidgetStatePropertyAll(
-            EdgeInsets.symmetric(vertical: 16, horizontal: 24),
+            EdgeInsets.symmetric(vertical: 12, horizontal: 20),
           ),
           shape: const WidgetStatePropertyAll(StadiumBorder()),
           textStyle: const WidgetStatePropertyAll(KomaText.button),
@@ -847,16 +852,20 @@ class AppTheme {
       outlinedButtonTheme: OutlinedButtonThemeData(
         style: (base.outlinedButtonTheme.style ?? const ButtonStyle()).copyWith(
           foregroundColor: WidgetStatePropertyAll(c.textPrimary),
+          minimumSize: const WidgetStatePropertyAll(Size(64, 44)),
           side: WidgetStatePropertyAll(
-            BorderSide(color: c.textMuted, width: 1.5),
+            BorderSide(
+              color: isLight
+                  ? lightHairline
+                  : Colors.white.withValues(alpha: 0.16),
+              width: 1.2,
+            ),
           ),
           padding: const WidgetStatePropertyAll(
-            EdgeInsets.symmetric(vertical: 16, horizontal: 24),
+            EdgeInsets.symmetric(vertical: 12, horizontal: 20),
           ),
           shape: const WidgetStatePropertyAll(StadiumBorder()),
-          textStyle: WidgetStatePropertyAll(
-            KomaText.button.copyWith(fontWeight: FontWeight.w600),
-          ),
+          textStyle: const WidgetStatePropertyAll(KomaText.button),
         ),
       ),
     );

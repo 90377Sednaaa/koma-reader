@@ -341,6 +341,36 @@ bool _pairIn(List<String> words, String first, String second) {
   return false;
 }
 
+const Map<String, Set<String>> _kGenreFilterAliases = <String, Set<String>>{
+  'boyslove': {'boyslove', 'bl', 'yaoi', 'shounenai', 'shonenai'},
+  'bl': {'boyslove', 'bl', 'yaoi', 'shounenai', 'shonenai'},
+  'yaoi': {'boyslove', 'bl', 'yaoi', 'shounenai', 'shonenai'},
+  'shounenai': {'boyslove', 'bl', 'yaoi', 'shounenai', 'shonenai'},
+  'shonenai': {'boyslove', 'bl', 'yaoi', 'shounenai', 'shonenai'},
+  'girlslove': {'girlslove', 'gl', 'yuri', 'shoujoai', 'shojoai'},
+  'gl': {'girlslove', 'gl', 'yuri', 'shoujoai', 'shojoai'},
+  'yuri': {'girlslove', 'gl', 'yuri', 'shoujoai', 'shojoai'},
+  'shoujoai': {'girlslove', 'gl', 'yuri', 'shoujoai', 'shojoai'},
+  'shojoai': {'girlslove', 'gl', 'yuri', 'shoujoai', 'shojoai'},
+};
+
+/// Expands normalized hidden genre keys with common cross-source aliases
+/// (e.g. hiding `Boys' Love` also hides `BL`, `Yaoi`, and `Shounen Ai`;
+/// hiding `Girls' Love` also hides `GL`, `Yuri`, and `Shoujo Ai`).
+Set<String> expandHiddenGenreKeys(Iterable<String> hiddenGenres) {
+  final expanded = <String>{};
+  for (final raw in hiddenGenres) {
+    final key = MangaPreferencesStore.normalizeGenreKey(raw);
+    if (key.isEmpty) continue;
+    expanded.add(key);
+    final aliases = _kGenreFilterAliases[key];
+    if (aliases != null) {
+      expanded.addAll(aliases);
+    }
+  }
+  return expanded;
+}
+
 const Set<String> _kNsfwGenreKeys = <String>{
   'hentai',
   'erotica',
@@ -429,16 +459,16 @@ bool isEntryVisible(
     }
   }
 
-  // 4. Hidden genres check across both SourceEntry and cached AniList genres.
+  // 4. Hidden genres check across both SourceEntry and cached AniList genres
+  // (expanding BL/GL aliases so Yaoi/Shounen Ai/BL and Yuri/Shoujo Ai/GL stay
+  // filtered consistently across extensions).
   if (hiddenGenres.isNotEmpty) {
     final tags = [
       for (final raw in entry.genres) ...splitGenreTags(raw),
       if (meta != null)
         for (final raw in meta.genres) ...splitGenreTags(raw),
     ];
-    final normalized = hiddenGenres
-        .map(MangaPreferencesStore.normalizeGenreKey)
-        .toSet();
+    final normalized = expandHiddenGenreKeys(hiddenGenres);
     for (final genre in tags) {
       if (normalized.contains(MangaPreferencesStore.normalizeGenreKey(genre))) {
         return false;

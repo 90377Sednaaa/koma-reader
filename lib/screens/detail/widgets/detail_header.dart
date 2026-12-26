@@ -252,43 +252,256 @@ class _TitleBlockState extends State<_TitleBlock> {
   }
 }
 
-class _MetaChips extends StatelessWidget {
+class _MetaChips extends StatefulWidget {
   const _MetaChips({required this.manga});
 
   final Manga manga;
 
   @override
-  Widget build(BuildContext context) {
-    if (manga.genres.isEmpty) return const SizedBox.shrink();
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 14, 20, 0),
-      child: Wrap(
-        key: const ValueKey('detail_genre_chips'),
-        spacing: 6,
-        runSpacing: 6,
-        children: [
-          for (var i = 0; i < manga.genres.length; i++)
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-              decoration: BoxDecoration(
-                color: context.komaColors.surface,
-                borderRadius: BorderRadius.circular(20),
-                border: Border.all(
-                  color: context.komaHairline(
-                    Colors.white.withValues(alpha: 0.06),
-                  ),
-                ),
-              ),
-              child: Text(
-                manga.genres[i],
+  State<_MetaChips> createState() => _MetaChipsState();
+}
+
+class _MetaChipsState extends State<_MetaChips> {
+  static const double _spacing = 6;
+  static const double _runSpacing = 6;
+  static const double _chipHorizontalPadding = 20; // 10 left + 10 right
+  static const double _chipBorderWidth = 2; // 1 left + 1 right
+  static const int _maxCollapsedRows = 2;
+
+  bool _expanded = false;
+
+  static bool _sameGenres(List<String> a, List<String> b) {
+    if (identical(a, b)) return true;
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
+
+  @override
+  void didUpdateWidget(covariant _MetaChips oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!_sameGenres(oldWidget.manga.genres, widget.manga.genres)) {
+      _expanded = false;
+    }
+  }
+
+  double _measureChipWidth(
+    String text,
+    TextStyle style,
+    TextDirection direction,
+    TextScaler scaler, {
+    double extraWidth = 0,
+  }) {
+    final tp = TextPainter(
+      text: TextSpan(text: text, style: style),
+      textDirection: direction,
+      textScaler: scaler,
+      maxLines: 1,
+    )..layout();
+    return tp.width + _chipHorizontalPadding + _chipBorderWidth + extraWidth;
+  }
+
+  /// Computes how many genre chips fit cleanly within [_maxCollapsedRows] rows
+  /// while leaving room on row 2 for the `[More]` chip whenever any genres
+  /// would spill onto row 3+.
+  int _visibleCountForTwoRows({
+    required List<String> genres,
+    required double maxWidth,
+    required TextStyle labelStyle,
+    required TextDirection direction,
+    required TextScaler scaler,
+  }) {
+    if (genres.isEmpty || maxWidth <= 0) return genres.length;
+    final widths = [
+      for (final g in genres)
+        _measureChipWidth(g, labelStyle, direction, scaler),
+    ];
+
+    // Simulate placement without a "More" chip first to see if everything fits
+    // within 2 rows naturally.
+    var row = 1;
+    var rowWidth = 0.0;
+    var fitsNaturally = true;
+    for (final w in widths) {
+      final needed = rowWidth == 0 ? w : _spacing + w;
+      if (rowWidth > 0 && rowWidth + needed > maxWidth) {
+        row++;
+        rowWidth = w;
+        if (row > _maxCollapsedRows) {
+          fitsNaturally = false;
+          break;
+        }
+      } else {
+        rowWidth += needed;
+      }
+    }
+    if (fitsNaturally) return genres.length;
+
+    // Reserve space for the "More" chip (label + small chevron) at the end of
+    // row 2 so the collapsed wrap never exceeds 2 rows.
+    final moreWidth = _measureChipWidth(
+      'More',
+      labelStyle.copyWith(fontWeight: FontWeight.w600),
+      direction,
+      scaler,
+      extraWidth: 20,
+    );
+
+    row = 1;
+    rowWidth = 0.0;
+    var visible = 0;
+    for (var i = 0; i < widths.length; i++) {
+      final w = widths[i];
+      if (row == 1) {
+        final needed = rowWidth == 0 ? w : _spacing + w;
+        if (rowWidth > 0 && rowWidth + needed > maxWidth) {
+          row = 2;
+          rowWidth = 0.0;
+        } else {
+          rowWidth += needed;
+          visible++;
+          continue;
+        }
+      }
+      // On row 2: this chip can stay only if the "More" chip still fits beside it.
+      final neededWithMore = rowWidth == 0
+          ? w + _spacing + moreWidth
+          : _spacing + w + _spacing + moreWidth;
+      if (rowWidth + neededWithMore <= maxWidth) {
+        rowWidth += (rowWidth == 0 ? w : _spacing + w);
+        visible++;
+      } else {
+        break;
+      }
+    }
+    return visible.clamp(1, genres.length - 1);
+  }
+
+  Widget _buildGenreChip(BuildContext context, String label) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      decoration: BoxDecoration(
+        color: context.komaColors.surface,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(
+          color: context.komaHairline(
+            Colors.white.withValues(alpha: 0.06),
+          ),
+        ),
+      ),
+      child: Text(
+        label,
+        maxLines: 1,
+        softWrap: false,
+        style: context.komaText.label.copyWith(
+          fontWeight: FontWeight.w500,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildToggleChip(
+    BuildContext context, {
+    required String label,
+    required IconData icon,
+    required VoidCallback onTap,
+  }) {
+    final colors = context.komaColors;
+    return Material(
+      color: colors.primary.withValues(alpha: 0.14),
+      shape: StadiumBorder(
+        side: BorderSide(
+          color: colors.primary.withValues(alpha: 0.32),
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        key: Key(
+          _expanded ? 'detail_genre_less_chip' : 'detail_genre_more_chip',
+        ),
+        onTap: () {
+          unawaited(HapticFeedback.selectionClick());
+          onTap();
+        },
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                label,
                 maxLines: 1,
                 softWrap: false,
                 style: context.komaText.label.copyWith(
+                  color: colors.primary,
                   fontWeight: FontWeight.w600,
                 ),
               ),
-            ),
-        ],
+              const SizedBox(width: 2),
+              Icon(icon, size: 14, color: colors.primary),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final genres = widget.manga.genres;
+    if (genres.isEmpty) return const SizedBox.shrink();
+    final labelStyle = context.komaText.label.copyWith(
+      fontWeight: FontWeight.w500,
+    );
+    final direction = Directionality.of(context);
+    final scaler = MediaQuery.textScalerOf(context);
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 14, 20, 0),
+      child: AnimatedSize(
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOutCubic,
+        alignment: Alignment.topLeft,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final collapsedCount = _visibleCountForTwoRows(
+              genres: genres,
+              maxWidth: constraints.maxWidth,
+              labelStyle: labelStyle,
+              direction: direction,
+              scaler: scaler,
+            );
+            final hasOverflow = collapsedCount < genres.length;
+            final shown = (_expanded || !hasOverflow)
+                ? genres
+                : genres.sublist(0, collapsedCount);
+
+            return Wrap(
+              key: const ValueKey('detail_genre_chips'),
+              spacing: _spacing,
+              runSpacing: _runSpacing,
+              children: [
+                for (final genre in shown) _buildGenreChip(context, genre),
+                if (hasOverflow && !_expanded)
+                  _buildToggleChip(
+                    context,
+                    label: 'More',
+                    icon: Icons.keyboard_arrow_down_rounded,
+                    onTap: () => setState(() => _expanded = true),
+                  )
+                else if (hasOverflow && _expanded)
+                  _buildToggleChip(
+                    context,
+                    label: 'Less',
+                    icon: Icons.keyboard_arrow_up_rounded,
+                    onTap: () => setState(() => _expanded = false),
+                  ),
+              ],
+            );
+          },
+        ),
       ),
     );
   }

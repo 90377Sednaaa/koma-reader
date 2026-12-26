@@ -979,9 +979,10 @@ class CatalogProvider extends ChangeNotifier {
       final prefs = _mangaPrefs;
       List<String> filteredGenres = genres;
       if (prefs != null && prefs.hiddenGenres.isNotEmpty) {
+        final expandedHidden = expandHiddenGenreKeys(prefs.hiddenGenres);
         filteredGenres = [
           for (final g in genres)
-            if (!prefs.hiddenGenres
+            if (!expandedHidden
                 .contains(MangaPreferencesStore.normalizeGenreKey(g)))
               g,
         ];
@@ -1335,8 +1336,10 @@ class CatalogProvider extends ChangeNotifier {
       }
     }
 
+    final searchSources =
+        scope != null ? orderedSources : visibleOrderedSources;
     final pages = await Future.wait([
-      for (final s in orderedSources) run(s),
+      for (final s in searchSources) run(s),
     ]);
 
     final flat = [for (final p in pages) ...p.entries];

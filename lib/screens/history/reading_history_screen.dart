@@ -240,25 +240,16 @@ class _ReadingHistoryScreenState extends State<ReadingHistoryScreen> {
                                           setState(() => _query = '');
                                         },
                                       ),
-                                filled: true,
-                                fillColor: colors.surfaceHigh,
-                                border: OutlineInputBorder(
-                                  borderRadius: BorderRadius.circular(14),
-                                  borderSide: BorderSide.none,
-                                ),
-                                enabledBorder: OutlineInputBorder(
-                                  borderRadius: BorderRadius.circular(14),
-                                  borderSide: BorderSide.none,
-                                ),
-                                focusedBorder: OutlineInputBorder(
-                                  borderRadius: BorderRadius.circular(14),
-                                  borderSide: BorderSide(
-                                    color: colors.primary,
-                                    width: 1.5,
-                                  ),
-                                ),
+                                filled: false,
+                                fillColor: Colors.transparent,
+                                border: InputBorder.none,
+                                enabledBorder: InputBorder.none,
+                                focusedBorder: InputBorder.none,
+                                disabledBorder: InputBorder.none,
+                                errorBorder: InputBorder.none,
+                                focusedErrorBorder: InputBorder.none,
+                                isDense: true,
                                 contentPadding: const EdgeInsets.symmetric(
-                                  horizontal: 14,
                                   vertical: 10,
                                 ),
                               ),

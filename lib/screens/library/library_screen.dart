@@ -25,7 +25,6 @@ import '../../theme/koma_typography.dart';
 import '../../widgets/cover_hero.dart';
 import '../../widgets/cover_image.dart';
 import '../../widgets/downloaded_badge.dart';
-import '../../widgets/glow_button.dart';
 import '../../widgets/koma_expressive_progress.dart';
 import '../../widgets/koma_snackbar.dart';
 import '../../widgets/pressable.dart';

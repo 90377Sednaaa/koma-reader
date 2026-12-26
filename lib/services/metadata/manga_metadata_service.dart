@@ -12,6 +12,30 @@ import '../../services/title_normalizer.dart';
 import '../../tracker/anilist/anilist_api.dart';
 import '../../tracker/matching/title_matcher.dart';
 
+/// Matching-only alternate titles (English, Romaji, userPreferred, synonyms)
+/// resolved for single-title suggestions (e.g. MAL/MangaUpdates) without
+/// populating AniList display metadata caches.
+@immutable
+class TitleAliasLookup {
+  const TitleAliasLookup({
+    this.titleEnglish = '',
+    this.titleRomaji = '',
+    this.titleUserPreferred = '',
+    this.synonyms = const [],
+  });
+
+  final String titleEnglish;
+  final String titleRomaji;
+  final String titleUserPreferred;
+  final List<String> synonyms;
+
+  bool get isEmpty =>
+      titleEnglish.trim().isEmpty &&
+      titleRomaji.trim().isEmpty &&
+      titleUserPreferred.trim().isEmpty &&
+      synonyms.isEmpty;
+}
+
 /// Service that resolves, normalizes, and caches rich metadata for manga titles
 /// using public AniList GraphQL queries with 100% graceful fallback to source data.
 class MangaMetadataService extends ChangeNotifier {
@@ -54,6 +78,7 @@ class MangaMetadataService extends ChangeNotifier {
     _memoryCache.clear();
     _titleCache.clear();
     _resolvedAniListIds.clear();
+    _resolvedTitleAliases.clear();
     _negativeTitleCache.clear();
     _inFlightNormTitles.clear();
     _inFlightResolve.clear();
@@ -66,10 +91,21 @@ class MangaMetadataService extends ChangeNotifier {
   /// metadata enrichment (such as Suggestions) when `_useAniListMetadata` is
   /// disabled. Never exposes full metadata or triggers UI rebuilds.
   static const int _maxResolvedIdEntries = 1200;
+  static const int _maxResolvedAliasEntries = 200;
   static const int _maxNegativeTitleEntries = 1000;
   static const int _maxTitleSearchVariants = 5;
 
   final Map<String, int> _resolvedAniListIds = {};
+  final Map<String, TitleAliasLookup> _resolvedTitleAliases = {};
+
+  void _rememberResolvedAliases(String normTitle, TitleAliasLookup aliases) {
+    if (normTitle.isEmpty) return;
+    _resolvedTitleAliases.remove(normTitle);
+    _resolvedTitleAliases[normTitle] = aliases;
+    while (_resolvedTitleAliases.length > _maxResolvedAliasEntries) {
+      _resolvedTitleAliases.remove(_resolvedTitleAliases.keys.first);
+    }
+  }
 
   void _rememberResolvedId(String key, int id) {
     if (key.isEmpty || id <= 0) return;
@@ -379,6 +415,69 @@ class MangaMetadataService extends ChangeNotifier {
       throw lastNetworkError;
     }
     return null;
+  }
+
+  /// Resolves English/Romaji/synonym title aliases for matching a single-title
+  /// suggestion (e.g. MAL-only or MangaUpdates-only) against installed sources.
+  ///
+  /// Works even when [useAniListMetadata] is `false`, and intentionally never
+  /// writes to L1/L2 display metadata caches or notifies UI listeners.
+  Future<TitleAliasLookup?> resolveTitleAliases(
+    String title, {
+    bool priority = true,
+  }) async {
+    final trimmed = title.trim();
+    if (trimmed.isEmpty) return null;
+    final norm = normalizeTitleForMatch(trimmed);
+    if (norm.isEmpty) return null;
+
+    final cachedAlias = _resolvedTitleAliases[norm];
+    if (cachedAlias != null) {
+      return cachedAlias.isEmpty ? null : cachedAlias;
+    }
+
+    // Reuse any already-indexed verified entry without making a network call.
+    final titleHit = _titleCache[norm];
+    if (titleHit != null && !_isNovelMetadata(titleHit) && titleHit.id > 0) {
+      final found = TitleAliasLookup(
+        titleEnglish: titleHit.titleEnglish,
+        titleRomaji: titleHit.titleRomaji,
+        titleUserPreferred: titleHit.titleUserPreferred,
+        synonyms: titleHit.synonyms,
+      );
+      _rememberResolvedAliases(norm, found);
+      return found.isEmpty ? null : found;
+    }
+
+    if (_negativeTitleCache.contains(norm)) return null;
+
+    try {
+      final candidates = _resolveRemoteOverride != null
+          ? await _resolveRemoteOverride(trimmed)
+          : await _defaultResolveRemote(trimmed, priority: priority);
+      if (candidates.isEmpty) {
+        _rememberNegativeTitle(norm);
+        return null;
+      }
+      final probe = SourceEntry(
+        sourceId: 'suggestion',
+        key: norm,
+        title: trimmed,
+        coverUrl: '',
+      );
+      final matched = _findBestMatch(probe, candidates);
+      if (matched == null) return null;
+      final aliases = TitleAliasLookup(
+        titleEnglish: matched.titleEnglish,
+        titleRomaji: matched.titleRomaji,
+        titleUserPreferred: matched.titleUserPreferred,
+        synonyms: matched.synonyms,
+      );
+      _rememberResolvedAliases(norm, aliases);
+      return aliases.isEmpty ? null : aliases;
+    } catch (_) {
+      return null;
+    }
   }
 
   /// Updates memory cache and disk cache with enriched scraped metadata
