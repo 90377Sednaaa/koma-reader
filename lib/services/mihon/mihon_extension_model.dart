@@ -714,6 +714,115 @@ bool mihonFilterListIsActive(
 }) =>
     mihonActiveFilterCount(current, defaults: defaults) > 0;
 
+final RegExp _genreFilterGroupNameRe = RegExp(
+  r'\b(?:genres?|tags?|themes?|categor(?:y|ies)|demographics?|content)\b',
+  caseSensitive: false,
+);
+
+final RegExp _nonGenreFilterGroupNameRe = RegExp(
+  r'\b(?:sort|order|status|type|types|language|languages|lang|rating|ratings|year|date|chapter|chapters|source|sources|origin|country|format|formats|publication|publish|scanlator|author|artist|mode|filter\s+mode|include\s+mode|exclude\s+mode)\b',
+  caseSensitive: false,
+);
+
+const Set<String> _kGenreFilterPlaceholders = {
+  '',
+  'all',
+  'any',
+  'none',
+  'default',
+  'select',
+  'select genre',
+  'select genres',
+  'select tag',
+  'select tags',
+  'select category',
+  'all genres',
+  'all tags',
+  'all categories',
+  'everything',
+  'unfiltered',
+  'ignore',
+  '-',
+  '--',
+  '---',
+};
+
+bool _isGenreFilterContainerName(String rawName) {
+  final name = rawName.trim();
+  if (name.isEmpty) return false;
+  if (!_genreFilterGroupNameRe.hasMatch(name)) return false;
+  if (_nonGenreFilterGroupNameRe.hasMatch(name) &&
+      !name.toLowerCase().contains('genre') &&
+      !name.toLowerCase().contains('tag') &&
+      !name.toLowerCase().contains('theme') &&
+      !name.toLowerCase().contains('demographic')) {
+    return false;
+  }
+  return true;
+}
+
+bool _isValidExtractedGenreLabel(String raw) {
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty || trimmed.length > 48) return false;
+  final lower = trimmed.toLowerCase();
+  if (_kGenreFilterPlaceholders.contains(lower)) return false;
+  // Require at least one letter or digit (skip pure punctuation separators).
+  if (!RegExp(r'[\p{L}\p{N}]', unicode: true).hasMatch(trimmed)) return false;
+  return true;
+}
+
+/// Extracts source-native genre/tag/theme/demographic labels from a Mihon
+/// extension's `getFilterList()` tree.
+///
+/// Inspects [MihonFilterGroup] containers (recursively) and [MihonFilterSelect]
+/// controls whose names denote genres, tags, themes, categories, or
+/// demographics, deduplicating case-insensitively while preserving the source's
+/// original spelling.
+List<String> extractGenreTagsFromMihonFilters(List<MihonFilter> filters) {
+  final byKey = <String, String>{};
+
+  void addLabel(String raw) {
+    final trimmed = raw.trim();
+    if (!_isValidExtractedGenreLabel(trimmed)) return;
+    final key = trimmed.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), '');
+    if (key.isEmpty) return;
+    byKey.putIfAbsent(key, () => trimmed);
+  }
+
+  void visitGroupItems(List<MihonFilter> items) {
+    for (final item in items) {
+      if (item is MihonFilterCheckBox) {
+        addLabel(item.name);
+      } else if (item is MihonFilterTriState) {
+        addLabel(item.name);
+      } else if (item is MihonFilterGroup) {
+        visitGroupItems(item.items);
+      }
+    }
+  }
+
+  void visitTopLevel(List<MihonFilter> list) {
+    for (final filter in list) {
+      if (filter is MihonFilterGroup) {
+        if (_isGenreFilterContainerName(filter.name)) {
+          visitGroupItems(filter.items);
+        } else {
+          // Some extensions nest a "Genres" group inside a generic "Filters" group.
+          visitTopLevel(filter.items);
+        }
+      } else if (filter is MihonFilterSelect &&
+          _isGenreFilterContainerName(filter.name)) {
+        for (final value in filter.values) {
+          addLabel(value);
+        }
+      }
+    }
+  }
+
+  visitTopLevel(filters);
+  return byKey.values.toList();
+}
+
 /// The pristine counterpart of [filter], matched by slot when the serializer
 /// kept the ordering stable and by name+type when it did not.
 Map<String, dynamic>? _mihonDefaultFor(

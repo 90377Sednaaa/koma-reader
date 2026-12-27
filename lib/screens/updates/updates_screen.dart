@@ -153,29 +153,11 @@ class _UpdatesScreenState extends State<UpdatesScreen> {
     }
   }
 
-  Future<void> _triggerManualRefresh(List<ChapterUpdateItem> currentItems) async {
-    final bookmarks = context.read<BookmarkProvider>();
-    final updatesProv = context.read<UpdatesProvider>();
-    final catalog = context.read<CatalogProvider>();
-    final nav = Navigator.of(context);
-    if (updatesProv.checking) return;
-    await _ensureMihonSourcesReady(bookmarks, catalog);
-    if (!mounted) return;
-    final fut = updatesProv.refresh(
-      bookmarks.all,
-      sources: catalog.orderedSources,
-      force: true,
-    );
-    if (currentItems.isNotEmpty) {
-      // _CheckingBanner owns progress once rows are visible so
-      // the floating spinner does not linger alongside it.
-      unawaited(fut);
-      return;
-    }
-    await fut.timeout(
-      const Duration(milliseconds: 1200),
-      onTimeout: () {},
-    );
+  void _maybeShowAllSkippedSnackbar(
+    UpdatesProvider updatesProv,
+    BookmarkProvider bookmarks,
+    NavigatorState nav,
+  ) {
     if (!mounted) return;
     if (!updatesProv.checking &&
         bookmarks.all.isNotEmpty &&
@@ -193,6 +175,34 @@ class _UpdatesScreenState extends State<UpdatesScreen> {
         ),
       );
     }
+  }
+
+  Future<void> _triggerManualRefresh(List<ChapterUpdateItem> currentItems) async {
+    final bookmarks = context.read<BookmarkProvider>();
+    final updatesProv = context.read<UpdatesProvider>();
+    final catalog = context.read<CatalogProvider>();
+    final nav = Navigator.of(context);
+    if (updatesProv.checking) return;
+    await _ensureMihonSourcesReady(bookmarks, catalog);
+    if (!mounted) return;
+    final fut = updatesProv.refresh(
+      bookmarks.all,
+      sources: catalog.orderedSources,
+      force: true,
+    );
+    if (currentItems.isNotEmpty) {
+      // _CheckingBanner owns progress once rows are visible so
+      // the floating spinner does not linger alongside it.
+      unawaited(fut.then((_) {
+        _maybeShowAllSkippedSnackbar(updatesProv, bookmarks, nav);
+      }));
+      return;
+    }
+    await fut.timeout(
+      const Duration(milliseconds: 1200),
+      onTimeout: () {},
+    );
+    _maybeShowAllSkippedSnackbar(updatesProv, bookmarks, nav);
   }
 
   @override
@@ -227,8 +237,7 @@ class _UpdatesScreenState extends State<UpdatesScreen> {
                 item,
           ];
 
-    final hasUnread = updates.all
-        .any((u) => !updates.isMuted(u.key) && !updates.isRead(u));
+    final hasUnread = items.any((item) => !updates.isMuted(item.bookmarkKey));
 
     AppDateFormat dateFormat = AppDateFormat.relative;
     try {
@@ -391,82 +400,74 @@ class _UpdatesScreenState extends State<UpdatesScreen> {
                   }
                   return false;
                 },
-                child: hasBanners
-                    ? Column(
-                        children: [
-                          SizedBox(height: topBarHeight),
-                          if (updates.checking && items.isNotEmpty)
-                            _CheckingBanner(
-                              checked: updates.checkedCount,
-                              total: updates.totalBatchCount,
-                            ),
-                          if (updates.persistentErrors.isNotEmpty)
-                            Padding(
-                              padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
-                              child: Material(
-                                color: context.komaColors.surface,
-                                borderRadius: BorderRadius.circular(12),
-                                clipBehavior: Clip.antiAlias,
-                                child: InkWell(
-                                  key: const ValueKey('updates_errors_banner'),
-                                  onTap: () => Navigator.of(context).push(
-                                    MaterialPageRoute<void>(
-                                      builder: (_) =>
-                                          const UpdateErrorsScreen(),
-                                    ),
-                                  ),
-                                  child: Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 14,
-                                      vertical: 10,
-                                    ),
-                                    child: Row(
-                                      children: [
-                                        const Icon(
-                                          Icons.error_outline_rounded,
-                                          size: 18,
-                                          color: AppColors.danger,
-                                        ),
-                                        const SizedBox(width: 10),
-                                        Expanded(
-                                          child: Text(
-                                            '${updates.persistentErrors.length} update ${updates.persistentErrors.length == 1 ? 'error' : 'errors'}',
-                                            style: TextStyle(
-                                              fontSize: 13,
-                                              fontWeight: FontWeight.w600,
-                                              color: context
-                                                  .komaColors.textPrimary,
-                                            ),
-                                          ),
-                                        ),
-                                        Text(
-                                          'View',
-                                          style: TextStyle(
-                                            fontSize: 12.5,
-                                            fontWeight: FontWeight.w700,
-                                            color: context.komaColors.primary,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ),
+                child: Column(
+                  children: [
+                    if (hasBanners) SizedBox(height: topBarHeight),
+                    if (updates.checking && items.isNotEmpty)
+                      _CheckingBanner(
+                        checked: updates.checkedCount,
+                        total: updates.totalBatchCount,
+                      ),
+                    if (updates.persistentErrors.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+                        child: Material(
+                          color: context.komaColors.surface,
+                          borderRadius: BorderRadius.circular(12),
+                          clipBehavior: Clip.antiAlias,
+                          child: InkWell(
+                            key: const ValueKey('updates_errors_banner'),
+                            onTap: () => Navigator.of(context).push(
+                              MaterialPageRoute<void>(
+                                builder: (_) => const UpdateErrorsScreen(),
                               ),
                             ),
-                          Expanded(
-                            child: buildRefreshArea(
-                              contentTopPadding: 8,
-                              edgeOffset: 0,
-                              padEmptyStates: false,
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 10,
+                              ),
+                              child: Row(
+                                children: [
+                                  const Icon(
+                                    Icons.error_outline_rounded,
+                                    size: 18,
+                                    color: AppColors.danger,
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Text(
+                                      '${updates.persistentErrors.length} update ${updates.persistentErrors.length == 1 ? 'error' : 'errors'}',
+                                      style: TextStyle(
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w600,
+                                        color: context.komaColors.textPrimary,
+                                      ),
+                                    ),
+                                  ),
+                                  Text(
+                                    'View',
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: context.komaColors.primary,
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
                           ),
-                        ],
-                      )
-                    : buildRefreshArea(
-                        contentTopPadding: topBarHeight + 4,
-                        edgeOffset: topBarHeight,
-                        padEmptyStates: true,
+                        ),
                       ),
+                    Expanded(
+                      child: buildRefreshArea(
+                        contentTopPadding: hasBanners ? 8 : topBarHeight + 4,
+                        edgeOffset: hasBanners ? 0 : topBarHeight,
+                        padEmptyStates: !hasBanners,
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
             Positioned(
@@ -494,20 +495,14 @@ class _UpdatesScreenState extends State<UpdatesScreen> {
                         ),
                         onMarkAllRead: () {
                           final prov = context.read<UpdatesProvider>();
-                          final unreadItems = updates.all
-                              .where((u) =>
-                                  !updates.isMuted(u.key) &&
-                                  !updates.isRead(u))
-                              .toList();
-                          prov.markAllRead();
+                          final snapshotFuture = prov.markAllReadWithUndo();
                           showKomaSnackbar(
                             context,
                             message: 'Marked all as read',
                             actionLabel: 'Undo',
                             onAction: () async {
-                              for (final item in unreadItems) {
-                                await prov.unmarkRead(item);
-                              }
+                              final snapshot = await snapshotFuture;
+                              await prov.restoreMarkAllRead(snapshot);
                             },
                           );
                         },
@@ -579,20 +574,15 @@ class _UpdatesScreenState extends State<UpdatesScreen> {
                                   onPressed: () {
                                     final prov =
                                         context.read<UpdatesProvider>();
-                                    final unreadItems = updates.all
-                                        .where((u) =>
-                                            !updates.isMuted(u.key) &&
-                                            !updates.isRead(u))
-                                        .toList();
-                                    prov.markAllRead();
+                                    final snapshotFuture =
+                                        prov.markAllReadWithUndo();
                                     showKomaSnackbar(
                                       context,
                                       message: 'Marked all as read',
                                       actionLabel: 'Undo',
                                       onAction: () async {
-                                        for (final item in unreadItems) {
-                                          await prov.unmarkRead(item);
-                                        }
+                                        final snapshot = await snapshotFuture;
+                                        await prov.restoreMarkAllRead(snapshot);
                                       },
                                     );
                                   },

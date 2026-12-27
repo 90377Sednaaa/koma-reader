@@ -132,12 +132,15 @@ String chapterRowLabel(Chapter chapter, ChapterDisplayMode mode) {
 /// ("Official", "official", "Unofficial", ...) - those fold into the
 /// canonical keys so one release type can never appear twice in the
 /// Scanlator picker.
+final RegExp _collapseSpaces = RegExp(r'\s+');
+
 String? chapterOriginKey(Chapter chapter) {
   final official = chapter.official;
   if (official == true) return kOfficialOrigin;
   if (official == false) return kUnofficialOrigin;
-  final group = chapter.scanlator?.trim();
-  if (group == null || group.isEmpty) return null;
+  final rawGroup = chapter.scanlator?.trim();
+  if (rawGroup == null || rawGroup.isEmpty) return null;
+  final group = rawGroup.replaceAll(_collapseSpaces, ' ');
   final lower = group.toLowerCase();
   if (lower == 'official') return kOfficialOrigin;
   if (lower == 'unofficial') return kUnofficialOrigin;
@@ -374,22 +377,67 @@ int resolveFilteredResumeIndex({
       0;
 }
 
+/// Canonical ordered list of origin keys to display in the Scanlator picker
+/// and filter summary.
+///
+/// - When the title's chapters use Official/Unofficial release typing, both
+///   [kOfficialOrigin] and [kUnofficialOrigin] appear first so the reader can
+///   pre-filter the opposite release type before one lands.
+/// - When the title only reports named scanlation groups (standard Mihon
+///   extensions), phantom Official/Unofficial rows are NOT injected.
+/// - Any stale key still present in [hiddenOrigins] is preserved at the end so
+///   an active filter is never hidden from the UI without a way to clear it.
+List<String> displayOriginKeys({
+  required List<String> originKeys,
+  Set<String> hiddenOrigins = const <String>{},
+}) {
+  final hasOfficialPair = originKeys.any(
+    (k) => k == kOfficialOrigin || k == kUnofficialOrigin,
+  );
+  final result = <String>[];
+  final seenLower = <String>{};
+
+  void addUnique(String key) {
+    final lower = key.toLowerCase();
+    if (seenLower.add(lower)) {
+      result.add(key);
+    }
+  }
+
+  if (hasOfficialPair) {
+    addUnique(kOfficialOrigin);
+    addUnique(kUnofficialOrigin);
+  }
+  for (final k in originKeys) {
+    if (k == kOfficialOrigin || k == kUnofficialOrigin) continue;
+    addUnique(k);
+  }
+  for (final hidden in hiddenOrigins) {
+    if (hidden.trim().isEmpty) continue;
+    addUnique(hidden);
+  }
+  return result;
+}
+
 /// Human-readable summary of the active Scanlator / release-origin filter.
 String describeOriginFilter({
   required List<String> originKeys,
   required Set<String> hiddenOrigins,
 }) {
-  final allKeys = <String>[
-    kOfficialOrigin,
-    kUnofficialOrigin,
-    for (final k in originKeys)
-      if (k != kOfficialOrigin && k != kUnofficialOrigin) k,
-  ];
-  final hasGroups = allKeys.length > 2;
+  final allKeys = displayOriginKeys(
+    originKeys: originKeys,
+    hiddenOrigins: hiddenOrigins,
+  );
+  if (allKeys.isEmpty) {
+    return 'No scanlator info from this source';
+  }
+  final isOnlyOfficialPair = allKeys.length == 2 &&
+      allKeys.contains(kOfficialOrigin) &&
+      allKeys.contains(kUnofficialOrigin);
   if (hiddenOrigins.isEmpty) {
-    return hasGroups
-        ? 'Showing all scanlators'
-        : 'Showing official and unofficial releases';
+    return isOnlyOfficialPair
+        ? 'Showing official and unofficial releases'
+        : 'Showing all scanlators';
   }
   final visible = [
     for (final k in allKeys)

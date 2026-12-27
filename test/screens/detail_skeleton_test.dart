@@ -283,5 +283,30 @@ void main() {
     // Also verifies missing authors fall back to Unknown once details finish.
     expect(find.text('Author'), findsOneWidget);
     expect(find.text('Unknown'), findsOneWidget);
+
+    // Mid-collapse animates the genre chips height smoothly instead of snapping
+    // extra chips out into empty air.
+    final lessChip = find.byKey(const Key('detail_genre_less_chip'));
+    expect(lessChip, findsOneWidget);
+    final expandedHeight = tester.getSize(chips).height;
+
+    await tester.tap(lessChip);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 90));
+
+    // Container is mid-flight and Supernatural is still mounted while fading out.
+    final wrapParentBox = find.ancestor(
+      of: chips,
+      matching: find.byType(ClipRect),
+    );
+    expect(wrapParentBox, findsWidgets);
+    final midHeight = tester.getSize(wrapParentBox.first).height;
+    expect(midHeight, lessThan(expandedHeight));
+    expect(find.text('Supernatural'), findsOneWidget);
+
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('detail_genre_more_chip')), findsOneWidget);
+    expect(find.text('Supernatural'), findsNothing);
+    expect(tester.getSize(chips).height, lessThan(expandedHeight));
   });
 }

@@ -4,6 +4,18 @@ All notable user-facing changes to Koma are documented in this file.
 
 ## [Unreleased]
 
+## [1.1.5] - 2026-12-27
+
+### Added
+- **Source-adaptive Comic Preferences:** **Comic Preferences** now discovers and adapts its genre chips directly from your installed extensions' native filter vocabularies (`getFilterList()`) alongside seen catalog tags, adds per-source filter pills (**All sources** + individual sources) when multiple sources provide tags, preserves previously hidden genres so they stay toggleable, adds an inline tag search box for large source vocabularies, and expands cross-source genre aliases (`School`/`School Life`, `Sci-Fi`/`Science Fiction`, `Mahou Shoujo`/`Magical Girls`, `One-Shot`/`One-Shots`).
+
+### Improved
+- **Smooth Detail expand/collapse motion:** Upgraded Title Details genre chips (**More** / **Less** pill) and **Synopsis** (**Read more** / **Show less**) with physically continuous expand/collapse transitions (faster exit than entrance, staggered chip reveal/tuck, feathered clip edges, tactile press scale, single rotating chevron without double-ghosting or horizontal label jitter, and full **Remove animations** / Reduced Motion support).
+
+### Fixed
+- **Updates reliability & background parity:** Fixed already-completed or dismissed chapters falling back to `rawDelta` and resurrecting phantom aggregate rows (both in Dart and Kotlin's headless background updater), ensured `reloadFromDisk()` hydrates dismissed notification state so cleared rows stay cleared, pruned stale `persistentErrors` on bookmark removal and refresh sweeps, fixed **Retry** on **Update Errors** to bypass Smart Update skip rules and flush pending baselines/cadence state, scoped **Mark all as read → Undo** so previously swiped chapters are not resurrected, kept the Updates scroll position stable across refresh banners, and fixed **Upcoming Releases** initial load plus Mihon cover headers on **Upcoming Releases** and **Update Errors**.
+- **Chapter View → Scanlator:** Removed phantom **Official** and **Unofficial** checkboxes on sources that only report named scanlation groups, surfaced an honest empty state when a source reports no scanlator metadata, kept stale hidden origins visible so they can be cleared, collapsed repeated internal whitespace in group names, adjusted sheet height when the all-hidden banner is shown, fixed long scanlator badge RenderFlex overflows on chapter rows, included **Bookmarked only** in the in-card **Reset** control, and added a **Reset filters** empty state when active filters hide every chapter.
+
 ## [1.1.4] - 2026-12-26
 
 ### Added

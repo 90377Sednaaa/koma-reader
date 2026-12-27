@@ -352,6 +352,15 @@ const Map<String, Set<String>> _kGenreFilterAliases = <String, Set<String>>{
   'yuri': {'girlslove', 'gl', 'yuri', 'shoujoai', 'shojoai'},
   'shoujoai': {'girlslove', 'gl', 'yuri', 'shoujoai', 'shojoai'},
   'shojoai': {'girlslove', 'gl', 'yuri', 'shoujoai', 'shojoai'},
+  'school': {'school', 'schoollife'},
+  'schoollife': {'school', 'schoollife'},
+  'scifi': {'scifi', 'sciencefiction'},
+  'sciencefiction': {'scifi', 'sciencefiction'},
+  'mahoushoujo': {'mahoushoujo', 'magicalgirls', 'magicalgirl'},
+  'magicalgirls': {'mahoushoujo', 'magicalgirls', 'magicalgirl'},
+  'magicalgirl': {'mahoushoujo', 'magicalgirls', 'magicalgirl'},
+  'oneshot': {'oneshot', 'oneshots'},
+  'oneshots': {'oneshot', 'oneshots'},
 };
 
 /// Expands normalized hidden genre keys with common cross-source aliases

@@ -322,7 +322,9 @@ class UpdatesProvider extends ChangeNotifier {
       sources,
       respectCategories: false,
       respectReleaseCadence: false,
+      bypassEligibility: true,
     );
+    await _flushPendingSweepState();
     if (ok) {
       await _updatesStore.save(_updates, lastCheck: _lastCheck);
     }
@@ -529,15 +531,19 @@ class UpdatesProvider extends ChangeNotifier {
   }
 
   /// Drops any persisted update notification for [key] (called when a title
-  /// is removed from Library so stale update rows and badges vanish cleanly).
+  /// is removed from Library so stale update rows, errors, and badges vanish cleanly).
   Future<void> removeByKey(String key) async {
     if (key.isEmpty) return;
     final removedUpdate = _updates.remove(key) != null;
     final removedError = _errors.remove(key) != null;
-    if (removedUpdate || removedError) {
+    final removedPersistentError = _persistentErrors.remove(key) != null;
+    if (removedUpdate || removedError || removedPersistentError) {
       notifyListeners();
     }
     await _updatesStore.remove(key);
+    if (removedPersistentError) {
+      await _errorStore.remove(key);
+    }
     await settingsStore?.clearNextDueFor(key);
     if (totalNew == 0) {
       unawaited(_notificationService.cancel());
@@ -593,21 +599,36 @@ class UpdatesProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Re-reads persisted updates, errors, and baselines directly from disk so
-  /// results written by the native headless background update worker appear
-  /// immediately without restarting the app.
+  /// Re-reads persisted updates, errors, read state, and baselines directly
+  /// from disk so results written by the native headless background update
+  /// worker appear immediately without restarting the app.
   Future<void> reloadFromDisk() async {
     if (_checking) return;
-    await _known.reload();
-    _knownLoaded = true;
-    await _muted.reload();
-    _mutedLoaded = true;
-    await _updatesStore.load();
-    final rows = await _errorStore.loadAll();
-    _persistentErrors
-      ..clear()
-      ..addEntries(rows.map((e) => MapEntry(e.bookmarkKey, e)));
-    _errorsLoaded = true;
+    await Future.wait<void>([
+      _reads.reload().then((_) => _readsLoaded = true),
+      _known.reload().then((_) => _knownLoaded = true),
+      _muted.reload().then((_) => _mutedLoaded = true),
+      if (!_cursorLoaded) _cursor.load().then((_) => _cursorLoaded = true),
+      if (settingsStore != null && !settingsStore!.loaded)
+        settingsStore!.load(),
+      _updatesStore.load(),
+      _errorStore.loadAll().then((rows) {
+        _persistentErrors
+          ..clear()
+          ..addEntries(rows.map((e) => MapEntry(e.bookmarkKey, e)));
+        _errorsLoaded = true;
+      }),
+      if (!_lastTabSeenLoaded)
+        SharedPreferences.getInstance().then((prefs) {
+          final ms = prefs.getInt(_lastTabSeenPrefKey);
+          if (ms != null && ms > 0) {
+            _lastTabSeenAt = DateTime.fromMillisecondsSinceEpoch(ms);
+          }
+          _lastTabSeenLoaded = true;
+        }).catchError((Object _) {
+          _lastTabSeenLoaded = true;
+        }),
+    ]);
     _lastCheck = _updatesStore.lastCheck;
     _updates
       ..clear()
@@ -783,18 +804,36 @@ class UpdatesProvider extends ChangeNotifier {
   /// Dismisses all unread update notifications and persists read state immediately.
   /// Also raises baselines for all dismissed rows so subsequent re-checks stay quiet.
   Future<void> markAllRead() async {
+    await markAllReadWithUndo();
+  }
+
+  /// Dismisses all unread update notifications and returns the exact keys and
+  /// prior baselines modified so Undo restores only what this action dismissed
+  /// without resurrecting previously dismissed chapters.
+  Future<({List<String> readKeys, Map<String, int?> previousBaselines})>
+      markAllReadWithUndo() async {
     final unread =
         all.where((u) => !isMuted(u.key) && !isRead(u)).toList();
-    if (unread.isEmpty) return;
+    if (unread.isEmpty) {
+      return (readKeys: const <String>[], previousBaselines: const <String, int?>{});
+    }
     final keys = <String>[];
     final baselines = <String, int>{};
+    final previousBaselines = <String, int?>{};
     for (final u in unread) {
-      keys.add(readKeyOf(u));
+      final titleKey = readKeyOf(u);
+      if (!_reads.contains(titleKey)) {
+        keys.add(titleKey);
+      }
       for (final c in u.chapters) {
-        keys.add(chapterReadKey(u.key, c.chapterId));
+        final chKey = chapterReadKey(u.key, c.chapterId);
+        if (!_reads.contains(chKey)) {
+          keys.add(chKey);
+        }
       }
       final current = _known.get(u.key);
       if (current == null || current < u.latestIndex) {
+        previousBaselines[u.key] = current ?? (u.latestIndex - u.newCount);
         baselines[u.key] = u.latestIndex;
       }
     }
@@ -802,6 +841,24 @@ class UpdatesProvider extends ChangeNotifier {
     notifyListeners();
     await _known.putAll(baselines);
     unawaited(_notificationService.cancel());
+    return (readKeys: keys, previousBaselines: previousBaselines);
+  }
+
+  /// Restores the exact read state and baselines captured by [markAllReadWithUndo].
+  Future<void> restoreMarkAllRead(
+    ({List<String> readKeys, Map<String, int?> previousBaselines}) snapshot,
+  ) async {
+    if (snapshot.readKeys.isEmpty && snapshot.previousBaselines.isEmpty) return;
+    for (final key in snapshot.readKeys) {
+      await _reads.unmarkRead(key);
+    }
+    for (final entry in snapshot.previousBaselines.entries) {
+      final prev = entry.value;
+      if (prev != null && prev >= 0) {
+        await _known.put(entry.key, prev);
+      }
+    }
+    notifyListeners();
   }
 
   /// Restores an update row previously dismissed, removing its read key and
@@ -1204,39 +1261,68 @@ class UpdatesProvider extends ChangeNotifier {
       if (!preserveOtherUpdates) {
         final validKeys = bookmarks.map((b) => b.key).toSet();
         _updates.removeWhere((key, _) => !validKeys.contains(key));
+        _errors.removeWhere((key, _) => !validKeys.contains(key));
+        final staleErrorKeys = _persistentErrors.keys
+            .where((key) => !validKeys.contains(key))
+            .toList();
+        for (final staleKey in staleErrorKeys) {
+          _persistentErrors.remove(staleKey);
+          await _errorStore.remove(staleKey);
+        }
         await settingsStore?.pruneTrackingMaps(validKeys);
       }
-      if (_pendingBaselines.isNotEmpty) {
-        final pending = Map<String, int>.from(_pendingBaselines);
-        _pendingBaselines.clear();
-        await _known.putAll(pending);
-      }
-      if (_pendingNextDue.isNotEmpty) {
-        final pendingDue = Map<String, DateTime>.from(_pendingNextDue);
-        _pendingNextDue.clear();
-        await settingsStore?.recordNextDueBatch(pendingDue);
-      }
-      if (_pendingMisses.isNotEmpty) {
-        final pendingMisses = Map<String, int>.from(_pendingMisses);
-        _pendingMisses.clear();
-        await settingsStore?.recordConsecutiveMissesBatch(pendingMisses);
-      }
+      await _flushPendingSweepState();
       await _updatesStore.save(_updates, lastCheck: _lastCheck);
-      if (_newlyNotifiable.isNotEmpty) {
-        final toNotify = List<TitleUpdate>.of(_newlyNotifiable);
-        _newlyNotifiable.clear();
-        final shouldNotify = settingsStore?.notifyOnNewChapters ?? true;
-        if (shouldNotify) {
-          unawaited(
-            _notificationService.showNewChapters(
-              toNotify,
-              hideContent: settingsStore?.hideNotificationContent ?? false,
-            ),
-          );
-        }
-      }
       notifyListeners();
     }
+  }
+
+  Future<void> _flushPendingSweepState() async {
+    if (_pendingBaselines.isNotEmpty) {
+      final pending = Map<String, int>.from(_pendingBaselines);
+      _pendingBaselines.clear();
+      await _known.putAll(pending);
+    }
+    if (_pendingNextDue.isNotEmpty) {
+      final pendingDue = Map<String, DateTime>.from(_pendingNextDue);
+      _pendingNextDue.clear();
+      await settingsStore?.recordNextDueBatch(pendingDue);
+    }
+    if (_pendingMisses.isNotEmpty) {
+      final pendingMisses = Map<String, int>.from(_pendingMisses);
+      _pendingMisses.clear();
+      await settingsStore?.recordConsecutiveMissesBatch(pendingMisses);
+    }
+    if (_newlyNotifiable.isNotEmpty) {
+      final toNotify = List<TitleUpdate>.of(_newlyNotifiable);
+      _newlyNotifiable.clear();
+      final shouldNotify = settingsStore?.notifyOnNewChapters ?? true;
+      if (shouldNotify) {
+        unawaited(
+          _notificationService.showNewChapters(
+            toNotify,
+            hideContent: settingsStore?.hideNotificationContent ?? false,
+          ),
+        );
+      }
+    }
+  }
+
+  /// Counts newly detected chapters without resurrecting already-completed or
+  /// dismissed chapters as a phantom legacy aggregate count.
+  static int _resolvedNewCount({
+    required List<Chapter> chapters,
+    required int? known,
+    required List<ChapterUpdateEntry> mergedChapters,
+  }) {
+    if (mergedChapters.isNotEmpty) return mergedChapters.length;
+    if (known == null || chapters.length - 1 <= known) return 0;
+    final start = (known + 1).clamp(0, chapters.length);
+    var idlessCount = 0;
+    for (var i = start; i < chapters.length; i++) {
+      if (chapters[i].id.isEmpty) idlessCount++;
+    }
+    return idlessCount;
   }
 
   /// Records freshly fetched chapters from a direct single-series pull-to-refresh,
@@ -1260,8 +1346,11 @@ class UpdatesProvider extends ChangeNotifier {
       completedIds: bookmark.completedChapterIds.toSet(),
       now: now,
     );
-    final rawDelta = known == null ? 0 : max(0, latestIndex - known);
-    final newCount = mergedChapters.isNotEmpty ? mergedChapters.length : rawDelta;
+    final newCount = _resolvedNewCount(
+      chapters: chapters,
+      known: known,
+      mergedChapters: mergedChapters,
+    );
     final started = bookmark.lastChapterId.isNotEmpty ||
         bookmark.lastChapterIndex > 0 ||
         bookmark.completedChapterIds.isNotEmpty;
@@ -1380,12 +1469,14 @@ class UpdatesProvider extends ChangeNotifier {
     List<ChapterSource> sources, {
     required bool respectCategories,
     required bool respectReleaseCadence,
+    bool bypassEligibility = false,
   }) async {
-    if (!isEligibleForUpdate(
-      bookmark,
-      respectCategories: respectCategories,
-      respectReleaseCadence: respectReleaseCadence,
-    )) {
+    if (!bypassEligibility &&
+        !isEligibleForUpdate(
+          bookmark,
+          respectCategories: respectCategories,
+          respectReleaseCadence: respectReleaseCadence,
+        )) {
       return false;
     }
     try {
@@ -1409,9 +1500,11 @@ class UpdatesProvider extends ChangeNotifier {
         completedIds: bookmark.completedChapterIds.toSet(),
         now: now,
       );
-      final rawDelta = known == null ? 0 : max(0, latestIndex - known);
-      final newCount =
-          mergedChapters.isNotEmpty ? mergedChapters.length : rawDelta;
+      final newCount = _resolvedNewCount(
+        chapters: chapters,
+        known: known,
+        mergedChapters: mergedChapters,
+      );
       final started = bookmark.lastChapterId.isNotEmpty ||
           bookmark.lastChapterIndex > 0 ||
           bookmark.completedChapterIds.isNotEmpty;

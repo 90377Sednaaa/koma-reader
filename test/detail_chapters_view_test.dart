@@ -286,6 +286,14 @@ void main() {
     final mid = tester.getSize(body).height;
     expect(mid, lessThan(expanded));
     expect(mid, greaterThan(collapsed));
+    // Single rotating chevron stays mounted without duplicating during label crossfade.
+    expect(
+      find.descendant(
+        of: find.byKey(const Key('detail_synopsis_toggle')),
+        matching: find.byIcon(Icons.keyboard_arrow_down_rounded),
+      ),
+      findsOneWidget,
+    );
 
     await settleFrames(tester);
     expect(tester.getSize(body).height, closeTo(collapsed, 1.0));

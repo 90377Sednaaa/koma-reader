@@ -431,7 +431,33 @@ object BackgroundUpdatePlanner {
         detectedAtMs: Long,
         maxEntries: Int = 50,
         completedChapterIds: Set<String> = emptySet(),
+        dismissedChapterIds: Set<String> = emptySet(),
     ): String {
+        return mergeChaptersResult(
+            existingJson = existingJson,
+            orderedAsc = orderedAsc,
+            knownBaseline = knownBaseline,
+            detectedAtMs = detectedAtMs,
+            maxEntries = maxEntries,
+            completedChapterIds = completedChapterIds,
+            dismissedChapterIds = dismissedChapterIds,
+        ).first
+    }
+
+    /**
+     * Like [mergeChaptersJson], returning `(json, count)` so callers can keep
+     * `updates.new_count` aligned with the actual unread/undismissed chapter
+     * entries instead of resurrecting completed chapters as legacy aggregates.
+     */
+    fun mergeChaptersResult(
+        existingJson: String?,
+        orderedAsc: List<BgFetchedChapter>,
+        knownBaseline: Int?,
+        detectedAtMs: Long,
+        maxEntries: Int = 50,
+        completedChapterIds: Set<String> = emptySet(),
+        dismissedChapterIds: Set<String> = emptySet(),
+    ): Pair<String, Int> {
         val byId = LinkedHashMap<String, JsonObject>()
         if (!existingJson.isNullOrBlank() && existingJson != "[]") {
             try {
@@ -439,7 +465,9 @@ object BackgroundUpdatePlanner {
                 for (el in arr) {
                     val obj = el as? JsonObject ?: continue
                     val id = obj.str("id")
-                    if (id.isNotEmpty() && id !in completedChapterIds) byId[id] = obj
+                    if (id.isNotEmpty() && id !in completedChapterIds && id !in dismissedChapterIds) {
+                        byId[id] = obj
+                    }
                 }
             } catch (_: Throwable) {}
         }
@@ -447,7 +475,13 @@ object BackgroundUpdatePlanner {
             val start = (knownBaseline + 1).coerceIn(0, orderedAsc.size)
             for (i in start until orderedAsc.size) {
                 val ch = orderedAsc[i]
-                if (ch.id.isBlank() || ch.id in completedChapterIds || byId.containsKey(ch.id)) continue
+                if (ch.id.isBlank() ||
+                    ch.id in completedChapterIds ||
+                    ch.id in dismissedChapterIds ||
+                    byId.containsKey(ch.id)
+                ) {
+                    continue
+                }
                 byId[ch.id] = buildJsonObject {
                     put("id", ch.id)
                     put("label", formatChapterLabel(ch))
@@ -469,9 +503,29 @@ object BackgroundUpdatePlanner {
                 }
             }.thenByDescending { it.int("index") },
         ).take(maxEntries)
-        return buildJsonArray {
+        val encoded = buildJsonArray {
             for (obj in sorted) add(obj)
         }.toString()
+        return encoded to sorted.size
+    }
+
+    /**
+     * Extracts dismissed chapter IDs for [bookmarkKey] from Flutter's
+     * `read_notifications` key set (`ch:<bookmarkKey>:<chapterId>`).
+     */
+    fun dismissedChapterIdsFor(
+        bookmarkKey: String,
+        readNotificationKeys: Set<String>,
+    ): Set<String> {
+        if (readNotificationKeys.isEmpty()) return emptySet()
+        val prefix = "ch:$bookmarkKey:"
+        val out = mutableSetOf<String>()
+        for (k in readNotificationKeys) {
+            if (k.startsWith(prefix) && k.length > prefix.length) {
+                out.add(k.substring(prefix.length))
+            }
+        }
+        return out
     }
 
     fun classifyErrorType(message: String?): String {

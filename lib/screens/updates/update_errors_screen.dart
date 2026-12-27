@@ -150,6 +150,7 @@ class _UpdateErrorTile extends StatelessWidget {
               children: [
                 CoverImage(
                   url: entry.coverUrl,
+                  nativeSourceId: mihonNativeSourceIdFrom(entry.sourceId),
                   width: 42,
                   height: 58,
                   borderRadius: 8,
@@ -188,7 +189,20 @@ class _UpdateErrorTile extends StatelessWidget {
                     final catalog = context.read<CatalogProvider?>();
                     final updates = context.read<UpdatesProvider>();
                     final bookmark = bookmarks?.forKey(entry.bookmarkKey);
-                    if (bookmark == null || catalog == null) return;
+                    if (bookmark == null) {
+                      await updates.dismissError(entry.bookmarkKey);
+                      if (!context.mounted) return;
+                      showKomaSnackbar(
+                        context,
+                        message: 'Removed stale error for ${entry.title}',
+                      );
+                      return;
+                    }
+                    if (catalog == null) return;
+                    if (bookmark.sourceId.startsWith('mihon_') &&
+                        catalog.sourceFor(bookmark.sourceId) == null) {
+                      await catalog.waitForExtensionSync();
+                    }
                     final ok = await updates.retryError(
                       bookmark,
                       catalog.orderedSources,

@@ -13,6 +13,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../../providers/catalog_provider.dart';
+import '../../services/chapter_source.dart';
 import '../../services/manga_preferences.dart';
 import '../../services/mihon/mihon_extension_service.dart';
 import '../../theme/app_theme.dart';
@@ -36,9 +37,8 @@ class MangaPreferencesScreen extends StatefulWidget {
 
 class _MangaPreferencesScreenState extends State<MangaPreferencesScreen> {
   /// Fallback vocabulary when no catalog is available. The live path uses
-  /// [CatalogProvider.preferenceGenres] - every source's static tag list
-  /// merged with genres actually seen - so chips exist for content the
-  /// user has not browsed yet.
+  /// [CatalogProvider.preferenceGenresForSource] - adaptive to every installed
+  /// source's native genre tags merged with genres actually seen.
   static const List<String> _baseGenres = [
     'Action',
     'Adventure',
@@ -54,11 +54,33 @@ class _MangaPreferencesScreenState extends State<MangaPreferencesScreen> {
     'Thriller',
   ];
 
+  static final Map<String, String> _defaultLabelByKey = {
+    for (final label in CatalogProvider.defaultPreferenceGenres)
+      MangaPreferencesStore.normalizeGenreKey(label): label,
+  };
+
   static const List<({String format, String label})> _types = [
     (format: 'manga', label: 'Manga'),
     (format: 'manhwa', label: 'Manhwa'),
     (format: 'manhua', label: 'Manhua'),
   ];
+
+  /// Optional source filter for the Genres card (`null` = all active sources).
+  String? _selectedSourceId;
+  final TextEditingController _genreSearchController = TextEditingController();
+  String _genreQuery = '';
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(widget.catalog?.warmSourceGenreTags());
+  }
+
+  @override
+  void dispose() {
+    _genreSearchController.dispose();
+    super.dispose();
+  }
 
   String get _typeStatusText {
     final shown = _types
@@ -139,14 +161,95 @@ class _MangaPreferencesScreenState extends State<MangaPreferencesScreen> {
     widget.catalog?.notifyMangaPreferencesChanged();
   }
 
-  List<String> get _genreVocabulary =>
-      widget.catalog?.preferenceGenres ?? _baseGenres;
+  String _labelForHiddenKey(String normalizedKey) {
+    final defaultLabel = _defaultLabelByKey[normalizedKey];
+    if (defaultLabel != null) return defaultLabel;
+    if (normalizedKey.isEmpty) return normalizedKey;
+    return normalizedKey[0].toUpperCase() + normalizedKey.substring(1);
+  }
+
+  List<String> _resolveGenreVocabulary(
+    CatalogProvider? catalog,
+    String? effectiveSourceId,
+  ) {
+    final base = catalog?.preferenceGenresForSource(effectiveSourceId) ??
+        _baseGenres;
+    if (effectiveSourceId != null) return base;
+
+    // In "All sources", keep any previously hidden genre reachable so a user
+    // can always unhide a tag even after removing/switching a source.
+    final byKey = <String, String>{
+      for (final g in base) MangaPreferencesStore.normalizeGenreKey(g): g,
+    };
+    var addedHidden = false;
+    for (final hiddenKey in widget.store.hiddenGenres) {
+      if (hiddenKey.isEmpty || byKey.containsKey(hiddenKey)) continue;
+      byKey[hiddenKey] = _labelForHiddenKey(hiddenKey);
+      addedHidden = true;
+    }
+    if (!addedHidden) return base;
+    return byKey.values.toList()
+      ..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+  }
+
+  String _genreSubtitle({
+    required CatalogProvider? catalog,
+    required List<ChapterSource> tagSources,
+    required String? effectiveSourceId,
+    required int tagCount,
+  }) {
+    if (catalog == null) {
+      return 'Hidden genres disappear from Home and search results.';
+    }
+    if (effectiveSourceId != null) {
+      final source = catalog.sourceFor(effectiveSourceId);
+      final name = source?.name ?? effectiveSourceId;
+      return 'Showing $tagCount tags from $name. Hiding a tag applies globally across Home and search.';
+    }
+    if (catalog.hasSourceNativeGenres && tagSources.isNotEmpty) {
+      final names = tagSources.map((s) => s.name).toList();
+      final sourceSummary = names.length == 1
+          ? names.first
+          : names.length == 2
+              ? '${names[0]} & ${names[1]}'
+              : '${names.length} sources';
+      return 'Adapted from $sourceSummary ($tagCount tags). Hidden genres disappear from Home and search.';
+    }
+    return 'Hidden genres disappear from Home and search results.';
+  }
 
   @override
   Widget build(BuildContext context) {
+    final catalog = widget.catalog;
+    if (catalog == null) {
+      return _buildContent(context, null);
+    }
+    return ListenableBuilder(
+      listenable: catalog,
+      builder: (context, _) => _buildContent(context, catalog),
+    );
+  }
+
+  Widget _buildContent(BuildContext context, CatalogProvider? catalog) {
     final colors = context.komaColors;
     final hiddenGenreCount = widget.store.hiddenGenres.length;
     final isDefault = widget.store.isDefault;
+
+    final tagSources = catalog?.genreTagSources ?? const <ChapterSource>[];
+    final effectiveSourceId = (_selectedSourceId != null &&
+            tagSources.any((s) => s.id == _selectedSourceId))
+        ? _selectedSourceId
+        : null;
+    final allGenres = _resolveGenreVocabulary(catalog, effectiveSourceId);
+    final query = _genreQuery.trim().toLowerCase();
+    final filteredGenres = query.isEmpty
+        ? allGenres
+        : [
+            for (final g in allGenres)
+              if (g.toLowerCase().contains(query)) g,
+          ];
+    final showGenreSearch = allGenres.length > 24 || query.isNotEmpty;
+    final loadingGenres = catalog?.loadingSourceGenres ?? false;
 
     return Scaffold(
       backgroundColor: colors.background,
@@ -291,6 +394,17 @@ class _MangaPreferencesScreenState extends State<MangaPreferencesScreen> {
                           child: Row(
                             children: [
                               const _SectionLabel('GENRES'),
+                              if (loadingGenres) ...[
+                                const SizedBox(width: 8),
+                                SizedBox(
+                                  width: 11,
+                                  height: 11,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 1.8,
+                                    color: colors.textMuted,
+                                  ),
+                                ),
+                              ],
                               const Spacer(),
                               if (hiddenGenreCount > 0)
                                 GestureDetector(
@@ -314,30 +428,153 @@ class _MangaPreferencesScreenState extends State<MangaPreferencesScreen> {
                         ),
                         const SizedBox(height: 4),
                         Text(
-                          'Hidden genres disappear from Home and search results.',
+                          _genreSubtitle(
+                            catalog: catalog,
+                            tagSources: tagSources,
+                            effectiveSourceId: effectiveSourceId,
+                            tagCount: allGenres.length,
+                          ),
+                          key: const ValueKey('comic_pref_genre_subtitle'),
                           style: TextStyle(fontSize: 12, color: colors.textMuted),
                         ),
-                        const SizedBox(height: 14),
-                        Wrap(
-                          spacing: 8,
-                          runSpacing: 8,
-                          children: [
-                            for (final genre in _genreVocabulary)
-                              KomaGlassPill(
-                                key: ValueKey(
-                                  'comic_pref_genre_${MangaPreferencesStore.normalizeGenreKey(genre)}',
+                        if (tagSources.length > 1) ...[
+                          const SizedBox(height: 12),
+                          SingleChildScrollView(
+                            key: const ValueKey('comic_pref_source_strip'),
+                            scrollDirection: Axis.horizontal,
+                            child: Row(
+                              children: [
+                                KomaGlassPill(
+                                  key: const ValueKey('comic_pref_source_all'),
+                                  label: 'All sources',
+                                  compact: true,
+                                  selected: effectiveSourceId == null,
+                                  onTap: () =>
+                                      setState(() => _selectedSourceId = null),
                                 ),
-                                label: genre,
-                                compact: true,
-                                selected: !widget.store.hiddenGenres.contains(
-                                  MangaPreferencesStore.normalizeGenreKey(
-                                    genre,
+                                for (final source in tagSources) ...[
+                                  const SizedBox(width: 6),
+                                  KomaGlassPill(
+                                    key: ValueKey(
+                                      'comic_pref_source_${source.id}',
+                                    ),
+                                    label: source.name,
+                                    compact: true,
+                                    selected: effectiveSourceId == source.id,
+                                    onTap: () => setState(
+                                      () => _selectedSourceId = source.id,
+                                    ),
                                   ),
-                                ),
-                                onTap: () => _toggleGenre(genre),
+                                ],
+                              ],
+                            ),
+                          ),
+                        ],
+                        if (showGenreSearch) ...[
+                          const SizedBox(height: 12),
+                          TextField(
+                            key: const ValueKey('comic_pref_genre_search'),
+                            controller: _genreSearchController,
+                            onChanged: (value) =>
+                                setState(() => _genreQuery = value),
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: colors.textPrimary,
+                            ),
+                            decoration: InputDecoration(
+                              isDense: true,
+                              hintText: 'Filter ${allGenres.length} genre tags...',
+                              hintStyle: TextStyle(
+                                fontSize: 12.5,
+                                color: colors.textMuted,
                               ),
-                          ],
-                        ),
+                              prefixIcon: Icon(
+                                Icons.search_rounded,
+                                size: 17,
+                                color: colors.textMuted,
+                              ),
+                              prefixIconConstraints: const BoxConstraints(
+                                minWidth: 36,
+                                minHeight: 34,
+                              ),
+                              suffixIcon: query.isEmpty
+                                  ? null
+                                  : IconButton(
+                                      icon: Icon(
+                                        Icons.close_rounded,
+                                        size: 16,
+                                        color: colors.textMuted,
+                                      ),
+                                      padding: EdgeInsets.zero,
+                                      constraints: const BoxConstraints(
+                                        minWidth: 32,
+                                        minHeight: 32,
+                                      ),
+                                      onPressed: () {
+                                        _genreSearchController.clear();
+                                        setState(() => _genreQuery = '');
+                                      },
+                                    ),
+                              filled: true,
+                              fillColor: colors.surfaceHigh.withValues(alpha: 0.45),
+                              contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 8,
+                              ),
+                              border: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(12),
+                                borderSide: BorderSide(
+                                  color: context.komaHairline(colors.surfaceHigh),
+                                ),
+                              ),
+                              enabledBorder: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(12),
+                                borderSide: BorderSide(
+                                  color: context.komaHairline(colors.surfaceHigh),
+                                ),
+                              ),
+                              focusedBorder: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(12),
+                                borderSide: BorderSide(
+                                  color: colors.primary.withValues(alpha: 0.6),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                        const SizedBox(height: 14),
+                        if (filteredGenres.isEmpty)
+                          Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 8),
+                            child: Text(
+                              'No genre tags match "$_genreQuery".',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                color: colors.textMuted,
+                              ),
+                            ),
+                          )
+                        else
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: [
+                              for (final genre in filteredGenres)
+                                KomaGlassPill(
+                                  key: ValueKey(
+                                    'comic_pref_genre_${MangaPreferencesStore.normalizeGenreKey(genre)}',
+                                  ),
+                                  label: genre,
+                                  compact: true,
+                                  selected: !widget.store.hiddenGenres.contains(
+                                    MangaPreferencesStore.normalizeGenreKey(
+                                      genre,
+                                    ),
+                                  ),
+                                  onTap: () => _toggleGenre(genre),
+                                ),
+                            ],
+                          ),
                       ],
                     ),
                   ),

@@ -261,14 +261,52 @@ class _MetaChips extends StatefulWidget {
   State<_MetaChips> createState() => _MetaChipsState();
 }
 
-class _MetaChipsState extends State<_MetaChips> {
+class _MetaChipsState extends State<_MetaChips>
+    with SingleTickerProviderStateMixin {
   static const double _spacing = 6;
   static const double _runSpacing = 6;
   static const double _chipHorizontalPadding = 20; // 10 left + 10 right
-  static const double _chipBorderWidth = 2; // 1 left + 1 right
+  static const double _chipVerticalPadding = 10; // 5 top + 5 bottom
+  static const double _chipBorderWidth = 2; // 1 left + 1 right / 1 top + 1 bottom
   static const int _maxCollapsedRows = 2;
+  static const double _pi = 3.1415926535897932;
 
   bool _expanded = false;
+
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 300),
+    reverseDuration: const Duration(milliseconds: 220),
+    value: 0.0,
+  );
+  late final Animation<double> _progress = CurvedAnimation(
+    parent: _controller,
+    curve: KomaEasing.emphasizedDecelerate,
+    // CurvedAnimation evaluates reverseCurve on the descending 1 -> 0 value,
+    // so easeInCubic starts promptly and decelerates softly back to 2 rows.
+    reverseCurve: Curves.easeInCubic,
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    _controller.addStatusListener(_handleStatus);
+  }
+
+  void _handleStatus(AnimationStatus status) {
+    if (!mounted) return;
+    if (status == AnimationStatus.dismissed ||
+        status == AnimationStatus.completed) {
+      setState(() {});
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.removeStatusListener(_handleStatus);
+    _controller.dispose();
+    super.dispose();
+  }
 
   static bool _sameGenres(List<String> a, List<String> b) {
     if (identical(a, b)) return true;
@@ -284,10 +322,25 @@ class _MetaChipsState extends State<_MetaChips> {
     super.didUpdateWidget(oldWidget);
     if (!_sameGenres(oldWidget.manga.genres, widget.manga.genres)) {
       _expanded = false;
+      _controller.value = 0.0;
     }
   }
 
-  double _measureChipWidth(
+  void _toggleExpanded() {
+    final next = !_expanded;
+    setState(() => _expanded = next);
+    if (KomaMotion.reducedOf(context)) {
+      _controller.value = next ? 1.0 : 0.0;
+      return;
+    }
+    if (next) {
+      _controller.forward();
+    } else {
+      _controller.reverse();
+    }
+  }
+
+  ({double width, double height}) _measureChip(
     String text,
     TextStyle style,
     TextDirection direction,
@@ -300,57 +353,74 @@ class _MetaChipsState extends State<_MetaChips> {
       textScaler: scaler,
       maxLines: 1,
     )..layout();
-    return tp.width + _chipHorizontalPadding + _chipBorderWidth + extraWidth;
+    return (
+      width: tp.width + _chipHorizontalPadding + _chipBorderWidth + extraWidth,
+      height: tp.height + _chipVerticalPadding + _chipBorderWidth,
+    );
+  }
+
+  static int _countRows(List<double> widths, double maxWidth) {
+    if (widths.isEmpty || maxWidth <= 0) return 1;
+    var rows = 1;
+    var rowWidth = 0.0;
+    for (final w in widths) {
+      final needed = rowWidth == 0 ? w : _spacing + w;
+      if (rowWidth > 0 && rowWidth + needed > maxWidth) {
+        rows++;
+        rowWidth = w;
+      } else {
+        rowWidth += needed;
+      }
+    }
+    return rows;
   }
 
   /// Computes how many genre chips fit cleanly within [_maxCollapsedRows] rows
   /// while leaving room on row 2 for the `[More]` chip whenever any genres
-  /// would spill onto row 3+.
-  int _visibleCountForTwoRows({
+  /// would spill onto row 3+, along with exact collapsed/expanded heights for
+  /// continuous clipping during transitions.
+  ({int visibleCount, double collapsedHeight, double expandedHeight})
+      _layoutMetrics({
     required List<String> genres,
     required double maxWidth,
     required TextStyle labelStyle,
     required TextDirection direction,
     required TextScaler scaler,
   }) {
-    if (genres.isEmpty || maxWidth <= 0) return genres.length;
-    final widths = [
-      for (final g in genres)
-        _measureChipWidth(g, labelStyle, direction, scaler),
-    ];
-
-    // Simulate placement without a "More" chip first to see if everything fits
-    // within 2 rows naturally.
-    var row = 1;
-    var rowWidth = 0.0;
-    var fitsNaturally = true;
-    for (final w in widths) {
-      final needed = rowWidth == 0 ? w : _spacing + w;
-      if (rowWidth > 0 && rowWidth + needed > maxWidth) {
-        row++;
-        rowWidth = w;
-        if (row > _maxCollapsedRows) {
-          fitsNaturally = false;
-          break;
-        }
-      } else {
-        rowWidth += needed;
-      }
+    if (genres.isEmpty || maxWidth <= 0) {
+      return (visibleCount: genres.length, collapsedHeight: 0, expandedHeight: 0);
     }
-    if (fitsNaturally) return genres.length;
+    final measured = [
+      for (final g in genres) _measureChip(g, labelStyle, direction, scaler),
+    ];
+    final widths = [for (final m in measured) m.width];
+    final rowHeight = measured.first.height;
 
-    // Reserve space for the "More" chip (label + small chevron) at the end of
-    // row 2 so the collapsed wrap never exceeds 2 rows.
-    final moreWidth = _measureChipWidth(
+    final naturalRows = _countRows(widths, maxWidth);
+    if (naturalRows <= _maxCollapsedRows) {
+      final h = naturalRows * rowHeight + (naturalRows - 1) * _runSpacing;
+      return (visibleCount: genres.length, collapsedHeight: h, expandedHeight: h);
+    }
+
+    // Reserve space for the "More" / "Less" chip (label + small chevron) at
+    // the end of row 2 so the collapsed wrap never exceeds 2 rows.
+    final moreWidth = _measureChip(
       'More',
       labelStyle.copyWith(fontWeight: FontWeight.w600),
       direction,
       scaler,
       extraWidth: 20,
-    );
+    ).width;
+    final lessWidth = _measureChip(
+      'Less',
+      labelStyle.copyWith(fontWeight: FontWeight.w600),
+      direction,
+      scaler,
+      extraWidth: 20,
+    ).width;
 
-    row = 1;
-    rowWidth = 0.0;
+    var row = 1;
+    var rowWidth = 0.0;
     var visible = 0;
     for (var i = 0; i < widths.length; i++) {
       final w = widths[i];
@@ -376,7 +446,19 @@ class _MetaChipsState extends State<_MetaChips> {
         break;
       }
     }
-    return visible.clamp(1, genres.length - 1);
+    final clampedVisible = visible.clamp(1, genres.length - 1);
+    final collapsedRows = _countRows(
+      [...widths.take(clampedVisible), moreWidth],
+      maxWidth,
+    );
+    final expandedRows = _countRows([...widths, lessWidth], maxWidth);
+    return (
+      visibleCount: clampedVisible,
+      collapsedHeight:
+          collapsedRows * rowHeight + (collapsedRows - 1) * _runSpacing,
+      expandedHeight:
+          expandedRows * rowHeight + (expandedRows - 1) * _runSpacing,
+    );
   }
 
   Widget _buildGenreChip(BuildContext context, String label) {
@@ -402,46 +484,139 @@ class _MetaChipsState extends State<_MetaChips> {
     );
   }
 
-  Widget _buildToggleChip(
+  Widget _buildAnimatedExtraChip(
     BuildContext context, {
     required String label,
-    required IconData icon,
-    required VoidCallback onTap,
+    required int extraIndex,
+    required int extraCount,
   }) {
+    final chip = _buildGenreChip(context, label);
+    if (_controller.isCompleted) return chip;
+
+    // Tight capped stagger (<= 30% of the 300ms window = 90ms) so newly
+    // revealed chips cascade smoothly without feeling sluggish.
+    final maxStart = extraCount <= 1 ? 0.0 : 0.30;
+    final start = extraCount <= 1
+        ? 0.0
+        : (extraIndex / (extraCount - 1)) * maxStart;
+    final end = (start + 0.65).clamp(start + 0.2, 1.0);
+
+    return AnimatedBuilder(
+      animation: _controller,
+      child: chip,
+      builder: (context, child) {
+        final raw = ((_controller.value - start) / (end - start)).clamp(0.0, 1.0);
+        final eased = _expanded
+            ? KomaEasing.emphasizedDecelerate.transform(raw)
+            : Curves.easeInCubic.transform(raw);
+        final scale = ui.lerpDouble(0.92, 1.0, eased)!;
+        final dy = ui.lerpDouble(4.0, 0.0, eased)!;
+        return Opacity(
+          opacity: eased,
+          child: Transform.translate(
+            offset: Offset(0, dy),
+            child: Transform.scale(
+              scale: scale,
+              alignment: Alignment.centerLeft,
+              child: child,
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildToggleChip(BuildContext context) {
     final colors = context.komaColors;
-    return Material(
-      color: colors.primary.withValues(alpha: 0.14),
-      shape: StadiumBorder(
-        side: BorderSide(
-          color: colors.primary.withValues(alpha: 0.32),
-        ),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        key: Key(
-          _expanded ? 'detail_genre_less_chip' : 'detail_genre_more_chip',
-        ),
-        onTap: () {
-          unawaited(HapticFeedback.selectionClick());
-          onTap();
-        },
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                label,
-                maxLines: 1,
-                softWrap: false,
-                style: context.komaText.label.copyWith(
-                  color: colors.primary,
-                  fontWeight: FontWeight.w600,
+    final reduced = KomaMotion.reducedOf(context);
+    final labelText = _expanded ? 'Less' : 'More';
+    return Semantics(
+      button: true,
+      expanded: _expanded,
+      label: _expanded ? 'Show fewer genres' : 'Show more genres',
+      child: PressableScale(
+        pressedScale: 0.94,
+        onTap: _toggleExpanded,
+        child: Material(
+          key: Key(
+            _expanded ? 'detail_genre_less_chip' : 'detail_genre_more_chip',
+          ),
+          color: colors.primary.withValues(alpha: 0.14),
+          shape: StadiumBorder(
+            side: BorderSide(
+              color: colors.primary.withValues(alpha: 0.32),
+            ),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                AnimatedSize(
+                  duration: reduced
+                      ? Duration.zero
+                      : const Duration(milliseconds: 180),
+                  curve: KomaEasing.standard,
+                  alignment: Alignment.centerLeft,
+                  child: AnimatedSwitcher(
+                    duration: reduced
+                        ? Duration.zero
+                        : const Duration(milliseconds: 180),
+                    switchInCurve: KomaEasing.emphasizedDecelerate,
+                    switchOutCurve: KomaEasing.emphasizedAccelerate,
+                    layoutBuilder: (currentChild, previousChildren) => Stack(
+                      alignment: Alignment.centerLeft,
+                      children: [
+                        ...previousChildren,
+                        ?currentChild,
+                      ],
+                    ),
+                    transitionBuilder: (child, animation) {
+                      final isIncoming =
+                          child.key == ValueKey<bool>(_expanded);
+                      final beginY = _expanded
+                          ? (isIncoming ? 0.25 : -0.25)
+                          : (isIncoming ? -0.25 : 0.25);
+                      return FadeTransition(
+                        opacity: animation,
+                        child: SlideTransition(
+                          position: Tween<Offset>(
+                            begin: Offset(0, beginY),
+                            end: Offset.zero,
+                          ).animate(animation),
+                          child: child,
+                        ),
+                      );
+                    },
+                    child: Text(
+                      labelText,
+                      key: ValueKey<bool>(_expanded),
+                      maxLines: 1,
+                      softWrap: false,
+                      style: context.komaText.label.copyWith(
+                        color: colors.primary,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
                 ),
-              ),
-              const SizedBox(width: 2),
-              Icon(icon, size: 14, color: colors.primary),
-            ],
+                const SizedBox(width: 2),
+                AnimatedBuilder(
+                  animation: _progress,
+                  builder: (context, child) => Transform.rotate(
+                    angle: _pi * _progress.value,
+                    alignment: Alignment.center,
+                    child: child,
+                  ),
+                  child: Icon(
+                    Icons.keyboard_arrow_down_rounded,
+                    size: 14,
+                    color: colors.primary,
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -460,48 +635,92 @@ class _MetaChipsState extends State<_MetaChips> {
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 14, 20, 0),
-      child: AnimatedSize(
-        duration: const Duration(milliseconds: 220),
-        curve: Curves.easeOutCubic,
-        alignment: Alignment.topLeft,
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            final collapsedCount = _visibleCountForTwoRows(
-              genres: genres,
-              maxWidth: constraints.maxWidth,
-              labelStyle: labelStyle,
-              direction: direction,
-              scaler: scaler,
-            );
-            final hasOverflow = collapsedCount < genres.length;
-            final shown = (_expanded || !hasOverflow)
-                ? genres
-                : genres.sublist(0, collapsedCount);
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final metrics = _layoutMetrics(
+            genres: genres,
+            maxWidth: constraints.maxWidth,
+            labelStyle: labelStyle,
+            direction: direction,
+            scaler: scaler,
+          );
+          final collapsedCount = metrics.visibleCount;
+          final hasOverflow = collapsedCount < genres.length;
+          // Keep extra chips mounted during the collapse animation so they
+          // fade & tuck smoothly while the container height glides down to
+          // 2 rows instead of snapping out into empty space.
+          final showExtras =
+              hasOverflow && (_expanded || !_controller.isDismissed);
+          final extraCount = genres.length - collapsedCount;
+          final collapsedFactor = (metrics.expandedHeight > 0)
+              ? (metrics.collapsedHeight / metrics.expandedHeight)
+                  .clamp(0.0, 1.0)
+              : 1.0;
 
-            return Wrap(
-              key: const ValueKey('detail_genre_chips'),
-              spacing: _spacing,
-              runSpacing: _runSpacing,
-              children: [
-                for (final genre in shown) _buildGenreChip(context, genre),
-                if (hasOverflow && !_expanded)
-                  _buildToggleChip(
+          final wrap = Wrap(
+            key: const ValueKey('detail_genre_chips'),
+            spacing: _spacing,
+            runSpacing: _runSpacing,
+            children: [
+              for (var i = 0; i < (hasOverflow ? collapsedCount : genres.length); i++)
+                _buildGenreChip(context, genres[i]),
+              if (showExtras)
+                for (var i = 0; i < extraCount; i++)
+                  _buildAnimatedExtraChip(
                     context,
-                    label: 'More',
-                    icon: Icons.keyboard_arrow_down_rounded,
-                    onTap: () => setState(() => _expanded = true),
-                  )
-                else if (hasOverflow && _expanded)
-                  _buildToggleChip(
-                    context,
-                    label: 'Less',
-                    icon: Icons.keyboard_arrow_up_rounded,
-                    onTap: () => setState(() => _expanded = false),
+                    label: genres[collapsedCount + i],
+                    extraIndex: i,
+                    extraCount: extraCount,
                   ),
-              ],
-            );
-          },
-        ),
+              if (hasOverflow) _buildToggleChip(context),
+            ],
+          );
+
+          if (!hasOverflow || !showExtras || _controller.isCompleted) {
+            return wrap;
+          }
+
+          return AnimatedBuilder(
+            animation: _progress,
+            child: wrap,
+            builder: (context, child) {
+              final t = _progress.value;
+              final factor = ui
+                  .lerpDouble(collapsedFactor, 1.0, t)!
+                  .clamp(0.0, 1.0);
+              final clipped = ClipRect(
+                clipBehavior: Clip.hardEdge,
+                child: Align(
+                  alignment: Alignment.topLeft,
+                  heightFactor: factor,
+                  child: child,
+                ),
+              );
+              if (t >= 0.999) return clipped;
+              final fadeAlpha = Curves.easeOut.transform(t);
+              return ShaderMask(
+                blendMode: BlendMode.dstIn,
+                shaderCallback: (bounds) {
+                  const fade = 18.0;
+                  final stop = bounds.height <= fade
+                      ? 0.0
+                      : (bounds.height - fade) / bounds.height;
+                  return LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    stops: [0.0, stop.clamp(0.0, 0.999), 1.0],
+                    colors: [
+                      Colors.white,
+                      Colors.white,
+                      Colors.white.withValues(alpha: fadeAlpha),
+                    ],
+                  ).createShader(bounds);
+                },
+                child: clipped,
+              );
+            },
+          );
+        },
       ),
     );
   }

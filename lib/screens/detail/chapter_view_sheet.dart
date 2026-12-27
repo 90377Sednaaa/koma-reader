@@ -20,6 +20,7 @@ Future<void> showChapterViewSheet({
   required ChapterViewOptions options,
   required List<String> originKeys,
   Map<String, int> originCounts = const <String, int>{},
+  int totalChapterCount = 0,
   required ValueChanged<ChapterViewOptions> onChanged,
   VoidCallback? onSaveDefault,
   bool hasSavedDefault = false,
@@ -31,6 +32,7 @@ Future<void> showChapterViewSheet({
       options: options,
       originKeys: originKeys,
       originCounts: originCounts,
+      totalChapterCount: totalChapterCount,
       onChanged: onChanged,
       onSaveDefault: onSaveDefault,
       hasSavedDefault: hasSavedDefault,
@@ -45,6 +47,7 @@ class _ChapterViewSheet extends StatefulWidget {
     required this.options,
     required this.originKeys,
     required this.originCounts,
+    this.totalChapterCount = 0,
     required this.onChanged,
     this.onSaveDefault,
     this.hasSavedDefault = false,
@@ -53,6 +56,7 @@ class _ChapterViewSheet extends StatefulWidget {
   final ChapterViewOptions options;
   final List<String> originKeys;
   final Map<String, int> originCounts;
+  final int totalChapterCount;
   final ValueChanged<ChapterViewOptions> onChanged;
   final VoidCallback? onSaveDefault;
   final bool hasSavedDefault;
@@ -83,14 +87,10 @@ class _ChapterViewSheetState extends State<_ChapterViewSheet>
   late final TabController _tabController;
   late final AnimationController _scanlatorController;
 
-  List<String> get _allDisplayOriginKeys {
-    final keys = <String>[kOfficialOrigin, kUnofficialOrigin];
-    for (final key in widget.originKeys) {
-      if (key == kOfficialOrigin || key == kUnofficialOrigin) continue;
-      keys.add(key);
-    }
-    return keys;
-  }
+  List<String> get _allDisplayOriginKeys => displayOriginKeys(
+        originKeys: widget.originKeys,
+        hiddenOrigins: _options.hiddenOrigins,
+      );
 
   @override
   void initState() {
@@ -214,8 +214,14 @@ class _ChapterViewSheetState extends State<_ChapterViewSheet>
 
   double _heightForTab(int index, double textScale) {
     const filterBase = 296.0;
-    final rowCount = _allDisplayOriginKeys.length;
-    final scanlatorTarget = (340.0 + rowCount * 46.0).clamp(400.0, 512.0);
+    final keys = _allDisplayOriginKeys;
+    final rowCount = keys.length;
+    final allHidden = rowCount > 0 &&
+        keys.every((k) => isOriginHidden(k, _options.hiddenOrigins));
+    final scanlatorTarget = rowCount == 0
+        ? 368.0
+        : (340.0 + rowCount * 48.0 + (allHidden ? 54.0 : 0.0))
+            .clamp(400.0, 520.0);
     final eased = Curves.easeOutCubic.transform(_scanlatorController.value);
     final base = switch (index) {
       0 => lerpDouble(filterBase, scanlatorTarget, eased)!,
@@ -241,6 +247,7 @@ class _ChapterViewSheetState extends State<_ChapterViewSheet>
             options: options,
             originKeys: widget.originKeys,
             originCounts: widget.originCounts,
+            totalChapterCount: widget.totalChapterCount,
             onChanged: _update,
             scanlatorOpen: _scanlatorOpen,
             onToggleScanlator: _toggleScanlatorPicker,
@@ -402,6 +409,7 @@ class _FilterTab extends StatelessWidget {
     required this.options,
     required this.originKeys,
     required this.originCounts,
+    required this.totalChapterCount,
     required this.onChanged,
     required this.scanlatorOpen,
     required this.onToggleScanlator,
@@ -414,6 +422,7 @@ class _FilterTab extends StatelessWidget {
   final ChapterViewOptions options;
   final List<String> originKeys;
   final Map<String, int> originCounts;
+  final int totalChapterCount;
   final ValueChanged<ChapterViewOptions> onChanged;
   final bool scanlatorOpen;
   final VoidCallback onToggleScanlator;
@@ -472,6 +481,7 @@ class _FilterTab extends StatelessWidget {
           _ScanlatorPickerInline(
             originKeys: originKeys,
             originCounts: originCounts,
+            totalChapterCount: totalChapterCount,
             hiddenOrigins: options.hiddenOrigins,
             onToggle: onToggleOrigin,
             onIsolate: onIsolateOrigin,
@@ -549,6 +559,7 @@ class _ScanlatorPickerInline extends StatelessWidget {
   const _ScanlatorPickerInline({
     required this.originKeys,
     required this.originCounts,
+    required this.totalChapterCount,
     required this.hiddenOrigins,
     required this.onToggle,
     required this.onIsolate,
@@ -558,22 +569,17 @@ class _ScanlatorPickerInline extends StatelessWidget {
 
   final List<String> originKeys;
   final Map<String, int> originCounts;
+  final int totalChapterCount;
   final Set<String> hiddenOrigins;
   final ValueChanged<String> onToggle;
   final ValueChanged<String> onIsolate;
   final VoidCallback onShowAll;
   final VoidCallback onDone;
 
-  /// The official/unofficial pair always shows, even when this title has
-  /// no chapter of that kind yet - the reader may be about to get one.
-  List<String> get _keys {
-    final keys = <String>[kOfficialOrigin, kUnofficialOrigin];
-    for (final key in originKeys) {
-      if (key == kOfficialOrigin || key == kUnofficialOrigin) continue;
-      keys.add(key);
-    }
-    return keys;
-  }
+  List<String> get _keys => displayOriginKeys(
+        originKeys: originKeys,
+        hiddenOrigins: hiddenOrigins,
+      );
 
   int? _countFor(String key) {
     final direct = originCounts[key];
@@ -593,7 +599,10 @@ class _ScanlatorPickerInline extends StatelessWidget {
       for (final k in keys)
         if (!isOriginHidden(k, hiddenOrigins)) k,
     ];
-    final allHidden = visibleKeys.isEmpty;
+    final allHidden = keys.isNotEmpty && visibleKeys.isEmpty;
+    final taggedChapterCount = originCounts.values.fold<int>(0, (a, b) => a + b);
+    final hasUntaggedChapters =
+        totalChapterCount > 0 && totalChapterCount > taggedChapterCount;
 
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -655,6 +664,16 @@ class _ScanlatorPickerInline extends StatelessWidget {
             ],
           ),
         ),
+        if (keys.isEmpty)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 6, 16, 12),
+            child: Text(
+              'This source does not report scanlator info for these chapters.',
+              style: context.komaText.meta.copyWith(
+                color: colors.textMuted,
+              ),
+            ),
+          ),
         if (allHidden)
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 4, 16, 6),
@@ -674,7 +693,9 @@ class _ScanlatorPickerInline extends StatelessWidget {
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      'All origins are hidden — no chapters will show.',
+                      hasUntaggedChapters
+                          ? 'All listed scanlators are hidden — untagged chapters will still show.'
+                          : 'All origins are hidden — no chapters will show.',
                       style: context.komaText.meta.copyWith(
                         color: AppColors.danger,
                         fontWeight: FontWeight.w600,

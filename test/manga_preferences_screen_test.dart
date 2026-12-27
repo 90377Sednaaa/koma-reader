@@ -7,6 +7,7 @@ import 'package:koma/providers/catalog_provider.dart';
 import 'package:koma/screens/preferences/manga_preferences_screen.dart';
 import 'package:koma/services/chapter_source.dart';
 import 'package:koma/services/manga_preferences.dart';
+import 'package:koma/services/mihon/mihon_extension_model.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -19,21 +20,25 @@ import 'package:shared_preferences/shared_preferences.dart';
 class FeedFakeSource extends ChapterSource {
   FeedFakeSource(
     this.id, {
+    String? displayName,
     this.trendingPages = const {},
     this.latestPages = const {},
-  });
+    this.sourceKnownGenres = const [],
+  }) : _displayName = displayName ?? id;
 
   @override
   final String id;
 
+  final String _displayName;
   final Map<int, List<SourceEntry>> trendingPages;
   final Map<int, List<SourceEntry>> latestPages;
+  final List<String> sourceKnownGenres;
 
   /// Every discover call in order: (feed, page).
   final List<(SourceFeed feed, int page)> discoverCalls = [];
 
   @override
-  String get name => id;
+  String get name => _displayName;
 
   @override
   String get keyPrefix => id.substring(0, 2);
@@ -42,7 +47,7 @@ class FeedFakeSource extends ChapterSource {
   Map<String, String> get imageHeaders => const {};
 
   @override
-  List<String> get knownGenres => const [];
+  List<String> get knownGenres => sourceKnownGenres;
 
   @override
   Future<List<SourceEntry>> search(
@@ -233,6 +238,75 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.getRect(actionFinder), actionRectBefore);
     expect(tester.getRect(comedyFinder), comedyRectBefore);
+  });
+
+  test('extractGenreTagsFromMihonFilters extracts genre/theme/demographic tags and ignores sort/status/placeholders',
+      () {
+    final filters = <MihonFilter>[
+      MihonFilterSort('Sort by', values: const ['Latest', 'Popular']),
+      MihonFilterSelect('Status', values: const ['All', 'Ongoing', 'Completed']),
+      MihonFilterGroup('Genres', items: [
+        MihonFilterTriState('Action'),
+        MihonFilterTriState('Murim'),
+        MihonFilterCheckBox('Regression'),
+        MihonFilterCheckBox('All'),
+      ]),
+      MihonFilterGroup('Themes', items: [
+        MihonFilterTriState('Villainess'),
+        MihonFilterTriState('action'), // duplicate case-insensitively
+      ]),
+      MihonFilterSelect(
+        'Demographic',
+        values: const ['All', 'Seinen', 'Shoujo'],
+      ),
+    ];
+
+    expect(
+      extractGenreTagsFromMihonFilters(filters),
+      ['Action', 'Murim', 'Regression', 'Villainess', 'Seinen', 'Shoujo'],
+    );
+  });
+
+  testWidgets(
+      'Comic Preferences adapts genre chips to installed sources and supports per-source switching',
+      (tester) async {
+    final sourceA = FeedFakeSource(
+      'src_a',
+      displayName: 'Asura',
+      sourceKnownGenres: const ['Murim', 'Regression', 'System'],
+    );
+    final sourceB = FeedFakeSource(
+      'src_b',
+      displayName: 'MangaDex',
+      sourceKnownGenres: const ['Villainess', 'Time Travel', 'Murim'],
+    );
+    final catalog = CatalogProvider(
+      chapterSources: [sourceA, sourceB],
+      mangaPreferences: store,
+    );
+
+    await tester.pumpWidget(wrap(tester, catalog));
+    await tester.pumpAndSettle();
+
+    // All sources adapts to the union of source-native tags (not hardcoded defaults).
+    expect(find.byKey(const ValueKey('comic_pref_source_strip')), findsOneWidget);
+    expect(find.text('Murim'), findsOneWidget);
+    expect(find.text('Regression'), findsOneWidget);
+    expect(find.text('Villainess'), findsOneWidget);
+    expect(find.text('Time Travel'), findsOneWidget);
+    expect(find.text('Mahou Shoujo'), findsNothing);
+
+    // Switching to MangaDex shows only MangaDex's genre tags.
+    await tester.tap(find.byKey(const ValueKey('comic_pref_source_src_b')));
+    await tester.pumpAndSettle();
+    expect(find.text('Villainess'), findsOneWidget);
+    expect(find.text('Time Travel'), findsOneWidget);
+    expect(find.text('Regression'), findsNothing);
+
+    // Toggling a source-adapted tag hides it globally in the store.
+    await tester.tap(find.text('Villainess'));
+    await tester.pumpAndSettle();
+    expect(store.hiddenGenres, contains('villainess'));
   });
 }
 

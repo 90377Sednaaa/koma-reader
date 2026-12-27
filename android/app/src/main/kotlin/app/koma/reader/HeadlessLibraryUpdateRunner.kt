@@ -62,6 +62,9 @@ class HeadlessLibraryUpdateRunner(private val context: Context) {
         val knownBaselines = BackgroundUpdatePlanner.parseIntMapJson(
             prefs.getString("flutter.known_latest_chapter", null),
         )
+        val readNotificationKeys = BackgroundUpdatePlanner.parseFlutterStringList(
+            prefs.all["flutter.read_notifications"],
+        )
 
         val db = try {
             SQLiteDatabase.openDatabase(
@@ -190,22 +193,33 @@ class HeadlessLibraryUpdateRunner(private val context: Context) {
                                         row.lastChapterIndex > 0 ||
                                         row.completedCount > 0
                                     val checkedAtMs = System.currentTimeMillis()
-                                    val mergedChaptersJson = if (hasChaptersJsonCol) {
-                                        BackgroundUpdatePlanner.mergeChaptersJson(
+                                    val mergedPair = if (hasChaptersJsonCol) {
+                                        val dismissedIds = BackgroundUpdatePlanner.dismissedChapterIdsFor(
+                                            bookmarkKey = row.key,
+                                            readNotificationKeys = readNotificationKeys,
+                                        )
+                                        BackgroundUpdatePlanner.mergeChaptersResult(
                                             existingJson = prevChaptersJsonByKey[row.key],
                                             orderedAsc = orderedAsc,
                                             knownBaseline = known,
                                             detectedAtMs = checkedAtMs,
                                             completedChapterIds = row.completedChapterIds,
+                                            dismissedChapterIds = dismissedIds,
                                         )
                                     } else {
                                         null
+                                    }
+                                    val mergedChaptersJson = mergedPair?.first
+                                    val effectiveDelta = if (mergedPair != null) {
+                                        delta.copy(newCount = mergedPair.second)
+                                    } else {
+                                        delta
                                     }
                                     synchronized(dbLock) {
                                         upsertUpdateRow(
                                             db = db,
                                             row = row,
-                                            delta = delta,
+                                            delta = effectiveDelta,
                                             started = started,
                                             checkedAtMs = checkedAtMs,
                                             chaptersJson = mergedChaptersJson,
@@ -214,18 +228,18 @@ class HeadlessLibraryUpdateRunner(private val context: Context) {
                                     }
                                     checkedCounter.incrementAndGet()
 
-                                    if (delta.shouldPersistBaseline && delta.baselineToPersist != null) {
-                                        newBaselines[row.key] = delta.baselineToPersist
+                                    if (effectiveDelta.shouldPersistBaseline && effectiveDelta.baselineToPersist != null) {
+                                        newBaselines[row.key] = effectiveDelta.baselineToPersist
                                     }
                                     val prevNew = prevNewCountByKey[row.key] ?: 0
-                                    if (delta.newCount > prevNew) {
-                                        totalNewCounter.addAndGet(delta.newCount)
+                                    if (effectiveDelta.newCount > prevNew) {
+                                        totalNewCounter.addAndGet(effectiveDelta.newCount)
                                         notifiableItems.add(
                                             UpdateNotifItem(
                                                 bookmarkKey = row.key,
                                                 title = row.title,
-                                                latestLabel = delta.latestLabel,
-                                                newCount = delta.newCount,
+                                                latestLabel = effectiveDelta.latestLabel,
+                                                newCount = effectiveDelta.newCount,
                                             ),
                                         )
                                     }

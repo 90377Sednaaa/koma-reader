@@ -4,6 +4,7 @@ import '../../models/chapter.dart';
 import '../backup/backup_sources.dart' show mihonKeyPrefixForSourceId;
 import '../chapter_source.dart';
 import 'chapter_ordering.dart';
+import 'mihon_extension_model.dart';
 import 'mihon_extension_service.dart';
 import 'mihon_page_list_cache.dart';
 
@@ -64,6 +65,8 @@ class MihonSourceAdapter extends ChapterSource {
   Future<void>? _headersFetchFuture;
   DateTime? _headersRetryAfter;
   bool _supportsLatest = true;
+  List<String>? _cachedKnownGenres;
+  Future<List<String>>? _inflightKnownGenres;
   final Map<String, Future<List<String>>> _inflightPages = {};
   final Map<String, Future<List<MihonPageRef>>> _inflightLazyPages = {};
 
@@ -113,6 +116,52 @@ class MihonSourceAdapter extends ChapterSource {
 
   @override
   String get keyPrefix => _keyPrefix;
+
+  /// Genre/tag vocabulary extracted from this source's cached Mihon filter
+  /// list (populated automatically whenever filters are fetched via
+  /// [loadKnownGenres] or the Search filter sheet).
+  @override
+  List<String> get knownGenres {
+    final cachedFilters = _service.cachedFilters(sourceId);
+    if (cachedFilters != null && cachedFilters.isNotEmpty) {
+      return _cachedKnownGenres =
+          extractGenreTagsFromMihonFilters(cachedFilters);
+    }
+    return _cachedKnownGenres ?? const [];
+  }
+
+  /// Fetches this source's native Mihon filter list and extracts its genre/tag
+  /// vocabulary. Deduplicates concurrent calls and degrades cleanly to `[]`
+  /// when the extension exposes no genre filters or fails to answer.
+  Future<List<String>> loadKnownGenres({
+    bool forceRefresh = false,
+    Duration timeout = const Duration(seconds: 6),
+  }) {
+    if (!forceRefresh) {
+      final existing = knownGenres;
+      if (existing.isNotEmpty) return Future.value(existing);
+    }
+    final pending = _inflightKnownGenres;
+    if (pending != null && !forceRefresh) return pending;
+
+    final future = () async {
+      try {
+        final fetch = await _service
+            .getFilters(sourceId, forceRefresh: forceRefresh)
+            .timeout(timeout);
+        final extracted = extractGenreTagsFromMihonFilters(fetch.filters);
+        _cachedKnownGenres = extracted;
+        return extracted;
+      } catch (_) {
+        return _cachedKnownGenres ?? const <String>[];
+      }
+    }()
+        .whenComplete(() {
+      _inflightKnownGenres = null;
+    });
+    _inflightKnownGenres = future;
+    return future;
+  }
 
   @override
   Map<String, String> get imageHeaders {

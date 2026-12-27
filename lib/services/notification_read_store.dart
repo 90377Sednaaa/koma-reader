@@ -116,3 +116,14 @@ class NotificationReadStore {
     }
   }
 }
+
+/// Reload helper kept as a same-library extension so test fakes that
+/// `implements NotificationReadStore` do not need to implement it.
+extension NotificationReadStoreReload on NotificationReadStore {
+  /// Forces a fresh read from persistence so dismissals remain authoritative
+  /// across disk reloads.
+  Future<void> reload() async {
+    _loaded = false;
+    await load();
+  }
+}

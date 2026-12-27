@@ -405,6 +405,59 @@ void main() {
         'Showing Unofficial & Asura',
       );
     });
+
+    test('named-group-only sources do not inject phantom Official/Unofficial rows',
+        () {
+      const groups = [
+        '${kGroupOriginPrefix}Asura Scans',
+        '${kGroupOriginPrefix}Reaper Scans',
+      ];
+      expect(displayOriginKeys(originKeys: groups), groups);
+      expect(
+        describeOriginFilter(originKeys: groups, hiddenOrigins: const {}),
+        'Showing all scanlators',
+      );
+      expect(
+        describeOriginFilter(
+          originKeys: groups,
+          hiddenOrigins: const {'${kGroupOriginPrefix}Reaper Scans'},
+        ),
+        'Asura Scans only',
+      );
+      expect(
+        describeOriginFilter(
+          originKeys: groups,
+          hiddenOrigins: const {
+            '${kGroupOriginPrefix}Asura Scans',
+            '${kGroupOriginPrefix}Reaper Scans',
+          },
+        ),
+        'All origins hidden',
+      );
+    });
+
+    test('empty originKeys reports no scanlator info and surfaces stale hidden keys',
+        () {
+      expect(displayOriginKeys(originKeys: const []), isEmpty);
+      expect(
+        describeOriginFilter(originKeys: const [], hiddenOrigins: const {}),
+        'No scanlator info from this source',
+      );
+      expect(
+        displayOriginKeys(
+          originKeys: const [],
+          hiddenOrigins: const {'${kGroupOriginPrefix}Old Group'},
+        ),
+        ['${kGroupOriginPrefix}Old Group'],
+      );
+    });
+
+    test('chapterOriginKey collapses repeated internal whitespace', () {
+      const a = Chapter(id: 'c1', number: 1, scanlator: 'Asura  Scans');
+      const b = Chapter(id: 'c2', number: 2, scanlator: 'Asura Scans');
+      expect(chapterOriginKey(a), '${kGroupOriginPrefix}Asura Scans');
+      expect(chapterOriginKeys(const [a, b]), ['${kGroupOriginPrefix}Asura Scans']);
+    });
   });
 
   group('ChapterViewOptions', () {

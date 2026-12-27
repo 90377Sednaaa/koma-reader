@@ -8,6 +8,8 @@ void main() {
   Widget buildTestSheet({
     ChapterViewOptions options = const ChapterViewOptions(),
     List<String> originKeys = const ['official', 'unofficial', 'group:Asura Scans'],
+    Map<String, int> originCounts = const <String, int>{},
+    int totalChapterCount = 0,
     ValueChanged<ChapterViewOptions>? onChanged,
     VoidCallback? onSaveDefault,
     bool hasSavedDefault = false,
@@ -23,6 +25,8 @@ void main() {
                   context: context,
                   options: options,
                   originKeys: originKeys,
+                  originCounts: originCounts,
+                  totalChapterCount: totalChapterCount,
                   onChanged: onChanged ?? (_) {},
                   onSaveDefault: onSaveDefault,
                   hasSavedDefault: hasSavedDefault,
@@ -146,5 +150,66 @@ void main() {
     await tester.pumpAndSettle();
     final sortHeight = tester.getSize(tabViewFinder).height;
     expect(sortHeight, lessThan(midHeight));
+  });
+
+  testWidgets(
+      'Scanlator picker omits phantom Official/Unofficial for named-group-only sources and isolates cleanly',
+      (tester) async {
+    ChapterViewOptions? latest;
+    await tester.pumpWidget(
+      buildTestSheet(
+        originKeys: const ['group:Asura Scans', 'group:Reaper Scans'],
+        originCounts: const {
+          'group:Asura Scans': 12,
+          'group:Reaper Scans': 8,
+        },
+        totalChapterCount: 20,
+        onChanged: (next) => latest = next,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Open Sheet'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Scanlator'));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(CheckboxListTile), findsNWidgets(2));
+    expect(find.text('Asura Scans'), findsOneWidget);
+    expect(find.text('Reaper Scans'), findsOneWidget);
+    expect(find.text('Official'), findsNothing);
+    expect(find.text('Unofficial'), findsNothing);
+
+    await tester.tap(find.byKey(const ValueKey('origin_only_group:Asura Scans')));
+    await tester.pumpAndSettle();
+
+    expect(latest?.hiddenOrigins, {'group:Reaper Scans'});
+    expect(find.text('Asura Scans only'), findsOneWidget);
+  });
+
+  testWidgets(
+      'Scanlator picker shows honest empty message when source reports no scanlator info',
+      (tester) async {
+    await tester.pumpWidget(
+      buildTestSheet(
+        originKeys: const [],
+        totalChapterCount: 10,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Open Sheet'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('No scanlator info from this source'), findsOneWidget);
+
+    await tester.tap(find.text('Scanlator'));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(CheckboxListTile), findsNothing);
+    expect(
+      find.text('This source does not report scanlator info for these chapters.'),
+      findsOneWidget,
+    );
   });
 }

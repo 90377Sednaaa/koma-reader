@@ -824,6 +824,7 @@ class _ChaptersCardState extends State<_ChaptersCard> {
                               if (_ascending ||
                                   _unreadOnly ||
                                   view.downloadedOnly ||
+                                  view.bookmarkedOnly ||
                                   view.volumesOnly ||
                                   view.selectedVolume != null ||
                                   view.hiddenOrigins.isNotEmpty)
@@ -833,6 +834,7 @@ class _ChaptersCardState extends State<_ChaptersCard> {
                                       ascending: false,
                                       unreadOnly: false,
                                       downloadedOnly: false,
+                                      bookmarkedOnly: false,
                                       volumesOnly: false,
                                       clearSelectedVolume: true,
                                       hiddenOrigins: const <String>{},
@@ -867,7 +869,51 @@ class _ChaptersCardState extends State<_ChaptersCard> {
                         onOpenPicker: () =>
                             _openPagePicker(visible, safePage, pageCount),
                       ),
-                    if (visible != null && visible.isNotEmpty)
+                    if (chapters != null &&
+                        chapters.isNotEmpty &&
+                        visible != null &&
+                        visible.isEmpty)
+                      Padding(
+                        key: const ValueKey('detail_chapters_empty_filtered'),
+                        padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.filter_list_off_rounded,
+                              size: 28,
+                              color: colors.textMuted,
+                            ),
+                            const SizedBox(height: 10),
+                            Text(
+                              'No chapters match your active filters',
+                              textAlign: TextAlign.center,
+                              style: context.komaText.bodySmallStrong.copyWith(
+                                color: colors.textPrimary,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            TextButton.icon(
+                              onPressed: () => _setView(
+                                widget.viewOptions.copyWith(
+                                  unreadOnly: false,
+                                  downloadedOnly: false,
+                                  bookmarkedOnly: false,
+                                  volumesOnly: false,
+                                  clearSelectedVolume: true,
+                                  hiddenOrigins: const <String>{},
+                                ),
+                              ),
+                              icon: const Icon(
+                                Icons.restart_alt_rounded,
+                                size: 17,
+                              ),
+                              label: const Text('Reset filters'),
+                            ),
+                          ],
+                        ),
+                      )
+                    else if (visible != null && visible.isNotEmpty)
                       ListView.builder(
                         shrinkWrap: true,
                         primary: false,
@@ -1135,12 +1181,14 @@ class _ChaptersCardState extends State<_ChaptersCard> {
                                                                     width: 6),
                                                               if (originLabel !=
                                                                   null)
-                                                                _OriginBadge(
-                                                                  label:
-                                                                      originLabel,
-                                                                  official:
-                                                                      chapterOriginIsOfficial(
-                                                                          originKey),
+                                                                Flexible(
+                                                                  child: _OriginBadge(
+                                                                    label:
+                                                                        originLabel,
+                                                                    official:
+                                                                        chapterOriginIsOfficial(
+                                                                            originKey),
+                                                                  ),
                                                                 ),
                                                             ],
                                                           ),
@@ -1444,12 +1492,16 @@ class _OriginBadge extends StatelessWidget {
           ),
         ),
         const SizedBox(width: 4),
-        Text(
-          label,
-          // One size with the date beside it: the dot is what sets the badge
-          // apart, not a half-pixel size drop that only looked like a
-          // rendering glitch.
-          style: KomaText.meta.copyWith(height: 1.2, color: color),
+        Flexible(
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            // One size with the date beside it: the dot is what sets the badge
+            // apart, not a half-pixel size drop that only looked like a
+            // rendering glitch.
+            style: KomaText.meta.copyWith(height: 1.2, color: color),
+          ),
         ),
       ],
     );

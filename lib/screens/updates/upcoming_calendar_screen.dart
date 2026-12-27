@@ -68,6 +68,9 @@ class _UpcomingCalendarScreenState extends State<UpcomingCalendarScreen> {
     final base = widget.initialMonth ?? DateTime.now();
     _month = DateTime(base.year, base.month);
     _selectedDay = DateTime(base.year, base.month, base.day);
+    if (!_settings.loaded) {
+      _settings.load();
+    }
   }
 
   void _shiftMonth(int delta) {
@@ -95,37 +98,40 @@ class _UpcomingCalendarScreenState extends State<UpcomingCalendarScreen> {
   Widget build(BuildContext context) {
     final colors = context.komaColors;
     final bookmarks = context.watch<BookmarkProvider>().all;
-    final dueMap = _settings.nextDueByKey;
-    final grouped = groupUpcomingByDay(
-      bookmarks,
-      dueMap,
-      toBeUpdatedOnly: _toBeUpdatedOnly,
-    );
+    return ListenableBuilder(
+      listenable: _settings,
+      builder: (context, _) {
+        final dueMap = _settings.nextDueByKey;
+        final grouped = groupUpcomingByDay(
+          bookmarks,
+          dueMap,
+          toBeUpdatedOnly: _toBeUpdatedOnly,
+        );
 
-    final firstOfMonth = DateTime(_month.year, _month.month, 1);
-    final daysInMonth = DateTime(_month.year, _month.month + 1, 0).day;
-    final leadingBlanks = firstOfMonth.weekday % 7; // Sunday = 0
-    final now = DateTime.now();
-    final today = DateTime(now.year, now.month, now.day);
+        final firstOfMonth = DateTime(_month.year, _month.month, 1);
+        final daysInMonth = DateTime(_month.year, _month.month + 1, 0).day;
+        final leadingBlanks = firstOfMonth.weekday % 7; // Sunday = 0
+        final now = DateTime.now();
+        final today = DateTime(now.year, now.month, now.day);
 
-    final visibleEntries = <({DateTime day, Bookmark bookmark})>[];
-    if (_selectedDay != null) {
-      for (final bm in grouped[_selectedDay!] ?? const <Bookmark>[]) {
-        visibleEntries.add((day: _selectedDay!, bookmark: bm));
-      }
-    } else {
-      final monthDays = grouped.keys
-          .where((d) => d.year == _month.year && d.month == _month.month)
-          .toList()
-        ..sort();
-      for (final day in monthDays) {
-        for (final bm in grouped[day]!) {
-          visibleEntries.add((day: day, bookmark: bm));
+        final visibleEntries = <({DateTime day, Bookmark bookmark})>[];
+        if (_selectedDay != null) {
+          for (final bm in grouped[_selectedDay!] ?? const <Bookmark>[]) {
+            visibleEntries.add((day: _selectedDay!, bookmark: bm));
+          }
+        } else {
+          final monthDays = grouped.keys
+              .where((d) => d.year == _month.year && d.month == _month.month)
+              .toList()
+            ..sort();
+          for (final day in monthDays) {
+            for (final bm in grouped[day]!) {
+              visibleEntries.add((day: day, bookmark: bm));
+            }
+          }
         }
-      }
-    }
 
-    return Scaffold(
+        return Scaffold(
       backgroundColor: colors.background,
       appBar: AppBar(
         title: const Text('Upcoming releases'),
@@ -300,6 +306,8 @@ class _UpcomingCalendarScreenState extends State<UpcomingCalendarScreen> {
                                 children: [
                                   CoverImage(
                                     url: bm.coverUrl,
+                                    nativeSourceId:
+                                        mihonNativeSourceIdFrom(bm.sourceId),
                                     width: 40,
                                     height: 56,
                                     borderRadius: 8,
@@ -338,6 +346,8 @@ class _UpcomingCalendarScreenState extends State<UpcomingCalendarScreen> {
           ),
         ],
       ),
+    );
+      },
     );
   }
 }

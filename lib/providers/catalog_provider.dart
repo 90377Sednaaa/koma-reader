@@ -585,41 +585,216 @@ class CatalogProvider extends ChangeNotifier {
     'Thriller',
   ];
 
-  /// Vocabulary for the Manga Preferences genre chips: [defaultPreferenceGenres]
-  /// unioned with every source's static [ChapterSource.knownGenres] plus genres
-  /// actually seen in cached home/search entries (heals upstream tag renames).
-  /// Deduped by normalized key with the first contributor's spelling winning, so
-  /// 'Sci-Fi' and 'Sci Fi' collapse into one chip.
-  List<String> get preferenceGenres {
-    final byKey = <String, String>{};
-    void absorb(String raw) {
-      final label = raw.trim();
-      if (label.isEmpty) return;
-      final key = MangaPreferencesStore.normalizeGenreKey(label);
-      byKey.putIfAbsent(key, () => label);
-    }
+  bool _loadingSourceGenres = false;
 
-    for (final genre in defaultPreferenceGenres) {
-      absorb(genre);
+  /// True while [warmSourceGenreTags] is fetching filter vocabularies from
+  /// installed community extensions.
+  bool get loadingSourceGenres => _loadingSourceGenres;
+
+  /// Fetches native genre/tag filter vocabularies from installed extensions
+  /// (bounded timeout, non-throwing) so Comic Preferences adapts to each
+  /// source's real tag list.
+  Future<void> warmSourceGenreTags({
+    bool forceRefresh = false,
+    Iterable<String>? sourceIds,
+  }) async {
+    final targets = [
+      for (final adapter in visibleExtensionSources)
+        if (sourceIds == null || sourceIds.contains(adapter.id)) adapter,
+    ];
+    if (targets.isEmpty) return;
+
+    final needFetch = forceRefresh
+        ? targets
+        : [
+            for (final adapter in targets)
+              if (adapter.knownGenres.isEmpty) adapter,
+          ];
+    if (needFetch.isEmpty) return;
+
+    _loadingSourceGenres = true;
+    if (!_disposed) notifyListeners();
+    try {
+      await Future.wait([
+        for (final adapter in needFetch)
+          adapter.loadKnownGenres(forceRefresh: forceRefresh),
+      ]);
+    } finally {
+      _loadingSourceGenres = false;
+      if (!_disposed) notifyListeners();
     }
-    for (final source in orderedSources) {
-      for (final genre in source.knownGenres) {
-        absorb(genre);
+  }
+
+  /// Cached entries currently known for [sourceId] across live feeds, search
+  /// results, and persisted feed snapshots.
+  Iterable<SourceEntry> _cachedEntriesForSource(String sourceId) sync* {
+    for (final entry in _homeTrending) {
+      if (entry.sourceId == sourceId) yield entry;
+    }
+    for (final entry in _homeNewReleases) {
+      if (entry.sourceId == sourceId) yield entry;
+    }
+    for (final entry in _homeRecommended) {
+      if (entry.sourceId == sourceId) yield entry;
+    }
+    for (final entry in _homeRecentlyAdded) {
+      if (entry.sourceId == sourceId) yield entry;
+    }
+    for (final entry in _unifiedResults) {
+      if (entry.sourceId == sourceId) yield entry;
+    }
+    final snap = _snapshotsBySource[sourceId];
+    if (snap != null) {
+      for (final entry in snap.trending) {
+        if (entry.sourceId == sourceId) yield entry;
+      }
+      for (final entry in snap.newReleases) {
+        if (entry.sourceId == sourceId) yield entry;
+      }
+      for (final entry in snap.recommended) {
+        if (entry.sourceId == sourceId) yield entry;
+      }
+      for (final entry in snap.recentlyAdded) {
+        if (entry.sourceId == sourceId) yield entry;
       }
     }
-    for (final entry in [
-      ..._homeTrending,
-      ..._homeNewReleases,
-      ..._homeRecentlyAdded,
-      ..._unifiedResults,
-    ]) {
+  }
+
+  /// Source-specific genre tags discovered for [sourceId] from its native
+  /// [ChapterSource.knownGenres] plus genres seen on its cached entries.
+  List<String> genreTagsForSource(String sourceId) {
+    final byKey = <String, String>{};
+    void absorbRaw(String raw) {
+      for (final part in splitGenreTags(raw)) {
+        final label = part.trim();
+        if (label.isEmpty) continue;
+        final key = MangaPreferencesStore.normalizeGenreKey(label);
+        if (key.isEmpty) continue;
+        byKey.putIfAbsent(key, () => label);
+      }
+    }
+
+    final source = sourceFor(sourceId);
+    if (source != null) {
+      for (final genre in source.knownGenres) {
+        absorbRaw(genre);
+      }
+    }
+    for (final entry in _cachedEntriesForSource(sourceId)) {
       for (final genre in entry.genres) {
-        absorb(genre);
+        absorbRaw(genre);
       }
     }
     return byKey.values.toList()
       ..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
   }
+
+  /// Visible sources that currently contribute genre tags (native filter tags
+  /// or seen entry tags), ordered with [primarySource] first.
+  List<ChapterSource> get genreTagSources {
+    final out = <ChapterSource>[];
+    for (final source in visibleOrderedSources) {
+      if (genreTagsForSource(source.id).isNotEmpty) {
+        out.add(source);
+      }
+    }
+    return List.unmodifiable(out);
+  }
+
+  /// True when at least one visible source exposes native [ChapterSource.knownGenres]
+  /// (e.g. Mihon extension filter tags), allowing Comic Preferences to adapt
+  /// directly to source-published tags rather than the static default list.
+  bool get hasSourceNativeGenres =>
+      visibleOrderedSources.any((s) => s.knownGenres.isNotEmpty);
+
+  /// Adaptive genre vocabulary for Comic Preferences.
+  ///
+  /// - When [sourceId] is given, returns that source's discovered tags (falling
+  ///   back to [defaultPreferenceGenres] only when that source reports none).
+  /// - When [sourceId] is null ("All sources") and installed sources expose
+  ///   native [ChapterSource.knownGenres], returns the deduplicated union of
+  ///   those sources' tags plus genres seen across cached entries.
+  /// - Otherwise (e.g. only LocalSource or extensions with no genre filters),
+  ///   unions [defaultPreferenceGenres] with any genres seen on cached entries.
+  List<String> preferenceGenresForSource(String? sourceId) {
+    if (sourceId != null && sourceId.isNotEmpty) {
+      final tags = genreTagsForSource(sourceId);
+      if (tags.isNotEmpty) return tags;
+      return List<String>.from(defaultPreferenceGenres)
+        ..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+    }
+
+    final byKey = <String, String>{};
+    void absorbRaw(String raw) {
+      for (final part in splitGenreTags(raw)) {
+        final label = part.trim();
+        if (label.isEmpty) continue;
+        final key = MangaPreferencesStore.normalizeGenreKey(label);
+        if (key.isEmpty) continue;
+        byKey.putIfAbsent(key, () => label);
+      }
+    }
+
+    final activeSources = visibleOrderedSources;
+    final useSourceNative = activeSources.any((s) => s.knownGenres.isNotEmpty);
+
+    if (useSourceNative) {
+      for (final source in activeSources) {
+        for (final genre in source.knownGenres) {
+          absorbRaw(genre);
+        }
+      }
+    } else {
+      for (final genre in defaultPreferenceGenres) {
+        absorbRaw(genre);
+      }
+      for (final source in orderedSources) {
+        for (final genre in source.knownGenres) {
+          absorbRaw(genre);
+        }
+      }
+    }
+
+    for (final entry in [
+      ..._homeTrending,
+      ..._homeNewReleases,
+      ..._homeRecommended,
+      ..._homeRecentlyAdded,
+      ..._unifiedResults,
+    ]) {
+      for (final genre in entry.genres) {
+        absorbRaw(genre);
+      }
+    }
+    for (final source in activeSources) {
+      final snap = _snapshotsBySource[source.id];
+      if (snap == null) continue;
+      for (final entry in [
+        ...snap.trending,
+        ...snap.newReleases,
+        ...snap.recommended,
+        ...snap.recentlyAdded,
+      ]) {
+        for (final genre in entry.genres) {
+          absorbRaw(genre);
+        }
+      }
+    }
+
+    if (byKey.isEmpty) {
+      for (final genre in defaultPreferenceGenres) {
+        absorbRaw(genre);
+      }
+    }
+
+    return byKey.values.toList()
+      ..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+  }
+
+  /// Vocabulary for the Manga Preferences genre chips across all active sources.
+  /// Deduped by normalized key with the first contributor's spelling winning, so
+  /// 'Sci-Fi' and 'Sci Fi' collapse into one chip.
+  List<String> get preferenceGenres => preferenceGenresForSource(null);
 
   /// Call after [mangaPreferences] changes so every filtered getter
   /// re-emits against the raw cached data and enriches untagged entries.

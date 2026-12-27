@@ -49,6 +49,7 @@ import '../../services/download_cache_manager.dart';
 import '../../services/download_service.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/cover_theme_service.dart';
+import '../../theme/koma_motion.dart';
 import '../../theme/koma_typography.dart';
 import '../extensions/extensions_screen.dart';
 import 'widgets/match_source_sheet.dart';
@@ -2335,7 +2336,9 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
       options: options,
       originKeys: chapterOriginKeys(_currentChapters),
       originCounts: chapterOriginCounts(_currentChapters),
-      hasSavedDefault: _viewPreferences.has(_currentBookmarkKey),
+      totalChapterCount: _currentChapters.length,
+      hasSavedDefault: _currentBookmarkKey.isNotEmpty &&
+          _viewPreferences.has(_currentBookmarkKey),
       onChanged: (next) {
         if (!mounted) return;
         // A filter change alters what the list shows, so the bulk-select
@@ -2343,14 +2346,16 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
         _endChapterSelection();
         setState(() => _chapterView = next);
       },
-      onSaveDefault: () {
-        _viewPreferences.save(_currentBookmarkKey, _chapterView);
-        showKomaToast(
-          context,
-          message: 'Saved as default for this title',
-          icon: Icons.bookmark_added_rounded,
-        );
-      },
+      onSaveDefault: _currentBookmarkKey.isEmpty
+          ? null
+          : () {
+              _viewPreferences.save(_currentBookmarkKey, _chapterView);
+              showKomaToast(
+                context,
+                message: 'Saved as default for this title',
+                icon: Icons.bookmark_added_rounded,
+              );
+            },
     );
   }
 
@@ -3296,40 +3301,30 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
                       activeSourceName: activeSource.name,
                       nativeSourceId: mihonNativeSourceIdFrom(activeSource.id),
                     ),
-                    AnimatedSize(
-                      duration: const Duration(milliseconds: 200),
-                      curve: Curves.easeOutCubic,
-                      alignment: Alignment.topLeft,
-                      child: display.genres.isNotEmpty
-                          ? _SmoothContentReveal(
-                              child: _MetaChips(manga: display),
-                            )
-                          : (genresLoading
-                              ? const _MetaChipsSkeleton()
-                              : const SizedBox.shrink()),
-                    ),
+                    display.genres.isNotEmpty
+                        ? _SmoothContentReveal(
+                            child: _MetaChips(manga: display),
+                          )
+                        : (genresLoading
+                            ? const _MetaChipsSkeleton()
+                            : const SizedBox.shrink()),
                     _DetailsCard(
                       manga: display,
                       loading: authorCardLoading,
                       chaptersLoading: _chaptersLoading,
                       updatedAt: updatedAt,
                     ),
-                    AnimatedSize(
-                      duration: const Duration(milliseconds: 200),
-                      curve: Curves.easeOutCubic,
-                      alignment: Alignment.topLeft,
-                      child: display.synopsis?.isNotEmpty == true
-                          ? _SmoothContentReveal(
-                              child: _Synopsis(
-                                synopsis: display.synopsis!,
-                                expanded: _synopsisExpanded,
-                                onToggle: _toggleSynopsis,
-                              ),
-                            )
-                          : (synopsisLoading
-                              ? const _SynopsisSkeleton()
-                              : const SizedBox.shrink()),
-                    ),
+                    display.synopsis?.isNotEmpty == true
+                        ? _SmoothContentReveal(
+                            child: _Synopsis(
+                              synopsis: display.synopsis!,
+                              expanded: _synopsisExpanded,
+                              onToggle: _toggleSynopsis,
+                            ),
+                          )
+                        : (synopsisLoading
+                            ? const _SynopsisSkeleton()
+                            : const SizedBox.shrink()),
                     const SizedBox(height: 18),
                     Padding(
                       // Same 20dp horizontal inset as the surrounding blocks

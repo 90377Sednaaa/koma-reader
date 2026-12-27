@@ -321,4 +321,29 @@ class BackgroundUpdatePlannerTest {
             BackgroundUpdatePlanner.parseFlutterStringList(legacyPref),
         )
     }
+
+    @Test
+    fun `mergeChaptersResult excludes dismissed chapters and returns exact unread count`() {
+        val chapters = listOf(
+            BgFetchedChapter("c1", "Ch. 1", 1f, 1000L),
+            BgFetchedChapter("c2", "Ch. 2", 2f, 2000L),
+            BgFetchedChapter("c3", "Ch. 3", 3f, 3000L),
+        )
+        val dismissed = BackgroundUpdatePlanner.dismissedChapterIdsFor(
+            bookmarkKey = "m1:s1",
+            readNotificationKeys = setOf("ch:m1:s1:c2", "ch:other:c3", "m1:s1:0"),
+        )
+        assertEquals(setOf("c2"), dismissed)
+
+        val (json, count) = BackgroundUpdatePlanner.mergeChaptersResult(
+            existingJson = null,
+            orderedAsc = chapters,
+            knownBaseline = 0,
+            detectedAtMs = 10_000L,
+            completedChapterIds = setOf("c3"),
+            dismissedChapterIds = dismissed,
+        )
+        assertEquals("[]", json)
+        assertEquals(0, count)
+    }
 }

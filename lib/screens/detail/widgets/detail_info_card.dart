@@ -390,17 +390,19 @@ class _SynopsisState extends State<_Synopsis>
     with SingleTickerProviderStateMixin {
   /// Height the collapsed synopsis is clipped to.
   static const double _collapsedHeight = 84;
-  static const Duration _duration = Duration(milliseconds: 320);
+  static const Duration _expandDuration = Duration(milliseconds: 340);
+  static const Duration _collapseDuration = Duration(milliseconds: 240);
   static const double _pi = 3.1415926535897932;
 
   late final AnimationController _controller = AnimationController(
     vsync: this,
-    duration: _duration,
+    duration: _expandDuration,
+    reverseDuration: _collapseDuration,
     value: widget.expanded ? 1.0 : 0.0,
   );
   late final Animation<double> _progress = CurvedAnimation(
     parent: _controller,
-    curve: Curves.easeOutCubic,
+    curve: KomaEasing.emphasizedDecelerate,
     // During reverse CurvedAnimation applies this curve to the descending
     // controller value directly, so easeInCubic (the flipped ease-out) is
     // what makes the collapse start promptly and decelerate into 84px.
@@ -452,6 +454,10 @@ class _SynopsisState extends State<_Synopsis>
       _segments = parseSynopsisMarkdown(widget.synopsis);
     }
     if (widget.expanded == oldWidget.expanded) return;
+    if (KomaMotion.reducedOf(context)) {
+      _controller.value = widget.expanded ? 1.0 : 0.0;
+      return;
+    }
     if (widget.expanded) {
       _controller.forward();
     } else {
@@ -554,6 +560,7 @@ class _SynopsisState extends State<_Synopsis>
                           ),
                         );
                         if (!overflows || t >= 0.999) return body;
+                        final fadeAlpha = Curves.easeOut.transform(t);
                         // Fade the cut edge so the clip never ends on a
                         // sliced glyph while collapsed/animating.
                         return ShaderMask(
@@ -570,7 +577,7 @@ class _SynopsisState extends State<_Synopsis>
                               colors: [
                                 Colors.white,
                                 Colors.white,
-                                Colors.white.withValues(alpha: t),
+                                Colors.white.withValues(alpha: fadeAlpha),
                               ],
                             ).createShader(bounds);
                           },
@@ -581,53 +588,98 @@ class _SynopsisState extends State<_Synopsis>
                   ),
                   ),
                   if (overflows)
-                    GestureDetector(
-                      onTap: widget.onToggle,
-                      behavior: HitTestBehavior.opaque,
-                      child: Padding(
-                        padding: const EdgeInsets.only(top: 6),
-                        child: AnimatedSwitcher(
-                          duration: const Duration(milliseconds: 200),
-                          switchInCurve: Curves.easeOutCubic,
-                          switchOutCurve: Curves.easeInCubic,
-                          transitionBuilder: (child, animation) =>
-                              FadeTransition(
-                            opacity: animation,
-                            child: SlideTransition(
-                              position: Tween<Offset>(
-                                begin: const Offset(0, 0.18),
-                                end: Offset.zero,
-                              ).animate(animation),
-                              child: child,
+                    Builder(
+                      builder: (context) {
+                        final reduced = KomaMotion.reducedOf(context);
+                        return Semantics(
+                          button: true,
+                          expanded: widget.expanded,
+                          label: widget.expanded
+                              ? 'Collapse synopsis'
+                              : 'Expand synopsis',
+                          child: PressableScale(
+                            key: const Key('detail_synopsis_toggle'),
+                            pressedScale: 0.96,
+                            haptics: false,
+                            onTap: widget.onToggle,
+                            child: Padding(
+                              padding: const EdgeInsets.fromLTRB(0, 8, 12, 4),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  AnimatedSize(
+                                    duration: reduced
+                                        ? Duration.zero
+                                        : const Duration(milliseconds: 200),
+                                    curve: KomaEasing.standard,
+                                    alignment: Alignment.centerLeft,
+                                    child: AnimatedSwitcher(
+                                      duration: reduced
+                                          ? Duration.zero
+                                          : const Duration(milliseconds: 200),
+                                      switchInCurve:
+                                          KomaEasing.emphasizedDecelerate,
+                                      switchOutCurve:
+                                          KomaEasing.emphasizedAccelerate,
+                                      layoutBuilder:
+                                          (currentChild, previousChildren) =>
+                                              Stack(
+                                        alignment: Alignment.centerLeft,
+                                        children: [
+                                          ...previousChildren,
+                                          ?currentChild,
+                                        ],
+                                      ),
+                                      transitionBuilder: (child, animation) {
+                                        final isIncoming = child.key ==
+                                            ValueKey<bool>(widget.expanded);
+                                        final beginY = widget.expanded
+                                            ? (isIncoming ? 0.22 : -0.22)
+                                            : (isIncoming ? -0.22 : 0.22);
+                                        return FadeTransition(
+                                          opacity: animation,
+                                          child: SlideTransition(
+                                            position: Tween<Offset>(
+                                              begin: Offset(0, beginY),
+                                              end: Offset.zero,
+                                            ).animate(animation),
+                                            child: child,
+                                          ),
+                                        );
+                                      },
+                                      child: Text(
+                                        widget.expanded
+                                            ? 'Show less'
+                                            : 'Read more',
+                                        key: ValueKey<bool>(widget.expanded),
+                                        style: context.komaText.label.copyWith(
+                                          fontWeight: FontWeight.w700,
+                                          color: colors.primary,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 2),
+                                  AnimatedBuilder(
+                                    animation: _progress,
+                                    builder: (context, child) =>
+                                        Transform.rotate(
+                                      angle: _pi * _progress.value,
+                                      alignment: Alignment.center,
+                                      child: child,
+                                    ),
+                                    child: Icon(
+                                      Icons.keyboard_arrow_down_rounded,
+                                      size: 18,
+                                      color: colors.primary,
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
                           ),
-                          child: Row(
-                            key: ValueKey<bool>(widget.expanded),
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text(
-                                widget.expanded ? 'Show less' : 'Read more',
-                                style: context.komaText.label.copyWith(
-                                  fontWeight: FontWeight.w700,
-                                  color: colors.primary,
-                                ),
-                              ),
-                              AnimatedBuilder(
-                                animation: _progress,
-                                builder: (context, _) => Transform.rotate(
-                                  angle: _pi * _progress.value,
-                                  alignment: Alignment.center,
-                                  child: Icon(
-                                    Icons.keyboard_arrow_down_rounded,
-                                    size: 18,
-                                    color: colors.primary,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
+                        );
+                      },
                     ),
                 ],
               );
