@@ -104,7 +104,7 @@ void main() {
   });
 
   testWidgets(
-    'offline undownloaded chapter with other downloads shows End of downloaded chapters, hides Open series page, and keeps Back to Details tappable',
+    'offline undownloaded chapter with other downloads shows Chapter not downloaded, hides Open series page, and keeps Back to Details tappable',
     (tester) async {
       onlineCheckOverride = () async => false;
 
@@ -175,7 +175,7 @@ void main() {
         await tester.pump(const Duration(milliseconds: 100));
       }
 
-      expect(find.text('End of downloaded chapters'), findsOneWidget);
+      expect(find.text('Chapter not downloaded'), findsOneWidget);
       expect(find.textContaining("isn't downloaded yet"), findsOneWidget);
       expect(find.text('This chapter has no pages yet.'), findsNothing);
       expect(find.text('Open series page'), findsNothing);
@@ -191,7 +191,7 @@ void main() {
   );
 
   testWidgets(
-    'offline undownloaded chapter with zero downloads shows No chapter downloaded and hides Open series page',
+    'offline undownloaded chapter with zero downloads shows Chapter not downloaded and hides Open series page',
     (tester) async {
       onlineCheckOverride = () async => false;
 
@@ -227,14 +227,14 @@ void main() {
         await tester.pump(const Duration(milliseconds: 100));
       }
 
-      expect(find.text('No chapter downloaded'), findsOneWidget);
+      expect(find.text('Chapter not downloaded'), findsOneWidget);
       expect(find.textContaining("You're offline"), findsOneWidget);
       expect(find.text('Open series page'), findsNothing);
     },
   );
 
   testWidgets(
-    'known-offline monitor short-circuits directly to No chapter downloaded without calling source.pages',
+    'known-offline monitor short-circuits directly to Chapter not downloaded without calling source.pages',
     (tester) async {
       onlineCheckOverride = () async => false;
       final controller = StreamController<List<ConnectivityResult>>();
@@ -285,7 +285,7 @@ void main() {
       }
 
       expect(pagesCalled, 0);
-      expect(find.text('No chapter downloaded'), findsOneWidget);
+      expect(find.text('Chapter not downloaded'), findsOneWidget);
       expect(find.text('Open series page'), findsNothing);
     },
   );

@@ -442,6 +442,7 @@ class BookmarkProvider extends ChangeNotifier {
       _items[key] = next;
       _pendingWrites[key] = next;
       notifyListeners();
+      if (!_savedEvents.isClosed) _savedEvents.add(key);
       try {
         await _store.upsertBookmark(next);
       } catch (_) {
@@ -1004,7 +1005,12 @@ class BookmarkProvider extends ChangeNotifier {
           );
         }
       }
-      return existing.copyWith(completedChapterIds: ids.toList());
+      final resetLastPage =
+          !read && chapterIds.contains(existing.lastChapterId);
+      return existing.copyWith(
+        completedChapterIds: ids.toList(),
+        page: resetLastPage ? 0 : existing.page,
+      );
     }, createIfMissing: read);
   }
 

@@ -14,6 +14,8 @@ import 'package:http/http.dart' as http;
 
 import '../../services/title_normalizer.dart';
 import '../matching/title_matcher.dart';
+import '../tracker_models.dart';
+import '../tracker_service_id.dart';
 
 class MalJikanException implements Exception {
   MalJikanException(this.message, {this.statusCode});
@@ -129,6 +131,57 @@ class MalJikanClient {
   void close() {
     _ownedClient?.close();
     _ownedClient = null;
+  }
+
+  /// Searches MyAnimeList manga via Jikan v4's multi-language title index
+  /// (covering English, Romaji, Japanese, and synonym titles that MAL API v2's
+  /// `/v2/manga?q=` search frequently misses). Excludes novels/light novels.
+  Future<List<TrackerSearchResult>> searchManga({
+    required String query,
+    bool allowAdult = true,
+    int limit = 8,
+  }) async {
+    final folded = foldTypographicPunctuation(query).trim();
+    if (folded.isEmpty) return const [];
+    final encoded = Uri.encodeQueryComponent(folded);
+    final sfwParam = allowAdult ? '' : '&sfw';
+    final uri = Uri.parse(
+      '$baseUrl/manga?q=$encoded&limit=$limit$sfwParam',
+    );
+    final decoded = await _getJson(uri);
+    final data = decoded['data'];
+    if (data is! List) return const [];
+
+    final out = <TrackerSearchResult>[];
+    final seenIds = <int>{};
+    for (final item in data) {
+      if (item is! Map) continue;
+      final type = (item['type'] ?? '').toString().trim().toLowerCase();
+      if (type == 'light novel' || type == 'novel') continue;
+      final malId = (item['mal_id'] as num?)?.toInt() ?? 0;
+      if (malId <= 0 || !seenIds.add(malId)) continue;
+      final primary = (item['title'] ?? '').toString().trim();
+      final english = (item['title_english'] ?? '').toString().trim();
+      final title = primary.isNotEmpty ? primary : english;
+      if (title.isEmpty) continue;
+      final allTitles = _extractJikanTitles(item)
+          .where((t) => t.toLowerCase() != title.toLowerCase())
+          .toList(growable: false);
+      final chapters = (item['chapters'] as num?)?.toInt();
+      out.add(
+        TrackerSearchResult(
+          service: TrackerServiceId.mal,
+          remoteId: malId,
+          title: title,
+          altTitles: allTitles,
+          coverUrl: _extractCoverUrl(item['images']),
+          totalChapters: (chapters != null && chapters > 0) ? chapters : null,
+          mediaType: type.isNotEmpty ? type : null,
+          status: item['status']?.toString(),
+        ),
+      );
+    }
+    return out;
   }
 
   /// Resolves a MyAnimeList manga ID via Jikan v4 title search.

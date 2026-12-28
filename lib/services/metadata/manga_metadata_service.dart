@@ -13,27 +13,46 @@ import '../../tracker/anilist/anilist_api.dart';
 import '../../tracker/matching/title_matcher.dart';
 
 /// Matching-only alternate titles (English, Romaji, userPreferred, synonyms)
-/// resolved for single-title suggestions (e.g. MAL/MangaUpdates) without
+/// and cross-tracker IDs resolved for suggestions and tracker bridging without
 /// populating AniList display metadata caches.
 @immutable
 class TitleAliasLookup {
   const TitleAliasLookup({
+    this.anilistId,
+    this.malId,
     this.titleEnglish = '',
     this.titleRomaji = '',
     this.titleUserPreferred = '',
     this.synonyms = const [],
+    this.coverUrl = '',
+    this.totalChapters,
   });
 
+  final int? anilistId;
+  final int? malId;
   final String titleEnglish;
   final String titleRomaji;
   final String titleUserPreferred;
   final List<String> synonyms;
+  final String coverUrl;
+  final int? totalChapters;
 
   bool get isEmpty =>
+      (anilistId == null || anilistId! <= 0) &&
+      (malId == null || malId! <= 0) &&
       titleEnglish.trim().isEmpty &&
       titleRomaji.trim().isEmpty &&
       titleUserPreferred.trim().isEmpty &&
       synonyms.isEmpty;
+
+  /// All distinct non-empty title variants (Romaji, English, userPreferred,
+  /// and synonyms) suitable for cross-language search and [TitleCluster].
+  List<String> get allTitles => {
+        titleRomaji,
+        titleEnglish,
+        titleUserPreferred,
+        ...synonyms,
+      }.where((t) => t.trim().isNotEmpty).toList(growable: false);
 }
 
 /// Service that resolves, normalizes, and caches rich metadata for manga titles
@@ -274,7 +293,8 @@ class MangaMetadataService extends ChangeNotifier {
     if (!_useAniListMetadata && cached.id > 0) return null;
     if (cached.id <= 0 &&
         cached.authors.isEmpty &&
-        cached.description.isEmpty) {
+        cached.description.isEmpty &&
+        cached.genres.isEmpty) {
       return null;
     }
     // Refresh LRU recency on hit.
@@ -417,75 +437,169 @@ class MangaMetadataService extends ChangeNotifier {
     return null;
   }
 
-  /// Resolves English/Romaji/synonym title aliases for matching a single-title
-  /// suggestion (e.g. MAL-only or MangaUpdates-only) against installed sources.
+  /// Synchronous L1 cache lookup returning cross-language title aliases and
+  /// tracker IDs (`anilistId`, `malId`) regardless of [useAniListMetadata].
+  TitleAliasLookup? getCachedTitleBridge({
+    required String title,
+    String? sourceId,
+    String? sourceKey,
+    List<String> altTitles = const [],
+  }) {
+    TitleAliasLookup? fromMeta(UnifiedMangaMetadata? meta) {
+      if (meta == null || _isNovelMetadata(meta) || meta.id <= 0) return null;
+      final lookup = TitleAliasLookup(
+        anilistId: meta.id,
+        malId: meta.malId,
+        titleEnglish: meta.titleEnglish,
+        titleRomaji: meta.titleRomaji,
+        titleUserPreferred: meta.titleUserPreferred,
+        synonyms: meta.synonyms,
+        coverUrl: meta.coverUrl,
+        totalChapters: meta.totalChapters,
+      );
+      return lookup.isEmpty ? null : lookup;
+    }
+
+    if (sourceId != null &&
+        sourceId.isNotEmpty &&
+        sourceKey != null &&
+        sourceKey.isNotEmpty) {
+      final direct = fromMeta(_memoryCache['$sourceId:$sourceKey']);
+      if (direct != null) return direct;
+    }
+
+    for (final raw in [title, stripEditionTags(title), ...altTitles]) {
+      final norm = normalizeTitleForMatch(raw);
+      if (norm.isEmpty) continue;
+      final aliasHit = _resolvedTitleAliases[norm];
+      if (aliasHit != null && !aliasHit.isEmpty) return aliasHit;
+      final titleHit = fromMeta(_titleCache[norm]);
+      if (titleHit != null) return titleHit;
+    }
+    return null;
+  }
+
+  /// Resolves English/Romaji/synonym title aliases (and official `anilistId` /
+  /// `malId` cross-walk IDs) for matching single-title suggestions or bridging
+  /// English <-> Romaji titles on trackers like MyAnimeList.
   ///
   /// Works even when [useAniListMetadata] is `false`, and intentionally never
   /// writes to L1/L2 display metadata caches or notifies UI listeners.
   Future<TitleAliasLookup?> resolveTitleAliases(
     String title, {
     bool priority = true,
+    String? sourceId,
+    String? sourceKey,
   }) async {
     final trimmed = title.trim();
     if (trimmed.isEmpty) return null;
-    final norm = normalizeTitleForMatch(trimmed);
+    final cleaned = stripEditionTags(trimmed);
+    final effectiveTitle = cleaned.isNotEmpty ? cleaned : trimmed;
+    final norm = normalizeTitleForMatch(effectiveTitle);
     if (norm.isEmpty) return null;
 
-    final cachedAlias = _resolvedTitleAliases[norm];
-    if (cachedAlias != null) {
-      return cachedAlias.isEmpty ? null : cachedAlias;
-    }
-
-    // Reuse any already-indexed verified entry without making a network call.
-    final titleHit = _titleCache[norm];
-    if (titleHit != null && !_isNovelMetadata(titleHit) && titleHit.id > 0) {
-      final found = TitleAliasLookup(
-        titleEnglish: titleHit.titleEnglish,
-        titleRomaji: titleHit.titleRomaji,
-        titleUserPreferred: titleHit.titleUserPreferred,
-        synonyms: titleHit.synonyms,
-      );
-      _rememberResolvedAliases(norm, found);
-      return found.isEmpty ? null : found;
+    final cachedBridge = getCachedTitleBridge(
+      title: effectiveTitle,
+      sourceId: sourceId,
+      sourceKey: sourceKey,
+      altTitles: trimmed == effectiveTitle ? const [] : [trimmed],
+    );
+    if (cachedBridge != null) {
+      _rememberResolvedAliases(norm, cachedBridge);
+      return cachedBridge;
     }
 
     if (_negativeTitleCache.contains(norm)) return null;
 
-    try {
-      final candidates = _resolveRemoteOverride != null
-          ? await _resolveRemoteOverride(trimmed)
-          : await _defaultResolveRemote(trimmed, priority: priority);
-      if (candidates.isEmpty) {
-        _rememberNegativeTitle(norm);
+    final queries = <String>[
+      effectiveTitle,
+      ?subtitlePrefixOf(effectiveTitle),
+    ];
+    for (final query in queries) {
+      try {
+        final candidates = _resolveRemoteOverride != null
+            ? await _resolveRemoteOverride(query)
+            : await _defaultResolveRemote(query, priority: priority);
+        if (candidates.isEmpty) continue;
+        final probe = SourceEntry(
+          sourceId: 'suggestion',
+          key: norm,
+          title: effectiveTitle,
+          altTitles: trimmed == effectiveTitle ? const [] : [trimmed],
+          coverUrl: '',
+        );
+        final matched = _findBestMatch(probe, candidates);
+        if (matched == null) continue;
+        final aliases = TitleAliasLookup(
+          anilistId: matched.id > 0 ? matched.id : null,
+          malId: matched.malId,
+          titleEnglish: matched.titleEnglish,
+          titleRomaji: matched.titleRomaji,
+          titleUserPreferred: matched.titleUserPreferred,
+          synonyms: matched.synonyms,
+          coverUrl: matched.coverUrl,
+          totalChapters: matched.totalChapters,
+        );
+        if (!aliases.isEmpty) {
+          _rememberResolvedAliases(norm, aliases);
+          for (final t in aliases.allTitles) {
+            final tNorm = normalizeTitleForMatch(t);
+            if (tNorm.isNotEmpty) _rememberResolvedAliases(tNorm, aliases);
+          }
+          return aliases;
+        }
+      } catch (_) {
         return null;
       }
-      final probe = SourceEntry(
-        sourceId: 'suggestion',
-        key: norm,
-        title: trimmed,
-        coverUrl: '',
-      );
-      final matched = _findBestMatch(probe, candidates);
-      if (matched == null) return null;
-      final aliases = TitleAliasLookup(
-        titleEnglish: matched.titleEnglish,
-        titleRomaji: matched.titleRomaji,
-        titleUserPreferred: matched.titleUserPreferred,
-        synonyms: matched.synonyms,
-      );
-      _rememberResolvedAliases(norm, aliases);
-      return aliases.isEmpty ? null : aliases;
-    } catch (_) {
-      return null;
     }
+    _rememberNegativeTitle(norm);
+    return null;
   }
 
   /// Updates memory cache and disk cache with enriched scraped metadata
-  /// when AniList metadata is not available.
+  /// when AniList metadata is not available, or merges source-native genre
+  /// tags into an existing AniList entry's [UnifiedMangaMetadata.tags] so
+  /// source-specific tags (e.g. `Murim`, `Regression`, `System`) remain
+  /// filterable in Comic Preferences.
   Future<void> updateCached(SourceEntry enriched) async {
     final cacheKey = '${enriched.sourceId}:${enriched.key}';
     final current = _memoryCache[cacheKey];
-    if (current != null && current.id > 0) return;
+    if (current != null && current.id > 0) {
+      if (enriched.genres.isEmpty) return;
+      final existingKeys = {
+        for (final g in current.genres) g.toLowerCase(),
+        for (final t in current.tags) t.toLowerCase(),
+      };
+      final extraTags = [
+        for (final g in enriched.genres)
+          if (g.trim().isNotEmpty && existingKeys.add(g.trim().toLowerCase()))
+            g.trim(),
+      ];
+      if (extraTags.isEmpty) return;
+      final merged = UnifiedMangaMetadata(
+        id: current.id,
+        malId: current.malId,
+        titleEnglish: current.titleEnglish,
+        titleRomaji: current.titleRomaji,
+        titleNative: current.titleNative,
+        titleUserPreferred: current.titleUserPreferred,
+        coverUrl: current.coverUrl,
+        bannerUrl: current.bannerUrl,
+        description: current.description,
+        genres: current.genres,
+        tags: [...current.tags, ...extraTags],
+        tagsFetched: current.tagsFetched,
+        authors: current.authors,
+        artists: current.artists,
+        status: current.status,
+        format: current.format,
+        averageScore: current.averageScore,
+        totalChapters: current.totalChapters,
+        synonyms: current.synonyms,
+      );
+      await _cacheMetadata(cacheKey, merged, lookupTitle: enriched.title);
+      return;
+    }
 
     final meta = UnifiedMangaMetadata.fromSourceEntry(enriched);
     await _cacheMetadata(cacheKey, meta, lookupTitle: enriched.title);
@@ -649,7 +763,16 @@ class MangaMetadataService extends ChangeNotifier {
   /// Uses batched aliased GraphQL queries (up to 8 distinct titles per HTTP
   /// POST) on the default AniList path and notifies listeners once per batch
   /// chunk so active browse/search views can prune newly-identified entries.
-  Future<void> prefetch(List<SourceEntry> entries, {int? limit}) async {
+  ///
+  /// When [requireTags] is true, cached AniList entries whose [UnifiedMangaMetadata.tagsFetched]
+  /// is still false are refreshed in a single 50-ID `id_in` batch so adaptive
+  /// Comic Preferences tags (e.g. `Isekai`, `Martial Arts`, `Regression`,
+  /// `Shounen`) filter cached titles accurately too.
+  Future<void> prefetch(
+    List<SourceEntry> entries, {
+    int? limit,
+    bool requireTags = false,
+  }) async {
     if (!_useAniListMetadata) return;
     if (Platform.environment.containsKey('FLUTTER_TEST') &&
         _resolveRemoteOverride == null &&
@@ -659,11 +782,18 @@ class MangaMetadataService extends ChangeNotifier {
     final gen = _prefetchGeneration;
     final count = limit ?? entries.length;
     final toFetch = <SourceEntry>[];
+    final toUpgradeById = <(SourceEntry, int)>[];
     for (final e in entries) {
-      if (toFetch.length >= count) break;
+      if (toFetch.length + toUpgradeById.length >= count) break;
       final existing = getCachedForEntry(e);
       if (existing != null &&
           (existing.id > 0 || existing.format.isNotEmpty)) {
+        if (requireTags && existing.id > 0 && !existing.tagsFetched) {
+          final norm = normalizeTitleForMatch(e.title);
+          if (norm.isNotEmpty && _inFlightNormTitles.add(norm)) {
+            toUpgradeById.add((e, existing.id));
+          }
+        }
         continue;
       }
       final norm = normalizeTitleForMatch(e.title);
@@ -674,7 +804,7 @@ class MangaMetadataService extends ChangeNotifier {
       }
       toFetch.add(e);
     }
-    if (toFetch.isEmpty) return;
+    if (toFetch.isEmpty && toUpgradeById.isEmpty) return;
 
     try {
       if (_resolveRemoteOverride != null) {
@@ -689,10 +819,9 @@ class MangaMetadataService extends ChangeNotifier {
         return;
       }
 
-      // Fast-path: entries carrying an explicit AniList ID (external source /
-      // external source) resolve in a single exact `id_in` batch instead of fuzzy
-      // title search.
-      final byIdEntries = <(SourceEntry, int)>[];
+      // Fast-path: entries carrying an explicit AniList ID (or cached rows
+      // awaiting tag upgrade) resolve in a single exact `id_in` batch.
+      final byIdEntries = <(SourceEntry, int)>[...toUpgradeById];
       final byTitleEntries = <SourceEntry>[];
       for (final e in toFetch) {
         final alId = int.tryParse(e.externalIds['al'] ?? '');
@@ -761,10 +890,13 @@ class MangaMetadataService extends ChangeNotifier {
         final uniqueQueries = <String>[];
         final seenNorm = <String>{};
         for (final e in chunk) {
-          final q = foldTypographicPunctuation(e.title).trim();
+          final stripped = stripEditionTags(e.title);
+          final q = foldTypographicPunctuation(
+            stripped.isNotEmpty ? stripped : e.title,
+          ).trim();
           if (q.isEmpty) continue;
           queryByKey['${e.sourceId}:${e.key}'] = q;
-          final norm = normalizeTitleForMatch(e.title);
+          final norm = normalizeTitleForMatch(q);
           if (seenNorm.add(norm)) {
             uniqueQueries.add(q);
           }
@@ -808,6 +940,9 @@ class MangaMetadataService extends ChangeNotifier {
       }
     } finally {
       for (final e in toFetch) {
+        _inFlightNormTitles.remove(normalizeTitleForMatch(e.title));
+      }
+      for (final (e, _) in toUpgradeById) {
         _inFlightNormTitles.remove(normalizeTitleForMatch(e.title));
       }
     }

@@ -18,14 +18,34 @@ class MangaPreferencesStore {
 
   static const String storageKey = 'manga_preferences';
 
-  /// Canonical match key for a genre label: lowercase, only [a-z0-9].
+  /// Canonical match key for a genre label: lowercase, accent-folded Latin,
+  /// preserving Unicode letters & digits (`[^\p{L}\p{N}]+` stripped).
   ///
   /// Sources spell the same genre differently ('Sci-Fi' vs 'Sci Fi' vs
-  /// 'scifi'); normalizing both sides lets one hidden chip cover them
-  /// all. Applied on write, on load (migrating legacy raw payloads) and
-  /// at visibility-check time.
-  static String normalizeGenreKey(String value) =>
-      value.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), '');
+  /// 'scifi', 'Shōnen' vs 'Shonen') and international extensions publish
+  /// non-Latin tags ('アクション', '판타지', '热血'); normalizing both sides
+  /// preserves every script while collapsing punctuation/spacing drift.
+  static String normalizeGenreKey(String value) {
+    final lower = value.toLowerCase();
+    final folded = StringBuffer();
+    for (final rune in lower.runes) {
+      final ch = String.fromCharCode(rune);
+      folded.write(_kGenreAccentFold[ch] ?? ch);
+    }
+    return folded
+        .toString()
+        .replaceAll(RegExp(r'[^\p{L}\p{N}]+', unicode: true), '');
+  }
+
+  static const Map<String, String> _kGenreAccentFold = {
+    '\u00E0': 'a', '\u00E1': 'a', '\u00E2': 'a', '\u00E3': 'a', '\u00E4': 'a', '\u00E5': 'a', '\u0101': 'a',
+    '\u00E8': 'e', '\u00E9': 'e', '\u00EA': 'e', '\u00EB': 'e', '\u0113': 'e',
+    '\u00EC': 'i', '\u00ED': 'i', '\u00EE': 'i', '\u00EF': 'i', '\u012B': 'i',
+    '\u00F2': 'o', '\u00F3': 'o', '\u00F4': 'o', '\u00F5': 'o', '\u00F6': 'o', '\u014D': 'o',
+    '\u00F9': 'u', '\u00FA': 'u', '\u00FB': 'u', '\u00FC': 'u', '\u016B': 'u',
+    '\u00FD': 'y', '\u00FF': 'y', '\u00F1': 'n', '\u00E7': 'c',
+    '\u0153': 'oe', '\u00E6': 'ae',
+  };
 
   final SharedPreferences? _prefsOverride;
   SharedPreferences? _prefs;
@@ -257,8 +277,10 @@ String? inferEntryFormat(
 
   final tags = <String>[
     for (final raw in entry.genres) ...splitGenreTags(raw),
-    if (metadata != null)
+    if (metadata != null) ...[
       for (final raw in metadata.genres) ...splitGenreTags(raw),
+      for (final raw in metadata.tags) ...splitGenreTags(raw),
+    ],
   ];
 
   // Pass A1: explicit non-Manga origin tags win first, so multi-format lists
@@ -352,15 +374,55 @@ const Map<String, Set<String>> _kGenreFilterAliases = <String, Set<String>>{
   'yuri': {'girlslove', 'gl', 'yuri', 'shoujoai', 'shojoai'},
   'shoujoai': {'girlslove', 'gl', 'yuri', 'shoujoai', 'shojoai'},
   'shojoai': {'girlslove', 'gl', 'yuri', 'shoujoai', 'shojoai'},
+  'shounen': {'shounen', 'shonen'},
+  'shonen': {'shounen', 'shonen'},
+  'shoujo': {'shoujo', 'shojo'},
+  'shojo': {'shoujo', 'shojo'},
   'school': {'school', 'schoollife'},
   'schoollife': {'school', 'schoollife'},
   'scifi': {'scifi', 'sciencefiction'},
   'sciencefiction': {'scifi', 'sciencefiction'},
+  'sliceoflife': {'sliceoflife', 'sol'},
+  'sol': {'sliceoflife', 'sol'},
   'mahoushoujo': {'mahoushoujo', 'magicalgirls', 'magicalgirl'},
   'magicalgirls': {'mahoushoujo', 'magicalgirls', 'magicalgirl'},
   'magicalgirl': {'mahoushoujo', 'magicalgirls', 'magicalgirl'},
   'oneshot': {'oneshot', 'oneshots'},
   'oneshots': {'oneshot', 'oneshots'},
+  'superpower': {'superpower', 'superpowers'},
+  'superpowers': {'superpower', 'superpowers'},
+  'demon': {'demon', 'demons'},
+  'demons': {'demon', 'demons'},
+  'monster': {'monster', 'monsters'},
+  'monsters': {'monster', 'monsters'},
+  'vampire': {'vampire', 'vampires'},
+  'vampires': {'vampire', 'vampires'},
+  'zombie': {'zombie', 'zombies'},
+  'zombies': {'zombie', 'zombies'},
+  'ghost': {'ghost', 'ghosts'},
+  'ghosts': {'ghost', 'ghosts'},
+  'alien': {'alien', 'aliens'},
+  'aliens': {'alien', 'aliens'},
+  'animal': {'animal', 'animals'},
+  'animals': {'animal', 'animals'},
+  'ninja': {'ninja', 'ninjas'},
+  'ninjas': {'ninja', 'ninjas'},
+  'samurai': {'samurai', 'samurais'},
+  'samurais': {'samurai', 'samurais'},
+  'delinquent': {'delinquent', 'delinquents'},
+  'delinquents': {'delinquent', 'delinquents'},
+  'videogame': {'videogame', 'videogames'},
+  'videogames': {'videogame', 'videogames'},
+  'postapocalyptic': {'postapocalyptic', 'postapocalypse'},
+  'postapocalypse': {'postapocalyptic', 'postapocalypse'},
+  'genderswap': {'genderswap', 'genderbender', 'genderbending'},
+  'genderbender': {'genderswap', 'genderbender', 'genderbending'},
+  'genderbending': {'genderswap', 'genderbender', 'genderbending'},
+  'harem': {'harem', 'femaleharem', 'maleharem', 'mixedgenderharem'},
+  'femaleharem': {'harem', 'femaleharem'},
+  'maleharem': {'harem', 'reverseharem', 'maleharem'},
+  'reverseharem': {'reverseharem', 'maleharem'},
+  'mixedgenderharem': {'harem', 'mixedgenderharem'},
 };
 
 /// Expands normalized hidden genre keys with common cross-source aliases
@@ -403,8 +465,10 @@ bool isEntryNsfw(
   final meta = metadata ?? MangaMetadataService.instance.getCachedForEntry(entry);
   final tags = [
     for (final raw in entry.genres) ...splitGenreTags(raw),
-    if (meta != null)
+    if (meta != null) ...[
       for (final raw in meta.genres) ...splitGenreTags(raw),
+      for (final raw in meta.tags) ...splitGenreTags(raw),
+    ],
   ];
   for (final tag in tags) {
     if (_kNsfwGenreKeys.contains(MangaPreferencesStore.normalizeGenreKey(tag))) {
@@ -453,8 +517,10 @@ bool isEntryVisible(
         _normalizeCanonicalFormat(entry.format) == null) {
       final tags = [
         for (final raw in entry.genres) ...splitGenreTags(raw),
-        if (meta != null)
+        if (meta != null) ...[
           for (final raw in meta.genres) ...splitGenreTags(raw),
+          for (final raw in meta.tags) ...splitGenreTags(raw),
+        ],
       ];
       for (final format in hiddenTypes) {
         if (format != 'manhwa' && format != 'manhua' && format != 'manga') {
@@ -468,14 +534,16 @@ bool isEntryVisible(
     }
   }
 
-  // 4. Hidden genres check across both SourceEntry and cached AniList genres
-  // (expanding BL/GL aliases so Yaoi/Shounen Ai/BL and Yuri/Shoujo Ai/GL stay
-  // filtered consistently across extensions).
+  // 4. Hidden genres check across SourceEntry genres plus cached AniList
+  // genres & tags (expanding cross-source aliases so Boys' Love/BL/Yaoi,
+  // Girls' Love/GL/Yuri, Shounen/Shonen, etc. stay filtered consistently).
   if (hiddenGenres.isNotEmpty) {
     final tags = [
       for (final raw in entry.genres) ...splitGenreTags(raw),
-      if (meta != null)
+      if (meta != null) ...[
         for (final raw in meta.genres) ...splitGenreTags(raw),
+        for (final raw in meta.tags) ...splitGenreTags(raw),
+      ],
     ];
     final normalized = expandHiddenGenreKeys(hiddenGenres);
     for (final genre in tags) {

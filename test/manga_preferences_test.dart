@@ -446,6 +446,108 @@ void main() {
         );
       }
     });
+
+    test('isEntryVisible filters untagged browse cards via AniList tags and harem/gender aliases', () {
+      final meta = UnifiedMangaMetadata.fromAniListJson({
+        'id': 888,
+        'title': {'english': 'Regression Knight', 'romaji': 'Regression Knight'},
+        'coverImage': {'large': ''},
+        'format': 'MANGA',
+        'countryOfOrigin': 'KR',
+        'genres': ['Action', 'Fantasy'],
+        'tags': [
+          {'name': 'Isekai', 'rank': 90, 'isMediaSpoiler': false},
+          {'name': 'Martial Arts', 'rank': 75, 'isMediaSpoiler': false},
+          {'name': 'Female Harem', 'rank': 65, 'isMediaSpoiler': false},
+          {'name': 'Gender Bending', 'rank': 55, 'isMediaSpoiler': false},
+          {'name': 'Spoiler Twist', 'rank': 95, 'isMediaSpoiler': true},
+          {'name': 'Low Rank Tag', 'rank': 20, 'isMediaSpoiler': false},
+        ],
+      });
+      expect(meta.tagsFetched, isTrue);
+      expect(meta.tags, containsAll(['Isekai', 'Martial Arts', 'Female Harem', 'Gender Bending']));
+      expect(meta.tags, isNot(contains('Spoiler Twist')));
+      expect(meta.tags, isNot(contains('Low Rank Tag')));
+
+      final untaggedCard = entry(genres: const []);
+      expect(
+        isEntryVisible(untaggedCard, hiddenTypes: const {}, hiddenGenres: {'isekai'}, metadata: meta),
+        isFalse,
+      );
+      expect(
+        isEntryVisible(untaggedCard, hiddenTypes: const {}, hiddenGenres: {'martialarts'}, metadata: meta),
+        isFalse,
+      );
+      expect(
+        isEntryVisible(untaggedCard, hiddenTypes: const {}, hiddenGenres: {'harem'}, metadata: meta),
+        isFalse,
+      );
+      expect(
+        isEntryVisible(untaggedCard, hiddenTypes: const {}, hiddenGenres: {'genderswap'}, metadata: meta),
+        isFalse,
+      );
+      expect(
+        isEntryVisible(untaggedCard, hiddenTypes: const {}, hiddenGenres: {'horror'}, metadata: meta),
+        isTrue,
+      );
+    });
+
+    test('normalizeGenreKey preserves Unicode scripts and folds Latin accents', () {
+      expect(MangaPreferencesStore.normalizeGenreKey('Sci-Fi'), 'scifi');
+      expect(MangaPreferencesStore.normalizeGenreKey('Shōnen'), 'shonen');
+      expect(MangaPreferencesStore.normalizeGenreKey('Acción'), 'accion');
+      expect(MangaPreferencesStore.normalizeGenreKey('アクション'), 'アクション');
+      expect(MangaPreferencesStore.normalizeGenreKey('판타지'), '판타지');
+
+      expect(
+        isEntryVisible(
+          entry(genres: const ['アクション', '冒険']),
+          hiddenTypes: const {},
+          hiddenGenres: {MangaPreferencesStore.normalizeGenreKey('アクション')},
+        ),
+        isFalse,
+      );
+    });
+
+    test('MangaMetadataService.updateCached merges source-native genres onto existing AniList entry', () async {
+      SharedPreferences.setMockInitialValues({});
+      const remoteMeta = UnifiedMangaMetadata(
+        id: 901,
+        titleEnglish: 'Murim Login',
+        titleRomaji: 'Murim Login',
+        coverUrl: '',
+        format: 'Manhwa',
+        genres: ['Action', 'Fantasy'],
+      );
+      final service = MangaMetadataService(
+        resolveRemote: (_) async => [remoteMeta],
+        resolveRemoteById: (_) async => remoteMeta,
+      );
+      MangaMetadataService.instanceForTesting = service;
+      addTearDown(MangaMetadataService.resetInstanceForTesting);
+
+      const card = SourceEntry(
+        sourceId: 'mihon_asura',
+        key: '/series/murim-login',
+        title: 'Murim Login',
+        coverUrl: '',
+      );
+      await service.resolveMetadata(card);
+
+      // Source details later discovers source-specific tags ("Murim", "System").
+      await service.updateCached(
+        card.copyWith(genres: const ['Action', 'Murim', 'System']),
+      );
+
+      expect(
+        isEntryVisible(
+          card,
+          hiddenTypes: const {},
+          hiddenGenres: {'murim'},
+        ),
+        isFalse,
+      );
+    });
   });
 
   group('splitGenreTags', () {

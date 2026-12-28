@@ -15,6 +15,8 @@ class UnifiedMangaMetadata {
     this.bannerUrl,
     this.description = '',
     this.genres = const [],
+    this.tags = const [],
+    this.tagsFetched = false,
     this.authors = const [],
     this.artists = const [],
     this.status = '',
@@ -46,6 +48,15 @@ class UnifiedMangaMetadata {
 
   /// Standardized genre tags.
   final List<String> genres;
+
+  /// High-relevance non-spoiler thematic/demographic tags (e.g. `Isekai`,
+  /// `Martial Arts`, `Regression`, `Shounen`, `Boys' Love`) reported by
+  /// AniList alongside its 18 core [genres].
+  final List<String> tags;
+
+  /// True when [tags] was fetched from AniList (so older cached entries from
+  /// before tag support can be upgraded lazily in a single `id_in` batch).
+  final bool tagsFetched;
 
   /// Story author / original creator names.
   final List<String> authors;
@@ -157,6 +168,28 @@ class UnifiedMangaMetadata {
       }
     }
 
+    final tags = <String>[];
+    final hasTagsField = json.containsKey('tags');
+    if (json['tags'] is List) {
+      final ranked = <(String, int)>[];
+      for (final rawTag in json['tags'] as List) {
+        if (rawTag is! Map) continue;
+        if (rawTag['isMediaSpoiler'] == true) continue;
+        final name = (rawTag['name'] ?? '').toString().trim();
+        if (name.isEmpty) continue;
+        final rank = (rawTag['rank'] as num?)?.toInt() ?? 0;
+        // Keep high-relevance tags (rank >= 40) so weakly related tags never
+        // cause false positives when filtering Comic Preferences.
+        if (rank >= 40) {
+          ranked.add((name, rank));
+        }
+      }
+      ranked.sort((a, b) => b.$2.compareTo(a.$2));
+      for (final (name, _) in ranked) {
+        if (!tags.contains(name)) tags.add(name);
+      }
+    }
+
     final synonyms = <String>[];
     if (json['synonyms'] is List) {
       for (final s in json['synonyms'] as List) {
@@ -262,6 +295,8 @@ class UnifiedMangaMetadata {
       bannerUrl: banner,
       description: desc,
       genres: genres,
+      tags: tags,
+      tagsFetched: hasTagsField,
       authors: authors,
       artists: artists,
       status: statusStr,
@@ -291,6 +326,11 @@ class UnifiedMangaMetadata {
               ?.map((e) => e.toString())
               .toList() ??
           const [],
+      tags: (json['tags'] as List<dynamic>?)
+              ?.map((e) => e.toString())
+              .toList() ??
+          const [],
+      tagsFetched: json['tagsFetched'] == true,
       authors: (json['authors'] as List<dynamic>?)
               ?.map((e) => e.toString())
               .toList() ??
@@ -321,6 +361,8 @@ class UnifiedMangaMetadata {
         'bannerUrl': bannerUrl,
         'description': description,
         'genres': genres,
+        if (tags.isNotEmpty) 'tags': tags,
+        if (tagsFetched) 'tagsFetched': true,
         'authors': authors,
         'artists': artists,
         'status': status,

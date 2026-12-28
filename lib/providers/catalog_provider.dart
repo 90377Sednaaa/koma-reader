@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -78,6 +79,12 @@ class CatalogProvider extends ChangeNotifier {
   /// opted in - every filtered getter then behaves exactly as before.
   MangaPreferencesStore? get mangaPreferences => _mangaPrefs;
   static const primarySourcePreferenceKey = 'primary_source_id';
+  static const sourceGenresCacheKey = 'koma_source_known_genres_v1';
+
+  /// Persisted per-source genre vocabularies (`sourceId -> [genres]`) so
+  /// Adaptive Comic Preferences renders real source tags immediately on cold
+  /// start without waiting for every extension APK to initialize.
+  final Map<String, List<String>> _persistedGenresBySource = {};
 
   final List<ChapterSource> sources;
 
@@ -171,6 +178,12 @@ class CatalogProvider extends ChangeNotifier {
 
     sources.removeWhere((s) => s is MihonSourceAdapter);
     sources.addAll(reconciled);
+    for (final adapter in reconciled) {
+      final persisted = _persistedGenresBySource[adapter.id];
+      if (persisted != null && persisted.isNotEmpty) {
+        adapter.seedKnownGenres(persisted);
+      }
+    }
 
     final previousPrimary = _primarySourceId;
     if (!sources.any((s) => s.id == _primarySourceId)) {
@@ -362,9 +375,59 @@ class CatalogProvider extends ChangeNotifier {
       _primarySourceId = LocalSource.sourceId;
     }
 
+    await _hydratePersistedSourceGenres(prefs);
     await _hydrateSnapshots();
 
     notifyListeners();
+  }
+
+  Future<void> _hydratePersistedSourceGenres(SharedPreferences prefs) async {
+    try {
+      final raw = prefs.getString(sourceGenresCacheKey);
+      if (raw == null || raw.isEmpty) return;
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return;
+      for (final entry in decoded.entries) {
+        final sid = entry.key.toString();
+        final list = entry.value;
+        if (sid.isEmpty || list is! List) continue;
+        final genres = [
+          for (final item in list)
+            if (item != null && item.toString().trim().isNotEmpty)
+              item.toString().trim(),
+        ];
+        if (genres.isNotEmpty) {
+          _persistedGenresBySource[sid] = genres;
+        }
+      }
+      for (final adapter in extensionSources) {
+        final persisted = _persistedGenresBySource[adapter.id];
+        if (persisted != null && persisted.isNotEmpty) {
+          adapter.seedKnownGenres(persisted);
+        }
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _persistSourceGenres() async {
+    try {
+      var changed = false;
+      for (final adapter in extensionSources) {
+        final genres = adapter.knownGenres;
+        if (genres.isEmpty) continue;
+        final existing = _persistedGenresBySource[adapter.id];
+        if (existing == null || !listEquals(existing, genres)) {
+          _persistedGenresBySource[adapter.id] = List<String>.of(genres);
+          changed = true;
+        }
+      }
+      if (!changed || _persistedGenresBySource.isEmpty) return;
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        sourceGenresCacheKey,
+        jsonEncode(_persistedGenresBySource),
+      );
+    } catch (_) {}
   }
 
   /// Loads the persisted rail snapshots and paints the primary source's one
@@ -536,6 +599,14 @@ class CatalogProvider extends ChangeNotifier {
       if (limit != null && needMeta.length >= limit) break;
       final cached = _metadataService.getCachedForEntry(e);
       if (cached != null && (cached.id > 0 || cached.format.isNotEmpty)) {
+        // Cached rows saved before AniList tag support still need a 1-shot
+        // `id_in` batch refresh so hidden adaptive tags (Isekai, Murim,
+        // Martial Arts, Shounen, etc.) filter them accurately.
+        if (prefs.hiddenGenres.isNotEmpty &&
+            cached.id > 0 &&
+            !cached.tagsFetched) {
+          needMeta.add(e);
+        }
         continue;
       }
       final needsFormat =
@@ -546,7 +617,13 @@ class CatalogProvider extends ChangeNotifier {
       }
     }
     if (needMeta.isNotEmpty) {
-      unawaited(_metadataService.prefetch(needMeta, limit: limit));
+      unawaited(
+        _metadataService.prefetch(
+          needMeta,
+          limit: limit,
+          requireTags: prefs.hiddenGenres.isNotEmpty,
+        ),
+      );
     }
   }
 
@@ -592,17 +669,30 @@ class CatalogProvider extends ChangeNotifier {
   bool get loadingSourceGenres => _loadingSourceGenres;
 
   /// Fetches native genre/tag filter vocabularies from installed extensions
-  /// (bounded timeout, non-throwing) so Comic Preferences adapts to each
-  /// source's real tag list.
+  /// (bounded timeout, lazy-load retry, disk persistence, non-throwing) so
+  /// Comic Preferences reliably adapts to each source's real tag list.
   Future<void> warmSourceGenreTags({
     bool forceRefresh = false,
     Iterable<String>? sourceIds,
   }) async {
+    await _sourcePreferenceReady;
+    await waitForExtensionSync();
+    if (_disposed) return;
+
     final targets = [
       for (final adapter in visibleExtensionSources)
         if (sourceIds == null || sourceIds.contains(adapter.id)) adapter,
     ];
     if (targets.isEmpty) return;
+
+    // Seed any persisted tags immediately before deciding what still needs a
+    // native MethodChannel fetch.
+    for (final adapter in targets) {
+      final persisted = _persistedGenresBySource[adapter.id];
+      if (persisted != null && persisted.isNotEmpty) {
+        adapter.seedKnownGenres(persisted);
+      }
+    }
 
     final needFetch = forceRefresh
         ? targets
@@ -610,7 +700,11 @@ class CatalogProvider extends ChangeNotifier {
             for (final adapter in targets)
               if (adapter.knownGenres.isEmpty) adapter,
           ];
-    if (needFetch.isEmpty) return;
+    if (needFetch.isEmpty) {
+      await _persistSourceGenres();
+      if (!_disposed) notifyListeners();
+      return;
+    }
 
     _loadingSourceGenres = true;
     if (!_disposed) notifyListeners();
@@ -619,6 +713,7 @@ class CatalogProvider extends ChangeNotifier {
         for (final adapter in needFetch)
           adapter.loadKnownGenres(forceRefresh: forceRefresh),
       ]);
+      await _persistSourceGenres();
     } finally {
       _loadingSourceGenres = false;
       if (!_disposed) notifyListeners();
@@ -804,7 +899,7 @@ class CatalogProvider extends ChangeNotifier {
       ..._homeNewReleases,
       ..._homeRecommended,
       ..._homeRecentlyAdded,
-    ], limit: 24);
+    ], limit: 48);
     notifyListeners();
   }
 

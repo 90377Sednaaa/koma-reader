@@ -2489,11 +2489,14 @@ class MihonExtensionService extends ChangeNotifier {
       } else {
         result = MihonFilterFetch(filters: _parseFilterList(raw));
       }
-      // Only cache non-empty filter lists: extensions that fetch genres lazily
-      // can return an empty list before their first network load, and caching
-      // that empty list would permanently hide their filters.
-      if (result.filters.isNotEmpty) {
+      // Only cache complete filter lists: extensions that fetch genres lazily
+      // (e.g. Madara/MangaThemesia) return empty lists or a "Press 'Reset' to
+      // show genres" placeholder before their first background load completes.
+      if (result.filters.isNotEmpty &&
+          !mihonFiltersNeedLazyRetry(result.filters)) {
         _filtersCache[sourceId] = MihonFilter.cloneAll(result.filters);
+      } else if (forceRefresh && result.filters.isEmpty) {
+        _filtersCache.remove(sourceId);
       }
       return result;
     } catch (e, stack) {

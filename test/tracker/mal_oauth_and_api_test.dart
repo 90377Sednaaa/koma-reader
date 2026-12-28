@@ -206,4 +206,62 @@ void main() {
     expect(sanitized.length, lessThanOrEqualTo(64));
     expect(sanitized, 'Reborn as the Seventh Prince so I Can Take My Time Perfecting My');
   });
+
+  test('searchManga passes nsfw=true and fetchMangaById returns full Romaji + English titles', () async {
+    Uri? lastSearchUri;
+    final mock = MockClient((request) async {
+      if (request.url.path == '/v2/manga') {
+        lastSearchUri = request.url;
+        return http.Response(jsonEncode({'data': []}), 200);
+      }
+      if (request.url.path == '/v2/manga/144267') {
+        return http.Response(
+          jsonEncode({
+            'id': 144267,
+            'title': 'Kaoru Hana wa Rin to Saku',
+            'alternative_titles': {
+              'en': 'The Fragrant Flower Blooms with Dignity',
+              'ja': '薫る花は凛と咲く',
+              'synonyms': ['Kaoru Hana'],
+            },
+            'main_picture': {'large': 'https://img.test/kaoru.jpg'},
+            'num_chapters': 140,
+            'media_type': 'manga',
+          }),
+          200,
+          headers: const {'content-type': 'application/json; charset=utf-8'},
+        );
+      }
+      if (request.url.path == '/v2/manga/999') {
+        return http.Response(
+          jsonEncode({
+            'id': 999,
+            'title': 'Some Light Novel',
+            'media_type': 'light_novel',
+          }),
+          200,
+        );
+      }
+      return http.Response('', 404);
+    });
+
+    final client = MalTrackerApiClient(client: mock);
+    await client.searchManga(accessToken: 'tok', query: 'Berserk');
+    expect(lastSearchUri?.queryParameters['nsfw'], 'true');
+
+    final fetched = await client.fetchMangaById(
+      accessToken: 'tok',
+      mangaId: 144267,
+    );
+    expect(fetched, isNotNull);
+    expect(fetched!.title, 'Kaoru Hana wa Rin to Saku');
+    expect(
+      fetched.altTitles,
+      containsAll(['The Fragrant Flower Blooms with Dignity', 'Kaoru Hana']),
+    );
+    expect(
+      await client.fetchMangaById(accessToken: 'tok', mangaId: 999),
+      isNull,
+    );
+  });
 }

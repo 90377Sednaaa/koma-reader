@@ -135,6 +135,7 @@ class _GlobalSourceRailState extends State<GlobalSourceRail>
         _status != GlobalRailStatus.filtered) {
       return;
     }
+    _prefetchUntagged(_rawEntries);
     final filtered = _applyPreferences(_rawEntries);
     final nextStatus = _rawEntries.isEmpty
         ? GlobalRailStatus.empty
@@ -195,7 +196,10 @@ class _GlobalSourceRailState extends State<GlobalSourceRail>
     try {
       final catalog = Provider.of<CatalogProvider>(context, listen: false);
       final prefs = catalog.mangaPreferences;
-      if (prefs == null || (prefs.hiddenTypes.isEmpty && prefs.hiddenGenres.isEmpty)) {
+      if (prefs == null ||
+          (prefs.hiddenTypes.isEmpty &&
+              prefs.hiddenGenres.isEmpty &&
+              prefs.showNsfw)) {
         return entries;
       }
       return [
@@ -204,6 +208,8 @@ class _GlobalSourceRailState extends State<GlobalSourceRail>
             entry,
             hiddenTypes: prefs.hiddenTypes,
             hiddenGenres: prefs.hiddenGenres,
+            showNsfw: prefs.showNsfw,
+            sourceIsNsfw: catalog.isSourceNsfw(entry.sourceId),
           ))
             entry,
       ];
@@ -309,6 +315,11 @@ class _GlobalSourceRailState extends State<GlobalSourceRail>
       if (needMeta.length >= 32) break;
       final cached = _metadataService!.getCachedForEntry(e);
       if (cached != null && (cached.id > 0 || cached.format.isNotEmpty)) {
+        if (prefs.hiddenGenres.isNotEmpty &&
+            cached.id > 0 &&
+            !cached.tagsFetched) {
+          needMeta.add(e);
+        }
         continue;
       }
       final needsFormat =
@@ -319,7 +330,13 @@ class _GlobalSourceRailState extends State<GlobalSourceRail>
       }
     }
     if (needMeta.isNotEmpty) {
-      unawaited(_metadataService!.prefetch(needMeta, limit: 32));
+      unawaited(
+        _metadataService!.prefetch(
+          needMeta,
+          limit: 32,
+          requireTags: prefs.hiddenGenres.isNotEmpty,
+        ),
+      );
     }
   }
 

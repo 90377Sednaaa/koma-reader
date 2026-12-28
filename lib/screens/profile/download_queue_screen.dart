@@ -4,6 +4,8 @@ import 'package:provider/provider.dart';
 
 import '../../models/detail_args.dart';
 import '../../providers/bookmark_provider.dart';
+import '../../providers/catalog_provider.dart';
+import '../../services/chapter_source.dart';
 import '../../services/download_service.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/cover_image.dart';
@@ -312,6 +314,14 @@ class DownloadQueueScreen extends StatelessWidget {
     final queue = downloads.queueItems;
     final isPaused = downloads.isPaused;
     final pausedReason = downloads.pausedReason;
+    BookmarkProvider? bookmarks;
+    try {
+      bookmarks = context.read<BookmarkProvider?>();
+    } catch (_) {}
+    CatalogProvider? catalog;
+    try {
+      catalog = context.read<CatalogProvider?>();
+    } catch (_) {}
 
     return CustomScrollView(
       physics: const BouncingScrollPhysics(),
@@ -344,6 +354,14 @@ class DownloadQueueScreen extends StatelessWidget {
                   _ActiveDownloadCard(
                     key: ValueKey('active_${active.key}_${active.chapterId}'),
                     item: active,
+                    cover: _resolveDownloadCover(
+                      bookmarkKey: active.key,
+                      primaryUrl: active.coverUrl,
+                      primarySourceId: active.sourceId,
+                      downloads: downloads,
+                      bookmarks: bookmarks,
+                      catalog: catalog,
+                    ),
                     isPaused: isPaused,
                     onCancel: () =>
                         downloads.cancel(active.key, active.chapterId),
@@ -391,6 +409,14 @@ class DownloadQueueScreen extends StatelessWidget {
               return _QueuedChapterTile(
                 key: ValueKey('${item.key}_${item.chapterId}'),
                 item: item,
+                cover: _resolveDownloadCover(
+                  bookmarkKey: item.key,
+                  primaryUrl: item.coverUrl,
+                  primarySourceId: item.sourceId,
+                  downloads: downloads,
+                  bookmarks: bookmarks,
+                  catalog: catalog,
+                ),
                 index: index,
                 onCancel: () => downloads.cancel(item.key, item.chapterId),
                 onMoveToTop: () =>
@@ -408,15 +434,79 @@ class DownloadQueueScreen extends StatelessWidget {
   }
 }
 
+typedef _ResolvedDownloadCover = ({
+  String url,
+  String? nativeSourceId,
+  Map<String, String>? httpHeaders,
+});
+
+_ResolvedDownloadCover _resolveDownloadCover({
+  required String bookmarkKey,
+  required String primaryUrl,
+  required String primarySourceId,
+  required DownloadService downloads,
+  BookmarkProvider? bookmarks,
+  CatalogProvider? catalog,
+}) {
+  final store = downloads.store;
+  final titleRecord = store.titleOf(bookmarkKey);
+  final bookmark = bookmarks?.items[bookmarkKey] ??
+      bookmarks?.progressFor(bookmarkKey);
+
+  final candidates = <String?>[
+    primaryUrl,
+    titleRecord?['coverUrl'] as String?,
+    bookmark?.coverUrl,
+    store.metadataFor(bookmarkKey)?.coverUrl,
+  ];
+  var resolvedUrl = '';
+  for (final candidate in candidates) {
+    final trimmed = candidate?.trim() ?? '';
+    if (trimmed.isNotEmpty) {
+      resolvedUrl = trimmed;
+      break;
+    }
+  }
+
+  final sourceCandidates = <String?>[
+    primarySourceId,
+    titleRecord?['sourceId'] as String?,
+    bookmark?.sourceId,
+  ];
+  var resolvedSourceId = '';
+  for (final candidate in sourceCandidates) {
+    final trimmed = candidate?.trim() ?? '';
+    if (trimmed.isNotEmpty) {
+      resolvedSourceId = trimmed;
+      break;
+    }
+  }
+
+  ChapterSource? source;
+  if (resolvedSourceId.isNotEmpty) {
+    source = downloads.sourceFor(resolvedSourceId) ??
+        catalog?.sourceFor(resolvedSourceId);
+  }
+  final headers = source?.imageHeaders;
+
+  return (
+    url: resolvedUrl,
+    nativeSourceId: mihonNativeSourceIdFrom(resolvedSourceId),
+    httpHeaders: headers != null && headers.isNotEmpty ? headers : null,
+  );
+}
+
 class _ActiveDownloadCard extends StatelessWidget {
   const _ActiveDownloadCard({
     super.key,
     required this.item,
+    required this.cover,
     required this.isPaused,
     required this.onCancel,
   });
 
   final DownloadQueueItem item;
+  final _ResolvedDownloadCover cover;
   final bool isPaused;
   final VoidCallback onCancel;
 
@@ -440,7 +530,9 @@ class _ActiveDownloadCard extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
           CoverImage(
-            url: item.coverUrl,
+            url: cover.url,
+            nativeSourceId: cover.nativeSourceId,
+            httpHeaders: cover.httpHeaders,
             width: 44,
             height: 62,
             borderRadius: 8,
@@ -545,6 +637,7 @@ class _QueuedChapterTile extends StatelessWidget {
   const _QueuedChapterTile({
     super.key,
     required this.item,
+    required this.cover,
     required this.index,
     required this.onCancel,
     required this.onMoveToTop,
@@ -553,6 +646,7 @@ class _QueuedChapterTile extends StatelessWidget {
   });
 
   final DownloadQueueItem item;
+  final _ResolvedDownloadCover cover;
   final int index;
   final VoidCallback onCancel;
   final VoidCallback onMoveToTop;
@@ -585,7 +679,9 @@ class _QueuedChapterTile extends StatelessWidget {
             ),
           ),
           CoverImage(
-            url: item.coverUrl,
+            url: cover.url,
+            nativeSourceId: cover.nativeSourceId,
+            httpHeaders: cover.httpHeaders,
             width: 36,
             height: 50,
             borderRadius: 6,
@@ -936,7 +1032,20 @@ class _StorageSeriesTile extends StatelessWidget {
     final colors = context.komaColors;
     final store = downloads.store;
     final title = (record['title'] as String?) ?? 'Untitled';
-    final coverUrl = (record['coverUrl'] as String?) ?? '';
+    final rawCoverUrl = (record['coverUrl'] as String?) ?? '';
+    final sourceId = (record['sourceId'] as String?) ?? '';
+    CatalogProvider? catalog;
+    try {
+      catalog = context.read<CatalogProvider?>();
+    } catch (_) {}
+    final cover = _resolveDownloadCover(
+      bookmarkKey: bookmarkKey,
+      primaryUrl: rawCoverUrl,
+      primarySourceId: sourceId,
+      downloads: downloads,
+      bookmarks: bookmarks,
+      catalog: catalog,
+    );
     final count = store.chapterCount(bookmarkKey);
     final bytes = store.bytesFor(bookmarkKey);
     final fraction = totalBytes > 0 ? (bytes / totalBytes).clamp(0.0, 1.0) : 0.0;
@@ -964,13 +1073,14 @@ class _StorageSeriesTile extends StatelessWidget {
           padding: const EdgeInsets.all(12),
           child: Row(
             children: [
-              ClipRRect(
-                borderRadius: BorderRadius.circular(10),
-                child: SizedBox(
-                  width: 44,
-                  height: 62,
-                  child: CoverImage(url: coverUrl, fit: BoxFit.cover),
-                ),
+              CoverImage(
+                url: cover.url,
+                nativeSourceId: cover.nativeSourceId,
+                httpHeaders: cover.httpHeaders,
+                width: 44,
+                height: 62,
+                borderRadius: 10,
+                fit: BoxFit.cover,
               ),
               const SizedBox(width: 12),
               Expanded(

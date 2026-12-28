@@ -791,9 +791,12 @@ class MihonMethodChannelHandler(
                         val payload = try {
                             withTimeoutOrNull(20_000L) {
                                 val serialized = manager.serializeFilters(source.getFilterList())
-                                // Never cache an empty filter list: some extensions populate
-                                // genres asynchronously and return empty until loaded.
-                                if (manager.cacheEpoch == epochAtStart && serialized.isNotEmpty()) {
+                                // Never cache an empty filter list or a lazy-loaded placeholder
+                                // filter tree (e.g. Madara/MangaThemesia "Press 'Reset' to
+                                // attempt to show the genres" or an empty Genres group), since
+                                // extensions populate genres asynchronously after the first call.
+                                if (manager.cacheEpoch == epochAtStart &&
+                                    shouldCacheSerializedFilters(serialized)) {
                                     filtersCache[cacheKey] = serialized
                                 }
                                 mapOf<String, Any?>(
@@ -1389,5 +1392,78 @@ class MihonMethodChannelHandler(
         imageCache.cancelFetches()
         scope.cancel()
         mainHandler.removeCallbacksAndMessages(null)
+    }
+
+    companion object {
+        private val GENRE_CONTAINER_RE = Regex(
+            "(?:genre|tag|theme|categor|demographic|subgenre|género|gênero|generi|genere|thème|catégorie|categoría|categoria|etiqueta|ジャンル|タグ|장르|태그|类型|标签|分类|жанр|тег)",
+            RegexOption.IGNORE_CASE,
+        )
+        private val LAZY_PROMPT_RE = Regex(
+            "(?:press|tap|click).{0,24}reset|(?:reset|refresh|reload).{0,32}(?:genre|tag|filter)|loading\\s+(?:genres?|tags?)|(?:no|failed\\s+to\\s+load)\\s+(?:genres?|tags?)",
+            RegexOption.IGNORE_CASE,
+        )
+        private val PLACEHOLDER_LABELS = setOf(
+            "", "all", "any", "none", "default", "reset", "refresh", "loading", "loading...",
+            "no genres", "no tags", "ignore", "-", "--", "---",
+        )
+
+        /**
+         * Returns `false` when [serialized] is empty or carries an unpopulated
+         * lazy-loaded genre group / "Press 'Reset' to show genres" prompt so
+         * the next `getFilters` call can pick up asynchronously loaded genres.
+         */
+        @JvmStatic
+        fun shouldCacheSerializedFilters(serialized: List<Map<String, Any?>>): Boolean {
+            if (serialized.isEmpty()) return false
+            return !hasLazyUnloadedGenres(serialized)
+        }
+
+        private fun hasLazyUnloadedGenres(items: List<Map<String, Any?>>): Boolean {
+            for (item in items) {
+                val type = (item["type"] as? String)?.lowercase().orEmpty()
+                val name = (item["name"] as? String)?.trim().orEmpty()
+                if (type == "header" && LAZY_PROMPT_RE.containsMatchIn(name)) {
+                    return true
+                }
+                if (type == "group") {
+                    @Suppress("UNCHECKED_CAST")
+                    val children = (item["items"] as? List<*>)
+                        ?.mapNotNull { it as? Map<String, Any?> }
+                        ?: emptyList()
+                    if (GENRE_CONTAINER_RE.containsMatchIn(name)) {
+                        if (children.isEmpty() || !groupHasRealGenreLabels(children)) {
+                            return true
+                        }
+                    } else if (hasLazyUnloadedGenres(children)) {
+                        return true
+                    }
+                }
+            }
+            return false
+        }
+
+        private fun groupHasRealGenreLabels(children: List<Map<String, Any?>>): Boolean {
+            for (child in children) {
+                val type = (child["type"] as? String)?.lowercase().orEmpty()
+                val name = (child["name"] as? String)?.trim().orEmpty()
+                if (type == "checkbox" || type == "tristate") {
+                    val lower = name.lowercase()
+                    if (lower.isNotEmpty() &&
+                        !PLACEHOLDER_LABELS.contains(lower) &&
+                        !LAZY_PROMPT_RE.containsMatchIn(name)
+                    ) {
+                        return true
+                    }
+                } else if (type == "group") {
+                    @Suppress("UNCHECKED_CAST")
+                    val nested = (child["items"] as? List<*>)
+                        ?.mapNotNull { it as? Map<String, Any?> }
+                        ?: emptyList()
+                    if (groupHasRealGenreLabels(nested)) return true
+                }
+            }
+            return false
+        }
     }
 }

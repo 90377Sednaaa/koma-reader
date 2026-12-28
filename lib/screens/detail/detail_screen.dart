@@ -2437,7 +2437,9 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
       if (!targetDownloaded) {
         showKomaToast(
           context,
-          message: 'No chapter downloaded',
+          message: (initialChapter != null || hasTarget)
+              ? 'Chapter not downloaded'
+              : 'No chapter downloaded',
           icon: Icons.cloud_off_rounded,
         );
         return;
@@ -2838,16 +2840,29 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
     // Titles linked to one or more trackers surface an interactive tracking pill
     // beside the status and rating pills. Selecting a compact signature keeps
     // rebuilds minimal during route transitions.
-    final (linkedServicesSig, trackedScore100, hasConnectedTracker) =
-        context.select<TrackerProvider, (String, int, bool)>((provider) {
+    final (
+      linkedServicesSig,
+      pendingServicesSig,
+      resolvingServicesSig,
+      trackedScore100,
+      hasConnectedTracker,
+    ) = context.select<TrackerProvider, (String, String, String, int, bool)>((provider) {
       final list = provider.mappingsForBookmark(bookmarkKey);
+      final pending = provider.pendingAutoTrackServicesFor(bookmarkKey);
       final sig = [
         for (final m in list) m.tracker,
+      ].join(',');
+      final pendingSig = [
+        for (final s in pending) s.id,
+      ].join(',');
+      final resolvingSig = [
+        for (final s in pending)
+          if (provider.isAutoTrackResolving(bookmarkKey, s)) s.id,
       ].join(',');
       final score = provider.settings.syncRatings && list.isNotEmpty
           ? list.first.score100.round()
           : 0;
-      return (sig, score, provider.hasAnyConnectedTracker);
+      return (sig, pendingSig, resolvingSig, score, provider.hasAnyConnectedTracker);
     });
     final linkedServices = linkedServicesSig.isEmpty
         ? const <TrackerServiceId>[]
@@ -2855,6 +2870,18 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
             for (final raw in linkedServicesSig.split(','))
               ?TrackerServiceId.tryParse(raw),
           ];
+    final pendingAutoTrackServices = pendingServicesSig.isEmpty
+        ? const <TrackerServiceId>[]
+        : [
+            for (final raw in pendingServicesSig.split(','))
+              ?TrackerServiceId.tryParse(raw),
+          ];
+    final isActivelyResolvingAutoTrack = resolvingServicesSig.isNotEmpty;
+    final displayedTrackerServices = [
+      for (final s in TrackerServiceId.values)
+        if (linkedServices.contains(s) || pendingAutoTrackServices.contains(s))
+          s,
+    ];
     final currentScore100 =
         (bookmark?.score100 ?? 0) > 0 ? bookmark!.score100 : trackedScore100;
 
@@ -3335,7 +3362,7 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
                       child: Row(
                         children: [
                           if (isBookmarked &&
-                              (linkedServices.isNotEmpty ||
+                              (displayedTrackerServices.isNotEmpty ||
                                   hasConnectedTracker)) ...[
                             PressableScale(
                               onTap: () => showMangaTrackingSheet(
@@ -3356,7 +3383,7 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
                                 child: Row(
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
-                                    if (linkedServices.isEmpty) ...[
+                                    if (displayedTrackerServices.isEmpty) ...[
                                       Icon(
                                         Icons.sync_rounded,
                                         size: 15,
@@ -3369,23 +3396,53 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
                                           color: colors.textMuted,
                                         ),
                                       ),
-                                    ] else if (linkedServices.length == 1) ...[
+                                    ] else if (displayedTrackerServices.length ==
+                                        1) ...[
                                       TrackerLogo(
-                                        service: linkedServices.first,
+                                        service: displayedTrackerServices.first,
                                         size: 16,
                                         borderRadius: 4,
                                       ),
                                       const SizedBox(width: 6),
                                       Text(
-                                        linkedServices.first.shortLabel,
+                                        displayedTrackerServices
+                                            .first.shortLabel,
                                         style: KomaText.label,
                                       ),
+                                      if (pendingAutoTrackServices
+                                          .isNotEmpty) ...[
+                                        const SizedBox(width: 5),
+                                        if (isActivelyResolvingAutoTrack)
+                                          SizedBox(
+                                            key: const Key(
+                                              'detail_tracking_pending_indicator',
+                                            ),
+                                            width: 10,
+                                            height: 10,
+                                            child: CircularProgressIndicator(
+                                              strokeWidth: 1.5,
+                                              color: colors.textMuted,
+                                            ),
+                                          )
+                                        else
+                                          Icon(
+                                            Icons.schedule_rounded,
+                                            key: const Key(
+                                              'detail_tracking_queued_indicator',
+                                            ),
+                                            size: 12,
+                                            color: colors.textMuted,
+                                          ),
+                                      ],
                                     ] else ...[
                                       Builder(
                                         builder: (context) {
-                                          final shown = linkedServices.length > 3
-                                              ? 3
-                                              : linkedServices.length;
+                                          final shown =
+                                              displayedTrackerServices.length >
+                                                      3
+                                                  ? 3
+                                                  : displayedTrackerServices
+                                                      .length;
                                           const double cardSize = 18;
                                           const double step = 11;
                                           final double stackWidth =
@@ -3414,7 +3471,8 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
                                                       ),
                                                       child: TrackerLogo(
                                                         service:
-                                                            linkedServices[i],
+                                                            displayedTrackerServices[
+                                                                i],
                                                         size: cardSize - 3,
                                                         borderRadius: 4,
                                                       ),
@@ -3430,6 +3488,31 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
                                         'Trackers',
                                         style: KomaText.label,
                                       ),
+                                      if (pendingAutoTrackServices
+                                          .isNotEmpty) ...[
+                                        const SizedBox(width: 5),
+                                        if (isActivelyResolvingAutoTrack)
+                                          SizedBox(
+                                            key: const Key(
+                                              'detail_tracking_pending_indicator',
+                                            ),
+                                            width: 10,
+                                            height: 10,
+                                            child: CircularProgressIndicator(
+                                              strokeWidth: 1.5,
+                                              color: colors.textMuted,
+                                            ),
+                                          )
+                                        else
+                                          Icon(
+                                            Icons.schedule_rounded,
+                                            key: const Key(
+                                              'detail_tracking_queued_indicator',
+                                            ),
+                                            size: 12,
+                                            color: colors.textMuted,
+                                          ),
+                                      ],
                                     ],
                                   ],
                                 ),
@@ -3707,12 +3790,24 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
                       // legacy manga-mode routes (no entry) hide the UI.
                       downloadKey: activeEntry == null ? '' : bookmarkKey,
                       downloadSource: activeSource,
-                      downloadEntry: activeEntry,
+                      downloadEntry: activeEntry == null
+                          ? null
+                          : (activeEntry.coverUrl.trim().isNotEmpty ||
+                                  display.coverUrl.trim().isEmpty
+                              ? activeEntry
+                              : activeEntry.copyWith(
+                                  coverUrl: display.coverUrl,
+                                )),
                       onDownloadEnqueued: activeEntry == null
                           ? null
                           : () => _persistOfflineSnapshotIfDownloaded(
                                 bookmarkKey,
-                                entry: activeEntry,
+                                entry: activeEntry.coverUrl.trim().isNotEmpty ||
+                                        display.coverUrl.trim().isEmpty
+                                    ? activeEntry
+                                    : activeEntry.copyWith(
+                                        coverUrl: display.coverUrl,
+                                      ),
                                 chapters: chaptersForSource,
                               ),
                       selectedChapterIds: _selectedChapterIds,
@@ -3731,11 +3826,16 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
                               final isCompleted = (rec?.read ?? false) ||
                                   (bookmark?.isChapterCompleted(chapter.id) ??
                                       false);
+                              final parkedAtBookmarkEnd = bookmark != null &&
+                                  chapter.id == bookmark.lastChapterId &&
+                                  bookmark.totalPages > 0 &&
+                                  bookmark.page >= bookmark.totalPages - 1;
                               final resumePage = isCompleted
                                   ? 0
                                   : (rec != null
                                       ? rec.lastPageRead
-                                      : (chapter.id == bookmark?.lastChapterId
+                                      : (chapter.id == bookmark?.lastChapterId &&
+                                              !parkedAtBookmarkEnd
                                           ? bookmark!.page
                                           : 0));
                               _openReader(
@@ -3953,11 +4053,16 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
                   try {
                     downloads = barContext.watch<DownloadService?>();
                   } catch (_) {}
+                  final downloadEntry =
+                      activeEntry.coverUrl.trim().isNotEmpty ||
+                              display.coverUrl.trim().isEmpty
+                          ? activeEntry
+                          : activeEntry.copyWith(coverUrl: display.coverUrl);
                   return _buildChapterSelectionBar(
                     downloads,
                     bookmarks,
                     activeSource,
-                    activeEntry,
+                    downloadEntry,
                     bookmarkKey,
                     visibleChapters,
                   );

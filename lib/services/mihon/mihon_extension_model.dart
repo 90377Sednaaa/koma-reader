@@ -715,12 +715,18 @@ bool mihonFilterListIsActive(
     mihonActiveFilterCount(current, defaults: defaults) > 0;
 
 final RegExp _genreFilterGroupNameRe = RegExp(
-  r'\b(?:genres?|tags?|themes?|categor(?:y|ies)|demographics?|content)\b',
+  r'(?:\b(?:genres?|tags?|themes?|categor(?:y|ies)|demographics?|content|subgenres?)\b|(?:genre|tag|theme|categor|demographic)(?:s|list|filter)|g[eéê]neros?|gener[ei]|th[eè]mes?|cat[eé]gories?|categor[ií]as?|etiquetas?|ジャンル|タグ|장르|태그|类型|标签|分类|жанр\w*|тег\w*)',
   caseSensitive: false,
+  unicode: true,
 );
 
 final RegExp _nonGenreFilterGroupNameRe = RegExp(
   r'\b(?:sort|order|status|type|types|language|languages|lang|rating|ratings|year|date|chapter|chapters|source|sources|origin|country|format|formats|publication|publish|scanlator|author|artist|mode|filter\s+mode|include\s+mode|exclude\s+mode)\b',
+  caseSensitive: false,
+);
+
+final RegExp _lazyGenrePromptRe = RegExp(
+  r"(?:press|tap|click).{0,24}reset|(?:reset|refresh|reload).{0,32}(?:genre|tag|filter)|loading\s+(?:genres?|tags?)|(?:no|failed\s+to\s+load)\s+(?:genres?|tags?)",
   caseSensitive: false,
 );
 
@@ -730,6 +736,14 @@ const Set<String> _kGenreFilterPlaceholders = {
   'any',
   'none',
   'default',
+  'reset',
+  'refresh',
+  'loading',
+  'loading...',
+  'no genres',
+  'no tags',
+  'include',
+  'exclude',
   'select',
   'select genre',
   'select genres',
@@ -747,15 +761,42 @@ const Set<String> _kGenreFilterPlaceholders = {
   '---',
 };
 
+const Map<String, String> _kFilterGenreAccentFold = {
+  '\u00E0': 'a', '\u00E1': 'a', '\u00E2': 'a', '\u00E3': 'a', '\u00E4': 'a', '\u00E5': 'a', '\u0101': 'a',
+  '\u00E8': 'e', '\u00E9': 'e', '\u00EA': 'e', '\u00EB': 'e', '\u0113': 'e',
+  '\u00EC': 'i', '\u00ED': 'i', '\u00EE': 'i', '\u00EF': 'i', '\u012B': 'i',
+  '\u00F2': 'o', '\u00F3': 'o', '\u00F4': 'o', '\u00F5': 'o', '\u00F6': 'o', '\u014D': 'o',
+  '\u00F9': 'u', '\u00FA': 'u', '\u00FB': 'u', '\u00FC': 'u', '\u016B': 'u',
+  '\u00FD': 'y', '\u00FF': 'y', '\u00F1': 'n', '\u00E7': 'c',
+  '\u0153': 'oe', '\u00E6': 'ae',
+};
+
+String _normalizeExtractedGenreKey(String value) {
+  final lower = value.toLowerCase();
+  final folded = StringBuffer();
+  for (final rune in lower.runes) {
+    final ch = String.fromCharCode(rune);
+    folded.write(_kFilterGenreAccentFold[ch] ?? ch);
+  }
+  return folded
+      .toString()
+      .replaceAll(RegExp(r'[^\p{L}\p{N}]+', unicode: true), '');
+}
+
 bool _isGenreFilterContainerName(String rawName) {
   final name = rawName.trim();
   if (name.isEmpty) return false;
+  if (_lazyGenrePromptRe.hasMatch(name)) return false;
   if (!_genreFilterGroupNameRe.hasMatch(name)) return false;
+  final lower = name.toLowerCase();
   if (_nonGenreFilterGroupNameRe.hasMatch(name) &&
-      !name.toLowerCase().contains('genre') &&
-      !name.toLowerCase().contains('tag') &&
-      !name.toLowerCase().contains('theme') &&
-      !name.toLowerCase().contains('demographic')) {
+      !lower.contains('genre') &&
+      !lower.contains('tag') &&
+      !lower.contains('theme') &&
+      !lower.contains('demographic') &&
+      !lower.contains('género') &&
+      !lower.contains('gênero') &&
+      !lower.contains('categor')) {
     return false;
   }
   return true;
@@ -766,25 +807,69 @@ bool _isValidExtractedGenreLabel(String raw) {
   if (trimmed.isEmpty || trimmed.length > 48) return false;
   final lower = trimmed.toLowerCase();
   if (_kGenreFilterPlaceholders.contains(lower)) return false;
+  if (_lazyGenrePromptRe.hasMatch(trimmed)) return false;
   // Require at least one letter or digit (skip pure punctuation separators).
   if (!RegExp(r'[\p{L}\p{N}]', unicode: true).hasMatch(trimmed)) return false;
   return true;
 }
 
+/// Returns `true` when [filters] looks incomplete because the extension
+/// populates genres asynchronously after the first `getFilterList()` call
+/// (e.g. an empty list, an empty `Genres` group, or a `"Press 'Reset' to
+/// attempt to show the genres"` prompt). Callers must not permanently cache
+/// such filter lists and may retry with `forceRefresh: true`.
+bool mihonFiltersNeedLazyRetry(List<MihonFilter> filters) {
+  if (filters.isEmpty) return true;
+
+  bool hasRealLabelInGroup(List<MihonFilter> items) {
+    for (final item in items) {
+      if ((item is MihonFilterCheckBox || item is MihonFilterTriState) &&
+          _isValidExtractedGenreLabel(item.name)) {
+        return true;
+      }
+      if (item is MihonFilterGroup && hasRealLabelInGroup(item.items)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  bool walk(List<MihonFilter> list) {
+    for (final filter in list) {
+      if (filter is MihonFilterHeader &&
+          _lazyGenrePromptRe.hasMatch(filter.name)) {
+        return true;
+      }
+      if (filter is MihonFilterGroup) {
+        if (_isGenreFilterContainerName(filter.name)) {
+          if (filter.items.isEmpty || !hasRealLabelInGroup(filter.items)) {
+            return true;
+          }
+        } else if (walk(filter.items)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  return walk(filters);
+}
+
 /// Extracts source-native genre/tag/theme/demographic labels from a Mihon
 /// extension's `getFilterList()` tree.
 ///
-/// Inspects [MihonFilterGroup] containers (recursively) and [MihonFilterSelect]
-/// controls whose names denote genres, tags, themes, categories, or
-/// demographics, deduplicating case-insensitively while preserving the source's
-/// original spelling.
+/// Inspects [MihonFilterGroup] containers (recursively), [MihonFilterSelect]
+/// controls, and flat top-level checkbox/tristate runs beneath a genre-named
+/// [MihonFilterHeader], deduplicating case- and accent-insensitively across
+/// Unicode scripts while preserving the source's original spelling.
 List<String> extractGenreTagsFromMihonFilters(List<MihonFilter> filters) {
   final byKey = <String, String>{};
 
   void addLabel(String raw) {
     final trimmed = raw.trim();
     if (!_isValidExtractedGenreLabel(trimmed)) return;
-    final key = trimmed.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), '');
+    final key = _normalizeExtractedGenreKey(trimmed);
     if (key.isEmpty) return;
     byKey.putIfAbsent(key, () => trimmed);
   }
@@ -802,19 +887,36 @@ List<String> extractGenreTagsFromMihonFilters(List<MihonFilter> filters) {
   }
 
   void visitTopLevel(List<MihonFilter> list) {
+    var inFlatGenreSection = false;
     for (final filter in list) {
+      if (filter is MihonFilterHeader) {
+        inFlatGenreSection = _isGenreFilterContainerName(filter.name);
+        continue;
+      }
+      if (filter is MihonFilterSeparator) {
+        inFlatGenreSection = false;
+        continue;
+      }
       if (filter is MihonFilterGroup) {
+        inFlatGenreSection = false;
         if (_isGenreFilterContainerName(filter.name)) {
           visitGroupItems(filter.items);
         } else {
           // Some extensions nest a "Genres" group inside a generic "Filters" group.
           visitTopLevel(filter.items);
         }
-      } else if (filter is MihonFilterSelect &&
-          _isGenreFilterContainerName(filter.name)) {
-        for (final value in filter.values) {
-          addLabel(value);
+      } else if (filter is MihonFilterSelect) {
+        inFlatGenreSection = false;
+        if (_isGenreFilterContainerName(filter.name)) {
+          for (final value in filter.values) {
+            addLabel(value);
+          }
         }
+      } else if (inFlatGenreSection &&
+          (filter is MihonFilterCheckBox || filter is MihonFilterTriState)) {
+        addLabel(filter.name);
+      } else {
+        inFlatGenreSection = false;
       }
     }
   }

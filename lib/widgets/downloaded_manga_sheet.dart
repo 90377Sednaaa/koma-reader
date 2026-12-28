@@ -8,6 +8,8 @@ import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
 import 'package:share_plus/share_plus.dart';
 
+import '../providers/bookmark_provider.dart';
+import '../providers/catalog_provider.dart';
 import '../screens/profile/download_queue_screen.dart';
 import '../services/cbz_packager.dart';
 import '../services/download_service.dart';
@@ -323,7 +325,31 @@ class DownloadedMangaSheet extends StatelessWidget {
                       final key = item.key;
                       final raw = item.value;
                       final title = raw['title'] as String? ?? 'Untitled';
-                      final coverUrl = raw['coverUrl'] as String? ?? '';
+                      final rawCoverUrl = (raw['coverUrl'] as String? ?? '').trim();
+                      final sourceId = (raw['sourceId'] as String? ?? '').trim();
+                      BookmarkProvider? bookmarks;
+                      try {
+                        bookmarks = itemContext.read<BookmarkProvider?>();
+                      } catch (_) {}
+                      CatalogProvider? catalog;
+                      try {
+                        catalog = itemContext.read<CatalogProvider?>();
+                      } catch (_) {}
+                      final coverUrl = rawCoverUrl.isNotEmpty
+                          ? rawCoverUrl
+                          : ((bookmarks?.items[key]?.coverUrl ??
+                                  bookmarks?.progressFor(key)?.coverUrl ??
+                                  store.metadataFor(key)?.coverUrl ??
+                                  '')
+                              .trim());
+                      final effectiveSourceId = sourceId.isNotEmpty
+                          ? sourceId
+                          : ((bookmarks?.items[key]?.sourceId ?? '').trim());
+                      final source = effectiveSourceId.isNotEmpty
+                          ? (downloads.sourceFor(effectiveSourceId) ??
+                              catalog?.sourceFor(effectiveSourceId))
+                          : null;
+                      final headers = source?.imageHeaders;
                       final chaptersCount = store.chapterCount(key);
                       final bytes = store.bytesFor(key);
 
@@ -346,16 +372,18 @@ class DownloadedMangaSheet extends StatelessWidget {
                               padding: const EdgeInsets.all(10),
                               child: Row(
                                 children: [
-                                  ClipRRect(
-                                    borderRadius: BorderRadius.circular(8),
-                                    child: SizedBox(
-                                      width: 44,
-                                      height: 60,
-                                      child: CoverImage(
-                                        url: coverUrl,
-                                        borderRadius: 8,
-                                      ),
+                                  CoverImage(
+                                    url: coverUrl,
+                                    nativeSourceId: mihonNativeSourceIdFrom(
+                                      effectiveSourceId,
                                     ),
+                                    httpHeaders:
+                                        headers != null && headers.isNotEmpty
+                                            ? headers
+                                            : null,
+                                    width: 44,
+                                    height: 60,
+                                    borderRadius: 8,
                                   ),
                                   const SizedBox(width: 12),
                                   Expanded(

@@ -559,10 +559,13 @@ class DownloadStore {
   }) async {
     await _ensureLoaded();
     final existing = _titles[key];
+    final effectiveCoverUrl = coverUrl.trim().isNotEmpty
+        ? coverUrl.trim()
+        : (existing?['coverUrl'] as String? ?? '');
     _titles[key] = {
       'sourceId': sourceId,
       'title': title,
-      'coverUrl': coverUrl,
+      'coverUrl': effectiveCoverUrl,
       'sourceKey': sourceKey ?? existing?['sourceKey'] ?? '',
       'chapters': existing?['chapters'] ?? <String, dynamic>{},
       if (existing?['metadata'] != null) 'metadata': existing!['metadata'],

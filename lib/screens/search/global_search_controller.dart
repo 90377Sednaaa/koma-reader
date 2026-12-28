@@ -504,6 +504,11 @@ class GlobalSearchController extends ChangeNotifier {
       if (needMeta.length >= 32) break;
       final cached = metadata.getCachedForEntry(e);
       if (cached != null && (cached.id > 0 || cached.format.isNotEmpty)) {
+        if (prefs.hiddenGenres.isNotEmpty &&
+            cached.id > 0 &&
+            !cached.tagsFetched) {
+          needMeta.add(e);
+        }
         continue;
       }
       final needsFormat =
@@ -514,7 +519,13 @@ class GlobalSearchController extends ChangeNotifier {
       }
     }
     if (needMeta.isNotEmpty) {
-      unawaited(metadata.prefetch(needMeta, limit: 32));
+      unawaited(
+        metadata.prefetch(
+          needMeta,
+          limit: 32,
+          requireTags: prefs.hiddenGenres.isNotEmpty,
+        ),
+      );
     }
   }
 

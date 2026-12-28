@@ -145,7 +145,11 @@ class _MangaTrackingSheetBodyState extends State<_MangaTrackingSheetBody> {
     });
     try {
       final tracker = context.read<TrackerProvider>();
-      final hits = await tracker.searchTrackerManga(service, query);
+      final hits = await tracker.searchTrackerManga(
+        service,
+        query,
+        bookmarkKey: widget.bookmarkKey,
+      );
       if (!mounted || _searchingService != service) return;
       setState(() {
         _results = hits;
@@ -628,6 +632,8 @@ class _MangaTrackingSheetBodyState extends State<_MangaTrackingSheetBody> {
 
     final connected = tracker.connectedTrackers;
     final linked = tracker.mappingsForBookmark(widget.bookmarkKey);
+    final pendingServices =
+        tracker.pendingAutoTrackServicesFor(widget.bookmarkKey);
     final linkedServices = <TrackerServiceId>[];
     final availableServices = <TrackerServiceId>[];
 
@@ -639,12 +645,14 @@ class _MangaTrackingSheetBodyState extends State<_MangaTrackingSheetBody> {
       if (!isVisible) continue;
       if (tracker.mappingForTracker(widget.bookmarkKey, s) != null) {
         linkedServices.add(s);
-      } else {
+      } else if (!pendingServices.contains(s)) {
         availableServices.add(s);
       }
     }
 
-    if (linkedServices.isEmpty && availableServices.isEmpty) {
+    if (linkedServices.isEmpty &&
+        pendingServices.isEmpty &&
+        availableServices.isEmpty) {
       final isDark = Theme.of(context).brightness == Brightness.dark;
       return Padding(
         padding: const EdgeInsets.fromLTRB(24, 12, 24, 28),
@@ -725,6 +733,8 @@ class _MangaTrackingSheetBodyState extends State<_MangaTrackingSheetBody> {
                   scoreFormat: _effectiveScoreFormat(service, mapping),
                   isConnected: tracker.isConnectedTo(service),
                   needsReconnect: needsReconnect,
+                  syncPending:
+                      tracker.isSyncPendingFor(widget.bookmarkKey, service),
                   onReconnect: _openIntegrations,
                   onStatusTap: () => _pickStatus(service, mapping.status),
                   onScoreTap: () => _pickScore(service, mapping),
@@ -753,12 +763,32 @@ class _MangaTrackingSheetBodyState extends State<_MangaTrackingSheetBody> {
                 );
               }(),
             ],
+            if (pendingServices.isNotEmpty) ...[
+              if (linkedServices.isNotEmpty) const SizedBox(height: 12),
+              for (var i = 0; i < pendingServices.length; i++) ...[
+                if (i > 0) const SizedBox(height: 10),
+                _AutoTrackingPendingCard(
+                  service: pendingServices[i],
+                  queuedOffline: tracker.isAutoTrackQueuedOffline(
+                    widget.bookmarkKey,
+                    pendingServices[i],
+                  ),
+                  onSearchManually: () => _openSearch(pendingServices[i]),
+                ),
+              ],
+            ],
             if (availableServices.isNotEmpty) ...[
-              SizedBox(height: linkedServices.isEmpty ? 4 : 18),
+              SizedBox(
+                height: (linkedServices.isEmpty && pendingServices.isEmpty)
+                    ? 4
+                    : 18,
+              ),
               Padding(
                 padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
                 child: Text(
-                  linkedServices.isEmpty ? 'Connect a tracker' : 'Add another tracker',
+                  (linkedServices.isEmpty && pendingServices.isEmpty)
+                      ? 'Connect a tracker'
+                      : 'Add another tracker',
                   style: context.komaText.label.copyWith(
                     color: koma.textMuted,
                     fontWeight: FontWeight.w600,
@@ -1021,6 +1051,114 @@ class _UnlinkedRow extends StatelessWidget {
   }
 }
 
+class _AutoTrackingPendingCard extends StatelessWidget {
+  const _AutoTrackingPendingCard({
+    required this.service,
+    this.queuedOffline = false,
+    required this.onSearchManually,
+  });
+
+  final TrackerServiceId service;
+  final bool queuedOffline;
+  final VoidCallback onSearchManually;
+
+  @override
+  Widget build(BuildContext context) {
+    final koma = context.komaColors;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return Container(
+      key: Key('tracking_pending_${service.id}'),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      decoration: BoxDecoration(
+        color: koma.surface,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(
+          color: context.komaHairline(
+            isDark
+                ? Colors.white.withValues(alpha: 0.08)
+                : Colors.black.withValues(alpha: 0.08),
+          ),
+        ),
+      ),
+      child: Row(
+        children: [
+          TrackerLogo(service: service, size: 36, borderRadius: 10),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  service.displayName,
+                  style: context.komaText.bodyStrong.copyWith(
+                    color: koma.textPrimary,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Row(
+                  children: [
+                    if (queuedOffline)
+                      Icon(
+                        Icons.schedule_rounded,
+                        size: 13,
+                        color: koma.textMuted,
+                      )
+                    else
+                      SizedBox(
+                        width: 11,
+                        height: 11,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 1.6,
+                          color: koma.textMuted,
+                        ),
+                      ),
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: Text(
+                        queuedOffline
+                            ? 'Queued · will sync when online'
+                            : 'Auto-tracking · syncing in background',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: context.komaText.meta.copyWith(
+                          color: koma.textMuted,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          Material(
+            color: koma.surfaceHigh,
+            borderRadius: BorderRadius.circular(12),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              key: Key('tracking_pending_pick_${service.id}'),
+              onTap: onSearchManually,
+              child: Container(
+                constraints: const BoxConstraints(minWidth: 58, minHeight: 36),
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                alignment: Alignment.center,
+                child: Text(
+                  'Pick',
+                  style: context.komaText.label.copyWith(
+                    fontWeight: FontWeight.w700,
+                    color: koma.textPrimary,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _LinkedTrackerCard extends StatelessWidget {
   const _LinkedTrackerCard({
     required this.service,
@@ -1029,6 +1167,7 @@ class _LinkedTrackerCard extends StatelessWidget {
     required this.scoreFormat,
     required this.isConnected,
     this.needsReconnect = false,
+    this.syncPending = false,
     required this.onReconnect,
     required this.onStatusTap,
     required this.onScoreTap,
@@ -1046,6 +1185,7 @@ class _LinkedTrackerCard extends StatelessWidget {
   final String scoreFormat;
   final bool isConnected;
   final bool needsReconnect;
+  final bool syncPending;
   final VoidCallback onReconnect;
   final VoidCallback onStatusTap;
   final VoidCallback onScoreTap;
@@ -1107,11 +1247,28 @@ class _LinkedTrackerCard extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Text(
-                      service.displayName,
-                      style: context.komaText.bodyStrong.copyWith(
-                        color: koma.textPrimary,
-                      ),
+                    Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            service.displayName,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: context.komaText.bodyStrong.copyWith(
+                              color: koma.textPrimary,
+                            ),
+                          ),
+                        ),
+                        if (syncPending) ...[
+                          const SizedBox(width: 6),
+                          Text(
+                            '· Syncing…',
+                            style: context.komaText.meta.copyWith(
+                              color: koma.textMuted,
+                            ),
+                          ),
+                        ],
+                      ],
                     ),
                     if (showRemoteTitle) ...[
                       const SizedBox(height: 1),
@@ -1474,6 +1631,21 @@ class _MetaTile extends StatelessWidget {
   }
 }
 
+/// Picks the clearest secondary title (preferring English/Latin over raw CJK)
+/// so Romaji hits from MAL display their English counterpart underneath.
+String? _pickSearchAltTitle(TrackerSearchResult hit) {
+  final primaryLower = hit.title.trim().toLowerCase();
+  final latinRe = RegExp(r'[A-Za-z]{2,}');
+  String? fallback;
+  for (final raw in hit.altTitles) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty || trimmed.toLowerCase() == primaryLower) continue;
+    if (latinRe.hasMatch(trimmed)) return trimmed;
+    fallback ??= trimmed;
+  }
+  return fallback;
+}
+
 class _SearchBindView extends StatelessWidget {
   const _SearchBindView({
     required this.service,
@@ -1636,6 +1808,7 @@ class _SearchBindView extends StatelessWidget {
                   separatorBuilder: (_, _) => const SizedBox(height: 6),
                   itemBuilder: (_, index) {
                     final hit = results[index];
+                    final altSubtitle = _pickSearchAltTitle(hit);
                     final details = [
                       if (hit.mediaType != null && hit.mediaType!.isNotEmpty)
                         hit.mediaType!.toUpperCase(),
@@ -1673,6 +1846,17 @@ class _SearchBindView extends StatelessWidget {
                                       style: context.komaText.bodySmallStrong
                                           .copyWith(color: koma.textPrimary),
                                     ),
+                                    if (altSubtitle != null) ...[
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        altSubtitle,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: context.komaText.meta.copyWith(
+                                          color: koma.textMuted,
+                                        ),
+                                      ),
+                                    ],
                                     if (details.isNotEmpty) ...[
                                       const SizedBox(height: 3),
                                       Text(

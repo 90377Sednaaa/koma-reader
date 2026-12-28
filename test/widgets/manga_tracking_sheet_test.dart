@@ -213,4 +213,88 @@ void main() {
     expect(find.byKey(const Key('tracking_linked_mal')), findsNothing);
     expect(find.byKey(const Key('tracking_linked_kitsu')), findsOneWidget);
   });
+
+  testWidgets('MangaTrackingSheet shows English alt subtitle under Romaji MAL search hits', (tester) async {
+    final tokenMap = <String, String>{};
+    final tokens = TrackerTokenStore(
+      read: (k) async => tokenMap[k],
+      write: (k, v) async => v == null ? tokenMap.remove(k) : tokenMap[k] = v,
+      delete: (k) async => tokenMap.remove(k),
+    );
+    final malMock = MockClient((req) async {
+      if (req.url.path.endsWith('/oauth2/token')) {
+        return http.Response(jsonEncode({'access_token': 'mal_tok'}), 200);
+      }
+      if (req.url.path.endsWith('/users/@me')) {
+        return http.Response(jsonEncode({'id': 1, 'name': 'MalUser'}), 200);
+      }
+      if (req.url.path == '/v2/manga') {
+        return http.Response(
+          jsonEncode({
+            'data': [
+              {
+                'node': {
+                  'id': 144267,
+                  'title': 'Kaoru Hana wa Rin to Saku',
+                  'alternative_titles': {
+                    'en': 'The Fragrant Flower Blooms with Dignity',
+                    'ja': '薫る花は凛と咲く',
+                  },
+                  'media_type': 'manga',
+                  'num_chapters': 140,
+                },
+              },
+            ],
+          }),
+          200,
+          headers: const {'content-type': 'application/json; charset=utf-8'},
+        );
+      }
+      return http.Response('{}', 200);
+    });
+
+    final settings = TrackerSettingsStore();
+    await settings.load();
+    final provider = TrackerProvider(
+      uid: 'u',
+      malApi: MalTrackerApiClient(client: malMock),
+      repository: _MemRepo(),
+      tokenStore: tokens,
+      settings: settings,
+    );
+    addTearDown(provider.dispose);
+    await provider.connectMal(code: 'c', codeVerifier: 'v', clientId: 'id');
+
+    await tester.pumpWidget(
+      ChangeNotifierProvider.value(
+        value: provider,
+        child: MaterialApp(
+          theme: AppTheme.pureDark,
+          home: Scaffold(
+            body: Builder(
+              builder: (ctx) => ElevatedButton(
+                onPressed: () => showMangaTrackingSheet(
+                  ctx,
+                  bookmarkKey: 'ext:kaoru',
+                  title: 'The Fragrant Flower Blooms with Dignity',
+                ),
+                child: const Text('Open tracking'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('Open tracking'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('tracking_add_mal')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(find.text('Kaoru Hana wa Rin to Saku'), findsOneWidget);
+    expect(find.text('The Fragrant Flower Blooms with Dignity'), findsWidgets);
+  });
 }

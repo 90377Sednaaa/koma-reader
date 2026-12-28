@@ -69,15 +69,38 @@ class _MangaPreferencesScreenState extends State<MangaPreferencesScreen> {
   String? _selectedSourceId;
   final TextEditingController _genreSearchController = TextEditingController();
   String _genreQuery = '';
+  Set<String> _warmedExtensionIds = const {};
+  bool _didInitialWarm = false;
 
   @override
   void initState() {
     super.initState();
-    unawaited(widget.catalog?.warmSourceGenreTags());
+    _syncExtensionGenres();
+    widget.catalog?.addListener(_onCatalogChanged);
+  }
+
+  void _onCatalogChanged() {
+    if (!mounted) return;
+    _syncExtensionGenres();
+  }
+
+  void _syncExtensionGenres() {
+    final catalog = widget.catalog;
+    if (catalog == null) return;
+    final currentIds = {
+      for (final s in catalog.visibleExtensionSources) s.id,
+    };
+    final hasNew = currentIds.any((id) => !_warmedExtensionIds.contains(id));
+    if (!_didInitialWarm || hasNew) {
+      _didInitialWarm = true;
+      _warmedExtensionIds = currentIds;
+      unawaited(catalog.warmSourceGenreTags());
+    }
   }
 
   @override
   void dispose() {
+    widget.catalog?.removeListener(_onCatalogChanged);
     _genreSearchController.dispose();
     super.dispose();
   }
@@ -402,6 +425,32 @@ class _MangaPreferencesScreenState extends State<MangaPreferencesScreen> {
                                   child: CircularProgressIndicator(
                                     strokeWidth: 1.8,
                                     color: colors.textMuted,
+                                  ),
+                                ),
+                              ] else if (catalog != null &&
+                                  catalog.visibleExtensionSources
+                                      .isNotEmpty) ...[
+                                const SizedBox(width: 4),
+                                Tooltip(
+                                  message: 'Refresh source tags',
+                                  child: InkWell(
+                                    key: const ValueKey(
+                                      'comic_pref_refresh_genres',
+                                    ),
+                                    borderRadius: BorderRadius.circular(12),
+                                    onTap: () => unawaited(
+                                      catalog.warmSourceGenreTags(
+                                        forceRefresh: true,
+                                      ),
+                                    ),
+                                    child: Padding(
+                                      padding: const EdgeInsets.all(3),
+                                      child: Icon(
+                                        Icons.refresh_rounded,
+                                        size: 14,
+                                        color: colors.textMuted,
+                                      ),
+                                    ),
                                   ),
                                 ),
                               ],

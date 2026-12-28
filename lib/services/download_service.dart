@@ -607,6 +607,10 @@ class DownloadService extends ChangeNotifier {
     if (_disposed) return;
     await initialize();
     if (_disposed) return;
+    final storedCover = (store.titleOf(key)?['coverUrl'] as String? ?? '').trim();
+    final effectiveEntry = entry.coverUrl.trim().isEmpty && storedCover.isNotEmpty
+        ? entry.copyWith(coverUrl: storedCover)
+        : entry;
     var added = false;
     var addedCount = 0;
     for (final chapter in chapters) {
@@ -617,8 +621,12 @@ class DownloadService extends ChangeNotifier {
         continue;
       }
       _failed.remove('$key\x00${chapter.id}');
-      _queue.add(
-          _Task(key: key, source: source, entry: entry, chapter: chapter));
+      _queue.add(_Task(
+        key: key,
+        source: source,
+        entry: effectiveEntry,
+        chapter: chapter,
+      ));
       added = true;
       addedCount++;
     }
@@ -631,7 +639,7 @@ class DownloadService extends ChangeNotifier {
           final granted = await notificationManager.requestNotificationPermission();
           if (granted) {
             await notificationManager.startOngoing(
-              title: 'Downloading: ${entry.title}',
+              title: 'Downloading: ${effectiveEntry.title}',
               text: 'Starting download ($addedCount chapters)',
               progress: 0,
               maxProgress: 100,
@@ -644,9 +652,9 @@ class DownloadService extends ChangeNotifier {
       }
       await store.recordTitle(key,
           sourceId: source.id,
-          sourceKey: entry.key,
-          title: entry.title,
-          coverUrl: entry.coverUrl);
+          sourceKey: effectiveEntry.key,
+          title: effectiveEntry.title,
+          coverUrl: effectiveEntry.coverUrl);
       unawaited(_persistQueue());
       _notify();
       _pump();
@@ -1046,11 +1054,14 @@ class DownloadService extends ChangeNotifier {
           status == DownloadTaskStatus.active) {
         continue;
       }
+      final rawCover = (rawEntry['coverUrl']?.toString() ?? '').trim();
+      final fallbackCover =
+          (store.titleOf(key)?['coverUrl'] as String? ?? '').trim();
       final entry = SourceEntry(
         sourceId: rawEntry['sourceId']?.toString() ?? sourceId,
         key: entryKey,
         title: rawEntry['title']?.toString() ?? '',
-        coverUrl: rawEntry['coverUrl']?.toString() ?? '',
+        coverUrl: rawCover.isNotEmpty ? rawCover : fallbackCover,
         memo: rawEntry['memo']?.toString(),
       );
       final publishedMs = rawChapter['publishedAtMs'];

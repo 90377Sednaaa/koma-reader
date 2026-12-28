@@ -183,6 +183,21 @@ class ReaderScreenState extends State<ReaderScreen>
   /// next few frames until it sticks (see [_anchorVerticalLanding]).
   int? _verticalLandingRaw;
 
+  /// Raw chain index the current chapter mount opened on, kept until the user
+  /// actually scrolls/moves the strip ([_verticalUserScrolledSinceMount]).
+  ///
+  /// Disk-decoded images and post-transition immersive-mode viewport resizes
+  /// can shift layout extents AFTER Frame 1's initial landing already cleared
+  /// [_verticalLandingRaw]. Keeping the mount anchor lets [_onVerticalScroll]
+  /// re-anchor cleanly instead of leaving the user on START OF BOOK, FINISHED,
+  /// or NO MORE CHAPTERS.
+  int? _verticalMountAnchorRaw;
+
+  /// Resolves once local reading mode + display preferences have loaded from
+  /// SharedPreferences so [_loadChapters] never mounts Frame 1 synchronously
+  /// inside `initState()` before the saved reading mode is known.
+  late final Future<void> _initialPrefsFuture;
+
   /// True while a chapter mount is still anchoring the strip. Tile dispatch is
   /// suppressed until the jump lands: the transient geometry of a half-laid-out
   /// list reads as `atEnd`, and that used to be recorded as "the reader
@@ -879,8 +894,10 @@ class ReaderScreenState extends State<ReaderScreen>
     _setWakelock(true);
     _volumeKeySub =
         VolumeKeyChannel.instance.events.listen(_handleVolumeDirection);
-    _loadSavedMode();
-    _loadDisplayPrefs();
+    _initialPrefsFuture = Future.wait<void>([
+      _loadSavedMode(),
+      _loadDisplayPrefs(),
+    ]);
     _loadChapters();
     WidgetsBinding.instance.addObserver(this);
     _readStopwatch.start();
@@ -1053,6 +1070,8 @@ class ReaderScreenState extends State<ReaderScreen>
         if (!_verticalController.hasClients) return;
         final maxExtent = _verticalController.position.maxScrollExtent;
         final next = _verticalController.offset + (_autoScrollSpeed * 1.4);
+        _verticalUserScrolledSinceMount = true;
+        _verticalMountAnchorRaw = null;
         if (next >= maxExtent) {
           _verticalController.jumpTo(maxExtent);
           return;
@@ -1220,26 +1239,34 @@ class ReaderScreenState extends State<ReaderScreen>
         _verticalLandingPending = true;
         _verticalLandingAttempts = 0;
         _verticalUserScrolledSinceMount = false;
+      } else {
+        _verticalLandingPending = false;
+        _verticalLandingRaw = null;
+        _verticalMountAnchorRaw = null;
+      }
+      if (_pages.isNotEmpty) {
+        final targetRaw =
+            _chainLayout.rawIndexForPage(_chapterIndex, logicalBefore) ??
+                ((_chainLayout.startRawIndexForChapter(_chapterIndex) ?? 1) +
+                    logicalBefore);
+        _chapterMountGen++;
+        _verticalViewportKey = GlobalKey();
+        if (mode == ReaderMode.vertical) {
+          _verticalLandingRaw = targetRaw;
+          _verticalMountAnchorRaw = targetRaw;
+          _replaceVerticalController(_verticalLayout.itemTop(targetRaw));
+        } else {
+          _replacePageController(targetRaw);
+        }
+        _displayedRawIndex = targetRaw;
       }
     });
-    if (_pages.isNotEmpty) {
-      final targetRaw =
-          _chainLayout.rawIndexForPage(_chapterIndex, logicalBefore) ??
-              ((_chainLayout.startRawIndexForChapter(_chapterIndex) ?? 1) +
-                  logicalBefore);
-      if (mode == ReaderMode.vertical) {
-        _verticalLandingRaw = targetRaw;
-        _replaceVerticalController(_verticalLayout.itemTop(targetRaw));
-      } else {
-        _replacePageController(targetRaw);
-      }
-      _displayedRawIndex = targetRaw;
-    }
 
     if (_pages.isEmpty) {
       _switchingMode = false;
       _verticalLandingPending = false;
       _verticalLandingRaw = null;
+      _verticalMountAnchorRaw = null;
       return;
     }
     if (mode == ReaderMode.vertical) {
@@ -1423,6 +1450,10 @@ class ReaderScreenState extends State<ReaderScreen>
         _invertVolume ? dir == VolumeKeyDirection.up : dir == VolumeKeyDirection.down;
     if (_mode == ReaderMode.vertical) {
       if (!_verticalController.hasClients) return;
+      _verticalUserScrolledSinceMount = true;
+      _verticalMountAnchorRaw = null;
+      _verticalLandingPending = false;
+      _verticalLandingRaw = null;
       final viewport = MediaQuery.sizeOf(context).height;
       final step = (viewport * 0.75).clamp(240.0, 1400.0);
       final pos = _verticalController.position;
@@ -1679,6 +1710,7 @@ class ReaderScreenState extends State<ReaderScreen>
       final start = _chainLayout.startRawIndexForChapter(_chapterIndex) ??
           _verticalLayout.backwardSlots;
       _verticalLandingRaw = start + target;
+      _verticalMountAnchorRaw = start + target;
       _verticalLandingPending = true;
       _verticalLandingAttempts = 0;
       _verticalUserScrolledSinceMount = false;
@@ -1776,16 +1808,19 @@ class ReaderScreenState extends State<ReaderScreen>
       final stepBase = avgMountedHeight > 1.0
           ? avgMountedHeight
           : _verticalSlotExtent;
-      final maxStep = position.viewportDimension > 0
-          ? position.viewportDimension * 0.85
-          : _verticalSlotExtent * 0.85;
-      final minStep = maxStep * 0.5;
+      final viewport = position.viewportDimension > 0
+          ? position.viewportDimension
+          : _verticalSlotExtent;
+      final baseStep = viewport * 0.85;
+      final minStep = baseStep * 0.5;
       if (minMounted != null && minMounted > target) {
         final distance = (minMounted - target).clamp(1, 20);
+        final maxStep = distance > 3 ? viewport * 2.5 : baseStep;
         final step = (stepBase * distance).clamp(minStep, maxStep);
         desired = position.pixels - step;
       } else if (maxMounted != null && maxMounted < target) {
         final distance = (target - maxMounted).clamp(1, 20);
+        final maxStep = distance > 3 ? viewport * 2.5 : baseStep;
         final step = (stepBase * distance).clamp(minStep, maxStep);
         desired = position.pixels + step;
       } else {
@@ -1807,6 +1842,9 @@ class ReaderScreenState extends State<ReaderScreen>
     }
     _displayedRawIndex = target;
     _verticalLandingRaw = null;
+    if (!_verticalUserScrolledSinceMount) {
+      _verticalMountAnchorRaw = target;
+    }
     _verticalLandingPending = false;
     _verticalLandingAttempts = 0;
     _switchingMode = false;
@@ -1822,7 +1860,7 @@ class ReaderScreenState extends State<ReaderScreen>
     // and a downloaded chapter's images decode from disk asynchronously, so
     // the tile that proves the landing can take well over a dozen frames to
     // appear. Retrying is cheap (one jump) and stops as soon as it is exact.
-    if (_verticalLandingAttempts++ >= 40) {
+    if (_verticalLandingAttempts++ >= 60) {
       _verticalLandingPending = false;
       _verticalLandingAttempts = 0;
       // Keep [_verticalLandingRaw]: the strip is still supposed to be on that
@@ -1958,14 +1996,35 @@ class ReaderScreenState extends State<ReaderScreen>
     _displayedRawIndex = raw;
     if (_mode == ReaderMode.vertical) {
       _verticalLandingRaw = raw;
+      if (!_verticalUserScrolledSinceMount) {
+        _verticalMountAnchorRaw = raw;
+      }
       _verticalLandingPending = true;
       _verticalLandingAttempts = 0;
       _lastVerticalScrollEvalOffset = null;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _anchorVerticalLanding();
       });
+    } else if (_pageController.hasClients) {
+      // Do not replace an attached PageController on an unchanged Key: Flutter
+      // reuses the existing PagePosition and ignores the new `initialPage`,
+      // leaving a shrunk chain clamped onto the trailing end screen.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || _mode == ReaderMode.vertical) return;
+        final settledRaw =
+            _chainLayout.rawIndexForPage(_chapterIndex, _pageIndex) ?? raw;
+        if (_pageController.hasClients) {
+          _pageController.jumpToPage(settledRaw);
+          _displayedRawIndex = settledRaw;
+          _clearPagedStepTarget();
+          _syncPagedZoomLock();
+        }
+      });
     } else {
-      _replacePageController(raw);
+      setState(() {
+        _chapterMountGen++;
+        _replacePageController(raw);
+      });
     }
   }
 
@@ -2294,6 +2353,13 @@ class ReaderScreenState extends State<ReaderScreen>
       });
     }
 
+    // Wait for local mode & display prefs (fast local SharedPreferences reads,
+    // zero network) before mounting the initial chapter so `_openChapter` /
+    // `_applyPages` never run synchronously inside `initState()` or race with
+    // an immediate `LTR -> Vertical` / `displayCutout` switch on Frame 1.
+    await _initialPrefsFuture.catchError((Object _) {});
+    if (!mounted) return;
+
     // Detail or ChapterStore already holds this title's chapter list, so open
     // the resume chapter before the list round-trip. The refresh below still
     // runs; it only remaps the index, so a chapter published since last load
@@ -2359,6 +2425,10 @@ class ReaderScreenState extends State<ReaderScreen>
           }
         });
         if (listChanged) _reanchorAfterChainChange();
+      } else if (_source.id != 'local' && _knownOfflineSync() == true) {
+        // Some extensions return an empty list instead of throwing when
+        // offline; fall through to the offline DownloadStore collapse path.
+        throw const SocketException('Offline');
       }
     } catch (e) {
       // Offline fallback: when online source fails or throws, check if
@@ -2385,7 +2455,8 @@ class ReaderScreenState extends State<ReaderScreen>
         var reopenOfflineChapter = false;
         var listChanged = false;
         setState(() {
-          final openId = _chapters != null &&
+          final openId = (_pages.isNotEmpty || _loadingPages) &&
+                  _chapters != null &&
                   _chapterIndex >= 0 &&
                   _chapterIndex < _chapters!.length
               ? _chapters![_chapterIndex].id
@@ -2860,6 +2931,9 @@ class ReaderScreenState extends State<ReaderScreen>
             final pos = _verticalController.position;
             _suppressVerticalEvalAfterChainJump = true;
             _verticalLandingRaw = newRaw;
+            if (!_verticalUserScrolledSinceMount) {
+              _verticalMountAnchorRaw = newRaw;
+            }
             _verticalLandingPending = true;
             _verticalLandingAttempts = 0;
             final targetOffset = _verticalLayout.itemTop(newRaw).clamp(
@@ -3693,13 +3767,13 @@ class ReaderScreenState extends State<ReaderScreen>
         (downloadStore?.chapterCount(_bookmarkKey) ?? 0) > 0;
     if (hasOtherDownloads) {
       return (
-        title: 'End of downloaded chapters',
+        title: 'Chapter not downloaded',
         message:
             "${chapter.label} isn't downloaded yet. Go back online to keep reading or download more chapters.",
       );
     }
     return (
-      title: 'No chapter downloaded',
+      title: 'Chapter not downloaded',
       message:
           "You're offline. Reconnect to the internet or download ${chapter.label} to read offline.",
     );
@@ -3747,7 +3821,7 @@ class ReaderScreenState extends State<ReaderScreen>
             bookmark.lastChapterId == currentId) {
           final isCompleted = bookmark.isChapterCompleted(currentId);
           final ignoreCompletedPage =
-              (isCompleted && bookmark.page >= pageCount - 1) ||
+              bookmark.page >= pageCount - 1 ||
               (opensTheResumeChapter &&
                   widget.initialChapterIndex != null &&
                   isCompleted);
@@ -3846,6 +3920,7 @@ class ReaderScreenState extends State<ReaderScreen>
         // is: a half-laid-out list reports `atEnd` and would dispatch the
         // trailing FINISHED tile as the reader's position.
         _verticalLandingRaw = targetRaw;
+        _verticalMountAnchorRaw = targetRaw;
         _verticalLandingPending = true;
         _verticalLandingAttempts = 0;
         _lastVerticalScrollEvalOffset = null;
@@ -3857,6 +3932,7 @@ class ReaderScreenState extends State<ReaderScreen>
       } else {
         _pendingVerticalInitialRaw = null;
         _verticalLandingRaw = null;
+        _verticalMountAnchorRaw = null;
         _verticalLandingPending = false;
         _verticalLandingAttempts = 0;
       }
@@ -4842,6 +4918,7 @@ class ReaderScreenState extends State<ReaderScreen>
           _verticalUserScrolledSinceMount = true;
           _verticalLandingPending = false;
           _verticalLandingRaw = null;
+          _verticalMountAnchorRaw = null;
           _verticalLandingAttempts = 0;
         }
       }
@@ -4862,6 +4939,7 @@ class ReaderScreenState extends State<ReaderScreen>
           _verticalUserScrolledSinceMount = true;
           _verticalLandingPending = false;
           _verticalLandingRaw = null;
+          _verticalMountAnchorRaw = null;
           _verticalLandingAttempts = 0;
         }
         _idleDebounceTimer?.cancel();
@@ -5268,6 +5346,8 @@ class ReaderScreenState extends State<ReaderScreen>
       final nextScroll = (pos.pixels - (overflowY / _verticalZoom))
           .clamp(pos.minScrollExtent, pos.maxScrollExtent);
       if ((nextScroll - pos.pixels).abs() > 0.01) {
+        _verticalUserScrolledSinceMount = true;
+        _verticalMountAnchorRaw = null;
         _verticalController.jumpTo(nextScroll);
       }
     }
@@ -5413,13 +5493,16 @@ class ReaderScreenState extends State<ReaderScreen>
         // showed the FINISHED panel on open and recorded the last page as the
         // reading position. Stay on the page the chapter opened on, and re-arm
         // the landing with the geometry that is measured by now.
-        if (_verticalLandingRaw != null && !_verticalLandingPending) {
+        final anchorRaw = _verticalLandingRaw ??
+            _verticalMountAnchorRaw ??
+            _chainLayout.rawIndexForPage(_chapterIndex, _pageIndex);
+        if (anchorRaw != null && !_verticalLandingPending) {
+          _verticalLandingRaw = anchorRaw;
           _verticalLandingAttempts = 0;
           _verticalLandingPending = true;
           _anchorVerticalLanding();
         }
-        final raw = _displayedRawIndex ??
-            _chainLayout.rawIndexForPage(_chapterIndex, _pageIndex);
+        final raw = anchorRaw ?? _displayedRawIndex;
         if (raw != null && _chainLayout.resolve(raw).isPage) {
           _handleDisplayIndex(raw);
         }
@@ -5434,7 +5517,20 @@ class ReaderScreenState extends State<ReaderScreen>
     final mappedRaw = liveRaw ?? _verticalLayout.itemAt(controller.offset);
     if (!_verticalUserScrolledSinceMount) {
       final mappedItem = _chainLayout.resolve(mappedRaw);
-      if (mappedItem.isFinishedInfo || mappedItem.isDeadEnd) {
+      if (!mappedItem.isPage) {
+        // A layout shift (disk image decode or immersive-mode viewport resize)
+        // nudged an edge tile (START OF BOOK / PREVIOUS / FINISHED / NO MORE
+        // CHAPTERS) into view before the reader ever touched the strip.
+        // Re-anchor back onto the opened page rather than resting on the edge.
+        final anchorRaw = _verticalLandingRaw ??
+            _verticalMountAnchorRaw ??
+            _chainLayout.rawIndexForPage(_chapterIndex, _pageIndex);
+        if (anchorRaw != null && !_verticalLandingPending) {
+          _verticalLandingRaw = anchorRaw;
+          _verticalLandingAttempts = 0;
+          _verticalLandingPending = true;
+          _anchorVerticalLanding();
+        }
         return;
       }
     }
@@ -5897,6 +5993,10 @@ class ReaderScreenState extends State<ReaderScreen>
         ((_chainLayout.startRawIndexForChapter(_chapterIndex) ?? 1) + target);
     if (_mode == ReaderMode.vertical) {
       if (!_verticalController.hasClients) return;
+      _verticalUserScrolledSinceMount = true;
+      _verticalMountAnchorRaw = null;
+      _verticalLandingPending = false;
+      _verticalLandingRaw = null;
       final layout = _verticalLayout;
       _verticalController.animateTo(
         layout.itemTop(targetRaw),
@@ -5920,7 +6020,25 @@ class ReaderScreenState extends State<ReaderScreen>
 
   @override
   Widget build(BuildContext context) {
+    final prevViewportHeight = _cachedViewportSize.height;
     _cachedViewportSize = MediaQuery.sizeOf(context);
+    if (_mode == ReaderMode.vertical &&
+        !_verticalUserScrolledSinceMount &&
+        _pages.isNotEmpty &&
+        prevViewportHeight > 0 &&
+        (_cachedViewportSize.height - prevViewportHeight).abs() > 1.0) {
+      final anchorRaw = _verticalLandingRaw ??
+          _verticalMountAnchorRaw ??
+          _chainLayout.rawIndexForPage(_chapterIndex, _pageIndex);
+      if (anchorRaw != null && !_verticalLandingPending) {
+        _verticalLandingRaw = anchorRaw;
+        _verticalLandingAttempts = 0;
+        _verticalLandingPending = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _anchorVerticalLanding();
+        });
+      }
+    }
     ({
       bool dynamicCoverTheme,
       CoverPaletteStyle coverPaletteStyle,
@@ -5970,9 +6088,11 @@ class ReaderScreenState extends State<ReaderScreen>
             children: [
               Positioned.fill(
                 child: RepaintBoundary(
-                  child: _displayCutout
-                      ? _buildBody()
-                      : SafeArea(top: true, bottom: false, child: _buildBody()),
+                  child: SafeArea(
+                    top: !_displayCutout,
+                    bottom: false,
+                    child: _buildBody(),
+                  ),
                 ),
               ),
               // Ambient display filter (dim + warmth): covers the pages

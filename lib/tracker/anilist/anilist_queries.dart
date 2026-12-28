@@ -124,6 +124,11 @@ const String _anilistRichMediaFields = '''
       countryOfOrigin
       description(asHtml: false)
       genres
+      tags {
+        name
+        rank
+        isMediaSpoiler
+      }
       averageScore
       synonyms
       title {

@@ -119,19 +119,29 @@ class _InfiniteSourceGridState extends State<InfiniteSourceGrid> {
         entries.isEmpty) {
       return;
     }
-    final untagged = [
-      for (final e in entries)
-        if ((() {
-              final cached = _metadataService!.getCachedForEntry(e);
-              return cached == null ||
-                  (cached.id <= 0 && cached.format.isEmpty);
-            })() &&
-            ((prefs.hiddenTypes.isNotEmpty && inferEntryFormat(e) == null) ||
-                (prefs.hiddenGenres.isNotEmpty && e.genres.isEmpty)))
-          e,
-    ];
+    final untagged = <SourceEntry>[];
+    for (final e in entries) {
+      final cached = _metadataService!.getCachedForEntry(e);
+      if (cached != null && (cached.id > 0 || cached.format.isNotEmpty)) {
+        if (prefs.hiddenGenres.isNotEmpty &&
+            cached.id > 0 &&
+            !cached.tagsFetched) {
+          untagged.add(e);
+        }
+        continue;
+      }
+      if ((prefs.hiddenTypes.isNotEmpty && inferEntryFormat(e) == null) ||
+          (prefs.hiddenGenres.isNotEmpty && e.genres.isEmpty)) {
+        untagged.add(e);
+      }
+    }
     if (untagged.isNotEmpty) {
-      unawaited(_metadataService!.prefetch(untagged));
+      unawaited(
+        _metadataService!.prefetch(
+          untagged,
+          requireTags: prefs.hiddenGenres.isNotEmpty,
+        ),
+      );
     }
   }
 

@@ -259,6 +259,43 @@ class MalTrackerApiClient {
     return q;
   }
 
+  TrackerSearchResult? _parseSearchNode(Map<dynamic, dynamic> node) {
+    final mediaType =
+        (node['media_type'] ?? '').toString().trim().toLowerCase();
+    if (mediaType == 'novel' || mediaType == 'light_novel') return null;
+    final id = (node['id'] as num?)?.toInt() ?? 0;
+    final title = (node['title'] ?? '').toString().trim();
+    if (id <= 0 || title.isEmpty) return null;
+    final alt = node['alternative_titles'] is Map
+        ? node['alternative_titles'] as Map
+        : const {};
+    final altTitles = <String>[
+      if ((alt['en'] ?? '').toString().trim().isNotEmpty)
+        alt['en'].toString().trim(),
+      if ((alt['ja'] ?? '').toString().trim().isNotEmpty)
+        alt['ja'].toString().trim(),
+      if (alt['synonyms'] is List)
+        for (final s in alt['synonyms'] as List)
+          if (s != null && s.toString().trim().isNotEmpty)
+            s.toString().trim(),
+    ];
+    final pic = node['main_picture'];
+    final coverUrl = pic is Map
+        ? (pic['large'] ?? pic['medium'] ?? '').toString().trim()
+        : '';
+    final chapters = (node['num_chapters'] as num?)?.toInt();
+    return TrackerSearchResult(
+      service: TrackerServiceId.mal,
+      remoteId: id,
+      title: title,
+      altTitles: altTitles,
+      coverUrl: coverUrl,
+      totalChapters: (chapters != null && chapters > 0) ? chapters : null,
+      mediaType: mediaType.isNotEmpty ? mediaType : null,
+      status: node['status']?.toString(),
+    );
+  }
+
   Future<List<TrackerSearchResult>> searchManga({
     required String accessToken,
     required String query,
@@ -269,7 +306,7 @@ class MalTrackerApiClient {
     final decoded = await _sendJson(
       'GET',
       Uri.parse(
-        '$apiBaseUrl/manga?q=$encoded&limit=10'
+        '$apiBaseUrl/manga?q=$encoded&limit=10&nsfw=true'
         '&fields=id,title,alternative_titles,main_picture,num_chapters,media_type,status',
       ),
       accessToken: accessToken,
@@ -281,44 +318,31 @@ class MalTrackerApiClient {
       if (raw is! Map) continue;
       final node = raw['node'];
       if (node is! Map) continue;
-      final mediaType =
-          (node['media_type'] ?? '').toString().trim().toLowerCase();
-      if (mediaType == 'novel' || mediaType == 'light_novel') continue;
-      final id = (node['id'] as num?)?.toInt() ?? 0;
-      final title = (node['title'] ?? '').toString().trim();
-      if (id <= 0 || title.isEmpty) continue;
-      final alt = node['alternative_titles'] is Map
-          ? node['alternative_titles'] as Map
-          : const {};
-      final altTitles = <String>[
-        if ((alt['en'] ?? '').toString().trim().isNotEmpty)
-          alt['en'].toString().trim(),
-        if ((alt['ja'] ?? '').toString().trim().isNotEmpty)
-          alt['ja'].toString().trim(),
-        if (alt['synonyms'] is List)
-          for (final s in alt['synonyms'] as List)
-            if (s != null && s.toString().trim().isNotEmpty)
-              s.toString().trim(),
-      ];
-      final pic = node['main_picture'];
-      final coverUrl = pic is Map
-          ? (pic['large'] ?? pic['medium'] ?? '').toString().trim()
-          : '';
-      final chapters = (node['num_chapters'] as num?)?.toInt();
-      out.add(
-        TrackerSearchResult(
-          service: TrackerServiceId.mal,
-          remoteId: id,
-          title: title,
-          altTitles: altTitles,
-          coverUrl: coverUrl,
-          totalChapters: (chapters != null && chapters > 0) ? chapters : null,
-          mediaType: mediaType.isNotEmpty ? mediaType : null,
-          status: node['status']?.toString(),
-        ),
-      );
+      final parsed = _parseSearchNode(node);
+      if (parsed != null) out.add(parsed);
     }
     return out;
+  }
+
+  /// Fetches a single MyAnimeList manga record by exact [mangaId] as a
+  /// [TrackerSearchResult], used when cross-language bridging (e.g. AniList
+  /// `idMal`) already identifies the canonical MAL entry for an English title.
+  Future<TrackerSearchResult?> fetchMangaById({
+    required String accessToken,
+    required int mangaId,
+  }) async {
+    if (mangaId <= 0) return null;
+    final decoded = await _sendJson(
+      'GET',
+      Uri.parse(
+        '$apiBaseUrl/manga/$mangaId'
+        '?fields=id,title,alternative_titles,main_picture,num_chapters,media_type,status',
+      ),
+      accessToken: accessToken,
+      allowNotFound: true,
+    );
+    if (decoded.isEmpty) return null;
+    return _parseSearchNode(decoded);
   }
 
   /// Fetches the authenticated user's full MyAnimeList manga list, normalized

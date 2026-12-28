@@ -8,6 +8,8 @@ import 'package:koma/screens/preferences/manga_preferences_screen.dart';
 import 'package:koma/services/chapter_source.dart';
 import 'package:koma/services/manga_preferences.dart';
 import 'package:koma/services/mihon/mihon_extension_model.dart';
+import 'package:koma/services/mihon/mihon_extension_service.dart';
+import 'package:koma/services/mihon/mihon_source_adapter.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -308,6 +310,128 @@ void main() {
     await tester.pumpAndSettle();
     expect(store.hiddenGenres, contains('villainess'));
   });
+
+  test('mihonFiltersNeedLazyRetry detects Madara placeholders and extractGenreTagsFromMihonFilters supports flat headers and multilingual tags', () {
+    final lazyMadara = <MihonFilter>[
+      const MihonFilterHeader('NOTE: Ignored if using text search!'),
+      MihonFilterSelect('Order by', values: const ['Latest', 'Popular']),
+      const MihonFilterHeader("Press 'Reset' to attempt to show the genres"),
+    ];
+    expect(mihonFiltersNeedLazyRetry(lazyMadara), isTrue);
+    expect(extractGenreTagsFromMihonFilters(lazyMadara), isEmpty);
+
+    final emptyGroup = <MihonFilter>[
+      MihonFilterGroup('Genres', items: const []),
+    ];
+    expect(mihonFiltersNeedLazyRetry(emptyGroup), isTrue);
+
+    final flatAndMultilingual = <MihonFilter>[
+      const MihonFilterHeader('Genres'),
+      MihonFilterCheckBox('Murim'),
+      MihonFilterTriState('Regression'),
+      const MihonFilterSeparator(''),
+      MihonFilterCheckBox('Not A Genre After Separator'),
+      MihonFilterGroup('Géneros', items: [
+        MihonFilterCheckBox('Acción'),
+        MihonFilterCheckBox('Loading...'),
+      ]),
+      MihonFilterGroup('ジャンル', items: [
+        MihonFilterCheckBox('アクション'),
+      ]),
+    ];
+    expect(mihonFiltersNeedLazyRetry(flatAndMultilingual), isFalse);
+    expect(
+      extractGenreTagsFromMihonFilters(flatAndMultilingual),
+      ['Murim', 'Regression', 'Acción', 'アクション'],
+    );
+  });
+
+  test('MihonSourceAdapter.loadKnownGenres retries lazy-loaded genres and CatalogProvider persists them across restarts', () async {
+    var calls = 0;
+    final fakeService = _LazyGenreMihonService(onGetFilters: (force) {
+      calls++;
+      if (calls == 1) {
+        return MihonFilterFetch(
+          filters: [
+            const MihonFilterHeader("Press 'Reset' to attempt to show the genres"),
+            MihonFilterGroup('Genres', items: const []),
+          ],
+        );
+      }
+      expect(force, isTrue);
+      return MihonFilterFetch(
+        filters: [
+          MihonFilterGroup('Genres', items: [
+            MihonFilterTriState('Murim'),
+            MihonFilterTriState('Regression'),
+            MihonFilterTriState('System'),
+          ]),
+        ],
+      );
+    });
+
+    final adapter = MihonSourceAdapter(
+      sourceId: '9001',
+      sourceName: 'Asura',
+      baseUrl: 'https://asura.example',
+      service: fakeService,
+    );
+    final loaded = await adapter.loadKnownGenres(lazyRetryDelay: Duration.zero);
+    expect(calls, 2);
+    expect(loaded, ['Murim', 'Regression', 'System']);
+
+    // Warm via CatalogProvider to persist to SharedPreferences.
+    final catalog1 = CatalogProvider(
+      chapterSources: [adapter],
+      mangaPreferences: store,
+    );
+    await catalog1.loadPrimarySource();
+    await catalog1.warmSourceGenreTags();
+    catalog1.dispose();
+
+    // Fresh adapter & CatalogProvider (cold restart) hydrates persisted tags
+    // on Frame 0 without calling getFilters again!
+    var coldCalls = 0;
+    final coldService = _LazyGenreMihonService(onGetFilters: (_) {
+      coldCalls++;
+      return const MihonFilterFetch(filters: []);
+    });
+    final coldAdapter = MihonSourceAdapter(
+      sourceId: '9001',
+      sourceName: 'Asura',
+      baseUrl: 'https://asura.example',
+      service: coldService,
+    );
+    final catalog2 = CatalogProvider(
+      chapterSources: [coldAdapter],
+      mangaPreferences: store,
+    );
+    await catalog2.loadPrimarySource();
+    expect(coldAdapter.knownGenres, ['Murim', 'Regression', 'System']);
+    expect(catalog2.preferenceGenresForSource(coldAdapter.id), [
+      'Murim',
+      'Regression',
+      'System',
+    ]);
+    expect(coldCalls, 0);
+    catalog2.dispose();
+  });
+}
+
+class _LazyGenreMihonService extends MihonExtensionService {
+  _LazyGenreMihonService({required this.onGetFilters});
+
+  final MihonFilterFetch Function(bool forceRefresh) onGetFilters;
+
+  @override
+  bool isLanguageEnabled(String lang) => true;
+
+  @override
+  Future<MihonFilterFetch> getFilters(
+    String sourceId, {
+    bool forceRefresh = false,
+  }) async =>
+      onGetFilters(forceRefresh);
 }
 
 CatalogProvider buildCatalog(MangaPreferencesStore store) {

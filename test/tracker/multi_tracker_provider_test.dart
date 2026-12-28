@@ -9,6 +9,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:koma/models/bookmark.dart';
 import 'package:koma/models/chapter.dart';
+import 'package:koma/models/manga.dart';
+import 'package:koma/models/unified_manga_metadata.dart';
 import 'package:koma/providers/bookmark_provider.dart';
 import 'package:koma/providers/catalog_provider.dart';
 import 'package:koma/providers/tracker_provider.dart';
@@ -17,8 +19,10 @@ import 'package:koma/services/chapter_source.dart';
 import 'package:koma/services/connectivity_monitor.dart';
 import 'package:koma/services/koma_database.dart';
 import 'package:koma/services/local_progress_store.dart';
+import 'package:koma/services/metadata/manga_metadata_service.dart';
 import 'package:koma/tracker/anilist/anilist_api.dart';
 import 'package:koma/tracker/kitsu/kitsu_tracker_api.dart';
+import 'package:koma/tracker/mal/mal_jikan_client.dart';
 import 'package:koma/tracker/mal/mal_tracker_api.dart';
 import 'package:koma/tracker/mangaupdates/mangaupdates_tracker_api.dart';
 import 'package:koma/tracker/sync/sync_engine.dart';
@@ -1466,5 +1470,574 @@ void main() {
       provider.mappingForTracker('ext:orv', TrackerServiceId.mal)?.trackerMangaId,
       132214,
     );
+  });
+
+  test('searchTrackerManga(mal) bridges English query to Romaji MAL entry via AniList idMal', () async {
+    final malRequests = <String>[];
+    final aniListMock = MockClient((req) async {
+      final body = jsonDecode(req.body) as Map<String, dynamic>;
+      final query = body['query'] as String? ?? '';
+      if (query.contains('Page')) {
+        return http.Response(
+          jsonEncode({
+            'data': {
+              'Page': {
+                'media': [
+                  {
+                    'id': 140475,
+                    'idMal': 144267,
+                    'chapters': 140,
+                    'format': 'MANGA',
+                    'title': {
+                      'english': 'The Fragrant Flower Blooms with Dignity',
+                      'romaji': 'Kaoru Hana wa Rin to Saku',
+                      'userPreferred': 'Kaoru Hana wa Rin to Saku',
+                    },
+                    'coverImage': {'large': 'https://img.test/kaoru.jpg'},
+                    'synonyms': <String>[],
+                  },
+                ],
+              },
+            },
+          }),
+          200,
+        );
+      }
+      return http.Response(jsonEncode({'data': {}}), 200);
+    });
+
+    final malMock = MockClient((req) async {
+      malRequests.add('${req.method} ${req.url.path}?${req.url.query}');
+      if (req.url.path == '/v1/oauth2/token') {
+        return http.Response(
+          jsonEncode({'access_token': 'mal_tok', 'refresh_token': 'mal_ref'}),
+          200,
+        );
+      }
+      if (req.url.path == '/v2/users/@me') {
+        return http.Response(jsonEncode({'id': 2, 'name': 'MalUser'}), 200);
+      }
+      if (req.url.path == '/v2/users/@me/mangalist') {
+        return http.Response(jsonEncode({'data': []}), 200);
+      }
+      // MAL API v2 misses the English title completely.
+      if (req.url.path == '/v2/manga') {
+        return http.Response(jsonEncode({'data': []}), 200);
+      }
+      if (req.url.path == '/v2/manga/144267') {
+        return http.Response(
+          jsonEncode({
+            'id': 144267,
+            'title': 'Kaoru Hana wa Rin to Saku',
+            'alternative_titles': {'en': '', 'ja': '薫る花は凛と咲く', 'synonyms': []},
+            'main_picture': {'large': 'https://img.test/kaoru_mal.jpg'},
+            'num_chapters': 140,
+            'media_type': 'manga',
+          }),
+          200,
+          headers: const {'content-type': 'application/json; charset=utf-8'},
+        );
+      }
+      return http.Response('{}', 200);
+    });
+
+    final tokenMap = <String, String>{};
+    final settings = TrackerSettingsStore();
+    await settings.load();
+    final provider = TrackerProvider(
+      uid: 'u',
+      api: AniListApiClient(client: aniListMock, minInterval: Duration.zero),
+      malApi: MalTrackerApiClient(client: malMock),
+      repository: _MemRepo(),
+      tokenStore: TrackerTokenStore(
+        read: (k) async => tokenMap[k],
+        write: (k, v) async => v == null ? tokenMap.remove(k) : tokenMap[k] = v,
+        delete: (k) async => tokenMap.remove(k),
+      ),
+      settings: settings,
+    );
+    addTearDown(provider.dispose);
+
+    expect(
+      await provider.connectMal(code: 'c', codeVerifier: 'v', clientId: 'id'),
+      isTrue,
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+
+    final hits = await provider.searchTrackerManga(
+      TrackerServiceId.mal,
+      'The Fragrant Flower Blooms with Dignity',
+    );
+    expect(hits, isNotEmpty);
+    expect(hits.first.remoteId, 144267);
+    expect(hits.first.title, 'Kaoru Hana wa Rin to Saku');
+    expect(hits.first.altTitles, contains('The Fragrant Flower Blooms with Dignity'));
+    expect(malRequests.any((r) => r.contains('/v2/manga/144267')), isTrue);
+  });
+
+  test('searchTrackerManga(mal) falls back to Romaji MAL query when AniList has no idMal', () async {
+    final searchedMalQueries = <String>[];
+    final aniListMock = MockClient((req) async {
+      final body = jsonDecode(req.body) as Map<String, dynamic>;
+      final query = body['query'] as String? ?? '';
+      if (query.contains('Page')) {
+        return http.Response(
+          jsonEncode({
+            'data': {
+              'Page': {
+                'media': [
+                  {
+                    'id': 99022,
+                    'idMal': null,
+                    'format': 'MANGA',
+                    'title': {
+                      'english': 'The Apothecary Diaries',
+                      'romaji': 'Kusuriya no Hitorigoto',
+                      'userPreferred': 'Kusuriya no Hitorigoto',
+                    },
+                    'coverImage': {'large': ''},
+                    'synonyms': <String>[],
+                  },
+                ],
+              },
+            },
+          }),
+          200,
+        );
+      }
+      return http.Response(jsonEncode({'data': {}}), 200);
+    });
+
+    final malMock = MockClient((req) async {
+      if (req.url.path == '/v1/oauth2/token') {
+        return http.Response(
+          jsonEncode({'access_token': 'mal_tok', 'refresh_token': 'mal_ref'}),
+          200,
+        );
+      }
+      if (req.url.path == '/v2/users/@me') {
+        return http.Response(jsonEncode({'id': 2, 'name': 'MalUser'}), 200);
+      }
+      if (req.url.path == '/v2/users/@me/mangalist') {
+        return http.Response(jsonEncode({'data': []}), 200);
+      }
+      if (req.url.path == '/v2/manga') {
+        final q = req.url.queryParameters['q'] ?? '';
+        searchedMalQueries.add(q);
+        if (q == 'Kusuriya no Hitorigoto') {
+          return http.Response(
+            jsonEncode({
+              'data': [
+                {
+                  'node': {
+                    'id': 107562,
+                    'title': 'Kusuriya no Hitorigoto',
+                    'alternative_titles': {'en': '', 'synonyms': []},
+                    'media_type': 'manga',
+                  },
+                },
+              ],
+            }),
+            200,
+          );
+        }
+        return http.Response(jsonEncode({'data': []}), 200);
+      }
+      return http.Response('{}', 200);
+    });
+
+    final tokenMap = <String, String>{};
+    final settings = TrackerSettingsStore();
+    await settings.load();
+    final provider = TrackerProvider(
+      uid: 'u',
+      api: AniListApiClient(client: aniListMock, minInterval: Duration.zero),
+      malApi: MalTrackerApiClient(client: malMock),
+      repository: _MemRepo(),
+      tokenStore: TrackerTokenStore(
+        read: (k) async => tokenMap[k],
+        write: (k, v) async => v == null ? tokenMap.remove(k) : tokenMap[k] = v,
+        delete: (k) async => tokenMap.remove(k),
+      ),
+      settings: settings,
+    );
+    addTearDown(provider.dispose);
+
+    expect(
+      await provider.connectMal(code: 'c', codeVerifier: 'v', clientId: 'id'),
+      isTrue,
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+
+    final hits = await provider.searchTrackerManga(
+      TrackerServiceId.mal,
+      'The Apothecary Diaries',
+    );
+    expect(searchedMalQueries, contains('Kusuriya no Hitorigoto'));
+    expect(hits, hasLength(1));
+    expect(hits.single.remoteId, 107562);
+    expect(hits.single.title, 'Kusuriya no Hitorigoto');
+  });
+
+  test('searchTrackerManga(mal) falls back to Jikan v4 when MAL v2 and AniList both miss', () async {
+    final aniListMock = MockClient((_) async =>
+        http.Response(jsonEncode({'data': {'Page': {'media': []}}}), 200));
+    final malMock = MockClient((req) async {
+      if (req.url.path == '/v1/oauth2/token') {
+        return http.Response(
+          jsonEncode({'access_token': 'mal_tok', 'refresh_token': 'mal_ref'}),
+          200,
+        );
+      }
+      if (req.url.path == '/v2/users/@me') {
+        return http.Response(jsonEncode({'id': 2, 'name': 'MalUser'}), 200);
+      }
+      if (req.url.path == '/v2/users/@me/mangalist') {
+        return http.Response(jsonEncode({'data': []}), 200);
+      }
+      return http.Response(jsonEncode({'data': []}), 200);
+    });
+    final jikanMock = MockClient((req) async {
+      if (req.url.path == '/v4/manga') {
+        return http.Response(
+          jsonEncode({
+            'data': [
+              {
+                'mal_id': 155432,
+                'type': 'Manga',
+                'title': 'Kagurabachi',
+                'title_english': 'Kagurabachi',
+                'chapters': 60,
+                'images': {
+                  'webp': {'large_image_url': 'https://img.test/kb.webp'},
+                },
+              },
+            ],
+          }),
+          200,
+        );
+      }
+      return http.Response(jsonEncode({'data': []}), 200);
+    });
+
+    final tokenMap = <String, String>{};
+    final settings = TrackerSettingsStore();
+    await settings.load();
+    final provider = TrackerProvider(
+      uid: 'u',
+      api: AniListApiClient(client: aniListMock, minInterval: Duration.zero),
+      malApi: MalTrackerApiClient(client: malMock),
+      jikanApi: MalJikanClient(
+        client: jikanMock,
+        minInterval: Duration.zero,
+      ),
+      repository: _MemRepo(),
+      tokenStore: TrackerTokenStore(
+        read: (k) async => tokenMap[k],
+        write: (k, v) async => v == null ? tokenMap.remove(k) : tokenMap[k] = v,
+        delete: (k) async => tokenMap.remove(k),
+      ),
+      settings: settings,
+    );
+    addTearDown(provider.dispose);
+
+    expect(
+      await provider.connectMal(code: 'c', codeVerifier: 'v', clientId: 'id'),
+      isTrue,
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+
+    final hits = await provider.searchTrackerManga(
+      TrackerServiceId.mal,
+      'Kagurabachi',
+    );
+    expect(hits, hasLength(1));
+    expect(hits.single.remoteId, 155432);
+    expect(hits.single.coverUrl, 'https://img.test/kb.webp');
+  });
+
+  test('auto-track on save shows cached MAL/AniList mapping immediately and syncs remotely later', () async {
+    final malPushCompleter = Completer<void>();
+    var malPatchCalls = 0;
+    var failMalPush = true;
+
+    final malMock = MockClient((req) async {
+      if (req.url.path == '/v1/oauth2/token') {
+        return http.Response(
+          jsonEncode({'access_token': 'mal_tok', 'refresh_token': 'mal_ref'}),
+          200,
+        );
+      }
+      if (req.url.path == '/v2/users/@me') {
+        return http.Response(jsonEncode({'id': 2, 'name': 'MalUser'}), 200);
+      }
+      if (req.url.path == '/v2/users/@me/mangalist') {
+        return http.Response(jsonEncode({'data': []}), 200);
+      }
+      if (req.url.path == '/v2/manga/144267/my_list_status' &&
+          req.method == 'PATCH') {
+        malPatchCalls++;
+        if (failMalPush) {
+          if (!malPushCompleter.isCompleted) malPushCompleter.complete();
+          return http.Response('Service Unavailable', 503);
+        }
+        return http.Response('{}', 200);
+      }
+      return http.Response('{}', 200);
+    });
+
+    MangaMetadataService.instance.seedMetadata(
+      const UnifiedMangaMetadata(
+        id: 140475,
+        malId: 144267,
+        titleEnglish: 'The Fragrant Flower Blooms with Dignity',
+        titleRomaji: 'Kaoru Hana wa Rin to Saku',
+        titleUserPreferred: 'Kaoru Hana wa Rin to Saku',
+        coverUrl: 'https://img.test/kaoru.jpg',
+        totalChapters: 140,
+      ),
+    );
+    addTearDown(MangaMetadataService.resetInstanceForTesting);
+
+    final connectivity = StreamController<List<ConnectivityResult>>.broadcast();
+    addTearDown(connectivity.close);
+    final monitor = ConnectivityMonitor(
+      streamOverride: connectivity.stream,
+      checkOverride: () async => [ConnectivityResult.none],
+    );
+
+    final tokenMap = <String, String>{};
+    final settings = TrackerSettingsStore();
+    await settings.load();
+    settings.autoTrackOnSave = true;
+    settings.setAutoTrackTracker(TrackerServiceId.mal, true);
+
+    final bookmarks = BookmarkProvider(
+      uid: 'u',
+      store: _FakeBookmarkStore(),
+      localProgress: LocalProgressStore(),
+    );
+    addTearDown(bookmarks.dispose);
+    final repo = _MemRepo();
+    final engine = SyncEngine(
+      api: AniListApiClient(
+        client: MockClient((_) async => http.Response('{}', 500)),
+        minInterval: Duration.zero,
+      ),
+      repository: repo,
+      tokens: TrackerTokenStore(
+        read: (k) async => tokenMap[k],
+        write: (k, v) async => v == null ? tokenMap.remove(k) : tokenMap[k] = v,
+        delete: (k) async => tokenMap.remove(k),
+      ),
+      settings: settings,
+      outboxDb: KomaDatabase.instance,
+    );
+    final provider = TrackerProvider(
+      uid: 'u',
+      bookmarks: bookmarks,
+      malApi: MalTrackerApiClient(client: malMock),
+      repository: repo,
+      tokenStore: TrackerTokenStore(
+        read: (k) async => tokenMap[k],
+        write: (k, v) async => v == null ? tokenMap.remove(k) : tokenMap[k] = v,
+        delete: (k) async => tokenMap.remove(k),
+      ),
+      settings: settings,
+      engine: engine,
+      connectivityMonitor: monitor,
+    );
+    provider.startListening();
+    addTearDown(provider.dispose);
+
+    expect(
+      await provider.connectMal(code: 'c', codeVerifier: 'v', clientId: 'id'),
+      isTrue,
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    // Save the comic with its English title while MAL remote push returns 503.
+    await bookmarks.toggleEntry(
+      key: 'ext:kaoru',
+      sourceId: 'ext',
+      sourceKey: 'kaoru',
+      title: 'The Fragrant Flower Blooms with Dignity',
+      coverUrl: '',
+    );
+
+    // SHOW NOW: local mapping must be present immediately without waiting for network!
+    final immediate =
+        provider.mappingForTracker('ext:kaoru', TrackerServiceId.mal);
+    expect(immediate, isNotNull);
+    expect(immediate!.trackerMangaId, 144267);
+
+    // Wait for the failed initial push to hit outbox.
+    await malPushCompleter.future.timeout(const Duration(seconds: 2));
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(malPatchCalls, 1);
+    expect(await engine.pendingExternalPushes(), isNotEmpty);
+
+    // SYNC LATER: when back online, outbox drains and completes the MAL push!
+    failMalPush = false;
+    connectivity.add([ConnectivityResult.wifi]);
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+    expect(malPatchCalls, 2);
+    expect(await engine.pendingExternalPushes(), isEmpty);
+  });
+
+  test('auto-track on save shows optimistic pending state while uncached title resolves and retries when back online', () async {
+    var offline = true;
+    final malMock = MockClient((req) async {
+      if (req.url.path == '/v1/oauth2/token') {
+        return http.Response(
+          jsonEncode({'access_token': 'mal_tok', 'refresh_token': 'mal_ref'}),
+          200,
+        );
+      }
+      if (req.url.path == '/v2/users/@me') {
+        return http.Response(jsonEncode({'id': 2, 'name': 'MalUser'}), 200);
+      }
+      if (req.url.path == '/v2/users/@me/mangalist') {
+        return http.Response(jsonEncode({'data': []}), 200);
+      }
+      if (offline) {
+        return http.Response('Offline', 503);
+      }
+      if (req.url.path == '/v2/manga') {
+        final q = req.url.queryParameters['q'] ?? '';
+        if (q == 'Kaoru Hana wa Rin to Saku') {
+          return http.Response(
+            jsonEncode({
+              'data': [
+                {
+                  'node': {
+                    'id': 144267,
+                    'title': 'Kaoru Hana wa Rin to Saku',
+                    'alternative_titles': {'en': '', 'synonyms': []},
+                    'media_type': 'manga',
+                  },
+                },
+              ],
+            }),
+            200,
+          );
+        }
+        return http.Response(jsonEncode({'data': []}), 200);
+      }
+      if (req.url.path.endsWith('/my_list_status') && req.method == 'PATCH') {
+        return http.Response('{}', 200);
+      }
+      return http.Response('{}', 200);
+    });
+
+    final aniListMock = MockClient((req) async {
+      if (offline) return http.Response('Offline', 503);
+      final body = jsonDecode(req.body) as Map<String, dynamic>;
+      final query = body['query'] as String? ?? '';
+      if (query.contains('Page')) {
+        return http.Response(
+          jsonEncode({
+            'data': {
+              'Page': {
+                'media': [
+                  {
+                    'id': 140475,
+                    'idMal': null,
+                    'format': 'MANGA',
+                    'title': {
+                      'english': 'The Fragrant Flower Blooms with Dignity',
+                      'romaji': 'Kaoru Hana wa Rin to Saku',
+                      'userPreferred': 'Kaoru Hana wa Rin to Saku',
+                    },
+                    'coverImage': {'large': ''},
+                    'synonyms': <String>[],
+                  },
+                ],
+              },
+            },
+          }),
+          200,
+        );
+      }
+      return http.Response(jsonEncode({'data': {}}), 200);
+    });
+
+    final connectivity = StreamController<List<ConnectivityResult>>.broadcast();
+    addTearDown(connectivity.close);
+    final monitor = ConnectivityMonitor(
+      streamOverride: connectivity.stream,
+      checkOverride: () async => [ConnectivityResult.none],
+    );
+
+    final tokenMap = <String, String>{};
+    final settings = TrackerSettingsStore();
+    await settings.load();
+    settings.autoTrackOnSave = true;
+    settings.setAutoTrackTracker(TrackerServiceId.mal, true);
+
+    final bookmarks = BookmarkProvider(
+      uid: 'u',
+      store: _FakeBookmarkStore(),
+      localProgress: LocalProgressStore(),
+    );
+    addTearDown(bookmarks.dispose);
+    final provider = TrackerProvider(
+      uid: 'u',
+      bookmarks: bookmarks,
+      api: AniListApiClient(client: aniListMock, minInterval: Duration.zero),
+      malApi: MalTrackerApiClient(client: malMock),
+      repository: _MemRepo(),
+      tokenStore: TrackerTokenStore(
+        read: (k) async => tokenMap[k],
+        write: (k, v) async => v == null ? tokenMap.remove(k) : tokenMap[k] = v,
+        delete: (k) async => tokenMap.remove(k),
+      ),
+      settings: settings,
+      connectivityMonitor: monitor,
+    );
+    provider.startListening();
+    addTearDown(provider.dispose);
+
+    expect(
+      await provider.connectMal(code: 'c', codeVerifier: 'v', clientId: 'id'),
+      isTrue,
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    // Save via BookmarkProvider.toggle(Manga) while offline.
+    await bookmarks.toggle(
+      const Manga(
+        id: 0,
+        title: 'The Fragrant Flower Blooms with Dignity',
+        coverUrl: '',
+      ),
+    );
+    final savedKey = Bookmark.keyFor(malId: 0);
+
+    // Immediately visible in pendingAutoTrackServicesFor while offline/queued!
+    expect(
+      provider.pendingAutoTrackServicesFor(savedKey),
+      contains(TrackerServiceId.mal),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 60));
+    expect(
+      provider.isAutoTrackQueuedOffline(savedKey, TrackerServiceId.mal),
+      isTrue,
+    );
+    expect(
+      provider.pendingAutoTrackServicesFor(savedKey),
+      contains(TrackerServiceId.mal),
+    );
+
+    // Come back online -> automatically bridges English->Romaji and links MAL!
+    offline = false;
+    connectivity.add([ConnectivityResult.wifi]);
+    await Future<void>.delayed(const Duration(milliseconds: 120));
+
+    expect(
+      provider.mappingForTracker(savedKey, TrackerServiceId.mal)?.trackerMangaId,
+      144267,
+    );
+    expect(provider.pendingAutoTrackServicesFor(savedKey), isEmpty);
   });
 }

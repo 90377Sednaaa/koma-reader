@@ -117,25 +117,38 @@ class MihonSourceAdapter extends ChapterSource {
   @override
   String get keyPrefix => _keyPrefix;
 
+  /// Seeds previously persisted genre tags on startup so Comic Preferences
+  /// adapts on Frame 0 before native extension filter calls finish.
+  void seedKnownGenres(List<String> genres) {
+    if (genres.isEmpty) return;
+    if (_cachedKnownGenres != null && _cachedKnownGenres!.isNotEmpty) return;
+    _cachedKnownGenres = List<String>.unmodifiable(genres);
+  }
+
   /// Genre/tag vocabulary extracted from this source's cached Mihon filter
   /// list (populated automatically whenever filters are fetched via
-  /// [loadKnownGenres] or the Search filter sheet).
+  /// [loadKnownGenres] or the Search filter sheet, or hydrated from disk).
   @override
   List<String> get knownGenres {
     final cachedFilters = _service.cachedFilters(sourceId);
     if (cachedFilters != null && cachedFilters.isNotEmpty) {
-      return _cachedKnownGenres =
-          extractGenreTagsFromMihonFilters(cachedFilters);
+      final extracted = extractGenreTagsFromMihonFilters(cachedFilters);
+      if (extracted.isNotEmpty) {
+        return _cachedKnownGenres = extracted;
+      }
     }
     return _cachedKnownGenres ?? const [];
   }
 
   /// Fetches this source's native Mihon filter list and extracts its genre/tag
-  /// vocabulary. Deduplicates concurrent calls and degrades cleanly to `[]`
-  /// when the extension exposes no genre filters or fails to answer.
+  /// vocabulary. Retries once after [lazyRetryDelay] when an extension signals
+  /// asynchronously loaded genres (e.g. Madara `"Press 'Reset'..."` or an
+  /// empty `Genres` group on its first call). Deduplicates concurrent calls and
+  /// degrades cleanly to cached tags or `[]` on failure.
   Future<List<String>> loadKnownGenres({
     bool forceRefresh = false,
-    Duration timeout = const Duration(seconds: 6),
+    Duration timeout = const Duration(seconds: 18),
+    Duration lazyRetryDelay = const Duration(milliseconds: 1400),
   }) {
     if (!forceRefresh) {
       final existing = knownGenres;
@@ -146,12 +159,25 @@ class MihonSourceAdapter extends ChapterSource {
 
     final future = () async {
       try {
-        final fetch = await _service
+        var fetch = await _service
             .getFilters(sourceId, forceRefresh: forceRefresh)
             .timeout(timeout);
-        final extracted = extractGenreTagsFromMihonFilters(fetch.filters);
-        _cachedKnownGenres = extracted;
-        return extracted;
+        var extracted = extractGenreTagsFromMihonFilters(fetch.filters);
+        if (extracted.isEmpty && mihonFiltersNeedLazyRetry(fetch.filters)) {
+          if (lazyRetryDelay > Duration.zero) {
+            await Future<void>.delayed(lazyRetryDelay);
+          }
+          fetch = await _service
+              .getFilters(sourceId, forceRefresh: true)
+              .timeout(timeout);
+          extracted = extractGenreTagsFromMihonFilters(fetch.filters);
+        }
+        if (extracted.isNotEmpty) {
+          _cachedKnownGenres = extracted;
+        }
+        return extracted.isNotEmpty
+            ? extracted
+            : (_cachedKnownGenres ?? const <String>[]);
       } catch (_) {
         return _cachedKnownGenres ?? const <String>[];
       }

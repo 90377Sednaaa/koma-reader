@@ -5,6 +5,8 @@
 library;
 
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io' show IOException, Platform;
 
 import 'package:flutter/foundation.dart';
 
@@ -15,12 +17,14 @@ import '../services/backup/backup_sources.dart'
     show canonicalKeyForSource, legacyKeyForSource;
 import '../services/chapter_source.dart';
 import '../services/connectivity_monitor.dart';
+import '../services/koma_database.dart';
 import '../services/koma_image_caches.dart';
 import '../services/metadata/manga_metadata_service.dart';
 import '../tracker/anilist/anilist_api.dart';
 import '../tracker/anilist/anilist_models.dart';
 import '../tracker/anilist/anilist_oauth.dart' show anilistClientSecret;
 import '../tracker/kitsu/kitsu_tracker_api.dart';
+import '../tracker/mal/mal_jikan_client.dart';
 import '../tracker/mal/mal_tracker_api.dart';
 import '../tracker/mangaupdates/mangaupdates_tracker_api.dart';
 import '../tracker/matching/import_runner.dart';
@@ -45,6 +49,7 @@ class TrackerProvider extends ChangeNotifier {
     this._bookmarks,
     AniListApiClient? api,
     MalTrackerApiClient? malApi,
+    MalJikanClient? jikanApi,
     KitsuTrackerApiClient? kitsuApi,
     MangaUpdatesTrackerApiClient? mangaUpdatesApi,
     TrackerRepository? repository,
@@ -53,7 +58,9 @@ class TrackerProvider extends ChangeNotifier {
     SyncEngine? engine,
     ConnectivityMonitor? connectivityMonitor,
   })  : _api = api ?? AniListApiClient.shared,
+        _hasCustomAniListApi = api != null,
         _malApiOverride = malApi,
+        _jikanApiOverride = jikanApi,
         _kitsuApiOverride = kitsuApi,
         _muApiOverride = mangaUpdatesApi,
         _repository = repository ?? LocalTrackerRepository(),
@@ -65,12 +72,16 @@ class TrackerProvider extends ChangeNotifier {
   }
 
   static const String trackerId = SyncEngine.trackerId;
+  static const String _pendingAutoTrackStorageKey =
+      'tracker_pending_autotrack_v1';
 
   final String uid;
   CatalogProvider? _catalog;
   BookmarkProvider? _bookmarks;
   final AniListApiClient _api;
+  final bool _hasCustomAniListApi;
   final MalTrackerApiClient? _malApiOverride;
+  final MalJikanClient? _jikanApiOverride;
   final KitsuTrackerApiClient? _kitsuApiOverride;
   final MangaUpdatesTrackerApiClient? _muApiOverride;
   final TrackerRepository _repository;
@@ -83,10 +94,17 @@ class TrackerProvider extends ChangeNotifier {
 
   MalTrackerApiClient get _malApi =>
       _malApiOverride ?? MalTrackerApiClient.shared;
+  MalJikanClient get _jikanApi => _jikanApiOverride ?? MalJikanClient.shared;
   KitsuTrackerApiClient get _kitsuApi =>
       _kitsuApiOverride ?? KitsuTrackerApiClient.shared;
   MangaUpdatesTrackerApiClient get _muApi =>
       _muApiOverride ?? MangaUpdatesTrackerApiClient.shared;
+
+  bool get _canUseAniListBridge =>
+      _hasCustomAniListApi || !Platform.environment.containsKey('FLUTTER_TEST');
+  bool get _canUseJikanBridge =>
+      _jikanApiOverride != null ||
+      !Platform.environment.containsKey('FLUTTER_TEST');
 
   final List<StreamSubscription<dynamic>> _accountSubs = [];
   final List<StreamSubscription<dynamic>> _mappingSubs = [];
@@ -343,6 +361,9 @@ class TrackerProvider extends ChangeNotifier {
       if (_secondaryServices.any(isConnectedTo)) {
         unawaited(flushSecondaryOutbox().catchError((_) {}));
       }
+      if (_queuedOfflineAutoTrack.isNotEmpty) {
+        unawaited(flushPendingAutoTrack().catchError((_) {}));
+      }
     });
   }
 
@@ -420,6 +441,70 @@ class TrackerProvider extends ChangeNotifier {
 
   final Map<String, Completer<void>> _inFlightAutoTrack = {};
 
+  /// Services currently resolving a freshly-saved bookmark in the background
+  /// so the UI can optimistically show auto-tracked badges immediately ("show
+  /// now, sync later").
+  final Map<String, Set<TrackerServiceId>> _pendingAutoTrack = {};
+
+  /// Bookmarks whose auto-track resolution hit an offline/transient error and
+  /// are durably queued to resolve and sync once connectivity returns.
+  final Map<String, Set<TrackerServiceId>> _queuedOfflineAutoTrack = {};
+
+  /// Mapping keys (`'${service.id}:$bookmarkKey'`) whose local mapping is
+  /// already displayed immediately while the initial remote push is still in
+  /// flight or queued in the outbox.
+  final Set<String> _pendingSyncMappings = {};
+  bool _flushingPendingAutoTrack = false;
+
+  final Map<String, TitleAliasLookup> _titleBridgeCache = {};
+
+  /// Connected services currently actively resolving a freshly-saved bookmark.
+  bool isAutoTrackResolving(String bookmarkKey, TrackerServiceId service) =>
+      (_pendingAutoTrack[bookmarkKey]?.contains(service) ?? false) &&
+      isConnectedTo(service) &&
+      !(_mappingsByTracker[service]?.containsKey(bookmarkKey) ?? false);
+
+  /// Connected services queued offline for [bookmarkKey] (saved while offline
+  /// or during a transient failure; will auto-resolve and sync when online).
+  bool isAutoTrackQueuedOffline(String bookmarkKey, TrackerServiceId service) =>
+      !isAutoTrackResolving(bookmarkKey, service) &&
+      (_queuedOfflineAutoTrack[bookmarkKey]?.contains(service) ?? false) &&
+      isConnectedTo(service) &&
+      !(_mappingsByTracker[service]?.containsKey(bookmarkKey) ?? false);
+
+  /// Connected services currently auto-tracking (resolving or queued offline)
+  /// for [bookmarkKey] that do not yet have a resolved local mapping.
+  List<TrackerServiceId> pendingAutoTrackServicesFor(String bookmarkKey) {
+    if (bookmarkKey.isEmpty) return const [];
+    final active = _pendingAutoTrack[bookmarkKey];
+    final queued = _queuedOfflineAutoTrack[bookmarkKey];
+    if ((active == null || active.isEmpty) &&
+        (queued == null || queued.isEmpty)) {
+      return const [];
+    }
+    return [
+      for (final s in TrackerServiceId.values)
+        if (((active?.contains(s) ?? false) || (queued?.contains(s) ?? false)) &&
+            isConnectedTo(s) &&
+            !(_mappingsByTracker[s]?.containsKey(bookmarkKey) ?? false))
+          s,
+    ];
+  }
+
+  /// True while [bookmarkKey] has active or queued auto-track work (optionally
+  /// scoped to [service]).
+  bool isAutoTracking(String bookmarkKey, [TrackerServiceId? service]) {
+    if (service != null) {
+      return pendingAutoTrackServicesFor(bookmarkKey).contains(service);
+    }
+    return pendingAutoTrackServicesFor(bookmarkKey).isNotEmpty;
+  }
+
+  /// True when a local mapping for [service] on [bookmarkKey] is already shown
+  /// in the UI while its remote push is still running or queued for later sync.
+  bool isSyncPendingFor(String bookmarkKey, TrackerServiceId service) =>
+      _pendingSyncMappings.contains('${service.id}:$bookmarkKey');
+
   int _resolveLocalProgress(Bookmark? row) =>
       parseChapterNumber(row?.lastChapterLabel ?? '')?.floor() ?? 0;
 
@@ -428,55 +513,394 @@ class TrackerProvider extends ChangeNotifier {
     return DateTime(now.year, now.month, now.day);
   }
 
-  Future<void> _onBookmarkSaved(String key) async {
+  Future<void> _loadQueuedAutoTrack() async {
+    try {
+      final raw = await KomaDatabase.instance
+          .readString(_pendingAutoTrackStorageKey);
+      if (raw == null || raw.isEmpty) return;
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return;
+      for (final entry in decoded.entries) {
+        final key = entry.key.toString();
+        if (key.isEmpty || entry.value is! List) continue;
+        final services = <TrackerServiceId>{};
+        for (final item in entry.value as List) {
+          final parsed = TrackerServiceId.tryParse(item?.toString());
+          if (parsed != null) services.add(parsed);
+        }
+        if (services.isNotEmpty) {
+          _queuedOfflineAutoTrack
+              .putIfAbsent(key, () => <TrackerServiceId>{})
+              .addAll(services);
+        }
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _persistQueuedAutoTrack() async {
+    try {
+      if (_queuedOfflineAutoTrack.isEmpty) {
+        await KomaDatabase.instance.remove(_pendingAutoTrackStorageKey);
+        return;
+      }
+      final payload = <String, List<String>>{
+        for (final entry in _queuedOfflineAutoTrack.entries)
+          if (entry.value.isNotEmpty)
+            entry.key: [for (final s in entry.value) s.id],
+      };
+      if (payload.isEmpty) {
+        await KomaDatabase.instance.remove(_pendingAutoTrackStorageKey);
+      } else {
+        await KomaDatabase.instance.writeString(
+          _pendingAutoTrackStorageKey,
+          jsonEncode(payload),
+        );
+      }
+    } catch (_) {}
+  }
+
+  void _clearPendingAutoTrackFor(String key, TrackerServiceId service) {
+    final active = _pendingAutoTrack[key];
+    if (active != null) {
+      active.remove(service);
+      if (active.isEmpty) _pendingAutoTrack.remove(key);
+    }
+    final queued = _queuedOfflineAutoTrack[key];
+    if (queued != null && queued.remove(service)) {
+      if (queued.isEmpty) _queuedOfflineAutoTrack.remove(key);
+      unawaited(_persistQueuedAutoTrack());
+    }
+  }
+
+  void _enqueueOfflineAutoTrack(String key, TrackerServiceId service) {
+    _queuedOfflineAutoTrack
+        .putIfAbsent(key, () => <TrackerServiceId>{})
+        .add(service);
+    unawaited(_persistQueuedAutoTrack());
+  }
+
+  /// Retries any bookmarks saved while offline (or during a transient tracker
+  /// failure) so their auto-track links and remote sync complete automatically.
+  Future<void> flushPendingAutoTrack() async {
+    if (_disposed || _flushingPendingAutoTrack) return;
+    if (_queuedOfflineAutoTrack.isEmpty || !hasAnyConnectedTracker) return;
+    _flushingPendingAutoTrack = true;
+    try {
+      final snapshot = <String, Set<TrackerServiceId>>{
+        for (final e in _queuedOfflineAutoTrack.entries)
+          e.key: Set<TrackerServiceId>.from(e.value),
+      };
+      for (final entry in snapshot.entries) {
+        if (_disposed) return;
+        final key = entry.key;
+        final isStillBookmarked = _bookmarks?.isBookmarkedKey(key) ?? false;
+        if (!isStillBookmarked) {
+          _queuedOfflineAutoTrack.remove(key);
+          await _persistQueuedAutoTrack();
+          continue;
+        }
+        final services = entry.value.where(isConnectedTo).toList();
+        if (services.isEmpty) continue;
+        await _onBookmarkSaved(key, onlyServices: services.toSet());
+      }
+    } finally {
+      _flushingPendingAutoTrack = false;
+    }
+  }
+
+  /// Optimistic "show now, sync later" auto-track handler triggered whenever a
+  /// title is saved to the library.
+  ///
+  /// Phase 0 (synchronous, zero network):
+  /// - Services whose remote ID is already known locally (bookmark `malId` or
+  ///   cached AniList metadata `id` / `idMal`) create their local mapping
+  ///   immediately and notify listeners before any network await.
+  /// - Remaining enabled services enter [_pendingAutoTrack] immediately so the
+  ///   Detail tracking pill and Tracking sheet reflect auto-tracking right away.
+  ///
+  /// Phase 1 (background):
+  /// - Resolves missing remote IDs (using English <-> Romaji cross-language
+  ///   bridging), writes local mappings immediately upon match, and pushes
+  ///   initial state to each tracker asynchronously (queuing to the durable
+  ///   outbox on offline/transient failure so it syncs later automatically).
+  Future<void> _onBookmarkSaved(
+    String key, {
+    Set<TrackerServiceId>? onlyServices,
+  }) async {
     if (!hasAnyConnectedTracker || !_settings.autoTrackOnSave) return;
     final row = _bookmarks?.progressFor(key);
     if (row == null || row.title.isEmpty) return;
 
+    final eligible = <TrackerServiceId>[
+      for (final service in TrackerServiceId.values)
+        if ((onlyServices == null || onlyServices.contains(service)) &&
+            isConnectedTo(service) &&
+            _settings.isAutoTrackEnabledFor(service) &&
+            !(_mappingsByTracker[service]?.containsKey(key) ?? false))
+          service,
+    ];
+    if (eligible.isEmpty) return;
+
     final gate = Completer<void>();
     _inFlightAutoTrack[key] = gate;
+
+    // ---- Phase 0: Synchronous local fast-bind + optimistic pending state ----
+    final probeEntry = SourceEntry(
+      sourceId: row.sourceId,
+      key: row.sourceKey,
+      title: row.title,
+      coverUrl: row.coverUrl,
+    );
+    final cachedBridge = MangaMetadataService.instance.getCachedTitleBridge(
+      title: row.title,
+      sourceId: row.sourceId,
+      sourceKey: row.sourceKey,
+    );
+    final cachedAlId = cachedBridge?.anilistId ??
+        MangaMetadataService.instance.getCachedAniListIdForEntry(probeEntry);
+    final cachedMalId =
+        row.malId > 0 ? row.malId : (cachedBridge?.malId ?? 0);
+
+    final immediateAniList = <TrackerMangaMapping>[];
+    final immediateSecondary = <(TrackerServiceId, TrackerMangaMapping)>[];
+    final servicesToResolve = <TrackerServiceId>[];
+
+    final localProgress = _resolveLocalProgress(row);
+    final startDate = _defaultStartDate();
+
+    for (final service in eligible) {
+      if (service == TrackerServiceId.anilist &&
+          cachedAlId != null &&
+          cachedAlId > 0) {
+        final status = trackerStatusFromLocalName(row.status) ??
+            (localProgress > 0
+                ? TrackerStatus.reading
+                : TrackerStatus.planToRead);
+        final mapping = TrackerMangaMapping(
+          tracker: trackerId,
+          trackerMangaId: cachedAlId,
+          bookmarkKey: key,
+          sourceId: row.sourceId,
+          sourceKey: row.sourceKey,
+          titleSnapshot: cachedBridge?.titleUserPreferred.isNotEmpty == true
+              ? cachedBridge!.titleUserPreferred
+              : row.title,
+          coverUrl: cachedBridge?.coverUrl.isNotEmpty == true
+              ? cachedBridge!.coverUrl
+              : row.coverUrl,
+          statusRaw: anilistStatusFor(status),
+          progress: localProgress,
+          score100: row.score100.toDouble(),
+          startedAt: startDate,
+          mediaChapters: cachedBridge?.totalChapters,
+          lastPushedProgress: localProgress,
+          state: TrackerMappingState.ok,
+          lastSyncedAt: DateTime.now(),
+        );
+        _mappingsByKey[key] = mapping;
+        _unmappedKeys.remove(key);
+        _clearPendingAutoTrackFor(key, service);
+        _pendingSyncMappings.add('${service.id}:$key');
+        immediateAniList.add(mapping);
+      } else if (service == TrackerServiceId.mal && cachedMalId > 0) {
+        final status =
+            trackerStatusFromLocalName(row.status) ?? TrackerStatus.reading;
+        final titleSnapshot = cachedBridge?.titleRomaji.isNotEmpty == true
+            ? cachedBridge!.titleRomaji
+            : (cachedBridge?.titleEnglish.isNotEmpty == true
+                ? cachedBridge!.titleEnglish
+                : row.title);
+        final mapping = TrackerMangaMapping(
+          tracker: TrackerServiceId.mal.id,
+          trackerMangaId: cachedMalId,
+          bookmarkKey: key,
+          sourceId: row.sourceId,
+          sourceKey: row.sourceKey,
+          titleSnapshot: titleSnapshot,
+          coverUrl: cachedBridge?.coverUrl.isNotEmpty == true
+              ? cachedBridge!.coverUrl
+              : row.coverUrl,
+          statusRaw: anilistStatusFor(status),
+          progress: localProgress,
+          score100: row.score100.toDouble(),
+          startedAt: startDate,
+          mediaChapters: cachedBridge?.totalChapters,
+          lastPushedProgress: localProgress,
+          state: TrackerMappingState.ok,
+          lastSyncedAt: DateTime.now(),
+        );
+        _mappingsByTracker[TrackerServiceId.mal]![key] = mapping;
+        _clearPendingAutoTrackFor(key, service);
+        _pendingSyncMappings.add('${service.id}:$key');
+        immediateSecondary.add((TrackerServiceId.mal, mapping));
+      } else {
+        _pendingAutoTrack
+            .putIfAbsent(key, () => <TrackerServiceId>{})
+            .add(service);
+        servicesToResolve.add(service);
+      }
+    }
+
+    // Notify ONCE synchronously so the UI reflects tracking on Frame 0.
+    notifyListeners();
+
+    // ---- Phase 1: Persist locally & sync to remote trackers in background ----
     try {
       final tasks = <Future<void>>[];
 
-      if (isConnectedTo(TrackerServiceId.anilist) &&
-          _settings.isAutoTrackEnabledFor(TrackerServiceId.anilist) &&
-          !_mappingsByKey.containsKey(key)) {
+      // Persist + background-sync immediately bound AniList mappings.
+      for (final mapping in immediateAniList) {
         tasks.add(() async {
-          final mediaId = await _resolveAniListMediaId(
-            row.title,
-            null,
-            sourceId: row.sourceId,
-            sourceKey: row.sourceKey,
+          try {
+            await _repository.saveMapping(uid, mapping);
+          } catch (_) {}
+          if (_bookmarks?.isBookmarkedKey(key) != true) return;
+          unawaited(
+            _sync
+                .pushEntry(
+                  uid: uid,
+                  mapping: mapping,
+                  status: mapping.status,
+                  progress: mapping.progress > 0 ? mapping.progress : null,
+                  score100: (_settings.syncRatings && row.score100 > 0)
+                      ? row.score100
+                      : null,
+                  startedAt: mapping.startedAt,
+                )
+                .catchError((_) => false)
+                .whenComplete(() {
+              if (_pendingSyncMappings.remove('anilist:$key')) {
+                notifyListeners();
+              }
+            }),
           );
-          if (mediaId == null) return;
-          if (_mappingsByKey.containsKey(key)) return;
-          final created =
-              await _trackBookmark(key, mediaId, pushInitial: true);
-          if (created != null) _unmappedKeys.remove(key);
-        }().catchError((_) {}));
+        }());
       }
 
-      for (final service in _secondaryServices) {
-        if (!isConnectedTo(service) ||
-            !_settings.isAutoTrackEnabledFor(service) ||
-            (_mappingsByTracker[service]?.containsKey(key) ?? false)) {
-          continue;
-        }
+      // Persist + background-sync immediately bound secondary (MAL) mappings.
+      for (final (service, mapping) in immediateSecondary) {
         tasks.add(() async {
-          final match = await _resolveSecondaryAutoTrackMatch(
-            service,
-            row.title,
-            sourceId: row.sourceId,
-            sourceKey: row.sourceKey,
+          try {
+            await _repository.saveMapping(uid, mapping);
+          } catch (_) {}
+          if (_bookmarks?.isBookmarkedKey(key) != true) return;
+          unawaited(
+            _pushSecondaryUpdate(
+              service: service,
+              mapping: mapping,
+              status: mapping.status,
+              progress: mapping.progress > 0 ? mapping.progress : null,
+              score100: (_settings.syncRatings && row.score100 > 0)
+                  ? row.score100
+                  : null,
+              startedAt: mapping.startedAt,
+            ).catchError((_) => false).whenComplete(() {
+              if (_pendingSyncMappings.remove('${service.id}:$key')) {
+                notifyListeners();
+              }
+            }),
           );
-          if (match == null) return;
-          if (_mappingsByTracker[service]?.containsKey(key) ?? false) return;
+        }());
+      }
+
+      // Resolve any remaining services without cached IDs.
+      if (servicesToResolve.contains(TrackerServiceId.anilist)) {
+        tasks.add(() async {
+          var transientFailure = false;
+          int? mediaId;
+          try {
+            mediaId = await _resolveAniListMediaId(
+              row.title,
+              null,
+              sourceId: row.sourceId,
+              sourceKey: row.sourceKey,
+              rethrowTransientError: true,
+            );
+          } catch (_) {
+            transientFailure = true;
+          }
+          if (_disposed || _bookmarks?.isBookmarkedKey(key) != true) {
+            _clearPendingAutoTrackFor(key, TrackerServiceId.anilist);
+            notifyListeners();
+            return;
+          }
+          if (mediaId == null) {
+            _pendingAutoTrack[key]?.remove(TrackerServiceId.anilist);
+            if (_pendingAutoTrack[key]?.isEmpty ?? false) {
+              _pendingAutoTrack.remove(key);
+            }
+            if (transientFailure) {
+              _enqueueOfflineAutoTrack(key, TrackerServiceId.anilist);
+            } else {
+              _clearPendingAutoTrackFor(key, TrackerServiceId.anilist);
+            }
+            notifyListeners();
+            return;
+          }
+          _clearPendingAutoTrackFor(key, TrackerServiceId.anilist);
+          if (_mappingsByKey.containsKey(key)) {
+            notifyListeners();
+            return;
+          }
+          final created = await _trackBookmark(
+            key,
+            mediaId,
+            pushInitial: true,
+            awaitRemotePush: false,
+          );
+          if (created != null) _unmappedKeys.remove(key);
+        }());
+      }
+
+      for (final service in servicesToResolve) {
+        if (service == TrackerServiceId.anilist) continue;
+        tasks.add(() async {
+          var transientFailure = false;
+          TrackerSearchResult? match;
+          try {
+            match = await _resolveSecondaryAutoTrackMatch(
+              service,
+              row.title,
+              bookmarkKey: key,
+              sourceId: row.sourceId,
+              sourceKey: row.sourceKey,
+              malId: row.malId,
+              rethrowTransientError: true,
+            );
+          } catch (_) {
+            transientFailure = true;
+          }
+          if (_disposed || _bookmarks?.isBookmarkedKey(key) != true) {
+            _clearPendingAutoTrackFor(key, service);
+            notifyListeners();
+            return;
+          }
+          if (match == null) {
+            _pendingAutoTrack[key]?.remove(service);
+            if (_pendingAutoTrack[key]?.isEmpty ?? false) {
+              _pendingAutoTrack.remove(key);
+            }
+            if (transientFailure) {
+              _enqueueOfflineAutoTrack(key, service);
+            } else {
+              _clearPendingAutoTrackFor(key, service);
+            }
+            notifyListeners();
+            return;
+          }
+          _clearPendingAutoTrackFor(key, service);
+          if (_mappingsByTracker[service]?.containsKey(key) ?? false) {
+            notifyListeners();
+            return;
+          }
           await bindTrackerToBookmark(
             service: service,
             bookmarkKey: key,
             target: match,
+            skipRemoteRead: true,
+            awaitRemotePush: false,
           );
-        }().catchError((_) {}));
+        }());
       }
 
       if (tasks.isNotEmpty) {
@@ -490,38 +914,274 @@ class TrackerProvider extends ChangeNotifier {
     }
   }
 
-  Future<TrackerSearchResult?> _resolveSecondaryAutoTrackMatch(
-    TrackerServiceId service,
+  /// Resolves English <-> Romaji title aliases and cross-tracker IDs (`idMal`,
+  /// `anilistId`) from L1 caches first, then via AniList public search when
+  /// [allowRemote] is true. Never throws.
+  Future<TitleAliasLookup?> _resolveTitleBridge(
     String title, {
+    String? bookmarkKey,
     String? sourceId,
     String? sourceKey,
+    bool allowRemote = true,
   }) async {
-    // Fast path for MAL when local AniList metadata already carries idMal.
-    final cachedMeta = (sourceId != null &&
-            sourceId.isNotEmpty &&
-            sourceKey != null &&
-            sourceKey.isNotEmpty)
-        ? MangaMetadataService.instance.getCached(sourceId, sourceKey)
-        : null;
-    if (service == TrackerServiceId.mal &&
-        cachedMeta?.malId != null &&
-        cachedMeta!.malId! > 0) {
-      return TrackerSearchResult(
-        service: TrackerServiceId.mal,
-        remoteId: cachedMeta.malId!,
-        title: cachedMeta.displayTitle().isNotEmpty
-            ? cachedMeta.displayTitle()
-            : title,
-        coverUrl: cachedMeta.coverUrl,
-        totalChapters: cachedMeta.totalChapters,
-      );
-    }
+    final trimmed = title.trim();
+    if (trimmed.isEmpty) return null;
 
-    final rawCandidates = await _candidateQueriesForAutoTrack(
-      title,
+    // 1. 0ms synchronous L1 cache peek (works even when AniList display
+    //    enrichment is disabled).
+    final normKey = normalizeMangaTitle(trimmed);
+    final memHit = normKey.isEmpty ? null : _titleBridgeCache[normKey];
+    if (memHit != null && !memHit.isEmpty) return memHit;
+
+    final cached = MangaMetadataService.instance.getCachedTitleBridge(
+      title: trimmed,
       sourceId: sourceId,
       sourceKey: sourceKey,
     );
+    if (cached != null && !cached.isEmpty) {
+      if (normKey.isNotEmpty) _titleBridgeCache[normKey] = cached;
+      return cached;
+    }
+
+    // 2. If already linked to AniList on this bookmark, check `al:<id>` cache.
+    if (bookmarkKey != null && bookmarkKey.isNotEmpty) {
+      final alMapping = _mappingsByKey[bookmarkKey];
+      if (alMapping != null && alMapping.trackerMangaId > 0) {
+        final byAlId = MangaMetadataService.instance.getCachedTitleBridge(
+          title: alMapping.titleSnapshot.isNotEmpty
+              ? alMapping.titleSnapshot
+              : trimmed,
+          sourceId: 'al',
+          sourceKey: '${alMapping.trackerMangaId}',
+        );
+        if (byAlId != null && !byAlId.isEmpty) return byAlId;
+      }
+    }
+
+    if (!allowRemote) return null;
+
+    // 3. MangaMetadataService alias resolver (respects test overrides).
+    try {
+      final viaMeta = await MangaMetadataService.instance.resolveTitleAliases(
+        trimmed,
+        sourceId: sourceId,
+        sourceKey: sourceKey,
+      );
+      if (viaMeta != null && !viaMeta.isEmpty) return viaMeta;
+    } catch (_) {}
+
+    // 4. Direct AniList search via this provider's `_api` (gives `idMal` +
+    //    Romaji + English + synonyms even if `MangaMetadataService` uses a
+    //    different client instance or is disabled).
+    if (!_canUseAniListBridge) return null;
+    final cleaned = stripEditionTags(trimmed);
+    final query = foldTypographicPunctuation(
+      cleaned.isNotEmpty ? cleaned : trimmed,
+    ).trim();
+    if (query.isEmpty) return null;
+
+    final targetCluster = TitleCluster([
+      trimmed,
+      if (cleaned.isNotEmpty) cleaned,
+      ?subtitlePrefixOf(query),
+    ]);
+
+    try {
+      final richHits = await _api.searchMediaRich(query: query, priority: true);
+      final eligibleRich = [
+        for (final m in richHits)
+          if (m.format.trim().toLowerCase() != 'novel') m,
+      ];
+      UnifiedMangaMetadata? bestRich;
+      var bestRichScore = 0.0;
+      for (final m in eligibleRich) {
+        final cluster = TitleCluster([
+          m.titleEnglish,
+          m.titleRomaji,
+          m.titleUserPreferred,
+          m.titleNative,
+          ...m.synonyms,
+        ]);
+        if (cluster.normalizedMatches(targetCluster)) {
+          bestRich = m;
+          bestRichScore = 1.0;
+          break;
+        }
+        final score = cluster.fuzzyScoreAgainst(targetCluster);
+        if (score > bestRichScore) {
+          bestRichScore = score;
+          bestRich = m;
+        }
+      }
+      if (bestRich != null && bestRichScore >= 0.78) {
+        final lookup = TitleAliasLookup(
+          anilistId: bestRich.id > 0 ? bestRich.id : null,
+          malId: bestRich.malId,
+          titleEnglish: bestRich.titleEnglish,
+          titleRomaji: bestRich.titleRomaji,
+          titleUserPreferred: bestRich.titleUserPreferred,
+          synonyms: bestRich.synonyms,
+          coverUrl: bestRich.coverUrl,
+          totalChapters: bestRich.totalChapters,
+        );
+        if (normKey.isNotEmpty) _titleBridgeCache[normKey] = lookup;
+        return lookup;
+      }
+    } catch (_) {}
+
+    // Fallback to compact AniList search (also carries idMal + romaji/english).
+    try {
+      final token = await _tokens.readAniListToken() ?? '';
+      final hits = await _api.searchMedia(
+        accessToken: token,
+        query: query,
+        priority: true,
+      );
+      AniListMedia? best;
+      var bestScore = 0.0;
+      for (final m in hits) {
+        final cluster = TitleCluster(m.searchableTitles);
+        if (cluster.normalizedMatches(targetCluster)) {
+          best = m;
+          bestScore = 1.0;
+          break;
+        }
+        final score = cluster.fuzzyScoreAgainst(targetCluster);
+        if (score > bestScore) {
+          bestScore = score;
+          best = m;
+        }
+      }
+      if (best != null && bestScore >= 0.78) {
+        final lookup = TitleAliasLookup(
+          anilistId: best.id > 0 ? best.id : null,
+          malId: best.malId,
+          titleEnglish: best.titleEnglish,
+          titleRomaji: best.titleRomaji,
+          titleUserPreferred: best.titleUserPreferred,
+          synonyms: best.synonyms,
+          coverUrl: best.coverUrl,
+          totalChapters: best.totalChapters,
+        );
+        if (normKey.isNotEmpty) _titleBridgeCache[normKey] = lookup;
+        return lookup;
+      }
+    } catch (_) {}
+
+    return null;
+  }
+
+  static bool _hasStrongSearchHit(
+    Iterable<TrackerSearchResult> hits,
+    Iterable<String> queryVariants,
+  ) {
+    final target = TitleCluster(queryVariants);
+    if (target.isEmpty) return false;
+    for (final hit in hits) {
+      final cluster = TitleCluster([hit.title, ...hit.altTitles]);
+      if (cluster.normalizedMatches(target)) return true;
+      if (cluster.fuzzyScoreAgainst(target) >= 0.85) return true;
+    }
+    return false;
+  }
+
+  static List<TrackerSearchResult> _rankSearchHits(
+    Iterable<TrackerSearchResult> hits,
+    Iterable<String> queryVariants, {
+    int? preferredRemoteId,
+  }) {
+    final list = hits.toList(growable: false);
+    if (list.length <= 1) return list;
+    final target = TitleCluster(queryVariants);
+    if (target.isEmpty && preferredRemoteId == null) return list;
+
+    final indexed = <(int, TrackerSearchResult, double)>[];
+    for (var i = 0; i < list.length; i++) {
+      final hit = list[i];
+      double score;
+      if (preferredRemoteId != null && hit.remoteId == preferredRemoteId) {
+        score = 2.0;
+      } else {
+        final cluster = TitleCluster([hit.title, ...hit.altTitles]);
+        score = cluster.normalizedMatches(target)
+            ? 1.0
+            : cluster.fuzzyScoreAgainst(target);
+      }
+      indexed.add((i, hit, score));
+    }
+    indexed.sort((a, b) {
+      final cmp = b.$3.compareTo(a.$3);
+      return cmp != 0 ? cmp : a.$1.compareTo(b.$1);
+    });
+    return [for (final item in indexed) item.$2];
+  }
+
+  Future<TrackerSearchResult?> _resolveSecondaryAutoTrackMatch(
+    TrackerServiceId service,
+    String title, {
+    String? bookmarkKey,
+    String? sourceId,
+    String? sourceKey,
+    int malId = 0,
+    bool rethrowTransientError = false,
+  }) async {
+    // Fast path 1: explicit bookmark MAL ID.
+    if (service == TrackerServiceId.mal && malId > 0) {
+      return TrackerSearchResult(
+        service: TrackerServiceId.mal,
+        remoteId: malId,
+        title: title,
+      );
+    }
+
+    // Fast path 2: cached local metadata / title bridge (`idMal` + Romaji).
+    var bridge = await _resolveTitleBridge(
+      title,
+      bookmarkKey: bookmarkKey,
+      sourceId: sourceId,
+      sourceKey: sourceKey,
+      allowRemote: false,
+    );
+    if (service == TrackerServiceId.mal &&
+        bridge?.malId != null &&
+        bridge!.malId! > 0) {
+      return TrackerSearchResult(
+        service: TrackerServiceId.mal,
+        remoteId: bridge.malId!,
+        title: bridge.titleRomaji.isNotEmpty
+            ? bridge.titleRomaji
+            : (bridge.titleEnglish.isNotEmpty ? bridge.titleEnglish : title),
+        altTitles: bridge.allTitles,
+        coverUrl: bridge.coverUrl,
+        totalChapters: bridge.totalChapters,
+      );
+    }
+
+    // If no local bridge yet, resolve English <-> Romaji (and idMal) BEFORE
+    // running narrow MAL text queries so English titles resolve directly to
+    // their Romaji MAL entry.
+    bridge ??= await _resolveTitleBridge(
+      title,
+      bookmarkKey: bookmarkKey,
+      sourceId: sourceId,
+      sourceKey: sourceKey,
+      allowRemote: true,
+    );
+    if (service == TrackerServiceId.mal &&
+        bridge?.malId != null &&
+        bridge!.malId! > 0) {
+      return TrackerSearchResult(
+        service: TrackerServiceId.mal,
+        remoteId: bridge.malId!,
+        title: bridge.titleRomaji.isNotEmpty
+            ? bridge.titleRomaji
+            : (bridge.titleEnglish.isNotEmpty ? bridge.titleEnglish : title),
+        altTitles: bridge.allTitles,
+        coverUrl: bridge.coverUrl,
+        totalChapters: bridge.totalChapters,
+      );
+    }
+
     final candidates = <String>[];
     final seenNorm = <String>{};
     void addCandidate(String? raw) {
@@ -533,59 +1193,177 @@ class TrackerProvider extends ChangeNotifier {
       candidates.add(trimmed);
     }
 
-    addCandidate(stripEditionTags(title));
-    for (final c in rawCandidates) {
-      addCandidate(stripEditionTags(c));
-      addCandidate(c);
-    }
-    if (cachedMeta != null) {
-      addCandidate(cachedMeta.titleEnglish);
-      addCandidate(cachedMeta.titleRomaji);
-      addCandidate(cachedMeta.titleUserPreferred);
-      for (final syn in cachedMeta.synonyms) {
+    // Prioritize clean title + Romaji/English bridge BEFORE shortened queries
+    // so Romaji is never pushed past the query cap!
+    final cleanedTitle = stripEditionTags(title);
+    addCandidate(cleanedTitle);
+    if (bridge != null) {
+      if (service == TrackerServiceId.mal) {
+        addCandidate(bridge.titleRomaji);
+        addCandidate(bridge.titleEnglish);
+        addCandidate(bridge.titleUserPreferred);
+      } else {
+        addCandidate(bridge.titleEnglish);
+        addCandidate(bridge.titleRomaji);
+        addCandidate(bridge.titleUserPreferred);
+      }
+      for (final syn in bridge.synonyms) {
         addCandidate(syn);
       }
     }
-    addCandidate(subtitlePrefixOf(stripEditionTags(title)));
+    addCandidate(title);
+    addCandidate(subtitlePrefixOf(cleanedTitle));
+    if (bridge != null) {
+      addCandidate(subtitlePrefixOf(bridge.titleRomaji));
+      addCandidate(subtitlePrefixOf(bridge.titleEnglish));
+    }
+    for (final s in shortenedSearchQueries(cleanedTitle.isNotEmpty ? cleanedTitle : title)) {
+      addCandidate(s);
+    }
+
     if (candidates.isEmpty) return null;
 
-    final target = TitleCluster(candidates);
-    try {
-      TrackerSearchResult? bestOverall;
-      var bestOverallScore = 0.0;
-      var runnerUpScore = 0.0;
-      for (final query in candidates.take(4)) {
-        final folded = foldTypographicPunctuation(query);
-        if (folded.trim().isEmpty) continue;
-        final results = await searchTrackerManga(service, folded);
+    var target = TitleCluster(candidates);
+    TrackerSearchResult? bestOverall;
+    var bestOverallScore = 0.0;
+    var runnerUpScore = 0.0;
+    Object? lastTransientError;
+    var anyCallSucceeded = false;
+
+    Future<TrackerSearchResult?> searchPass(Iterable<String> queries) async {
+      for (final query in queries) {
+        final folded = foldTypographicPunctuation(query).trim();
+        if (folded.isEmpty) continue;
+        final List<TrackerSearchResult> results;
+        try {
+          results = await searchTrackerManga(
+            service,
+            folded,
+            bookmarkKey: bookmarkKey,
+            sourceId: sourceId,
+            sourceKey: sourceKey,
+            useCrossLanguageBridge: false,
+          );
+          anyCallSucceeded = true;
+        } on MalTrackerApiException catch (e) {
+          if (_isTransientStatus(e.statusCode)) lastTransientError = e;
+          continue;
+        } on KitsuTrackerApiException catch (e) {
+          if (_isTransientStatus(e.statusCode)) lastTransientError = e;
+          continue;
+        } on MangaUpdatesTrackerApiException catch (e) {
+          if (_isTransientStatus(e.statusCode)) lastTransientError = e;
+          continue;
+        } catch (e) {
+          if (e is TimeoutException || e is IOException) {
+            lastTransientError = e;
+          }
+          continue;
+        }
         if (results.isEmpty) continue;
         for (final hit in results) {
           final cluster = TitleCluster([hit.title, ...hit.altTitles]);
           if (cluster.normalizedMatches(target)) return hit;
           final score = cluster.fuzzyScoreAgainst(target);
+          final currentBest = bestOverall;
           if (score > bestOverallScore) {
-            if (bestOverall != null && bestOverall.remoteId != hit.remoteId) {
+            if (currentBest != null && currentBest.remoteId != hit.remoteId) {
               runnerUpScore = bestOverallScore;
             }
             bestOverallScore = score;
             bestOverall = hit;
-          } else if (bestOverall != null &&
-              bestOverall.remoteId != hit.remoteId &&
+          } else if (currentBest != null &&
+              currentBest.remoteId != hit.remoteId &&
               score > runnerUpScore) {
             runnerUpScore = score;
           }
         }
         if (bestOverallScore >= 0.88) break;
       }
-      if (bestOverall == null) return null;
-      if (bestOverallScore >= 0.85) return bestOverall;
-      if (bestOverallScore >= 0.80 && bestOverallScore - runnerUpScore >= 0.05) {
-        return bestOverall;
-      }
-      return null;
-    } catch (_) {
       return null;
     }
+
+    final directExact = await searchPass(candidates.take(5));
+    if (directExact != null) return directExact;
+
+    // Fallback for MAL: Jikan v4 matches English & synonym titles that MAL v2
+    // search misses when AniList also lacked an idMal mapping.
+    if (service == TrackerServiceId.mal &&
+        bestOverallScore < 0.85 &&
+        _canUseJikanBridge) {
+      try {
+        final jikanHits = await _jikanApi.searchManga(
+          query: cleanedTitle.isNotEmpty ? cleanedTitle : title,
+        );
+        if (jikanHits.isNotEmpty) {
+          anyCallSucceeded = true;
+          for (final hit in jikanHits) {
+            final cluster = TitleCluster([hit.title, ...hit.altTitles]);
+            if (cluster.normalizedMatches(target)) return hit;
+            final score = cluster.fuzzyScoreAgainst(target);
+            final currentBest = bestOverall;
+            if (score > bestOverallScore) {
+              if (currentBest != null && currentBest.remoteId != hit.remoteId) {
+                runnerUpScore = bestOverallScore;
+              }
+              bestOverallScore = score;
+              bestOverall = hit;
+            } else if (currentBest != null &&
+                currentBest.remoteId != hit.remoteId &&
+                score > runnerUpScore) {
+              runnerUpScore = score;
+            }
+          }
+        }
+      } catch (_) {}
+    }
+
+    // Last-resort fallback: fetch source.details() ONLY if direct + bridged
+    // lookups didn't find a strong match (avoids stalling every save by 2-6s).
+    if (bestOverallScore < 0.85 &&
+        sourceId != null &&
+        sourceId.isNotEmpty &&
+        sourceKey != null &&
+        sourceKey.isNotEmpty) {
+      final extraQueries = <String>[];
+      try {
+        final source = _catalog?.sourceFor(sourceId);
+        if (source != null) {
+          final enriched = await source
+              .details(SourceEntry(
+                sourceId: sourceId,
+                key: sourceKey,
+                title: title,
+                coverUrl: '',
+              ))
+              .timeout(const Duration(seconds: 4));
+          for (final alt in enriched.altTitles) {
+            final before = candidates.length;
+            addCandidate(stripEditionTags(alt));
+            addCandidate(alt);
+            if (candidates.length > before) {
+              extraQueries.addAll(candidates.sublist(before));
+            }
+          }
+        }
+      } catch (_) {}
+      if (extraQueries.isNotEmpty) {
+        target = TitleCluster(candidates);
+        final altExact = await searchPass(extraQueries.take(2));
+        if (altExact != null) return altExact;
+      }
+    }
+
+    if (bestOverall != null &&
+        (bestOverallScore >= 0.85 ||
+            (bestOverallScore >= 0.80 &&
+                bestOverallScore - runnerUpScore >= 0.05))) {
+      return bestOverall;
+    }
+    if (!anyCallSucceeded && lastTransientError != null && rethrowTransientError) {
+      throw lastTransientError!;
+    }
+    return null;
   }
 
   Future<bool> _hasMapping(String bookmarkKey) async {
@@ -615,12 +1393,16 @@ class TrackerProvider extends ChangeNotifier {
         final mappings = await _repository.fetchMappings(uid, service.id);
         _absorbMappingsFor(service, mappings, notify: false);
       }
+      await _loadQueuedAutoTrack();
       notifyListeners();
       if (isConnected) {
         unawaited(_sync.flushOutbox(uid: uid).catchError((_) {}));
       }
       if (_secondaryServices.any(isConnectedTo)) {
         unawaited(flushSecondaryOutbox().catchError((_) {}));
+      }
+      if (_queuedOfflineAutoTrack.isNotEmpty) {
+        unawaited(flushPendingAutoTrack().catchError((_) {}));
       }
     } catch (_) {/* offline: watchers will fill in */}
   }
@@ -697,6 +1479,10 @@ class TrackerProvider extends ChangeNotifier {
     _lastReports.clear();
     _serviceErrors.clear();
     _syncingServices.clear();
+    _pendingAutoTrack.clear();
+    _queuedOfflineAutoTrack.clear();
+    _pendingSyncMappings.clear();
+    _titleBridgeCache.clear();
     lastError = null;
     for (final map in _mappingsByTracker.values) {
       map.clear();
@@ -918,6 +1704,17 @@ class TrackerProvider extends ChangeNotifier {
     _lastReports.remove(service);
     _serviceErrors.remove(service);
     _positionAttempts.removeWhere((k) => k.startsWith('${service.id}:'));
+    _pendingSyncMappings.removeWhere((k) => k.startsWith('${service.id}:'));
+    for (final set in _pendingAutoTrack.values) {
+      set.remove(service);
+    }
+    _pendingAutoTrack.removeWhere((_, v) => v.isEmpty);
+    var queuedChanged = false;
+    for (final set in _queuedOfflineAutoTrack.values) {
+      if (set.remove(service)) queuedChanged = true;
+    }
+    _queuedOfflineAutoTrack.removeWhere((_, v) => v.isEmpty);
+    if (queuedChanged) unawaited(_persistQueuedAutoTrack());
     try {
       await _repository.deleteAccount(uid, service.id);
     } catch (_) {}
@@ -985,6 +1782,9 @@ class TrackerProvider extends ChangeNotifier {
             maxItems: 10,
           )
           .catchError((_) {});
+      if (_queuedOfflineAutoTrack.isNotEmpty) {
+        await flushPendingAutoTrack().catchError((_) {});
+      }
       final previousAvatarUrl = _account?.avatarUrl ?? '';
       final report = await _sync.pullAndReconcile(
         uid: uid,
@@ -1051,6 +1851,9 @@ class TrackerProvider extends ChangeNotifier {
     notifyListeners();
     try {
       await flushSecondaryOutbox().catchError((_) {});
+      if (_queuedOfflineAutoTrack.isNotEmpty) {
+        await flushPendingAutoTrack().catchError((_) {});
+      }
       final entries = await _fetchSecondaryLibrary(service);
       if (entries == null) {
         // Token wrapper already transitioned the account to reconnectNeeded.
@@ -1494,8 +2297,12 @@ class TrackerProvider extends ChangeNotifier {
 
   Future<List<TrackerSearchResult>> searchTrackerManga(
     TrackerServiceId service,
-    String query,
-  ) async {
+    String query, {
+    String? bookmarkKey,
+    String? sourceId,
+    String? sourceKey,
+    bool useCrossLanguageBridge = true,
+  }) async {
     final clean = query.trim();
     if (clean.isEmpty) return const [];
     switch (service) {
@@ -1516,25 +2323,369 @@ class TrackerProvider extends ChangeNotifier {
             ),
         ];
       case TrackerServiceId.mal:
-        final hits = await _withMalToken(
-          (token) => _malApi.searchManga(accessToken: token, query: clean),
+        return _searchMalWithRomajiBridge(
+          clean,
+          bookmarkKey: bookmarkKey,
+          sourceId: sourceId,
+          sourceKey: sourceKey,
+          useCrossLanguageBridge: useCrossLanguageBridge,
         );
-        return hits ?? const [];
       case TrackerServiceId.kitsu:
-        return _kitsuApi.searchManga(query: clean);
+        final hits = await _kitsuApi.searchManga(query: clean);
+        if (!useCrossLanguageBridge) return hits;
+        return _enrichSecondarySearchWithBridge(
+          service: TrackerServiceId.kitsu,
+          query: clean,
+          initialHits: hits,
+          searchFn: (q) => _kitsuApi.searchManga(query: q),
+          bookmarkKey: bookmarkKey,
+          sourceId: sourceId,
+          sourceKey: sourceKey,
+        );
       case TrackerServiceId.mangaupdates:
-        return _muApi.searchManga(query: clean);
+        final hits = await _muApi.searchManga(query: clean);
+        if (!useCrossLanguageBridge) return hits;
+        return _enrichSecondarySearchWithBridge(
+          service: TrackerServiceId.mangaupdates,
+          query: clean,
+          initialHits: hits,
+          searchFn: (q) => _muApi.searchManga(query: q),
+          bookmarkKey: bookmarkKey,
+          sourceId: sourceId,
+          sourceKey: sourceKey,
+        );
     }
+  }
+
+  /// Searches MAL API v2 and automatically bridges English <-> Romaji titles
+  /// (via cached metadata, AniList `idMal`/Romaji cross-walk, subtitle prefix,
+  /// and Jikan v4 fallback) whenever direct MAL text search returns empty or
+  /// weak hits.
+  Future<List<TrackerSearchResult>> _searchMalWithRomajiBridge(
+    String clean, {
+    String? bookmarkKey,
+    String? sourceId,
+    String? sourceKey,
+    bool useCrossLanguageBridge = true,
+  }) async {
+    final stripped = stripEditionTags(clean);
+    final effectiveQuery = stripped.isNotEmpty ? stripped : clean;
+    final byId = <int, TrackerSearchResult>{};
+    final triedQueries = <String>{};
+
+    void absorb(Iterable<TrackerSearchResult> list) {
+      for (final hit in list) {
+        final existing = byId[hit.remoteId];
+        if (existing == null) {
+          byId[hit.remoteId] = hit;
+        } else if (hit.altTitles.isNotEmpty) {
+          final mergedAlts = <String>{
+            ...existing.altTitles,
+            ...hit.altTitles,
+          }.toList(growable: false);
+          byId[hit.remoteId] = TrackerSearchResult(
+            service: existing.service,
+            remoteId: existing.remoteId,
+            title: existing.title,
+            altTitles: mergedAlts,
+            coverUrl:
+                existing.coverUrl.isNotEmpty ? existing.coverUrl : hit.coverUrl,
+            totalChapters: existing.totalChapters ?? hit.totalChapters,
+            mediaType: existing.mediaType ?? hit.mediaType,
+            status: existing.status ?? hit.status,
+          );
+        }
+      }
+    }
+
+    Future<void> runMalQuery(String q) async {
+      final sanitized = MalTrackerApiClient.sanitizeSearchQuery(q);
+      if (sanitized.length < 3) return;
+      if (!triedQueries.add(sanitized.toLowerCase())) return;
+      final hits = await _withMalToken(
+        (token) => _malApi.searchManga(accessToken: token, query: sanitized),
+      );
+      if (hits != null && hits.isNotEmpty) {
+        absorb(hits);
+      }
+    }
+
+    // 1. Primary MAL v2 query (edition-stripped first if caller passed raw tags).
+    await runMalQuery(effectiveQuery);
+    if (effectiveQuery != clean && byId.isEmpty) {
+      await runMalQuery(clean);
+    }
+
+    if (!useCrossLanguageBridge) {
+      return byId.values.toList(growable: false);
+    }
+
+    final targetVariants = <String>[
+      clean,
+      if (effectiveQuery != clean) effectiveQuery,
+    ];
+
+    final row = (bookmarkKey != null && bookmarkKey.isNotEmpty)
+        ? _bookmarks?.progressFor(bookmarkKey)
+        : null;
+    final effSourceId = sourceId ?? row?.sourceId;
+    final effSourceKey = sourceKey ?? row?.sourceKey;
+    final queryMatchesRow = row == null ||
+        TitleCluster([row.title]).normalizedMatches(TitleCluster([clean])) ||
+        TitleCluster([row.title]).fuzzyScoreAgainst(TitleCluster([clean])) >=
+            0.75;
+
+    // 2. Always peek 0ms cached bridge so Romaji/English alt titles help
+    //    detect whether MAL v2 already returned the right comic.
+    var bridge = await _resolveTitleBridge(
+      effectiveQuery,
+      bookmarkKey: queryMatchesRow ? bookmarkKey : null,
+      sourceId: queryMatchesRow ? effSourceId : null,
+      sourceKey: queryMatchesRow ? effSourceKey : null,
+      allowRemote: false,
+    );
+    if (bridge != null) {
+      targetVariants.addAll(bridge.allTitles);
+    }
+
+    int? preferredMalId;
+    if (queryMatchesRow && row != null && row.malId > 0) {
+      preferredMalId = row.malId;
+    } else if (bridge?.malId != null && bridge!.malId! > 0) {
+      preferredMalId = bridge.malId;
+    }
+
+    final hasStrong = _hasStrongSearchHit(byId.values, targetVariants);
+    if (!hasStrong) {
+      // 3. Resolve cross-language English <-> Romaji bridge via AniList.
+      bridge ??= await _resolveTitleBridge(
+        effectiveQuery,
+        bookmarkKey: queryMatchesRow ? bookmarkKey : null,
+        sourceId: queryMatchesRow ? effSourceId : null,
+        sourceKey: queryMatchesRow ? effSourceKey : null,
+        allowRemote: true,
+      );
+      if (bridge != null) {
+        targetVariants.addAll(bridge.allTitles);
+        if (preferredMalId == null &&
+            bridge.malId != null &&
+            bridge.malId! > 0) {
+          preferredMalId = bridge.malId;
+        }
+      }
+
+      // 4. Direct MAL ID lookup when bridge/bookmark gave an exact idMal.
+      if (preferredMalId != null &&
+          preferredMalId > 0 &&
+          !byId.containsKey(preferredMalId)) {
+        try {
+          final exactHit = await _withMalToken(
+            (token) => _malApi.fetchMangaById(
+              accessToken: token,
+              mangaId: preferredMalId!,
+            ),
+          );
+          if (exactHit != null) {
+            final extraAlts = <String>[
+              ...exactHit.altTitles,
+              if (bridge != null)
+                for (final t in bridge.allTitles)
+                  if (t.toLowerCase() != exactHit.title.toLowerCase() &&
+                      !exactHit.altTitles
+                          .any((a) => a.toLowerCase() == t.toLowerCase()))
+                    t,
+            ];
+            absorb([
+              TrackerSearchResult(
+                service: TrackerServiceId.mal,
+                remoteId: exactHit.remoteId,
+                title: exactHit.title,
+                altTitles: extraAlts,
+                coverUrl: exactHit.coverUrl.isNotEmpty
+                    ? exactHit.coverUrl
+                    : (bridge?.coverUrl ?? ''),
+                totalChapters:
+                    exactHit.totalChapters ?? bridge?.totalChapters,
+                mediaType: exactHit.mediaType,
+                status: exactHit.status,
+              ),
+            ]);
+          } else if (bridge != null && bridge.allTitles.isNotEmpty) {
+            final primary = bridge.titleRomaji.isNotEmpty
+                ? bridge.titleRomaji
+                : bridge.allTitles.first;
+            absorb([
+              TrackerSearchResult(
+                service: TrackerServiceId.mal,
+                remoteId: preferredMalId,
+                title: primary,
+                altTitles: bridge.allTitles
+                    .where((t) => t.toLowerCase() != primary.toLowerCase())
+                    .toList(growable: false),
+                coverUrl: bridge.coverUrl,
+                totalChapters: bridge.totalChapters,
+              ),
+            ]);
+          }
+        } catch (_) {}
+      }
+
+      // 5. Search MAL v2 with Romaji / alternate official titles (Romaji
+      //    first since MAL indexes canonical entries in Romaji).
+      if (bridge != null && !_hasStrongSearchHit(byId.values, targetVariants)) {
+        final altQueries = <String>[
+          if (bridge.titleRomaji.trim().isNotEmpty) bridge.titleRomaji.trim(),
+          if (bridge.titleUserPreferred.trim().isNotEmpty)
+            bridge.titleUserPreferred.trim(),
+          if (bridge.titleEnglish.trim().isNotEmpty) bridge.titleEnglish.trim(),
+        ];
+        var ran = 0;
+        for (final alt in altQueries) {
+          if (ran >= 2) break;
+          final sanitized = MalTrackerApiClient.sanitizeSearchQuery(alt);
+          if (sanitized.length < 3 ||
+              triedQueries.contains(sanitized.toLowerCase())) {
+            continue;
+          }
+          await runMalQuery(sanitized);
+          ran++;
+          if (_hasStrongSearchHit(byId.values, targetVariants)) break;
+        }
+      }
+
+      // 6. Subtitle-stripped fallback (e.g. "Frieren: Beyond Journey's End" -> "Frieren").
+      if (!_hasStrongSearchHit(byId.values, targetVariants)) {
+        final prefix = subtitlePrefixOf(effectiveQuery);
+        if (prefix != null) {
+          await runMalQuery(prefix);
+        }
+      }
+
+      // 7. Jikan v4 fallback when MAL v2 still returned empty or weak hits.
+      if (!_hasStrongSearchHit(byId.values, targetVariants) &&
+          _canUseJikanBridge) {
+        try {
+          final jikanHits = await _jikanApi.searchManga(query: effectiveQuery);
+          absorb(jikanHits);
+          if (byId.isEmpty &&
+              bridge != null &&
+              bridge.titleRomaji.trim().isNotEmpty) {
+            final romajiHits =
+                await _jikanApi.searchManga(query: bridge.titleRomaji.trim());
+            absorb(romajiHits);
+          }
+        } catch (_) {}
+      }
+    }
+
+    // Attach bridged English & alternate titles onto matching Romaji results so
+    // the Tracking sheet shows a recognizable English subtitle and bulk sync
+    // matches synonyms/English titles cleanly.
+    if (bridge != null && bridge.allTitles.isNotEmpty) {
+      final preferredOrder = <String>[
+        if (bridge.titleEnglish.trim().isNotEmpty) bridge.titleEnglish.trim(),
+        for (final t in bridge.allTitles)
+          if (t.trim().isNotEmpty &&
+              t.trim().toLowerCase() !=
+                  bridge.titleEnglish.trim().toLowerCase())
+            t.trim(),
+      ];
+      final bridgeCluster = TitleCluster(bridge.allTitles);
+      for (final entry in byId.entries.toList()) {
+        final hit = entry.value;
+        final isSame = (preferredMalId != null && hit.remoteId == preferredMalId) ||
+            TitleCluster([hit.title, ...hit.altTitles])
+                .normalizedMatches(bridgeCluster);
+        if (!isSame) continue;
+        final additions = <String>[
+          for (final t in preferredOrder)
+            if (t.toLowerCase() != hit.title.toLowerCase() &&
+                !hit.altTitles.any((a) => a.toLowerCase() == t.toLowerCase()))
+              t,
+        ];
+        if (additions.isNotEmpty) {
+          byId[entry.key] = TrackerSearchResult(
+            service: hit.service,
+            remoteId: hit.remoteId,
+            title: hit.title,
+            altTitles: [...additions, ...hit.altTitles],
+            coverUrl: hit.coverUrl,
+            totalChapters: hit.totalChapters,
+            mediaType: hit.mediaType,
+            status: hit.status,
+          );
+        }
+      }
+    }
+
+    return _rankSearchHits(
+      byId.values,
+      targetVariants,
+      preferredRemoteId: preferredMalId,
+    );
+  }
+
+  Future<List<TrackerSearchResult>> _enrichSecondarySearchWithBridge({
+    required TrackerServiceId service,
+    required String query,
+    required List<TrackerSearchResult> initialHits,
+    required Future<List<TrackerSearchResult>> Function(String q) searchFn,
+    String? bookmarkKey,
+    String? sourceId,
+    String? sourceKey,
+  }) async {
+    final stripped = stripEditionTags(query);
+    final variants = <String>[query, if (stripped != query) stripped];
+    if (_hasStrongSearchHit(initialHits, variants)) return initialHits;
+
+    final bridge = await _resolveTitleBridge(
+      stripped.isNotEmpty ? stripped : query,
+      bookmarkKey: bookmarkKey,
+      sourceId: sourceId,
+      sourceKey: sourceKey,
+      allowRemote: true,
+    );
+    if (bridge == null) return initialHits;
+    variants.addAll(bridge.allTitles);
+    if (_hasStrongSearchHit(initialHits, variants)) {
+      return _rankSearchHits(initialHits, variants);
+    }
+
+    final byId = <int, TrackerSearchResult>{
+      for (final h in initialHits) h.remoteId: h,
+    };
+    final tried = <String>{query.toLowerCase()};
+    for (final alt in [
+      bridge.titleRomaji,
+      bridge.titleEnglish,
+      bridge.titleUserPreferred,
+    ]) {
+      final cleanAlt = alt.trim();
+      if (cleanAlt.isEmpty || !tried.add(cleanAlt.toLowerCase())) continue;
+      try {
+        final extra = await searchFn(cleanAlt);
+        for (final h in extra) {
+          byId.putIfAbsent(h.remoteId, () => h);
+        }
+        if (_hasStrongSearchHit(byId.values, variants)) break;
+      } catch (_) {}
+    }
+    return _rankSearchHits(byId.values, variants);
   }
 
   /// Links [service] manga [target] to local [bookmarkKey] so future reading,
   /// status, and rating updates fan out to [service] alongside other trackers.
+  ///
+  /// Commits and notifies the local mapping **immediately** (optimistic "show
+  /// now") before running remote reconciliation and remote upsert ("sync
+  /// later"), so UI pills and tracking cards appear with zero network stall.
   Future<TrackerMangaMapping?> bindTrackerToBookmark({
     required TrackerServiceId service,
     required String bookmarkKey,
     required TrackerSearchResult target,
     AniListMediaListEntry? prefetchedRemote,
     bool skipRemoteRead = false,
+    bool awaitRemotePush = true,
   }) async {
     final row = _bookmarks?.progressFor(bookmarkKey);
     final localStatus = trackerStatusFromLocalName(row?.status) ??
@@ -1563,76 +2714,18 @@ class TrackerProvider extends ChangeNotifier {
       } else if (service == TrackerServiceId.mangaupdates) {
         remoteEntryId = 'exists';
       }
-    } else if (!skipRemoteRead && isConnectedTo(service)) {
-      try {
-        switch (service) {
-          case TrackerServiceId.mal:
-            final existing = await _withMalToken(
-              (t) => _malApi.fetchMangaEntry(
-                accessToken: t,
-                mangaId: target.remoteId,
-              ),
-            );
-            if (existing != null) {
-              if (existing.progress > progress) progress = existing.progress;
-              if (score100 <= 0 && existing.score100 > 0) {
-                score100 = existing.score100;
-              }
-              if (existing.status != null && row?.status.isEmpty == true) {
-                status = existing.status!;
-              }
-            }
-          case TrackerServiceId.kitsu:
-            final uidInt = _accounts[TrackerServiceId.kitsu]?.trackerUserId ?? 0;
-            if (uidInt <= 0) break;
-            final existing = await _withKitsuToken(
-              (t) => _kitsuApi.fetchLibraryEntry(
-                accessToken: t,
-                userId: '$uidInt',
-                mangaId: target.remoteId,
-              ),
-            );
-            if (existing != null) {
-              remoteEntryId = existing.entryId;
-              if (existing.progress > progress) progress = existing.progress;
-              if (score100 <= 0 && existing.score100 > 0) {
-                score100 = existing.score100;
-              }
-              if (existing.status != null && row?.status.isEmpty == true) {
-                status = existing.status!;
-              }
-            }
-          case TrackerServiceId.mangaupdates:
-            final existing = await _withMuToken(
-              (t) => _muApi.fetchSeriesListEntry(
-                sessionToken: t,
-                seriesId: target.remoteId,
-              ),
-            );
-            if (existing != null) {
-              remoteEntryId = 'exists';
-              if (existing.progress > progress) progress = existing.progress;
-              if (row?.status.isEmpty == true) {
-                status = existing.status;
-              }
-            }
-          case TrackerServiceId.anilist:
-            break;
-        }
-      } catch (_) {
-        // Proceed with local binding even if initial remote read hiccups.
-      }
     }
 
     final startDate = _defaultStartDate();
-    final mapping = TrackerMangaMapping(
+    var mapping = TrackerMangaMapping(
       tracker: service.id,
       trackerMangaId: target.remoteId,
       bookmarkKey: bookmarkKey,
       sourceId: row?.sourceId ?? '',
       sourceKey: row?.sourceKey ?? '',
       titleSnapshot: target.title,
-      coverUrl: target.coverUrl.isNotEmpty ? target.coverUrl : (row?.coverUrl ?? ''),
+      coverUrl:
+          target.coverUrl.isNotEmpty ? target.coverUrl : (row?.coverUrl ?? ''),
       statusRaw: anilistStatusFor(status),
       progress: progress,
       score100: score100.toDouble(),
@@ -1644,17 +2737,130 @@ class TrackerProvider extends ChangeNotifier {
       state: TrackerMappingState.ok,
     );
 
-    await _repository.saveMapping(uid, mapping);
+    // Show NOW: write to memory & local repository and notify immediately
+    // before any remote read or remote write touches the network.
     _mappingsByTracker[service]![bookmarkKey] = mapping;
+    _clearPendingAutoTrackFor(bookmarkKey, service);
     if (service == TrackerServiceId.anilist) {
       _unmappedKeys.remove(bookmarkKey);
     }
-    notifyListeners();
-
     if (isConnectedTo(service)) {
-      if (service == TrackerServiceId.anilist) {
-        unawaited(
-          _sync
+      _pendingSyncMappings.add('${service.id}:$bookmarkKey');
+    }
+    notifyListeners();
+    try {
+      await _repository.saveMapping(uid, mapping);
+    } catch (_) {}
+
+    Future<void> syncRemote() async {
+      try {
+        if (prefetchedRemote == null &&
+            !skipRemoteRead &&
+            isConnectedTo(service)) {
+          try {
+            var mergedRemote = false;
+            switch (service) {
+              case TrackerServiceId.mal:
+                final existing = await _withMalToken(
+                  (t) => _malApi.fetchMangaEntry(
+                    accessToken: t,
+                    mangaId: target.remoteId,
+                  ),
+                );
+                if (existing != null) {
+                  if (existing.progress > progress) {
+                    progress = existing.progress;
+                    mergedRemote = true;
+                  }
+                  if (score100 <= 0 && existing.score100 > 0) {
+                    score100 = existing.score100;
+                    mergedRemote = true;
+                  }
+                  if (existing.status != null && row?.status.isEmpty == true) {
+                    status = existing.status!;
+                    mergedRemote = true;
+                  }
+                }
+              case TrackerServiceId.kitsu:
+                final uidInt =
+                    _accounts[TrackerServiceId.kitsu]?.trackerUserId ?? 0;
+                if (uidInt <= 0) break;
+                final existing = await _withKitsuToken(
+                  (t) => _kitsuApi.fetchLibraryEntry(
+                    accessToken: t,
+                    userId: '$uidInt',
+                    mangaId: target.remoteId,
+                  ),
+                );
+                if (existing != null) {
+                  if (existing.entryId.isNotEmpty) {
+                    remoteEntryId = existing.entryId;
+                    mergedRemote = true;
+                  }
+                  if (existing.progress > progress) {
+                    progress = existing.progress;
+                    mergedRemote = true;
+                  }
+                  if (score100 <= 0 && existing.score100 > 0) {
+                    score100 = existing.score100;
+                    mergedRemote = true;
+                  }
+                  if (existing.status != null && row?.status.isEmpty == true) {
+                    status = existing.status!;
+                    mergedRemote = true;
+                  }
+                }
+              case TrackerServiceId.mangaupdates:
+                final existing = await _withMuToken(
+                  (t) => _muApi.fetchSeriesListEntry(
+                    sessionToken: t,
+                    seriesId: target.remoteId,
+                  ),
+                );
+                if (existing != null) {
+                  remoteEntryId = 'exists';
+                  mergedRemote = true;
+                  if (existing.progress > progress) {
+                    progress = existing.progress;
+                  }
+                  if (row?.status.isEmpty == true) {
+                    status = existing.status;
+                  }
+                }
+              case TrackerServiceId.anilist:
+                break;
+            }
+            if (mergedRemote &&
+                _mappingsByTracker[service]?[bookmarkKey]?.trackerMangaId ==
+                    target.remoteId) {
+              mapping = mapping.copyWith(
+                statusRaw: anilistStatusFor(status),
+                progress: progress,
+                score100: score100.toDouble(),
+                remoteEntryId: remoteEntryId,
+                lastPushedProgress: progress,
+                lastSyncedAt: DateTime.now(),
+              );
+              _mappingsByTracker[service]![bookmarkKey] = mapping;
+              notifyListeners();
+              try {
+                await _repository.saveMapping(uid, mapping);
+              } catch (_) {}
+            }
+          } catch (_) {
+            // Proceed with local binding even if initial remote read hiccups.
+          }
+        }
+
+        if (!isConnectedTo(service)) return;
+        // Abort remote push if user unlinked while remote read was in flight.
+        if (_mappingsByTracker[service]?[bookmarkKey]?.trackerMangaId !=
+            target.remoteId) {
+          return;
+        }
+
+        if (service == TrackerServiceId.anilist) {
+          await _sync
               .pushEntry(
                 uid: uid,
                 mapping: mapping,
@@ -1665,19 +2871,31 @@ class TrackerProvider extends ChangeNotifier {
                     : null,
                 startedAt: startDate,
               )
-              .catchError((_) => false),
-        );
+              .catchError((_) => false);
+        } else {
+          await _pushSecondaryUpdate(
+            service: service,
+            mapping: mapping,
+            status: status,
+            progress: progress > 0 ? progress : null,
+            score100: (_settings.syncRatings && score100 > 0) ? score100 : null,
+            startedAt: startDate,
+          ).catchError((_) => false);
+        }
+      } finally {
+        if (_pendingSyncMappings.remove('${service.id}:$bookmarkKey')) {
+          notifyListeners();
+        }
+      }
+    }
+
+    if (isConnectedTo(service)) {
+      if (service == TrackerServiceId.anilist || !awaitRemotePush) {
+        unawaited(syncRemote());
       } else {
         // Await the initial upsert so Kitsu's remoteEntryId and MangaUpdates'
         // exists marker are persisted before follow-up taps can create duplicates.
-        await _pushSecondaryUpdate(
-          service: service,
-          mapping: mapping,
-          status: status,
-          progress: progress > 0 ? progress : null,
-          score100: (_settings.syncRatings && score100 > 0) ? score100 : null,
-          startedAt: startDate,
-        ).catchError((_) => false);
+        await syncRemote();
       }
     }
     return _mappingsByTracker[service]?[bookmarkKey] ?? mapping;
@@ -1693,7 +2911,12 @@ class TrackerProvider extends ChangeNotifier {
     bool deleteRemote = false,
   }) async {
     final existing = _mappingsByTracker[service]?.remove(bookmarkKey);
-    if (existing == null) return;
+    _clearPendingAutoTrackFor(bookmarkKey, service);
+    _pendingSyncMappings.remove('${service.id}:$bookmarkKey');
+    if (existing == null) {
+      notifyListeners();
+      return;
+    }
     notifyListeners();
     if (deleteRemote && isConnectedTo(service)) {
       try {
@@ -1996,9 +3219,20 @@ class TrackerProvider extends ChangeNotifier {
       lastError = e.message;
       notifyListeners();
       return false;
+    } on TimeoutException catch (e) {
+      await enqueueIfTransient(null);
+      lastError = e.message ?? '${service.displayName} request timed out';
+      notifyListeners();
+      return false;
+    } on IOException catch (e) {
+      await enqueueIfTransient(null);
+      lastError = e.toString();
+      notifyListeners();
+      return false;
     }
 
     if (!ok) return false;
+    _pendingSyncMappings.remove('${service.id}:${mapping.bookmarkKey}');
     final updated = mapping.copyWith(
       statusRaw: status != null ? anilistStatusFor(status) : mapping.statusRaw,
       progress: progress ?? mapping.progress,
@@ -2312,26 +3546,73 @@ class TrackerProvider extends ChangeNotifier {
     String? externalAniListId, {
     String? sourceId,
     String? sourceKey,
+    bool rethrowTransientError = false,
   }) async {
     final explicit = int.tryParse(externalAniListId ?? '');
     if (explicit != null && explicit > 0) return explicit;
-    final token = await _tokens.readAniListToken();
-    if (token == null) return null;
-    final candidates = await _candidateQueriesForAutoTrack(
-      title,
+    final cachedBridge = MangaMetadataService.instance.getCachedTitleBridge(
+      title: title,
       sourceId: sourceId,
       sourceKey: sourceKey,
     );
+    if (cachedBridge?.anilistId != null && cachedBridge!.anilistId! > 0) {
+      return cachedBridge.anilistId;
+    }
+    final token = await _tokens.readAniListToken();
+    if (token == null) return null;
+
+    final candidates = <String>[];
+    final seenNorm = <String>{};
+    void addCandidate(String? raw) {
+      if (raw == null) return;
+      final trimmed = raw.trim();
+      if (trimmed.isEmpty) return;
+      final folded = foldTypographicPunctuation(trimmed);
+      final norm = normalizeMangaTitle(folded);
+      if (norm.isEmpty || !seenNorm.add(norm)) return;
+      candidates.add(folded);
+    }
+
+    final cleaned = stripEditionTags(title);
+    if (cleaned.isNotEmpty) addCandidate(cleaned);
+    addCandidate(title);
+    if (cachedBridge != null) {
+      addCandidate(cachedBridge.titleRomaji);
+      addCandidate(cachedBridge.titleEnglish);
+      addCandidate(cachedBridge.titleUserPreferred);
+    }
+    addCandidate(subtitlePrefixOf(cleaned.isNotEmpty ? cleaned : title));
+    for (final shortened in shortenedSearchQueries(title)) {
+      addCandidate(shortened);
+    }
     if (candidates.isEmpty) return null;
-    final target = TitleCluster(candidates);
-    try {
-      AniListMedia? bestOverall;
-      var bestOverallScore = 0.0;
-      for (final query in candidates) {
+
+    var target = TitleCluster(candidates);
+    AniListMedia? bestOverall;
+    var bestOverallScore = 0.0;
+    Object? lastTransientError;
+    var anyCallSucceeded = false;
+
+    Future<int?> searchPass(Iterable<String> queries) async {
+      for (final query in queries) {
         final folded = foldTypographicPunctuation(query);
         if (folded.trim().isEmpty) continue;
-        final results =
-            await _api.searchMedia(accessToken: token, query: folded);
+        final List<AniListMedia> results;
+        try {
+          results = await _api.searchMedia(accessToken: token, query: folded);
+          anyCallSucceeded = true;
+        } on AniListRateLimitException catch (e) {
+          lastTransientError = e;
+          continue;
+        } on AniListApiException catch (e) {
+          if (_isTransientStatus(e.statusCode)) lastTransientError = e;
+          continue;
+        } catch (e) {
+          if (e is TimeoutException || e is IOException) {
+            lastTransientError = e;
+          }
+          continue;
+        }
         if (results.isEmpty) continue;
         AniListMedia? best;
         var bestScore = 0.0;
@@ -2355,35 +3636,20 @@ class TrackerProvider extends ChangeNotifier {
         }
         if (bestOverallScore >= 0.9) break;
       }
-      return bestOverallScore >= 0.9 ? bestOverall?.id : null;
-    } catch (_) {
       return null;
     }
-  }
 
-  Future<List<String>> _candidateQueriesForAutoTrack(
-    String primary, {
-    String? sourceId,
-    String? sourceKey,
-  }) async {
-    final out = <String>[];
-    final seenNorm = <String>{};
-    void add(String? raw) {
-      if (raw == null) return;
-      final trimmed = raw.trim();
-      if (trimmed.isEmpty) return;
-      final folded = foldTypographicPunctuation(trimmed);
-      final norm = normalizeMangaTitle(folded);
-      if (norm.isEmpty || seenNorm.contains(norm)) return;
-      seenNorm.add(norm);
-      out.add(folded);
-    }
+    final directHit = await searchPass(candidates);
+    if (directHit != null) return directHit;
+    if (bestOverallScore >= 0.9) return bestOverall?.id;
 
-    add(primary);
+    // Only call source.details() if direct search missed, avoiding a 2-6s
+    // network stall on every save when the primary title already matches.
     if (sourceId != null &&
         sourceId.isNotEmpty &&
         sourceKey != null &&
         sourceKey.isNotEmpty) {
+      final extraQueries = <String>[];
       try {
         final source = _catalog?.sourceFor(sourceId);
         if (source != null) {
@@ -2391,20 +3657,33 @@ class TrackerProvider extends ChangeNotifier {
               .details(SourceEntry(
                 sourceId: sourceId,
                 key: sourceKey,
-                title: primary,
+                title: title,
                 coverUrl: '',
               ))
-              .timeout(const Duration(seconds: 6));
+              .timeout(const Duration(seconds: 4));
           for (final alt in enriched.altTitles) {
-            add(alt);
+            final before = candidates.length;
+            addCandidate(alt);
+            if (candidates.length > before) {
+              extraQueries.addAll(candidates.sublist(before));
+            }
           }
         }
       } catch (_) {}
+      if (extraQueries.isNotEmpty) {
+        target = TitleCluster(candidates);
+        final altHit = await searchPass(extraQueries);
+        if (altHit != null) return altHit;
+      }
     }
-    for (final shortened in shortenedSearchQueries(primary)) {
-      add(shortened);
+
+    if (bestOverallScore >= 0.9) return bestOverall?.id;
+    if (!anyCallSucceeded &&
+        lastTransientError != null &&
+        rethrowTransientError) {
+      throw lastTransientError!;
     }
-    return out;
+    return null;
   }
 
   Future<TrackerMangaMapping?> _trackBookmark(
@@ -2412,6 +3691,7 @@ class TrackerProvider extends ChangeNotifier {
     int mediaId, {
     TrackerStatus? initialStatus,
     bool pushInitial = false,
+    bool awaitRemotePush = true,
   }) async {
     final bookmarks = _bookmarks;
     if (bookmarks == null) return null;
@@ -2438,20 +3718,38 @@ class TrackerProvider extends ChangeNotifier {
       state: TrackerMappingState.ok,
       lastSyncedAt: DateTime.now(),
     );
-    await _repository.saveMapping(uid, mapping);
     _mappingsByKey[bookmarkKey] = mapping;
-    notifyListeners();
+    _clearPendingAutoTrackFor(bookmarkKey, TrackerServiceId.anilist);
     if (pushInitial && isConnected) {
-      await _sync.pushEntry(
-        uid: uid,
-        mapping: mapping,
-        status: resolvedStatus,
-        progress: localProgress > 0 ? localProgress : null,
-        score100: (_settings.syncRatings && row.score100 > 0)
-            ? row.score100
-            : null,
-        startedAt: startDate,
-      );
+      _pendingSyncMappings.add('anilist:$bookmarkKey');
+    }
+    notifyListeners();
+    try {
+      await _repository.saveMapping(uid, mapping);
+    } catch (_) {}
+    if (pushInitial && isConnected) {
+      final pushFuture = _sync
+          .pushEntry(
+            uid: uid,
+            mapping: mapping,
+            status: resolvedStatus,
+            progress: localProgress > 0 ? localProgress : null,
+            score100: (_settings.syncRatings && row.score100 > 0)
+                ? row.score100
+                : null,
+            startedAt: startDate,
+          )
+          .catchError((_) => false)
+          .whenComplete(() {
+        if (_pendingSyncMappings.remove('anilist:$bookmarkKey')) {
+          notifyListeners();
+        }
+      });
+      if (awaitRemotePush) {
+        await pushFuture;
+      } else {
+        unawaited(pushFuture);
+      }
     }
     return mapping;
   }
@@ -3010,14 +4308,28 @@ class TrackerProvider extends ChangeNotifier {
               bookmark.sourceId,
               bookmark.sourceKey,
             );
+        final cachedBridge = cachedMeta == null
+            ? MangaMetadataService.instance.getCachedTitleBridge(
+                title: bookmark.title,
+                sourceId: bookmark.sourceId,
+                sourceKey: bookmark.sourceKey,
+              )
+            : null;
         final resolvedMalId = bookmark.malId > 0
             ? bookmark.malId
-            : (cachedMeta?.malId ?? 0);
+            : (cachedMeta?.malId ?? cachedBridge?.malId ?? 0);
 
         final localQueries = _localQueriesForBulkPush(
           bookmark,
           enrichedMeta: enrichedMeta,
         );
+        if (cachedBridge != null) {
+          for (final t in cachedBridge.allTitles) {
+            if (!localQueries.any((q) => q.toLowerCase() == t.toLowerCase())) {
+              localQueries.add(t);
+            }
+          }
+        }
         final targetCluster = TitleCluster(localQueries);
         var didLink = false;
 
@@ -3113,15 +4425,33 @@ class TrackerProvider extends ChangeNotifier {
                 cancelled = true;
                 break;
               }
-              final hits = await searchTrackerManga(service, query);
+              final hits = await searchTrackerManga(
+                service,
+                query,
+                bookmarkKey: bookmark.key,
+                sourceId: bookmark.sourceId,
+                sourceKey: bookmark.sourceKey,
+              );
+              // Expand target cluster with any newly bridged Romaji/English
+              // aliases so Romaji hits returned via the bridge match 1.0.
+              final bridgedNow =
+                  _titleBridgeCache[normalizeMangaTitle(bookmark.title)] ??
+                      MangaMetadataService.instance.getCachedTitleBridge(
+                        title: bookmark.title,
+                        sourceId: bookmark.sourceId,
+                        sourceKey: bookmark.sourceKey,
+                      );
+              final effectiveTarget = bridgedNow != null
+                  ? TitleCluster([...localQueries, ...bridgedNow.allTitles])
+                  : targetCluster;
               for (final hit in hits) {
                 final cluster = TitleCluster([hit.title, ...hit.altTitles]);
-                if (cluster.normalizedMatches(targetCluster)) {
+                if (cluster.normalizedMatches(effectiveTarget)) {
                   bestHit = hit;
                   bestScore = 1.0;
                   break;
                 }
-                final score = cluster.fuzzyScoreAgainst(targetCluster);
+                final score = cluster.fuzzyScoreAgainst(effectiveTarget);
                 if (score > bestScore) {
                   if (bestHit != null && bestHit.remoteId != hit.remoteId) {
                     runnerUpScore = bestScore;
