@@ -12,7 +12,6 @@ import '../../widgets/cover_image.dart';
 import '../../widgets/downloaded_manga_sheet.dart';
 import '../../widgets/glass/glass.dart';
 import '../../widgets/koma_expressive_progress.dart';
-import 'settings_screen.dart';
 
 /// Screen allowing users to inspect, pause, resume, cancel, and reorder
 /// background chapter downloads, as well as manage downloaded storage and
@@ -134,20 +133,6 @@ class DownloadQueueScreen extends StatelessWidget {
                             _confirmClearQueue(context, downloads),
                       ),
                     ],
-                    IconButton(
-                      key: const ValueKey('download_queue_settings_button'),
-                      icon: Icon(
-                        Icons.tune_rounded,
-                        color: context.komaColors.textPrimary,
-                        size: 21,
-                      ),
-                      tooltip: 'Download settings',
-                      onPressed: () => Navigator.of(context).push(
-                        MaterialPageRoute<void>(
-                          builder: (_) => const SettingsScreen(),
-                        ),
-                      ),
-                    ),
                   ],
                 ),
                 ),

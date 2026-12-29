@@ -74,6 +74,40 @@ class MangaUpdatesSuggestionsData {
   final List<MangaUpdatesRelationItem> related;
 }
 
+class MangaUpdatesSeriesStatus {
+  const MangaUpdatesSeriesStatus({
+    required this.seriesId,
+    required this.completed,
+    this.status = '',
+    this.latestChapter,
+    this.lastUpdated,
+  });
+
+  final int seriesId;
+  final bool completed;
+  final String status;
+  final int? latestChapter;
+  final DateTime? lastUpdated;
+}
+
+class MangaUpdatesReleaseEntry {
+  const MangaUpdatesReleaseEntry({
+    required this.releaseId,
+    required this.releaseDate,
+    this.chapterRaw = '',
+    this.chapterNumber,
+    this.volume,
+    this.groups = const [],
+  });
+
+  final int releaseId;
+  final DateTime releaseDate;
+  final String chapterRaw;
+  final double? chapterNumber;
+  final String? volume;
+  final List<String> groups;
+}
+
 class _MuQueueItem {
   _MuQueueItem({
     required this.execute,
@@ -217,6 +251,164 @@ class MangaUpdatesApiClient {
       recommended: parseRecommendations(seriesId, decoded),
       related: parseRelations(seriesId, decoded),
     );
+  }
+
+  /// Fetches publication status, completion flag, and latest logged chapter
+  /// from `GET /v1/series/{id}` (zero-auth public endpoint).
+  Future<MangaUpdatesSeriesStatus> fetchSeriesStatus(int seriesId) async {
+    final decoded = await _requestJson(Uri.parse('$baseUrl/series/$seriesId'));
+    return parseSeriesStatus(seriesId, decoded);
+  }
+
+  /// Fetches recent timestamped chapter releases for [seriesId] via
+  /// `POST /v1/releases/search` (`search_type: 'series'`, `orderby: 'date'`).
+  Future<List<MangaUpdatesReleaseEntry>> fetchSeriesReleases(
+    int seriesId, {
+    int perPage = 15,
+  }) async {
+    final decoded = await _requestJson(
+      Uri.parse('$baseUrl/releases/search'),
+      method: 'POST',
+      body: {
+        'search': '$seriesId',
+        'search_type': 'series',
+        'perpage': perPage.clamp(1, 50),
+        'orderby': 'date',
+      },
+    );
+    return parseSeriesReleases(decoded);
+  }
+
+  /// Pure parser for publication status fields on `GET /v1/series/{id}`.
+  static MangaUpdatesSeriesStatus parseSeriesStatus(
+    int seriesId,
+    Map<String, dynamic> json,
+  ) {
+    final completed = json['completed'] == true;
+    final status = (json['status'] ?? '').toString().trim();
+    final latestRaw = json['latest_chapter'];
+    final latestChapter = latestRaw is num
+        ? latestRaw.toInt()
+        : int.tryParse(latestRaw?.toString().trim() ?? '');
+    DateTime? lastUpdated;
+    final rawUpdated = json['last_updated'];
+    if (rawUpdated is Map) {
+      final ts = (rawUpdated['timestamp'] as num?)?.toInt();
+      if (ts != null && ts > 0) {
+        lastUpdated =
+            DateTime.fromMillisecondsSinceEpoch(ts * 1000, isUtc: true);
+      } else {
+        final rfc = rawUpdated['as_rfc3339']?.toString().trim();
+        if (rfc != null && rfc.isNotEmpty) {
+          lastUpdated = DateTime.tryParse(rfc);
+        }
+      }
+    }
+    return MangaUpdatesSeriesStatus(
+      seriesId: _parseId(json['series_id']) > 0
+          ? _parseId(json['series_id'])
+          : seriesId,
+      completed: completed,
+      status: status,
+      latestChapter:
+          (latestChapter != null && latestChapter > 0) ? latestChapter : null,
+      lastUpdated: lastUpdated,
+    );
+  }
+
+  /// Pure parser for `POST /v1/releases/search` responses.
+  static List<MangaUpdatesReleaseEntry> parseSeriesReleases(
+    Map<String, dynamic> json,
+  ) {
+    final results = json['results'];
+    if (results is! List) return const [];
+    final out = <MangaUpdatesReleaseEntry>[];
+    final seenIds = <int>{};
+    for (final raw in results) {
+      if (raw is! Map) continue;
+      final record = raw['record'] is Map ? raw['record'] as Map : raw;
+      final id = _parseId(record['id']);
+      if (id > 0 && !seenIds.add(id)) continue;
+
+      final releaseDate = _parseReleaseDate(
+        record['release_date'],
+        record['time_added'],
+      );
+      if (releaseDate == null) continue;
+
+      final chapterRaw = (record['chapter'] ?? '').toString().trim();
+      final chapterNumber = parseChapterNumberFromRelease(chapterRaw);
+      final volRaw = (record['volume'] ?? '').toString().trim();
+      final groups = <String>[];
+      final rawGroups = record['groups'];
+      if (rawGroups is List) {
+        for (final g in rawGroups) {
+          if (g is Map) {
+            final name = (g['name'] ?? '').toString().trim();
+            if (name.isNotEmpty) groups.add(name);
+          }
+        }
+      }
+      out.add(
+        MangaUpdatesReleaseEntry(
+          releaseId: id,
+          releaseDate: releaseDate,
+          chapterRaw: chapterRaw,
+          chapterNumber: chapterNumber,
+          volume: volRaw.isNotEmpty ? volRaw : null,
+          groups: groups,
+        ),
+      );
+    }
+    return out;
+  }
+
+  /// Parses numeric chapter numbers from MangaUpdates strings such as `"1202"`,
+  /// `"45.5"`, `"12-14"` (returns the highest chapter in a multi-chapter drop),
+  /// or `"c.10"`. Returns `null` when no numeric chapter is present.
+  static double? parseChapterNumberFromRelease(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return null;
+    final matches = RegExp(r'\d+(?:\.\d+)?').allMatches(trimmed).toList();
+    if (matches.isEmpty) return null;
+    double? best;
+    for (final m in matches) {
+      final val = double.tryParse(m.group(0)!);
+      if (val != null && val > 0 && (best == null || val > best)) {
+        best = val;
+      }
+    }
+    return best;
+  }
+
+  static DateTime? _parseReleaseDate(Object? rawDate, Object? rawTimeAdded) {
+    final dateStr = rawDate?.toString().trim() ?? '';
+    if (dateStr.isNotEmpty) {
+      final match = RegExp(r'^(\d{4})-(\d{2})-(\d{2})').firstMatch(dateStr);
+      if (match != null) {
+        final y = int.tryParse(match.group(1)!);
+        final m = int.tryParse(match.group(2)!);
+        final d = int.tryParse(match.group(3)!);
+        if (y != null && m != null && d != null && y >= 1990) {
+          return DateTime(y, m, d);
+        }
+      }
+      final parsed = DateTime.tryParse(dateStr);
+      if (parsed != null && parsed.year >= 1990) {
+        final local = parsed.toLocal();
+        return DateTime(local.year, local.month, local.day);
+      }
+    }
+    if (rawTimeAdded is Map) {
+      final ts = (rawTimeAdded['timestamp'] as num?)?.toInt();
+      if (ts != null && ts > 0) {
+        final local =
+            DateTime.fromMillisecondsSinceEpoch(ts * 1000, isUtc: true)
+                .toLocal();
+        return DateTime(local.year, local.month, local.day);
+      }
+    }
+    return null;
   }
 
   /// Pure parser reading `recommendations` (user-submitted) followed by

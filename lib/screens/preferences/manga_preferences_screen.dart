@@ -17,7 +17,6 @@ import '../../services/chapter_source.dart';
 import '../../services/manga_preferences.dart';
 import '../../services/mihon/mihon_extension_service.dart';
 import '../../theme/app_theme.dart';
-import '../../theme/koma_typography.dart';
 import '../../widgets/app_top_bar.dart';
 import '../../widgets/glass/glass.dart';
 
@@ -103,29 +102,6 @@ class _MangaPreferencesScreenState extends State<MangaPreferencesScreen> {
     widget.catalog?.removeListener(_onCatalogChanged);
     _genreSearchController.dispose();
     super.dispose();
-  }
-
-  String get _typeStatusText {
-    final shown = _types
-        .where((t) => !widget.store.hiddenTypes.contains(t.format))
-        .map((t) => t.label)
-        .toList();
-    final hidden = _types
-        .where((t) => widget.store.hiddenTypes.contains(t.format))
-        .map((t) => t.label)
-        .toList();
-    if (hidden.isEmpty) {
-      return 'Showing all formats (Manga, Manhwa, Manhua)';
-    }
-    if (shown.length == 1) {
-      final shownName = shown.first;
-      final hiddenNames = hidden.join(' and ');
-      return 'Showing $shownName only ($hiddenNames are hidden)';
-    }
-    final shownNames = shown.join(', ');
-    final hiddenNames = hidden.join(', ');
-    final verb = hidden.length > 1 ? 'are' : 'is';
-    return 'Showing: $shownNames ($hiddenNames $verb hidden)';
   }
 
   void _toggleType(String format) {
@@ -327,41 +303,6 @@ class _MangaPreferencesScreenState extends State<MangaPreferencesScreen> {
                           style: TextStyle(fontSize: 12, color: colors.textMuted),
                         ),
                         const SizedBox(height: 12),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 9,
-                          ),
-                          decoration: BoxDecoration(
-                            color: colors.surfaceHigh.withValues(alpha: 0.45),
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(
-                              color: context.komaHairline(
-                                colors.surfaceHigh,
-                              ),
-                            ),
-                          ),
-                          child: Row(
-                            children: [
-                              Icon(
-                                Icons.info_outline_rounded,
-                                size: 15,
-                                color: colors.textMuted,
-                              ),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: Text(
-                                  _typeStatusText,
-                                  style: context.komaText.bodySmall.copyWith(
-                                    fontWeight: FontWeight.w500,
-                                    color: colors.textPrimary,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(height: 14),
                         Wrap(
                           spacing: 8,
                           runSpacing: 8,

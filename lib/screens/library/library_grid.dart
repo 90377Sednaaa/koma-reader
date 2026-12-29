@@ -931,7 +931,7 @@ class _SavedGridCard extends StatelessWidget {
           Positioned(
             top: 6,
             right: 6,
-            child: TrackerBadge(services: trackedServices),
+            child: TrackerBadge(services: trackedServices, onCover: true),
           ),
         // Bottom-left: the count badges own the top-left corner and the
         // tracker badge owns the top-right, so a third status marker needs its

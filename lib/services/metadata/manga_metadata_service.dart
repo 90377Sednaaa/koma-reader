@@ -272,6 +272,12 @@ class MangaMetadataService extends ChangeNotifier {
     }
     if (metadata.id > 0 || metadata.format.isNotEmpty) {
       _indexTitle(lookupTitle, metadata);
+      if (lookupTitle != null && lookupTitle.isNotEmpty) {
+        final strippedLookup = stripEditionTags(lookupTitle);
+        if (strippedLookup.isNotEmpty && strippedLookup != lookupTitle) {
+          _indexTitle(strippedLookup, metadata);
+        }
+      }
       _indexTitle(metadata.titleEnglish, metadata);
       _indexTitle(metadata.titleRomaji, metadata);
       _indexTitle(metadata.titleUserPreferred, metadata);
@@ -313,16 +319,22 @@ class MangaMetadataService extends ChangeNotifier {
     final direct = getCached(entry.sourceId, entry.key);
     if (direct != null && direct.id > 0) return direct;
     UnifiedMangaMetadata? titleFallback;
-    for (final title in [entry.title, ...entry.altTitles]) {
-      final norm = normalizeTitleForMatch(title);
-      if (norm.isEmpty) continue;
-      final hit = _titleCache[norm];
-      if (hit != null && !_isNovelMetadata(hit)) {
-        // Refresh LRU recency on hit.
-        _titleCache.remove(norm);
-        _titleCache[norm] = hit;
-        if (hit.id > 0) return hit;
-        titleFallback ??= hit;
+    for (final rawTitle in [entry.title, ...entry.altTitles]) {
+      final stripped = stripEditionTags(rawTitle);
+      final candidates = (stripped.isNotEmpty && stripped != rawTitle)
+          ? [rawTitle, stripped]
+          : [rawTitle];
+      for (final title in candidates) {
+        final norm = normalizeTitleForMatch(title);
+        if (norm.isEmpty) continue;
+        final hit = _titleCache[norm];
+        if (hit != null && !_isNovelMetadata(hit)) {
+          // Refresh LRU recency on hit.
+          _titleCache.remove(norm);
+          _titleCache[norm] = hit;
+          if (hit.id > 0) return hit;
+          titleFallback ??= hit;
+        }
       }
     }
     return direct ?? titleFallback;

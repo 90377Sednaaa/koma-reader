@@ -246,7 +246,10 @@ class _LibraryScreenState extends State<LibraryScreen>
     );
   }
 
-  Future<void> _refreshLibraryUpdates({String? categoryOverride}) async {
+  Future<void> _refreshLibraryUpdates({
+    String? categoryOverride,
+    List<Bookmark>? entriesOverride,
+  }) async {
     UpdatesProvider? updates;
     CatalogProvider? catalog;
     try {
@@ -258,7 +261,20 @@ class _LibraryScreenState extends State<LibraryScreen>
     final sources = catalog.orderedSources;
     final category = categoryOverride ?? _activeCategory;
     if (category != null) {
-      await updates.refreshCategory(category, bookmarks, sources: sources);
+      if (_query.groupBy != LibraryGroupBy.defaultCategories &&
+          entriesOverride != null) {
+        await updates.refresh(
+          entriesOverride,
+          sources: sources,
+          force: true,
+          preserveOtherUpdates: true,
+          advanceCursor: false,
+          respectCategories: false,
+          scopeLabel: category,
+        );
+      } else {
+        await updates.refreshCategory(category, bookmarks, sources: sources);
+      }
     } else {
       await updates.refresh(
         bookmarks,
@@ -405,9 +421,13 @@ class _LibraryScreenState extends State<LibraryScreen>
                               ),
                             );
                             return Text(
-                              scope != null
-                                  ? 'Checking "$scope" ($checked/$total)'
-                                  : 'Checking updates ($checked/$total)',
+                              total > 0
+                                  ? (scope != null
+                                      ? 'Checking "$scope" ($checked/$total)'
+                                      : 'Checking updates ($checked/$total)')
+                                  : (scope != null
+                                      ? 'Checking "$scope"...'
+                                      : 'Checking updates...'),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: context.komaText.meta.copyWith(
@@ -464,7 +484,11 @@ class _LibraryScreenState extends State<LibraryScreen>
                         n.depth == 0 && !isCheckingUpdates,
                     onRefresh: () async {
                       unawaited(
-                        _refreshLibraryUpdates(categoryOverride: categoryName),
+                        _refreshLibraryUpdates(
+                          categoryOverride: categoryName,
+                          entriesOverride:
+                              categoryName != null ? entries : null,
+                        ),
                       );
                     },
                     child: grid,

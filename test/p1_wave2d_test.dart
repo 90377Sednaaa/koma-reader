@@ -811,7 +811,7 @@ void main() {
       expect(find.byKey(const ValueKey('download_wifi_only_toggle')), findsNothing);
       expect(find.byKey(const ValueKey('download_auto_ahead_slider')), findsNothing);
       expect(find.byKey(const ValueKey('download_grace_slots_slider')), findsNothing);
-      expect(find.byKey(const ValueKey('download_queue_settings_button')), findsOneWidget);
+      expect(find.byKey(const ValueKey('download_queue_settings_button')), findsNothing);
 
       // Storage tab: no broom icon and empty state is vertically centered.
       await tester.tap(find.text('Storage'));

@@ -255,13 +255,15 @@ class UnifiedMangaMetadata {
       formatStr = 'Novel';
     } else if (country == 'KR') {
       formatStr = 'Manhwa';
-    } else if (country == 'CN' || country == 'TW') {
+    } else if (country == 'CN' || country == 'TW' || country == 'HK') {
       formatStr = 'Manhua';
     } else {
       if (rawFormat == 'MANHWA') {
         formatStr = 'Manhwa';
       } else if (rawFormat == 'MANHUA') {
         formatStr = 'Manhua';
+      } else if (rawFormat == 'ONE_SHOT' || rawFormat == 'MANGA') {
+        formatStr = 'Manga';
       } else if (rawFormat.isNotEmpty) {
         formatStr = rawFormat[0] + rawFormat.substring(1).toLowerCase();
       }

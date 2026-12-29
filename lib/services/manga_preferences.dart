@@ -73,7 +73,8 @@ class MangaPreferencesStore {
       final decoded = jsonDecode(raw) as Map<String, dynamic>;
       _hiddenTypes = {
         for (final v in (decoded['types'] as List?) ?? const [])
-          if (v != null) v.toString(),
+          if (v != null && v.toString().trim().isNotEmpty)
+            v.toString().trim().toLowerCase(),
       };
       _hiddenGenres = {
         for (final v in (decoded['genres'] as List?) ?? const [])
@@ -124,7 +125,13 @@ class MangaPreferencesStore {
       await prefs.setString(
         storageKey,
         jsonEncode({
-          'types': types is List ? types : const <String>[],
+          'types': types is List
+              ? [
+                  for (final t in types)
+                    if (t != null && t.toString().trim().isNotEmpty)
+                      t.toString().trim().toLowerCase(),
+                ]
+              : const <String>[],
           'genres': genres is List ? genres : const <String>[],
           'showNsfw': showNsfw,
         }),
@@ -236,12 +243,23 @@ bool _tagImpliesFormat(String tag, String format, {bool includeGenericWeb = true
 }
 
 final RegExp _hangulPattern = RegExp(r'[\uAC00-\uD7AF\u1100-\u11FF\u3130-\u318F]');
+final RegExp _kanaPattern = RegExp(r'[\u3040-\u309F\u30A0-\u30FF]');
 
 String? _normalizeCanonicalFormat(String? raw) {
   if (raw == null) return null;
   final f = raw.trim().toLowerCase();
-  if (f == 'manga' || f == 'manhwa' || f == 'manhua') return f;
-  return null;
+  return switch (f) {
+    'manga' ||
+    'one_shot' ||
+    'oneshot' ||
+    'one-shot' ||
+    'doujinshi' ||
+    'japanese comic' =>
+      'manga',
+    'manhwa' || 'webtoon' || 'korean comic' || 'korean' => 'manhwa',
+    'manhua' || 'chinese comic' || 'chinese' => 'manhua',
+    _ => null,
+  };
 }
 
 /// Whether a title or alt-title carries a bracketed or delimited format marker
@@ -340,6 +358,9 @@ String? inferEntryFormat(
   }
   for (final t in titleCandidates) {
     if (_hangulPattern.hasMatch(t)) return 'manhwa';
+  }
+  for (final t in titleCandidates) {
+    if (_kanaPattern.hasMatch(t)) return 'manga';
   }
 
   // URL / slug tokens on entry.key.
@@ -495,12 +516,14 @@ bool isEntryVisible(
 
   // 1. AniList Canonical Metadata check (0ms Frame-0 L1 memory + title cache lookup)
   if (meta != null && meta.format.isNotEmpty) {
-    final metaFormat = meta.format.trim().toLowerCase();
+    final metaFormat = _normalizeCanonicalFormat(meta.format) ??
+        meta.format.trim().toLowerCase();
     if (hiddenTypes.contains(metaFormat)) return false;
   }
 
   // 2. Direct format match from SourceEntry (case-insensitive)
-  final directFormat = entry.format?.trim().toLowerCase();
+  final directFormat = _normalizeCanonicalFormat(entry.format) ??
+      entry.format?.trim().toLowerCase();
   if (directFormat != null && hiddenTypes.contains(directFormat)) {
     return false;
   }

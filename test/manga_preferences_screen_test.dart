@@ -145,14 +145,15 @@ void main() {
   });
 
   testWidgets(
-      'omits redundant preset buttons and updates status text when hiding formats',
+      'omits redundant preset buttons and status summary card while toggling formats',
       (tester) async {
     await tester.pumpWidget(wrap(tester, buildCatalog(store)));
     await tester.pumpAndSettle();
 
     expect(find.text('All Formats'), findsNothing);
     expect(find.text('Only Manga'), findsNothing);
-    expect(find.text('Showing all formats (Manga, Manhwa, Manhua)'), findsOneWidget);
+    expect(find.textContaining('Showing all formats'), findsNothing);
+    expect(find.textContaining('Showing Manga only'), findsNothing);
 
     await tester.tap(find.text('Manhwa'));
     await tester.pumpAndSettle();
@@ -161,9 +162,7 @@ void main() {
 
     expect(store.hiddenTypes, containsAll(['manhwa', 'manhua']));
     expect(store.hiddenTypes, isNot(contains('manga')));
-    expect(
-        find.text('Showing Manga only (Manhwa and Manhua are hidden)'),
-        findsOneWidget);
+    expect(find.textContaining('Showing Manga only'), findsNothing);
 
     await tester.tap(find.text('Manhwa'));
     await tester.pumpAndSettle();
@@ -171,9 +170,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(store.hiddenTypes, isEmpty);
-    expect(
-        find.text('Showing all formats (Manga, Manhwa, Manhua)'),
-        findsOneWidget);
+    expect(find.textContaining('Showing all formats'), findsNothing);
   });
 
   testWidgets('chips render in compact size smaller than default 48dp pills',

@@ -225,10 +225,11 @@ class _InfiniteSourceGridState extends State<InfiniteSourceGrid> {
           (prefs.hiddenTypes.isNotEmpty ||
               prefs.hiddenGenres.isNotEmpty ||
               !prefs.showNsfw);
-      _prefetchUntagged(result.entries, prefs);
+      final rawBatch = result.rawEntries ?? result.entries;
+      _prefetchUntagged(rawBatch, prefs);
       setState(() {
         var addedAny = false;
-        for (final entry in result.entries) {
+        for (final entry in rawBatch) {
           final key = '${entry.sourceId}:${entry.key}';
           if (!_seenKeys.add(key)) continue;
           _rawItems.add(entry);
@@ -242,7 +243,7 @@ class _InfiniteSourceGridState extends State<InfiniteSourceGrid> {
           _consecutiveEmptyFilteredPages = 0;
           _filteredAllByPrefs = false;
         } else if (result.filteredAll ||
-            (activePrefs && result.entries.isNotEmpty)) {
+            (activePrefs && rawBatch.isNotEmpty)) {
           _consecutiveEmptyFilteredPages++;
           if (_items.isEmpty) _filteredAllByPrefs = true;
         }
@@ -255,7 +256,9 @@ class _InfiniteSourceGridState extends State<InfiniteSourceGrid> {
         final hitEmptyCap = _consecutiveEmptyFilteredPages >= 5;
         _hasMore = result.error == null &&
             result.hasMore &&
-            (result.entries.isNotEmpty || (result.filteredAll && !hitEmptyCap));
+            (result.entries.isNotEmpty ||
+                ((result.filteredAll || (activePrefs && rawBatch.isNotEmpty)) &&
+                    !hitEmptyCap));
         shouldTopUp = activePrefs &&
             _error == null &&
             _hasMore &&

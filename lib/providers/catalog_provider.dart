@@ -899,7 +899,7 @@ class CatalogProvider extends ChangeNotifier {
       ..._homeNewReleases,
       ..._homeRecommended,
       ..._homeRecentlyAdded,
-    ], limit: 48);
+    ], limit: 120);
     notifyListeners();
   }
 
@@ -1418,6 +1418,7 @@ class CatalogProvider extends ChangeNotifier {
         hasMore: raw.hasMore,
         error: pageError,
         filteredAll: raw.entries.isNotEmpty && filtered.isEmpty,
+        rawEntries: raw.entries,
       );
     }
 
@@ -1565,9 +1566,12 @@ class CatalogProvider extends ChangeNotifier {
             result.entries.isEmpty &&
             pageError == null &&
             _homeTrending.isNotEmpty) {
+          final filtered = _applyMangaPrefs(_homeTrending);
           return SourceFeedPage(
-            entries: _applyMangaPrefs(_homeTrending),
+            entries: filtered,
             hasMore: false,
+            filteredAll: _homeTrending.isNotEmpty && filtered.isEmpty,
+            rawEntries: _homeTrending,
           );
         }
         if (result.entries.isEmpty && pageError != null) {
@@ -1580,6 +1584,7 @@ class CatalogProvider extends ChangeNotifier {
           hasMore: result.hasMore,
           error: pageError,
           filteredAll: result.entries.isNotEmpty && filtered.isEmpty,
+          rawEntries: result.entries,
         );
       }
       return const SourceFeedPage.empty();
@@ -1639,6 +1644,7 @@ class CatalogProvider extends ChangeNotifier {
       entries: filtered,
       hasMore: hasMore,
       filteredAll: merged.isNotEmpty && filtered.isEmpty,
+      rawEntries: merged,
     );
   }
 

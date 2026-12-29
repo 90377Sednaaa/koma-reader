@@ -222,27 +222,37 @@ void main() {
   });
 
   group('P1.#4 Upcoming Release Calendar', () {
-    test('groupUpcomingByDay filters with toBeUpdatedOnly', () {
+    test('groupUpcomingByDay filters out completed, local, stale, and backoff titles', () async {
       final now = DateTime(2026, 6, 1);
-      final soon = _bm('k1', 'Weekly Hit');
-      final far = _bm('k2', 'Hiatus Title');
+      final ongoing = _bm('k1', 'Weekly Hit', sourceId: 'mihon_1');
+      final completed = _bm('k2', 'Finished Series', sourceId: 'mihon_1', status: 'completed');
+      final localOnly = _bm('k3', 'Local Archive', sourceId: 'local');
+      final dormant = _bm('k4', 'Hiatus Backoff', sourceId: 'mihon_1');
+      final settings = UpdateSettingsStore();
+      await settings.load();
+      await settings.recordConsecutiveMissesBatch({'k4': 2});
+
       final dueMap = {
         'k1': DateTime(2026, 6, 8),
-        'k2': DateTime(2026, 9, 1),
+        'k2': DateTime(2026, 6, 8),
+        'k3': DateTime(2026, 6, 8),
+        'k4': DateTime(2026, 6, 15),
       };
-      expect(
-        groupUpcomingByDay([soon, far], dueMap, toBeUpdatedOnly: false, now: now).length,
-        2,
+      final grouped = groupUpcomingByDay(
+        [ongoing, completed, localOnly, dormant],
+        dueMap,
+        settingsStore: settings,
+        now: now,
       );
-      final filtered =
-          groupUpcomingByDay([soon, far], dueMap, toBeUpdatedOnly: true, now: now);
-      expect(filtered.length, 1);
-      expect(filtered.values.first.single.key, 'k1');
+      expect(grouped.length, 1);
+      expect(grouped.values.first.single.key, 'k1');
     });
 
-    testWidgets('UpcomingCalendarScreen shows month grid and toggles To be updated', (tester) async {
+    testWidgets('UpcomingCalendarScreen shows month grid without To be updated chip', (tester) async {
       final bookmarks = BookmarkProvider(store: BookmarkStore.inMemory());
-      await bookmarks.restoreBookmarks([_bm('k1', 'Weekly Hit')]);
+      await bookmarks.restoreBookmarks([
+        _bm('k1', 'Weekly Hit', sourceId: 'mihon_1'),
+      ]);
       final settings = UpdateSettingsStore();
       await settings.load();
       await settings.recordNextDueBatch({'k1': DateTime(2026, 6, 12)});
@@ -258,13 +268,17 @@ void main() {
             home: UpcomingCalendarScreen(
               settingsStore: settings,
               initialMonth: DateTime(2026, 6, 1),
+              nowOverride: DateTime(2026, 6, 1),
             ),
           ),
         ),
       );
       await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
 
       expect(find.text('June 2026'), findsOneWidget);
+      expect(find.byKey(const ValueKey('upcoming_to_be_updated_chip')), findsNothing);
+      expect(find.text('To be updated'), findsNothing);
       await tester.tap(find.byKey(const ValueKey('upcoming_day_2026_6_12')));
       await tester.pump();
       expect(find.text('Weekly Hit'), findsOneWidget);

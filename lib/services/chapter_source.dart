@@ -121,6 +121,7 @@ class SourceFeedPage {
     required this.hasMore,
     this.error,
     this.filteredAll = false,
+    this.rawEntries,
   });
 
   /// An exhausted feed: no entries, no continuation, no failure.
@@ -128,7 +129,8 @@ class SourceFeedPage {
       : entries = const [],
         hasMore = false,
         error = null,
-        filteredAll = false;
+        filteredAll = false,
+        rawEntries = null;
 
   /// A fetch that failed rather than a genuinely empty result. Surfaces
   /// can offer Retry instead of claiming "No titles found".
@@ -136,7 +138,8 @@ class SourceFeedPage {
       : entries = const [],
         hasMore = false,
         error = reason,
-        filteredAll = false;
+        filteredAll = false,
+        rawEntries = null;
 
   final List<SourceEntry> entries;
   final bool hasMore;
@@ -146,6 +149,11 @@ class SourceFeedPage {
   /// Manga Preferences hid every entry on this page. Signals infinite grids to
   /// keep paging rather than stopping on an empty filtered batch.
   final bool filteredAll;
+
+  /// Optional unfiltered page entries before local preference filtering so
+  /// reactive grids can immediately un-hide titles when the user re-enables a
+  /// format or genre in Comic Preferences without refetching.
+  final List<SourceEntry>? rawEntries;
 
   bool get hasError => error != null;
 }

@@ -355,6 +355,10 @@ class UpdatesProvider extends ChangeNotifier {
 
   /// First-sight baselines collected during a sweep, flushed in one write.
   final Map<String, int> _pendingBaselines = {};
+
+  /// Baselines lowered when a source removes duplicate/deleted chapters so
+  /// future new releases are not swallowed by a stale high index.
+  final Map<String, int> _pendingLoweredBaselines = {};
   final Map<String, DateTime> _pendingNextDue = {};
   final Map<String, int> _pendingMisses = {};
   final List<TitleUpdate> _newlyNotifiable = [];
@@ -1166,6 +1170,9 @@ class UpdatesProvider extends ChangeNotifier {
       return;
     }
     _checking = true;
+    _checkedCount = 0;
+    _totalBatchCount = 0;
+    _lastSkippedCount = 0;
     _activeRefreshScope = scopeLabel;
     _hasRunLaunchCheck = true;
     notifyListeners();
@@ -1174,7 +1181,17 @@ class UpdatesProvider extends ChangeNotifier {
     try {
       final now = DateTime.now();
       final respectReleaseCadence = !force;
-      final eligible = bookmarks
+      final availableSourceIds = <String>{for (final s in sources) s.id};
+      final seenKeys = <String>{};
+      final uniqueBookmarks = <Bookmark>[
+        for (final b in bookmarks)
+          if (b.key.isNotEmpty && seenKeys.add(b.key)) b,
+      ];
+      final resolvable = <Bookmark>[
+        for (final b in uniqueBookmarks)
+          if (_hasResolvableSource(b, availableSourceIds)) b,
+      ];
+      final eligible = resolvable
           .where(
             (b) => isEligibleForUpdate(
               b,
@@ -1184,7 +1201,7 @@ class UpdatesProvider extends ChangeNotifier {
             ),
           )
           .toList();
-      _lastSkippedCount = max(0, bookmarks.length - eligible.length);
+      _lastSkippedCount = max(0, resolvable.length - eligible.length);
       if (eligible.isEmpty) {
         _totalBatchCount = 0;
         _checkedCount = 0;
@@ -1208,6 +1225,7 @@ class UpdatesProvider extends ChangeNotifier {
       final batch = [...active, ...tailBatch];
       _totalBatchCount = batch.length;
       _checkedCount = 0;
+      notifyListeners();
 
       int newCursorOffset = _cursor.offset;
       if (advanceCursor && tail.isNotEmpty && tailCount > 0) {
@@ -1282,6 +1300,13 @@ class UpdatesProvider extends ChangeNotifier {
       final pending = Map<String, int>.from(_pendingBaselines);
       _pendingBaselines.clear();
       await _known.putAll(pending);
+    }
+    if (_pendingLoweredBaselines.isNotEmpty) {
+      final lowered = Map<String, int>.from(_pendingLoweredBaselines);
+      _pendingLoweredBaselines.clear();
+      for (final entry in lowered.entries) {
+        await _known.put(entry.key, entry.value);
+      }
     }
     if (_pendingNextDue.isNotEmpty) {
       final pendingDue = Map<String, DateTime>.from(_pendingNextDue);
@@ -1372,7 +1397,7 @@ class UpdatesProvider extends ChangeNotifier {
     );
     _updates[bookmark.key] = updated;
 
-    if (known == null) {
+    if (known == null || latestIndex < known) {
       await _known.put(bookmark.key, latestIndex);
     }
     final nextMisses = newCount > 0
@@ -1390,6 +1415,15 @@ class UpdatesProvider extends ChangeNotifier {
 
   static const String _legacyGroup = '__legacy__';
   static const String _staleGroup = '__stale__';
+
+  bool _hasResolvableSource(
+    Bookmark bookmark,
+    Set<String> availableSourceIds,
+  ) {
+    final entry = sourceEntryFromBookmark(bookmark);
+    if (entry == null) return false;
+    return availableSourceIds.contains(entry.sourceId);
+  }
 
   /// Sweep group for [bookmark]: its owning source id, or a pseudo id for
   /// a legacy external source bookmark / a stale source id.
@@ -1440,12 +1474,15 @@ class UpdatesProvider extends ChangeNotifier {
     Future<void> worker() async {
       while (next < items.length) {
         final idx = next++;
-        final checked = await _checkOne(
-          items[idx],
-          sources,
-          respectCategories: respectCategories,
-          respectReleaseCadence: respectReleaseCadence,
-        );
+        final checked = _muted.isMuted(items[idx].key)
+            ? false
+            : await _checkOne(
+                items[idx],
+                sources,
+                respectCategories: respectCategories,
+                respectReleaseCadence: respectReleaseCadence,
+                bypassEligibility: true,
+              );
         if (checked) anyChecked = true;
         _checkedCount++;
         _notifyProgress(force: _checkedCount >= _totalBatchCount);
@@ -1536,6 +1573,8 @@ class UpdatesProvider extends ChangeNotifier {
 
       if (known == null) {
         _pendingBaselines[bookmark.key] = latestIndex;
+      } else if (latestIndex < known) {
+        _pendingLoweredBaselines[bookmark.key] = latestIndex;
       }
       if (settingsStore != null) {
         final nextMisses = known == null || foundNewThisSweep

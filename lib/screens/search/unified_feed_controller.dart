@@ -120,7 +120,7 @@ class UnifiedFeedController extends ChangeNotifier {
     }
     final needMeta = <SourceEntry>[];
     for (final e in entries) {
-      if (needMeta.length >= 32) break;
+      if (needMeta.length >= 96) break;
       final cached = metadata.getCachedForEntry(e);
       if (cached != null && (cached.id > 0 || cached.format.isNotEmpty)) {
         if (prefs.hiddenGenres.isNotEmpty &&
@@ -141,7 +141,7 @@ class UnifiedFeedController extends ChangeNotifier {
       unawaited(
         metadata.prefetch(
           needMeta,
-          limit: 32,
+          limit: 96,
           requireTags: prefs.hiddenGenres.isNotEmpty,
         ),
       );

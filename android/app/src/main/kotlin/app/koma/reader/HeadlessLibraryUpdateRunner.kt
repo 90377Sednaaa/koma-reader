@@ -119,28 +119,34 @@ class HeadlessLibraryUpdateRunner(private val context: Context) {
 
         try {
             val bySource = eligible.groupBy { it.sourceId }
+            val liveGroups = bySource.entries.mapNotNull { (sourceKey, rows) ->
+                val sourceIdLong = BackgroundUpdatePlanner.parseMihonSourceId(sourceKey)
+                    ?: return@mapNotNull null
+                val source = try {
+                    manager.getSource(sourceIdLong)
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Failed to load source $sourceIdLong", t)
+                    null
+                } ?: return@mapNotNull null
+                Triple(sourceIdLong, source, rows)
+            }
+            val totalToCheck = liveGroups.sumOf { it.third.size }
+            if (totalToCheck == 0) {
+                return HeadlessSweepSummary(0, 0, 0, 0)
+            }
             val semaphore = Semaphore(MAX_CONCURRENT_SOURCES)
 
             coroutineScope {
-                bySource.entries.map { (sourceKey, rows) ->
+                liveGroups.map { (sourceIdLong, source, rows) ->
                     async(Dispatchers.IO) {
                         semaphore.withPermit {
-                            val sourceIdLong = BackgroundUpdatePlanner.parseMihonSourceId(sourceKey)
-                                ?: return@withPermit
-                            val source = try {
-                                manager.getSource(sourceIdLong)
-                            } catch (t: Throwable) {
-                                Log.w(TAG, "Failed to load source $sourceIdLong", t)
-                                null
-                            } ?: return@withPermit
-
                             for ((idx, row) in rows.withIndex()) {
                                 if (idx > 0) delay(PER_SOURCE_DELAY_MS)
                                 val currentStep = doneCounter.incrementAndGet()
                                 LibraryUpdateNotifier.showUpdateProgress(
                                     context = context,
                                     current = currentStep,
-                                    total = eligible.size,
+                                    total = totalToCheck,
                                     currentTitle = row.title,
                                 )
                                 try {

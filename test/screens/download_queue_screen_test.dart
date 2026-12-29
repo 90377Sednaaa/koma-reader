@@ -101,6 +101,8 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Download queue'), findsOneWidget);
+    expect(find.byKey(const ValueKey('download_queue_settings_button')), findsNothing);
+    expect(find.byTooltip('Download settings'), findsNothing);
     expect(find.text('No downloads in queue'), findsOneWidget);
     expect(
         find.text('Chapters queued for offline reading will appear here.'),
