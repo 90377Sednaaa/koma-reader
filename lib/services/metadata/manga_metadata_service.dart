@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -64,11 +65,13 @@ class MangaMetadataService extends ChangeNotifier {
     SharedPreferences? prefs,
     KomaDatabase? database,
     @visibleForTesting AniListApiClient? apiClient,
+    @visibleForTesting Duration? sourceDetailDelay,
   })  : _resolveRemoteOverride = resolveRemote,
         _resolveRemoteByIdOverride = resolveRemoteById,
         _prefsOverride = prefs,
         _dbOverride = database,
-        _apiOverride = apiClient;
+        _apiOverride = apiClient,
+        _sourceDetailDelayOverride = sourceDetailDelay;
 
   static MangaMetadataService? _instance;
   static MangaMetadataService get instance => _instance ??= MangaMetadataService();
@@ -85,8 +88,12 @@ class MangaMetadataService extends ChangeNotifier {
   }
 
   int _prefetchGeneration = 0;
+  int _filterPrefetchGeneration = 0;
 
-  /// Cancels any in-flight prefetch loops.
+  /// Cancels any in-flight display-metadata pre-warming loops ([prefetch]).
+  /// Does not cancel active Comic Preferences classification
+  /// ([prefetchForPreferences]) so startup tracker syncs and Detail opens
+  /// never abort format/genre filtering mid-sweep.
   void cancelPrefetch() {
     _prefetchGeneration++;
   }
@@ -94,12 +101,20 @@ class MangaMetadataService extends ChangeNotifier {
   @visibleForTesting
   void clearCache() {
     cancelPrefetch();
+    _filterPrefetchGeneration++;
     _memoryCache.clear();
     _titleCache.clear();
+    _sourceFilterCache.clear();
+    _filterCache.clear();
+    _filterTitleCache.clear();
     _resolvedAniListIds.clear();
     _resolvedTitleAliases.clear();
     _negativeTitleCache.clear();
     _inFlightNormTitles.clear();
+    _inFlightFilterNormTitles.clear();
+    _attemptedSourceDetails.clear();
+    _inFlightSourceDetails.clear();
+    _inFlightSourceQueues.clear();
     _inFlightResolve.clear();
     _preloaded = false;
     _useAniListMetadata = true;
@@ -176,11 +191,20 @@ class MangaMetadataService extends ChangeNotifier {
   final SharedPreferences? _prefsOverride;
   final KomaDatabase? _dbOverride;
   final AniListApiClient? _apiOverride;
+  final Duration? _sourceDetailDelayOverride;
+
+  Duration get _effectiveSourceDetailDelay =>
+      _sourceDetailDelayOverride ??
+      (Platform.environment.containsKey('FLUTTER_TEST')
+          ? Duration.zero
+          : const Duration(milliseconds: 220));
 
   bool get _useDatabase => _dbOverride != null || _prefsOverride == null;
   KomaDatabase get _db => _dbOverride ?? KomaDatabase.instance;
 
   static const int _maxDiskEntries = 500;
+  static const String _sourceFilterDiskPrefix = '__srcflt__:';
+  static const String _filterDiskPrefix = '__flt__:';
 
   SharedPreferences? _prefs;
   bool _preloaded = false;
@@ -234,10 +258,30 @@ class MangaMetadataService extends ChangeNotifier {
   final Map<String, UnifiedMangaMetadata> _titleCache = {};
   static const int _maxTitleEntries = 1200;
 
+  /// Authoritative source-native format/genre metadata discovered via
+  /// `ChapterSource.details()` keyed by `'$sourceId:$key'`. Persisted under
+  /// `src:$sourceId:$key` so Comic Preferences trusts the extension's own tags
+  /// over mismatched external titles without overwriting display caches.
+  final Map<String, UnifiedMangaMetadata> _sourceFilterCache = {};
+  static const int _maxSourceFilterEntries = 1000;
+
+  /// Filter-only classification cache populated when [useAniListMetadata] is
+  /// disabled, so Comic Preferences still hides Manhwa/Manhua/hidden genres
+  /// without ever surfacing AniList display assets in Detail or cards.
+  final Map<String, UnifiedMangaMetadata> _filterCache = {};
+  static const int _maxFilterEntries = 1000;
+  final Map<String, UnifiedMangaMetadata> _filterTitleCache = {};
+  static const int _maxFilterTitleEntries = 1500;
+
   /// Normalized titles that returned no AniList match this session, so
   /// repeated scroll/filter passes don't re-query unindexed works.
   final Set<String> _negativeTitleCache = {};
   final Set<String> _inFlightNormTitles = {};
+  final Set<String> _inFlightFilterNormTitles = {};
+  final Set<String> _attemptedSourceDetails = {};
+  static const int _maxAttemptedSourceDetails = 1500;
+  final Set<String> _inFlightSourceDetails = {};
+  final Map<String, Future<void>> _inFlightSourceQueues = {};
 
   /// Single-flight registry for concurrent [resolveMetadata] calls on the same
   /// series key so parallel widgets share one AniList lookup.
@@ -287,6 +331,68 @@ class MangaMetadataService extends ChangeNotifier {
     }
   }
 
+  void _indexFilterTitle(String? title, UnifiedMangaMetadata metadata) {
+    if (title == null) return;
+    final norm = normalizeTitleForMatch(title);
+    if (norm.isEmpty) return;
+    final existing = _filterTitleCache[norm];
+    if (existing != null && existing.id > 0 && metadata.id <= 0) {
+      return;
+    }
+    _filterTitleCache.remove(norm);
+    _filterTitleCache[norm] = metadata;
+    while (_filterTitleCache.length > _maxFilterTitleEntries) {
+      _filterTitleCache.remove(_filterTitleCache.keys.first);
+    }
+  }
+
+  void _rememberSourceFilter(String key, UnifiedMangaMetadata metadata) {
+    if (_isInvalidCacheKey(key)) return;
+    if (metadata.format.isEmpty && metadata.genres.isEmpty) return;
+    _sourceFilterCache.remove(key);
+    _sourceFilterCache[key] = metadata;
+    while (_sourceFilterCache.length > _maxSourceFilterEntries) {
+      _sourceFilterCache.remove(_sourceFilterCache.keys.first);
+    }
+  }
+
+  void _rememberFilterClassification(
+    String key,
+    UnifiedMangaMetadata metadata, {
+    String? lookupTitle,
+  }) {
+    if (_isInvalidCacheKey(key)) return;
+    _filterCache.remove(key);
+    _filterCache[key] = metadata;
+    while (_filterCache.length > _maxFilterEntries) {
+      _filterCache.remove(_filterCache.keys.first);
+    }
+    if (metadata.id > 0 || metadata.format.isNotEmpty) {
+      _indexFilterTitle(lookupTitle, metadata);
+      if (lookupTitle != null && lookupTitle.isNotEmpty) {
+        final strippedLookup = stripEditionTags(lookupTitle);
+        if (strippedLookup.isNotEmpty && strippedLookup != lookupTitle) {
+          _indexFilterTitle(strippedLookup, metadata);
+        }
+      }
+      _indexFilterTitle(metadata.titleEnglish, metadata);
+      _indexFilterTitle(metadata.titleRomaji, metadata);
+      _indexFilterTitle(metadata.titleUserPreferred, metadata);
+      for (final syn in metadata.synonyms) {
+        _indexFilterTitle(syn, metadata);
+      }
+    }
+  }
+
+  void _rememberAttemptedSourceDetail(String cacheKey) {
+    if (cacheKey.isEmpty) return;
+    _attemptedSourceDetails.remove(cacheKey);
+    _attemptedSourceDetails.add(cacheKey);
+    while (_attemptedSourceDetails.length > _maxAttemptedSourceDetails) {
+      _attemptedSourceDetails.remove(_attemptedSourceDetails.first);
+    }
+  }
+
   static bool _isNovelMetadata(UnifiedMangaMetadata meta) =>
       meta.format.trim().toLowerCase() == 'novel';
 
@@ -300,7 +406,8 @@ class MangaMetadataService extends ChangeNotifier {
     if (cached.id <= 0 &&
         cached.authors.isEmpty &&
         cached.description.isEmpty &&
-        cached.genres.isEmpty) {
+        cached.genres.isEmpty &&
+        cached.format.isEmpty) {
       return null;
     }
     // Refresh LRU recency on hit.
@@ -332,6 +439,113 @@ class MangaMetadataService extends ChangeNotifier {
           // Refresh LRU recency on hit.
           _titleCache.remove(norm);
           _titleCache[norm] = hit;
+          if (hit.id > 0) return hit;
+          titleFallback ??= hit;
+        }
+      }
+    }
+    return direct ?? titleFallback;
+  }
+
+  /// Synchronous L1 classification lookup exclusively for Comic Preferences
+  /// (`isEntryVisible` / `isEntryNsfw`).
+  ///
+  /// Works regardless of [useAniListMetadata] (never exposing AniList display
+  /// data to Title Details) and prioritizes authoritative source-native format
+  /// and genres recorded from `ChapterSource.details()` for this exact
+  /// `(sourceId, key)` entry over conflicting cross-title external guesses.
+  UnifiedMangaMetadata? getFilterMetadataForEntry(SourceEntry entry) {
+    final directKey = '${entry.sourceId}:${entry.key}';
+    final sourceMeta = _isInvalidCacheKey(directKey)
+        ? null
+        : _sourceFilterCache[directKey];
+    final externalMeta = _lookupClassificationForEntry(entry);
+
+    if (sourceMeta != null) {
+      if (externalMeta == null) return sourceMeta;
+      final effectiveFormat = sourceMeta.format.isNotEmpty
+          ? sourceMeta.format
+          : externalMeta.format;
+      final mergedGenres = <String>[
+        ...sourceMeta.genres,
+        for (final g in externalMeta.genres)
+          if (!sourceMeta.genres.any((s) => s.toLowerCase() == g.toLowerCase()))
+            g,
+      ];
+      final mergedTags = <String>[
+        ...sourceMeta.tags,
+        for (final t in externalMeta.tags)
+          if (!sourceMeta.tags.any((s) => s.toLowerCase() == t.toLowerCase()))
+            t,
+      ];
+      return UnifiedMangaMetadata(
+        id: externalMeta.id,
+        malId: externalMeta.malId,
+        titleEnglish: externalMeta.titleEnglish.isNotEmpty
+            ? externalMeta.titleEnglish
+            : sourceMeta.titleEnglish,
+        titleRomaji: externalMeta.titleRomaji.isNotEmpty
+            ? externalMeta.titleRomaji
+            : sourceMeta.titleRomaji,
+        titleNative: sourceMeta.titleNative.isNotEmpty
+            ? sourceMeta.titleNative
+            : externalMeta.titleNative,
+        titleUserPreferred: externalMeta.titleUserPreferred.isNotEmpty
+            ? externalMeta.titleUserPreferred
+            : sourceMeta.titleUserPreferred,
+        coverUrl: sourceMeta.coverUrl,
+        description: sourceMeta.description,
+        genres: mergedGenres,
+        tags: mergedTags,
+        tagsFetched: externalMeta.tagsFetched || sourceMeta.genres.isNotEmpty,
+        authors: sourceMeta.authors,
+        artists: sourceMeta.artists,
+        status: sourceMeta.status,
+        format: effectiveFormat,
+        isOneShot: externalMeta.isOneShot,
+        synonyms: externalMeta.synonyms,
+      );
+    }
+    return externalMeta;
+  }
+
+  UnifiedMangaMetadata? _lookupClassificationForEntry(SourceEntry entry) {
+    final directKey = '${entry.sourceId}:${entry.key}';
+    UnifiedMangaMetadata? direct;
+    if (!_isInvalidCacheKey(directKey)) {
+      final mem = _memoryCache[directKey];
+      if (mem != null &&
+          !_isNovelMetadata(mem) &&
+          (mem.id > 0 ||
+              mem.format.isNotEmpty ||
+              mem.genres.isNotEmpty ||
+              mem.tags.isNotEmpty)) {
+        direct = mem;
+        if (direct.id > 0) return direct;
+      }
+      final flt = _filterCache[directKey];
+      if (flt != null &&
+          !_isNovelMetadata(flt) &&
+          (flt.id > 0 ||
+              flt.format.isNotEmpty ||
+              flt.genres.isNotEmpty ||
+              flt.tags.isNotEmpty)) {
+        if (flt.id > 0) return flt;
+        direct ??= flt;
+      }
+    }
+
+    UnifiedMangaMetadata? titleFallback;
+    for (final rawTitle in [entry.title, ...entry.altTitles]) {
+      final stripped = stripEditionTags(rawTitle);
+      final candidates = (stripped.isNotEmpty && stripped != rawTitle)
+          ? [rawTitle, stripped]
+          : [rawTitle];
+      for (final title in candidates) {
+        final norm = normalizeTitleForMatch(title);
+        if (norm.isEmpty) continue;
+        final hit = _titleCache[norm] ?? _filterTitleCache[norm];
+        if (hit != null && !_isNovelMetadata(hit)) {
           if (hit.id > 0) return hit;
           titleFallback ??= hit;
         }
@@ -571,13 +785,25 @@ class MangaMetadataService extends ChangeNotifier {
   /// Updates memory cache and disk cache with enriched scraped metadata
   /// when AniList metadata is not available, or merges source-native genre
   /// tags into an existing AniList entry's [UnifiedMangaMetadata.tags] so
-  /// source-specific tags (e.g. `Murim`, `Regression`, `System`) remain
-  /// filterable in Comic Preferences.
+  /// source-specific tags (e.g. `Murim`, `Regression`, `System`, `Manhwa`)
+  /// remain filterable in Comic Preferences.
   Future<void> updateCached(SourceEntry enriched) async {
     final cacheKey = '${enriched.sourceId}:${enriched.key}';
+    if (_isInvalidCacheKey(cacheKey)) return;
+    final sourceMeta = UnifiedMangaMetadata.fromSourceEntry(enriched);
+    final hasSourceClassification =
+        sourceMeta.format.isNotEmpty || sourceMeta.genres.isNotEmpty;
+    var sourceFilterChanged = false;
+    if (hasSourceClassification) {
+      final prevSource = _sourceFilterCache[cacheKey];
+      sourceFilterChanged = prevSource == null ||
+          prevSource.format != sourceMeta.format ||
+          !listEquals(prevSource.genres, sourceMeta.genres);
+      _rememberSourceFilter(cacheKey, sourceMeta);
+    }
+
     final current = _memoryCache[cacheKey];
     if (current != null && current.id > 0) {
-      if (enriched.genres.isEmpty) return;
       final existingKeys = {
         for (final g in current.genres) g.toLowerCase(),
         for (final t in current.tags) t.toLowerCase(),
@@ -587,34 +813,48 @@ class MangaMetadataService extends ChangeNotifier {
           if (g.trim().isNotEmpty && existingKeys.add(g.trim().toLowerCase()))
             g.trim(),
       ];
-      if (extraTags.isEmpty) return;
-      final merged = UnifiedMangaMetadata(
-        id: current.id,
-        malId: current.malId,
-        titleEnglish: current.titleEnglish,
-        titleRomaji: current.titleRomaji,
-        titleNative: current.titleNative,
-        titleUserPreferred: current.titleUserPreferred,
-        coverUrl: current.coverUrl,
-        bannerUrl: current.bannerUrl,
-        description: current.description,
-        genres: current.genres,
-        tags: [...current.tags, ...extraTags],
-        tagsFetched: current.tagsFetched,
-        authors: current.authors,
-        artists: current.artists,
-        status: current.status,
-        format: current.format,
-        averageScore: current.averageScore,
-        totalChapters: current.totalChapters,
-        synonyms: current.synonyms,
-      );
-      await _cacheMetadata(cacheKey, merged, lookupTitle: enriched.title);
+      final diskWrites = <String, UnifiedMangaMetadata>{
+        if (hasSourceClassification && sourceFilterChanged)
+          '$_sourceFilterDiskPrefix$cacheKey': sourceMeta,
+      };
+      if (extraTags.isNotEmpty) {
+        final merged = UnifiedMangaMetadata(
+          id: current.id,
+          malId: current.malId,
+          titleEnglish: current.titleEnglish,
+          titleRomaji: current.titleRomaji,
+          titleNative: current.titleNative,
+          titleUserPreferred: current.titleUserPreferred,
+          coverUrl: current.coverUrl,
+          bannerUrl: current.bannerUrl,
+          description: current.description,
+          genres: current.genres,
+          tags: [...current.tags, ...extraTags],
+          tagsFetched: current.tagsFetched,
+          authors: current.authors,
+          artists: current.artists,
+          status: current.status,
+          format: current.format.isNotEmpty ? current.format : sourceMeta.format,
+          isOneShot: current.isOneShot,
+          averageScore: current.averageScore,
+          totalChapters: current.totalChapters,
+          synonyms: current.synonyms,
+        );
+        _remember(cacheKey, merged, lookupTitle: enriched.title);
+        diskWrites[cacheKey] = merged;
+      }
+      if (diskWrites.isEmpty) return;
+      notifyListeners();
+      await _persistEntriesToDisk(diskWrites);
       return;
     }
 
-    final meta = UnifiedMangaMetadata.fromSourceEntry(enriched);
-    await _cacheMetadata(cacheKey, meta, lookupTitle: enriched.title);
+    final diskWrites = <String, UnifiedMangaMetadata>{
+      cacheKey: sourceMeta,
+    };
+    _remember(cacheKey, sourceMeta, lookupTitle: enriched.title);
+    notifyListeners();
+    await _persistEntriesToDisk(diskWrites);
   }
 
   /// Pre-warms the in-memory cache from SQLite (`manga_metadata` table, v6)
@@ -635,6 +875,31 @@ class MangaMetadataService extends ChangeNotifier {
         ? _finishedDiskTtl
         : _ongoingDiskTtl;
     return ageMs > ttl.inMilliseconds;
+  }
+
+  bool _hydrateDiskEntry(String key, UnifiedMangaMetadata meta) {
+    if (key.startsWith(_sourceFilterDiskPrefix)) {
+      final realKey = key.substring(_sourceFilterDiskPrefix.length);
+      if (realKey.isEmpty || _sourceFilterCache.containsKey(realKey)) {
+        return false;
+      }
+      _rememberSourceFilter(realKey, meta);
+      return true;
+    }
+    if (key.startsWith(_filterDiskPrefix)) {
+      final realKey = key.substring(_filterDiskPrefix.length);
+      if (realKey.isEmpty || _filterCache.containsKey(realKey)) {
+        return false;
+      }
+      _rememberFilterClassification(realKey, meta);
+      return true;
+    }
+    if (_memoryCache.containsKey(key)) return false;
+    _remember(key, meta);
+    if (meta.id <= 0 && (meta.format.isNotEmpty || meta.genres.isNotEmpty)) {
+      _rememberSourceFilter(key, meta);
+    }
+    return true;
   }
 
   Future<void> _preloadInternal() async {
@@ -664,7 +929,6 @@ class MangaMetadataService extends ChangeNotifier {
                 continue;
               }
               if (_isInvalidCacheKey(key)) continue;
-              if (_memoryCache.containsKey(key)) continue;
               try {
                 final decoded = jsonDecode(payload);
                 if (decoded is Map) {
@@ -672,8 +936,9 @@ class MangaMetadataService extends ChangeNotifier {
                     Map<String, dynamic>.from(decoded),
                   );
                   if (_isDiskRowExpired(meta, updatedAt, nowMs)) continue;
-                  _remember(key, meta);
-                  hydratedAny = true;
+                  if (_hydrateDiskEntry(key, meta)) {
+                    hydratedAny = true;
+                  }
                 }
               } catch (_) {}
             }
@@ -692,11 +957,10 @@ class MangaMetadataService extends ChangeNotifier {
                     final meta = UnifiedMangaMetadata.fromJson(
                       Map<String, dynamic>.from(entry.value as Map),
                     );
-                    if (!_memoryCache.containsKey(key)) {
-                      _remember(key, meta);
+                    if (_hydrateDiskEntry(key, meta)) {
+                      hydratedAny = true;
                     }
                     seed[key] = meta;
-                    hydratedAny = true;
                   }
                 }
                 if (seed.isNotEmpty) {
@@ -721,12 +985,13 @@ class MangaMetadataService extends ChangeNotifier {
         final Map<String, dynamic> store = jsonDecode(raw);
         for (final entry in store.entries) {
           if (_isInvalidCacheKey(entry.key)) continue;
-          if (entry.value is Map && !_memoryCache.containsKey(entry.key)) {
+          if (entry.value is Map) {
             final meta = UnifiedMangaMetadata.fromJson(
               Map<String, dynamic>.from(entry.value as Map),
             );
-            _remember(entry.key, meta);
-            hydratedAny = true;
+            if (_hydrateDiskEntry(entry.key, meta)) {
+              hydratedAny = true;
+            }
           }
         }
         if (hydratedAny) {
@@ -960,6 +1225,404 @@ class MangaMetadataService extends ChangeNotifier {
     }
   }
 
+  /// Classifies untagged browse/feed/search entries for **Comic Preferences**
+  /// (Formats & Type + Hidden Genres + NSFW).
+  ///
+  /// Unlike [prefetch] (display-metadata pre-warming):
+  /// 1. Runs regardless of [useAniListMetadata]. When display enrichment is
+  ///    turned off, AniList results are fetched via the minimal filter-only
+  ///    query and written strictly to the private filter cache (`flt:*`) so
+  ///    Title Details never displays AniList assets.
+  /// 2. Not cancelled by [cancelPrefetch] (startup tracker syncs or opening
+  ///    Title Details / Suggestions never abort preference filtering mid-sweep).
+  /// 3. Falls back to polite, per-source serialized `ChapterSource.details()`
+  ///    enrichment (capped at [maxSourceDetailsPerSource] per source and cached
+  ///    in SQLite as `src:*`) for entries AniList misses, matches ambiguously
+  ///    (e.g. single-word titles or synonym-only anthology hits), or fails to
+  ///    reach due to rate-limiting/offline conditions.
+  Future<void> prefetchForPreferences(
+    List<SourceEntry> entries, {
+    int? limit,
+    bool requireTags = false,
+    ChapterSource? Function(String sourceId)? sourceResolver,
+    int maxSourceDetailsPerSource = 12,
+  }) async {
+    if (entries.isEmpty) return;
+    final gen = _filterPrefetchGeneration;
+    if (!_preloaded) {
+      await preload();
+      if (_filterPrefetchGeneration != gen) return;
+    }
+
+    final count = limit ?? entries.length;
+    final toFetch = <SourceEntry>[];
+    final toUpgradeById = <(SourceEntry, int)>[];
+    final needsSourceDetails = <SourceEntry>[];
+    final queuedSourceKeys = <String>{};
+
+    void queueForSourceDetails(SourceEntry e) {
+      if (sourceResolver == null) return;
+      final cacheKey = '${e.sourceId}:${e.key}';
+      if (_isInvalidCacheKey(cacheKey) ||
+          _sourceFilterCache.containsKey(cacheKey) ||
+          _attemptedSourceDetails.contains(cacheKey) ||
+          _inFlightSourceDetails.contains(cacheKey) ||
+          !queuedSourceKeys.add(cacheKey)) {
+        return;
+      }
+      needsSourceDetails.add(e);
+    }
+
+    for (final e in entries) {
+      if (toFetch.length + toUpgradeById.length >= count) break;
+      final cacheKey = '${e.sourceId}:${e.key}';
+      if (_inFlightSourceDetails.contains(cacheKey) ||
+          _attemptedSourceDetails.contains(cacheKey)) {
+        continue;
+      }
+      final existing = getFilterMetadataForEntry(e);
+      if (existing != null &&
+          (existing.id > 0 || existing.format.isNotEmpty)) {
+        if (requireTags && existing.id > 0 && !existing.tagsFetched) {
+          final norm = normalizeTitleForMatch(e.title);
+          if (norm.isNotEmpty && _inFlightFilterNormTitles.add(norm)) {
+            toUpgradeById.add((e, existing.id));
+          }
+        }
+        continue;
+      }
+      final norm = normalizeTitleForMatch(e.title);
+      if (norm.isEmpty) {
+        queueForSourceDetails(e);
+        continue;
+      }
+      if (_negativeTitleCache.contains(norm)) {
+        // AniList already reported no match this session; fall back to
+        // source.details() directly instead of re-querying AniList.
+        queueForSourceDetails(e);
+        continue;
+      }
+      if (!_inFlightFilterNormTitles.add(norm)) {
+        continue;
+      }
+      toFetch.add(e);
+    }
+
+    final skipRemoteAniList = Platform.environment.containsKey('FLUTTER_TEST') &&
+        _resolveRemoteOverride == null &&
+        _apiOverride == null;
+
+    try {
+      if (skipRemoteAniList) {
+        for (final e in toFetch) {
+          queueForSourceDetails(e);
+        }
+      } else if (toFetch.isNotEmpty || toUpgradeById.isNotEmpty) {
+        if (_resolveRemoteOverride != null) {
+          for (final entry in toFetch) {
+            if (_filterPrefetchGeneration != gen) return;
+            try {
+              final stripped = stripEditionTags(entry.title);
+              final q = foldTypographicPunctuation(
+                stripped.isNotEmpty ? stripped : entry.title,
+              ).trim();
+              if (q.isEmpty) {
+                queueForSourceDetails(entry);
+                continue;
+              }
+              final candidates = await _resolveRemoteOverride(q);
+              if (_filterPrefetchGeneration != gen) return;
+              final matched = candidates.isEmpty
+                  ? null
+                  : _findBestMatch(entry, candidates);
+              if (matched != null &&
+                  isConfidentFilterMatch(entry, matched, candidates)) {
+                final cacheKey = '${entry.sourceId}:${entry.key}';
+                if (_useAniListMetadata) {
+                  await _cacheMetadataBatch(
+                    {cacheKey: matched},
+                    lookupTitles: {cacheKey: entry.title},
+                    notify: true,
+                  );
+                } else {
+                  await _cacheFilterBatch(
+                    {cacheKey: matched},
+                    lookupTitles: {cacheKey: entry.title},
+                    notify: true,
+                  );
+                }
+              } else {
+                if (candidates.isEmpty || matched == null) {
+                  _rememberNegativeTitle(normalizeTitleForMatch(entry.title));
+                }
+                queueForSourceDetails(entry);
+              }
+            } catch (_) {
+              queueForSourceDetails(entry);
+            }
+          }
+        } else {
+          // Stage 1A: Exact ID batches for entries carrying an AniList ID or
+          // awaiting tag upgrades.
+          final byIdEntries = <(SourceEntry, int)>[...toUpgradeById];
+          final byTitleEntries = <SourceEntry>[];
+          for (final e in toFetch) {
+            final alId = int.tryParse(e.externalIds['al'] ?? '');
+            if (alId != null && alId > 0) {
+              byIdEntries.add((e, alId));
+            } else {
+              byTitleEntries.add(e);
+            }
+          }
+
+          if (byIdEntries.isNotEmpty) {
+            const idBatchSize = 50;
+            for (var start = 0; start < byIdEntries.length; start += idBatchSize) {
+              if (_filterPrefetchGeneration != gen) return;
+              final chunk = byIdEntries.sublist(
+                start,
+                start + idBatchSize > byIdEntries.length
+                    ? byIdEntries.length
+                    : start + idBatchSize,
+              );
+              try {
+                final resolvedById = await _api.fetchMediaRichByIds(
+                  [for (final (_, id) in chunk) id],
+                  priority: false,
+                );
+                if (_filterPrefetchGeneration != gen) return;
+                final batchToPersist = <String, UnifiedMangaMetadata>{};
+                final lookupTitles = <String, String>{};
+                for (final (e, alId) in chunk) {
+                  final matched = resolvedById[alId];
+                  if (matched != null) {
+                    final cacheKey = '${e.sourceId}:${e.key}';
+                    batchToPersist[cacheKey] = matched;
+                    lookupTitles[cacheKey] = e.title;
+                  } else {
+                    byTitleEntries.add(e);
+                  }
+                }
+                if (batchToPersist.isNotEmpty) {
+                  if (_useAniListMetadata) {
+                    await _cacheMetadataBatch(
+                      batchToPersist,
+                      lookupTitles: lookupTitles,
+                      notify: true,
+                    );
+                  } else {
+                    await _cacheFilterBatch(
+                      batchToPersist,
+                      lookupTitles: lookupTitles,
+                      notify: true,
+                    );
+                  }
+                }
+              } on AniListRateLimitException {
+                for (final (e, _) in byIdEntries.sublist(start)) {
+                  queueForSourceDetails(e);
+                }
+                break;
+              } catch (_) {
+                for (final (e, _) in chunk) {
+                  queueForSourceDetails(e);
+                }
+              }
+            }
+          }
+
+          // Stage 1B: Batched AniList title classification (8 per GraphQL POST).
+          const batchSize = 8;
+          for (var start = 0; start < byTitleEntries.length; start += batchSize) {
+            if (_filterPrefetchGeneration != gen) return;
+            final chunk = byTitleEntries.sublist(
+              start,
+              start + batchSize > byTitleEntries.length
+                  ? byTitleEntries.length
+                  : start + batchSize,
+            );
+            final queryByKey = <String, String>{};
+            final uniqueQueries = <String>[];
+            final seenNorm = <String>{};
+            for (final e in chunk) {
+              final stripped = stripEditionTags(e.title);
+              final q = foldTypographicPunctuation(
+                stripped.isNotEmpty ? stripped : e.title,
+              ).trim();
+              if (q.isEmpty) {
+                queueForSourceDetails(e);
+                continue;
+              }
+              queryByKey['${e.sourceId}:${e.key}'] = q;
+              final norm = normalizeTitleForMatch(q);
+              if (seenNorm.add(norm)) {
+                uniqueQueries.add(q);
+              }
+            }
+            if (uniqueQueries.isEmpty) continue;
+
+            try {
+              final batchResults = _useAniListMetadata
+                  ? await _api.searchMediaRichBatch(
+                      uniqueQueries,
+                      priority: false,
+                    )
+                  : await _api.searchMediaFilterBatch(
+                      uniqueQueries,
+                      priority: false,
+                    );
+              if (_filterPrefetchGeneration != gen) return;
+              final batchToPersist = <String, UnifiedMangaMetadata>{};
+              final lookupTitles = <String, String>{};
+              for (final e in chunk) {
+                final q = queryByKey['${e.sourceId}:${e.key}'];
+                if (q == null) continue;
+                final candidates = batchResults[q] ?? const [];
+                final matched =
+                    candidates.isEmpty ? null : _findBestMatch(e, candidates);
+                if (matched != null &&
+                    isConfidentFilterMatch(e, matched, candidates)) {
+                  final cacheKey = '${e.sourceId}:${e.key}';
+                  batchToPersist[cacheKey] = matched;
+                  lookupTitles[cacheKey] = e.title;
+                } else {
+                  if (candidates.isEmpty || matched == null) {
+                    _rememberNegativeTitle(normalizeTitleForMatch(e.title));
+                  }
+                  queueForSourceDetails(e);
+                }
+              }
+              if (batchToPersist.isNotEmpty) {
+                if (_useAniListMetadata) {
+                  await _cacheMetadataBatch(
+                    batchToPersist,
+                    lookupTitles: lookupTitles,
+                    notify: true,
+                  );
+                } else {
+                  await _cacheFilterBatch(
+                    batchToPersist,
+                    lookupTitles: lookupTitles,
+                    notify: true,
+                  );
+                }
+              }
+            } on AniListRateLimitException {
+              for (final e in byTitleEntries.sublist(start)) {
+                queueForSourceDetails(e);
+              }
+              break;
+            } catch (_) {
+              for (final e in chunk) {
+                queueForSourceDetails(e);
+              }
+            }
+          }
+        }
+      }
+    } finally {
+      for (final e in toFetch) {
+        _inFlightFilterNormTitles.remove(normalizeTitleForMatch(e.title));
+      }
+      for (final (e, _) in toUpgradeById) {
+        _inFlightFilterNormTitles.remove(normalizeTitleForMatch(e.title));
+      }
+    }
+
+    // Stage 2: Polite, per-source serialized `source.details()` fallback for
+    // titles AniList missed, matched ambiguously, or could not reach.
+    if (sourceResolver != null &&
+        needsSourceDetails.isNotEmpty &&
+        _filterPrefetchGeneration == gen) {
+      await _enrichFromSourceDetails(
+        needsSourceDetails,
+        sourceResolver: sourceResolver,
+        gen: gen,
+        maxPerSource: maxSourceDetailsPerSource,
+      );
+    }
+  }
+
+  Future<void> _enrichFromSourceDetails(
+    List<SourceEntry> entries, {
+    required ChapterSource? Function(String sourceId) sourceResolver,
+    required int gen,
+    required int maxPerSource,
+  }) async {
+    final bySource = <String, List<SourceEntry>>{};
+    for (final entry in entries) {
+      final list = bySource.putIfAbsent(entry.sourceId, () => <SourceEntry>[]);
+      if (list.length < maxPerSource) {
+        list.add(entry);
+      }
+    }
+
+    final futures = <Future<void>>[];
+    for (final group in bySource.entries) {
+      final sourceId = group.key;
+      final source = sourceResolver(sourceId);
+      if (source == null || source.id == 'local') continue;
+      final batch = <SourceEntry>[];
+      final reservedKeys = <String>[];
+      for (final entry in group.value) {
+        final cacheKey = '${entry.sourceId}:${entry.key}';
+        if (_sourceFilterCache.containsKey(cacheKey) ||
+            _attemptedSourceDetails.contains(cacheKey) ||
+            !_inFlightSourceDetails.add(cacheKey)) {
+          continue;
+        }
+        batch.add(entry);
+        reservedKeys.add(cacheKey);
+      }
+      if (batch.isEmpty) continue;
+      final prev = _inFlightSourceQueues[sourceId] ?? Future<void>.value();
+      final next = prev.catchError((_) {}).then((_) async {
+        var consecutiveErrors = 0;
+        try {
+          for (var i = 0; i < batch.length; i++) {
+            if (_filterPrefetchGeneration != gen) return;
+            final entry = batch[i];
+            final cacheKey = reservedKeys[i];
+            if (_sourceFilterCache.containsKey(cacheKey) ||
+                _attemptedSourceDetails.contains(cacheKey)) {
+              continue;
+            }
+            _rememberAttemptedSourceDetail(cacheKey);
+            try {
+              final enriched = await source.details(entry);
+              if (_filterPrefetchGeneration != gen) return;
+              consecutiveErrors = 0;
+              if (enriched.genres.isNotEmpty ||
+                  (enriched.format?.trim().isNotEmpty ?? false)) {
+                await updateCached(enriched);
+              }
+            } catch (_) {
+              consecutiveErrors++;
+              if (consecutiveErrors >= 2) break;
+            }
+            final delay = _effectiveSourceDetailDelay;
+            if (delay > Duration.zero && i + 1 < batch.length) {
+              await Future<void>.delayed(delay);
+            }
+          }
+        } finally {
+          for (final k in reservedKeys) {
+            _inFlightSourceDetails.remove(k);
+          }
+        }
+      });
+      _inFlightSourceQueues[sourceId] = next;
+      futures.add(next.whenComplete(() {
+        if (identical(_inFlightSourceQueues[sourceId], next)) {
+          _inFlightSourceQueues.remove(sourceId);
+        }
+      }));
+    }
+    if (futures.isNotEmpty) {
+      await Future.wait(futures);
+    }
+  }
+
   Future<SharedPreferences> _ensurePrefs() async =>
       _prefs ??= _prefsOverride ?? await SharedPreferences.getInstance();
 
@@ -1141,19 +1804,31 @@ class MangaMetadataService extends ChangeNotifier {
       ...entry.altTitles,
     ]);
 
-    // 1. Exact normalized match; break ties via author + format agreement.
-    final exactMatches = <UnifiedMangaMetadata>[];
+    // 1. Exact normalized match: primary titles (English/Romaji/userPreferred)
+    // strictly outrank synonym-only hits so an anthology listing a single
+    // chapter name in `synonyms` never beats a work with that primary title.
+    final primaryExactMatches = <UnifiedMangaMetadata>[];
+    final synonymExactMatches = <UnifiedMangaMetadata>[];
     for (final candidate in eligible) {
-      final candidateCluster = TitleCluster([
+      final primaryCluster = TitleCluster([
         candidate.titleEnglish,
         candidate.titleRomaji,
         candidate.titleUserPreferred,
-        ...candidate.synonyms,
       ]);
-      if (sourceCluster.normalizedMatches(candidateCluster)) {
-        exactMatches.add(candidate);
+      if (sourceCluster.normalizedMatches(primaryCluster)) {
+        primaryExactMatches.add(candidate);
+        continue;
+      }
+      if (candidate.synonyms.isNotEmpty) {
+        final synonymCluster = TitleCluster(candidate.synonyms);
+        if (sourceCluster.normalizedMatches(synonymCluster)) {
+          synonymExactMatches.add(candidate);
+        }
       }
     }
+    final exactMatches = primaryExactMatches.isNotEmpty
+        ? primaryExactMatches
+        : synonymExactMatches;
     if (exactMatches.length == 1) return exactMatches.single;
     if (exactMatches.length > 1) {
       exactMatches.sort((a, b) =>
@@ -1188,6 +1863,66 @@ class MangaMetadataService extends ChangeNotifier {
     return scored.first.$1;
   }
 
+  /// Whether [matched] is unambiguous enough to trust for automatic Comic
+  /// Preferences classification without falling back to `source.details()`.
+  ///
+  /// Rejects short-title synonym-only hits (e.g. `"Mistake"` matching a chapter
+  /// title in a Japanese anthology's `synonyms`), short-title one-shot matches
+  /// when multiple candidates exist, and primary-title collisions across
+  /// conflicting formats (`Manga` vs `Manhwa` vs `Manhua`).
+  @visibleForTesting
+  static bool isConfidentFilterMatch(
+    SourceEntry entry,
+    UnifiedMangaMetadata matched,
+    List<UnifiedMangaMetadata> allCandidates,
+  ) {
+    if (entry.authors.isNotEmpty || (entry.format?.trim().isNotEmpty ?? false)) {
+      return true;
+    }
+    final cleaned = stripEditionTags(entry.title);
+    final normalizedTitle =
+        normalizeMangaTitle(cleaned.isNotEmpty ? cleaned : entry.title);
+    final wordCount = normalizedTitle.isEmpty
+        ? 0
+        : normalizedTitle.split(' ').where((w) => w.isNotEmpty).length;
+
+    final sourceCluster = TitleCluster([entry.title, ...entry.altTitles]);
+    final primaryCluster = TitleCluster([
+      matched.titleEnglish,
+      matched.titleRomaji,
+      matched.titleUserPreferred,
+    ]);
+    final isPrimaryExact = sourceCluster.normalizedMatches(primaryCluster);
+
+    if (!isPrimaryExact && wordCount <= 2) {
+      return false;
+    }
+
+    final eligible = [
+      for (final c in allCandidates)
+        if (!_isNovelMetadata(c)) c,
+    ];
+    if (matched.isOneShot && wordCount <= 2 && eligible.length > 1) {
+      return false;
+    }
+
+    final primaryFormats = <String>{};
+    for (final candidate in eligible) {
+      final cPrimary = TitleCluster([
+        candidate.titleEnglish,
+        candidate.titleRomaji,
+        candidate.titleUserPreferred,
+      ]);
+      if (!sourceCluster.normalizedMatches(cPrimary)) continue;
+      final fmt = candidate.format.trim().toLowerCase();
+      if (fmt.isNotEmpty) primaryFormats.add(fmt);
+    }
+    if (primaryFormats.length > 1) {
+      return false;
+    }
+    return true;
+  }
+
   /// Disambiguation score using author overlap, format match, and serialized
   /// preference (prefers serialized Manga/Manhwa/Manhua over One_shot).
   static int _tieBreakScore(SourceEntry entry, UnifiedMangaMetadata candidate) {
@@ -1200,7 +1935,8 @@ class MangaMetadataService extends ChangeNotifier {
     if (entryFmt.isNotEmpty && candFmt.isNotEmpty && entryFmt == candFmt) {
       score += 2;
     }
-    if (candFmt == 'manga' || candFmt == 'manhwa' || candFmt == 'manhua') {
+    if (!candidate.isOneShot &&
+        (candFmt == 'manga' || candFmt == 'manhwa' || candFmt == 'manhua')) {
       score += 1;
     }
     return score;
@@ -1251,6 +1987,34 @@ class MangaMetadataService extends ChangeNotifier {
     if (notify) {
       notifyListeners();
     }
+    await _persistEntriesToDisk(entries);
+  }
+
+  Future<void> _cacheFilterBatch(
+    Map<String, UnifiedMangaMetadata> entries, {
+    Map<String, String>? lookupTitles,
+    bool notify = true,
+  }) async {
+    if (entries.isEmpty) return;
+    final diskWrites = <String, UnifiedMangaMetadata>{};
+    for (final entry in entries.entries) {
+      _rememberFilterClassification(
+        entry.key,
+        entry.value,
+        lookupTitle: lookupTitles?[entry.key],
+      );
+      diskWrites['$_filterDiskPrefix${entry.key}'] = entry.value;
+    }
+    if (notify) {
+      notifyListeners();
+    }
+    await _persistEntriesToDisk(diskWrites);
+  }
+
+  Future<void> _persistEntriesToDisk(
+    Map<String, UnifiedMangaMetadata> entries,
+  ) async {
+    if (entries.isEmpty) return;
     final nextWrite = _diskWriteTail.then((_) async {
       try {
         if (_useDatabase) {
@@ -1269,7 +2033,7 @@ class MangaMetadataService extends ChangeNotifier {
         for (final entry in entries.entries) {
           store[entry.key] = entry.value.toJson();
         }
-        // Cap persistent cache at 500 items to bound storage
+        // Cap persistent cache to bound storage
         if (store.length > _maxDiskEntries) {
           final keysToRemove =
               store.keys.take(store.length - _maxDiskEntries).toList();

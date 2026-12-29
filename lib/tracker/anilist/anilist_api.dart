@@ -290,6 +290,34 @@ class AniListApiClient {
     List<String> queries, {
     String accessToken = '',
     bool priority = false,
+  }) =>
+      _searchMediaBatchWithQuery(
+        queries,
+        queryBuilder: buildAniListBatchSearchRichQuery,
+        accessToken: accessToken,
+        priority: priority,
+      );
+
+  /// Lightweight aliased batch search returning only format/genre/tag/title
+  /// classification fields for Comic Preferences filtering (no covers, banners,
+  /// synopses, or staff).
+  Future<Map<String, List<UnifiedMangaMetadata>>> searchMediaFilterBatch(
+    List<String> queries, {
+    String accessToken = '',
+    bool priority = false,
+  }) =>
+      _searchMediaBatchWithQuery(
+        queries,
+        queryBuilder: buildAniListBatchSearchFilterQuery,
+        accessToken: accessToken,
+        priority: priority,
+      );
+
+  Future<Map<String, List<UnifiedMangaMetadata>>> _searchMediaBatchWithQuery(
+    List<String> queries, {
+    required String Function(int count) queryBuilder,
+    String accessToken = '',
+    bool priority = false,
   }) async {
     final unique = <String>[];
     final seen = <String>{};
@@ -304,7 +332,7 @@ class AniListApiClient {
       for (var i = 0; i < unique.length; i++) 'q$i': unique[i],
     };
     final envelope = await _run(
-      buildAniListBatchSearchRichQuery(unique.length),
+      queryBuilder(unique.length),
       variables,
       accessToken,
       priority: priority,

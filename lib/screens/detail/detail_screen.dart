@@ -1702,12 +1702,15 @@ class _MangaDetailScreenState extends State<MangaDetailScreen>
       try {
         final enriched = await source.details(resolvedEntry);
         entries[source.id] = enriched;
+        if (enriched.genres.isNotEmpty ||
+            (enriched.format?.trim().isNotEmpty ?? false)) {
+          unawaited(MangaMetadataService.instance.updateCached(enriched));
+        }
         if (!mounted || _detailsKey != identityKey) return;
         setState(() {
           _entriesBySource = {..._entriesBySource, ...entries};
           if (_metadata == null || _metadata!.id <= 0) {
             _metadata = UnifiedMangaMetadata.fromSourceEntry(enriched);
-            MangaMetadataService.instance.updateCached(enriched);
           }
         });
         _persistOfflineSnapshotIfDownloaded(

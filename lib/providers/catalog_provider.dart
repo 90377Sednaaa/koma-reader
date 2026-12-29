@@ -597,7 +597,7 @@ class CatalogProvider extends ChangeNotifier {
     final needMeta = <SourceEntry>[];
     for (final e in entries) {
       if (limit != null && needMeta.length >= limit) break;
-      final cached = _metadataService.getCachedForEntry(e);
+      final cached = _metadataService.getFilterMetadataForEntry(e);
       if (cached != null && (cached.id > 0 || cached.format.isNotEmpty)) {
         // Cached rows saved before AniList tag support still need a 1-shot
         // `id_in` batch refresh so hidden adaptive tags (Isekai, Murim,
@@ -618,10 +618,11 @@ class CatalogProvider extends ChangeNotifier {
     }
     if (needMeta.isNotEmpty) {
       unawaited(
-        _metadataService.prefetch(
+        _metadataService.prefetchForPreferences(
           needMeta,
           limit: limit,
           requireTags: prefs.hiddenGenres.isNotEmpty,
+          sourceResolver: sourceFor,
         ),
       );
     }

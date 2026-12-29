@@ -312,8 +312,8 @@ class _GlobalSourceRailState extends State<GlobalSourceRail>
     if (prefs == null || prefs.isDefault) return;
     final needMeta = <SourceEntry>[];
     for (final e in entries) {
-      if (needMeta.length >= 32) break;
-      final cached = _metadataService!.getCachedForEntry(e);
+      if (needMeta.length >= 48) break;
+      final cached = _metadataService!.getFilterMetadataForEntry(e);
       if (cached != null && (cached.id > 0 || cached.format.isNotEmpty)) {
         if (prefs.hiddenGenres.isNotEmpty &&
             cached.id > 0 &&
@@ -331,10 +331,11 @@ class _GlobalSourceRailState extends State<GlobalSourceRail>
     }
     if (needMeta.isNotEmpty) {
       unawaited(
-        _metadataService!.prefetch(
+        _metadataService!.prefetchForPreferences(
           needMeta,
-          limit: 32,
+          limit: 48,
           requireTags: prefs.hiddenGenres.isNotEmpty,
+          sourceResolver: catalog?.sourceFor,
         ),
       );
     }

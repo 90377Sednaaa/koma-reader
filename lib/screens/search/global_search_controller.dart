@@ -501,8 +501,8 @@ class GlobalSearchController extends ChangeNotifier {
     }
     final needMeta = <SourceEntry>[];
     for (final e in entries) {
-      if (needMeta.length >= 32) break;
-      final cached = metadata.getCachedForEntry(e);
+      if (needMeta.length >= 48) break;
+      final cached = metadata.getFilterMetadataForEntry(e);
       if (cached != null && (cached.id > 0 || cached.format.isNotEmpty)) {
         if (prefs.hiddenGenres.isNotEmpty &&
             cached.id > 0 &&
@@ -520,10 +520,11 @@ class GlobalSearchController extends ChangeNotifier {
     }
     if (needMeta.isNotEmpty) {
       unawaited(
-        metadata.prefetch(
+        metadata.prefetchForPreferences(
           needMeta,
-          limit: 32,
+          limit: 48,
           requireTags: prefs.hiddenGenres.isNotEmpty,
+          sourceResolver: _catalog?.sourceFor,
         ),
       );
     }

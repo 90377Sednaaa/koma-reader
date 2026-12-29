@@ -19,6 +19,7 @@ class FeedRailState {
     this.entries = const [],
     this.isLoading = false,
     this.isStale = false,
+    this.filteredAll = false,
     this.error,
   });
 
@@ -26,6 +27,7 @@ class FeedRailState {
   final List<SourceEntry> entries;
   final bool isLoading;
   final bool isStale;
+  final bool filteredAll;
   final String? error;
 
   FeedRailState copyWith({
@@ -33,6 +35,7 @@ class FeedRailState {
     List<SourceEntry>? entries,
     bool? isLoading,
     bool? isStale,
+    bool? filteredAll,
     String? error,
     bool clearError = false,
   }) {
@@ -41,6 +44,7 @@ class FeedRailState {
       entries: entries ?? this.entries,
       isLoading: isLoading ?? this.isLoading,
       isStale: isStale ?? this.isStale,
+      filteredAll: filteredAll ?? this.filteredAll,
       error: clearError ? null : (error ?? this.error),
     );
   }
@@ -75,10 +79,20 @@ class UnifiedFeedController extends ChangeNotifier {
   CatalogProvider? _catalog;
   final Map<String, FeedRailState> _states = {};
   final Map<String, List<SourceEntry>> _rawEntriesByFeedId = {};
+  final Map<String, int> _nextPageByFeedId = {};
+  final Map<String, bool> _hasMoreByFeedId = {};
+  final Set<String> _toppingUpFeedIds = {};
+  Map<String, ChapterSource> _sourcesById = const {};
   Map<String, KomaSourceSnapshot> _snapshots = const {};
   bool _refreshing = false;
   int _generation = 0;
   bool _disposed = false;
+
+  static const int _maxFilteredPages = 4;
+  static const int _topUpMinVisibleCount = 8;
+
+  ChapterSource? _resolveSource(String sourceId) =>
+      _sourcesById[sourceId] ?? _catalog?.sourceFor(sourceId);
 
   void attachCatalog(CatalogProvider? catalog) {
     if (identical(_catalog, catalog)) return;
@@ -121,7 +135,7 @@ class UnifiedFeedController extends ChangeNotifier {
     final needMeta = <SourceEntry>[];
     for (final e in entries) {
       if (needMeta.length >= 96) break;
-      final cached = metadata.getCachedForEntry(e);
+      final cached = metadata.getFilterMetadataForEntry(e);
       if (cached != null && (cached.id > 0 || cached.format.isNotEmpty)) {
         if (prefs.hiddenGenres.isNotEmpty &&
             cached.id > 0 &&
@@ -139,10 +153,11 @@ class UnifiedFeedController extends ChangeNotifier {
     }
     if (needMeta.isNotEmpty) {
       unawaited(
-        metadata.prefetch(
+        metadata.prefetchForPreferences(
           needMeta,
           limit: 96,
           requireTags: prefs.hiddenGenres.isNotEmpty,
+          sourceResolver: _resolveSource,
         ),
       );
     }
@@ -150,20 +165,42 @@ class UnifiedFeedController extends ChangeNotifier {
 
   void _onFilterContextChanged() {
     if (_disposed || _rawEntriesByFeedId.isEmpty) return;
+    final prefs = _catalog?.mangaPreferences;
+    final hasActiveFilters = prefs != null && !prefs.isDefault;
     var changed = false;
     final allRaw = <SourceEntry>[];
+    final toTopUp = <FeedEntryConfig>[];
     for (final entry in _rawEntriesByFeedId.entries.toList()) {
       final state = _states[entry.key];
       if (state == null) continue;
       allRaw.addAll(entry.value);
       final filtered = _applyPreferences(entry.value);
-      if (!listEquals(state.entries, filtered)) {
-        _states[entry.key] = state.copyWith(entries: filtered);
+      final filteredAll = entry.value.isNotEmpty && filtered.isEmpty;
+      if (!listEquals(state.entries, filtered) ||
+          state.filteredAll != filteredAll) {
+        _states[entry.key] = state.copyWith(
+          entries: filtered,
+          filteredAll: filteredAll,
+        );
         changed = true;
+      }
+      if (hasActiveFilters &&
+          !state.isLoading &&
+          state.error == null &&
+          filtered.length < _topUpMinVisibleCount &&
+          (_hasMoreByFeedId[entry.key] ?? false) &&
+          (_nextPageByFeedId[entry.key] ?? _maxFilteredPages + 1) <=
+              _maxFilteredPages &&
+          !_toppingUpFeedIds.contains(entry.key)) {
+        toTopUp.add(state.config);
       }
     }
     _prefetchUntagged(allRaw);
     if (changed) _safeNotify();
+    final gen = _generation;
+    for (final cfg in toTopUp) {
+      unawaited(_topUpRail(cfg, gen));
+    }
   }
 
   List<FeedRailState> get rails => [
@@ -209,6 +246,10 @@ class UnifiedFeedController extends ChangeNotifier {
     final validIds = {for (final c in configs) c.id};
     _states.removeWhere((id, _) => !validIds.contains(id));
     _rawEntriesByFeedId.removeWhere((id, _) => !validIds.contains(id));
+    _nextPageByFeedId.clear();
+    _hasMoreByFeedId.clear();
+    _toppingUpFeedIds.clear();
+    _sourcesById = {for (final s in sources) s.id: s};
 
     for (final cfg in configs) {
       final prev = _states[cfg.id];
@@ -229,16 +270,18 @@ class UnifiedFeedController extends ChangeNotifier {
       }
       _rawEntriesByFeedId[cfg.id] = seedRaw;
       _prefetchUntagged(seedRaw);
+      final seededFiltered = _applyPreferences(seedRaw);
       _states[cfg.id] = FeedRailState(
         config: cfg,
-        entries: _applyPreferences(seedRaw),
+        entries: seededFiltered,
         isLoading: true,
         isStale: seededStale,
+        filteredAll: seedRaw.isNotEmpty && seededFiltered.isEmpty,
       );
     }
     _safeNotify();
 
-    final sourceById = {for (final s in sources) s.id: s};
+    final sourceById = _sourcesById;
     final queue = Queue<FeedEntryConfig>.from(configs);
 
     Future<void> worker() async {
@@ -277,7 +320,83 @@ class UnifiedFeedController extends ChangeNotifier {
     _states[feedId] = prev.copyWith(isLoading: true, clearError: true);
     _safeNotify();
     final sourceById = {for (final s in sources) s.id: s};
+    _sourcesById = {..._sourcesById, ...sourceById};
     await _fetchOne(cfg, sourceById[cfg.sourceId], gen);
+  }
+
+  Future<SourceFeedPage> _fetchRailPage(
+    FeedEntryConfig cfg,
+    ChapterSource source,
+    int pageNum,
+    SavedSearch? saved,
+  ) {
+    switch (cfg.kind) {
+      case FeedKind.popular:
+        return source.discover(feed: SourceFeed.trending, page: pageNum);
+      case FeedKind.latest:
+        return source.discover(feed: SourceFeed.latest, page: pageNum);
+      case FeedKind.savedSearch:
+        return source.searchPage(
+          saved!.query,
+          page: pageNum,
+          extraParams: saved.filters.isNotEmpty
+              ? {'filters': saved.filters}
+              : const {},
+        );
+    }
+  }
+
+  Future<void> _topUpRail(FeedEntryConfig cfg, int gen) async {
+    if (_disposed || gen != _generation) return;
+    if (!_toppingUpFeedIds.add(cfg.id)) return;
+    try {
+      final source = _resolveSource(cfg.sourceId);
+      if (source == null) return;
+      final saved = cfg.kind == FeedKind.savedSearch && cfg.savedSearchId != null
+          ? savedSearches.byId(cfg.savedSearchId!)
+          : null;
+      if (cfg.kind == FeedKind.savedSearch && saved == null) return;
+
+      final nextPage = _nextPageByFeedId[cfg.id] ?? (_maxFilteredPages + 1);
+      if (nextPage > _maxFilteredPages || !(_hasMoreByFeedId[cfg.id] ?? false)) {
+        return;
+      }
+
+      final page = await _fetchRailPage(cfg, source, nextPage, saved);
+      if (_disposed || gen != _generation) return;
+
+      final existingRaw = List<SourceEntry>.of(
+        _rawEntriesByFeedId[cfg.id] ?? const [],
+      );
+      final seenKeys = {
+        for (final e in existingRaw) '${e.sourceId}:${e.key}',
+      };
+      final newlyAdded = <SourceEntry>[];
+      for (final entry in page.entries) {
+        final dedupeKey = '${entry.sourceId}:${entry.key}';
+        if (seenKeys.add(dedupeKey)) {
+          existingRaw.add(entry);
+          newlyAdded.add(entry);
+        }
+      }
+      _nextPageByFeedId[cfg.id] = nextPage + 1;
+      _hasMoreByFeedId[cfg.id] = page.hasMore && page.entries.isNotEmpty;
+      if (newlyAdded.isEmpty) return;
+
+      _rawEntriesByFeedId[cfg.id] = existingRaw;
+      _prefetchUntagged(newlyAdded);
+      final filteredEntries = _applyPreferences(existingRaw);
+      final prev = _states[cfg.id] ?? FeedRailState(config: cfg);
+      _states[cfg.id] = prev.copyWith(
+        entries: filteredEntries,
+        filteredAll: existingRaw.isNotEmpty && filteredEntries.isEmpty,
+      );
+      _safeNotify();
+    } catch (_) {
+      // Best-effort top-up: leave existing cards intact on transient error.
+    } finally {
+      _toppingUpFeedIds.remove(cfg.id);
+    }
   }
 
   Future<void> _fetchOne(
@@ -298,7 +417,7 @@ class UnifiedFeedController extends ChangeNotifier {
     try {
       final prefs = _catalog?.mangaPreferences;
       final hasActiveFilters = prefs != null && !prefs.isDefault;
-      final maxPages = hasActiveFilters ? 4 : 1;
+      final maxPages = hasActiveFilters ? _maxFilteredPages : 1;
       const targetFilteredCount = 16;
 
       final saved = cfg.kind == FeedKind.savedSearch && cfg.savedSearchId != null
@@ -315,29 +434,12 @@ class UnifiedFeedController extends ChangeNotifier {
         return;
       }
 
-      Future<SourceFeedPage> fetchPage(int pageNum) {
-        switch (cfg.kind) {
-          case FeedKind.popular:
-            return source.discover(feed: SourceFeed.trending, page: pageNum);
-          case FeedKind.latest:
-            return source.discover(feed: SourceFeed.latest, page: pageNum);
-          case FeedKind.savedSearch:
-            return source.searchPage(
-              saved!.query,
-              page: pageNum,
-              extraParams: saved.filters.isNotEmpty
-                  ? {'filters': saved.filters}
-                  : const {},
-            );
-        }
-      }
-
       final collected = <SourceEntry>[];
       final seenKeys = <String>{};
       var pageNum = 1;
       var hasMore = true;
       while (hasMore && pageNum <= maxPages) {
-        final page = await fetchPage(pageNum);
+        final page = await _fetchRailPage(cfg, source, pageNum, saved);
         if (_disposed || gen != _generation) return;
         for (final entry in page.entries) {
           final dedupeKey = '${entry.sourceId}:${entry.key}';
@@ -351,6 +453,8 @@ class UnifiedFeedController extends ChangeNotifier {
       }
 
       if (_disposed || gen != _generation) return;
+      _nextPageByFeedId[cfg.id] = pageNum;
+      _hasMoreByFeedId[cfg.id] = hasMore;
       final sourceErr = collected.isEmpty ? source.lastError : null;
       final rawEntries = collected.isNotEmpty
           ? collected
@@ -363,6 +467,7 @@ class UnifiedFeedController extends ChangeNotifier {
         entries: filteredEntries,
         isLoading: false,
         isStale: collected.isEmpty && rawEntries.isNotEmpty,
+        filteredAll: rawEntries.isNotEmpty && filteredEntries.isEmpty,
         error: sourceErr != null && sourceErr.trim().isNotEmpty
             ? sourceErr.trim()
             : null,

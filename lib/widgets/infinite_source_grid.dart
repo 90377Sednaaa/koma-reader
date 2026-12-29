@@ -121,7 +121,7 @@ class _InfiniteSourceGridState extends State<InfiniteSourceGrid> {
     }
     final untagged = <SourceEntry>[];
     for (final e in entries) {
-      final cached = _metadataService!.getCachedForEntry(e);
+      final cached = _metadataService!.getFilterMetadataForEntry(e);
       if (cached != null && (cached.id > 0 || cached.format.isNotEmpty)) {
         if (prefs.hiddenGenres.isNotEmpty &&
             cached.id > 0 &&
@@ -137,9 +137,10 @@ class _InfiniteSourceGridState extends State<InfiniteSourceGrid> {
     }
     if (untagged.isNotEmpty) {
       unawaited(
-        _metadataService!.prefetch(
+        _metadataService!.prefetchForPreferences(
           untagged,
           requireTags: prefs.hiddenGenres.isNotEmpty,
+          sourceResolver: _catalog?.sourceFor,
         ),
       );
     }

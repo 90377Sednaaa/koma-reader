@@ -282,6 +282,9 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('upcoming_day_2026_6_12')));
       await tester.pump();
       expect(find.text('Weekly Hit'), findsOneWidget);
+      expect(find.text('Chapter history'), findsNothing);
+      expect(find.text('MangaUpdates'), findsNothing);
+      expect(find.text('Estimated'), findsNothing);
     });
   });
 

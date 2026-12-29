@@ -424,14 +424,19 @@ class FeedRailSection extends StatelessWidget {
                     Icon(
                       rail.error != null
                           ? Icons.error_outline_rounded
-                          : Icons.inbox_outlined,
+                          : (rail.filteredAll
+                              ? Icons.filter_alt_off_outlined
+                              : Icons.inbox_outlined),
                       size: 18,
                       color: colors.textMuted,
                     ),
                     const SizedBox(width: 10),
                     Expanded(
                       child: Text(
-                        rail.error ?? 'No titles returned for this feed.',
+                        rail.error ??
+                            (rail.filteredAll
+                                ? 'All titles in this feed are hidden by your Comic Preferences.'
+                                : 'No titles returned for this feed.'),
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                         style: context.komaText.bodySmall.copyWith(

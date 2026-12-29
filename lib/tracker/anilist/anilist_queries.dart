@@ -199,6 +199,40 @@ String buildAniListBatchSearchRichQuery(int count) {
   return 'query ($vars) {\n$pages\n}';
 }
 
+/// Minimal AniList fields needed solely for Comic Preferences classification
+/// (format/origin, genres, non-spoiler tags, adult flag, and title matching)
+/// without fetching display assets (descriptions, covers, banners, or staff).
+const String _anilistFilterMediaFields = '''
+      id
+      format
+      countryOfOrigin
+      isAdult
+      genres
+      tags {
+        name
+        rank
+        isMediaSpoiler
+      }
+      synonyms
+      title {
+        romaji
+        english
+        native
+        userPreferred
+      }
+''';
+
+/// Lightweight aliased GraphQL batch query used for Comic Preferences
+/// classification when AniList display metadata enrichment is turned off.
+String buildAniListBatchSearchFilterQuery(int count) {
+  final vars = [for (var i = 0; i < count; i++) '\$q$i: String'].join(', ');
+  final pages = [
+    for (var i = 0; i < count; i++)
+      '  q$i: Page(perPage: 5) { media(search: \$q$i, type: MANGA, format_not: NOVEL) {\n$_anilistFilterMediaFields  } }',
+  ].join('\n');
+  return 'query ($vars) {\n$pages\n}';
+}
+
 /// Zero-auth AniList query returning related manga and user recommendations
 /// for a resolved AniList Media ID.
 const String anilistMediaSuggestionsQuery = '''

@@ -35,6 +35,7 @@ import 'services/foreground_task_notification_manager.dart';
 import 'services/koma_database.dart';
 import 'services/local_progress_store.dart';
 import 'services/manga_preferences.dart';
+import 'services/metadata/manga_metadata_service.dart';
 import 'services/metadata/suggestions_preferences.dart';
 import 'services/mihon/mihon_extension_service.dart';
 import 'services/mihon/mihon_source_adapter.dart';
@@ -280,6 +281,10 @@ Future<void> main() async {
     ],
   );
   unawaited(bootstrap.start());
+  // Warm cached metadata & filter classifications (`src:*` / `flt:*`) alongside
+  // boot so Frame 0 of Home already knows previously classified Manhwa/Manhua
+  // and `useAniListMetadata` is hydrated before feed prefetching begins.
+  unawaited(MangaMetadataService.instance.preload());
 
   // Apply FLAG_SECURE and load App Lock state once during cold boot so the
   // lock engages at launch (never mid-session when opening Settings).

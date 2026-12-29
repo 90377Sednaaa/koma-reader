@@ -13,20 +13,31 @@ import 'package:koma/models/chapter.dart';
 import 'package:koma/models/unified_manga_metadata.dart';
 import 'package:koma/providers/catalog_provider.dart';
 import 'package:koma/providers/updates_provider.dart';
+import 'package:koma/screens/search/unified_feed_controller.dart';
 import 'package:koma/services/chapter_source.dart';
+import 'package:koma/services/feed_config_store.dart';
+import 'package:koma/services/koma_feed_snapshot_store.dart';
 import 'package:koma/services/manga_preferences.dart';
 import 'package:koma/services/metadata/manga_metadata_service.dart';
 import 'package:koma/services/muted_updates_store.dart';
 import 'package:koma/services/notification_read_store.dart';
+import 'package:koma/services/saved_search_store.dart';
 import 'package:koma/services/upcoming_release_service.dart';
 import 'package:koma/services/update_known_store.dart';
 import 'package:koma/services/updates_store.dart';
 import 'package:koma/theme/app_theme.dart';
+import 'package:koma/tracker/anilist/anilist_api.dart';
 import 'package:koma/tracker/mangaupdates/mangaupdates_api_client.dart';
 import 'package:koma/widgets/infinite_source_grid.dart';
 
 class _DynamicFakeSource extends ChapterSource {
-  _DynamicFakeSource(this.id, {required this.onChapters, this.entries = const []});
+  _DynamicFakeSource(
+    this.id, {
+    required this.onChapters,
+    this.entries = const [],
+    this.pagesByNumber,
+    this.onDetails,
+  });
 
   @override
   final String id;
@@ -37,6 +48,12 @@ class _DynamicFakeSource extends ChapterSource {
 
   final Future<List<Chapter>> Function(SourceEntry entry) onChapters;
   final List<SourceEntry> entries;
+  final Map<int, SourceFeedPage>? pagesByNumber;
+  final Future<SourceEntry> Function(SourceEntry entry)? onDetails;
+
+  @override
+  Future<SourceEntry> details(SourceEntry entry) =>
+      onDetails != null ? onDetails!(entry) : Future.value(entry);
 
   @override
   Future<List<Chapter>> chapters(SourceEntry entry) => onChapters(entry);
@@ -56,8 +73,12 @@ class _DynamicFakeSource extends ChapterSource {
     int page = 1,
     SourceFeed feed = SourceFeed.latest,
     Map<String, dynamic> extraParams = const {},
-  }) async =>
-      SourceFeedPage(entries: page == 1 ? entries : const [], hasMore: false);
+  }) async {
+    if (pagesByNumber != null) {
+      return pagesByNumber![page] ?? const SourceFeedPage.empty();
+    }
+    return SourceFeedPage(entries: page == 1 ? entries : const [], hasMore: false);
+  }
 }
 
 void main() {
@@ -577,5 +598,470 @@ void main() {
       muClient.close();
       service.dispose();
     });
+  });
+
+  group('Comic Preferences end-to-end classification & feed hiding', () {
+    test(
+      'prefetchForPreferences hides Manhwa/Manhua even when useAniListMetadata is OFF without leaking display metadata',
+      () async {
+        SharedPreferences.setMockInitialValues({});
+        final prefs = await SharedPreferences.getInstance();
+        final mockHttp = MockClient((req) async {
+          final body = jsonDecode(req.body) as Map<String, dynamic>;
+          final vars = Map<String, dynamic>.from(body['variables'] as Map);
+          final data = <String, dynamic>{};
+          vars.forEach((alias, query) {
+            final q = query.toString();
+            if (q.contains('Regressed Doctor')) {
+              data[alias] = {
+                'media': [
+                  {
+                    'id': 188731,
+                    'format': 'MANGA',
+                    'countryOfOrigin': 'KR',
+                    'genres': ['Drama', 'Fantasy'],
+                    'title': {
+                      'romaji': 'Hoegwi Doctor',
+                      'english': 'The Regressed Doctor Just Wanted to Live Quietly',
+                      'userPreferred': 'Hoegwi Doctor',
+                    },
+                    'synonyms': const [],
+                  },
+                ],
+              };
+            } else if (q == 'Zero Game') {
+              data[alias] = {
+                'media': [
+                  {
+                    'id': 97808,
+                    'format': 'MANGA',
+                    'countryOfOrigin': 'KR',
+                    'genres': ['Action', 'Fantasy'],
+                    'title': {
+                      'romaji': 'Zer0game',
+                      'english': 'Zero Game',
+                      'userPreferred': 'Zer0game',
+                    },
+                    'synonyms': const [],
+                  },
+                ],
+              };
+            } else if (q == 'Ogre Craft') {
+              data[alias] = {
+                'media': [
+                  {
+                    'id': 189752,
+                    'format': 'MANGA',
+                    'countryOfOrigin': 'JP',
+                    'genres': ['Comedy', 'Fantasy'],
+                    'title': {
+                      'romaji': 'Ogre Craft',
+                      'english': 'Ogre Craft',
+                      'userPreferred': 'Ogre Craft',
+                    },
+                    'synonyms': const [],
+                  },
+                ],
+              };
+            } else {
+              data[alias] = {'media': const []};
+            }
+          });
+          return http.Response(jsonEncode({'data': data}), 200);
+        });
+
+        final api = AniListApiClient(
+          client: mockHttp,
+          minInterval: Duration.zero,
+          sleep: (_) async {},
+        );
+        final service = MangaMetadataService(
+          prefs: prefs,
+          apiClient: api,
+          sourceDetailDelay: Duration.zero,
+        );
+        MangaMetadataService.instanceForTesting = service;
+        addTearDown(() {
+          MangaMetadataService.resetInstanceForTesting();
+          api.close();
+        });
+
+        await service.setUseAniListMetadata(false);
+
+        const regressed = SourceEntry(
+          sourceId: 'mihon_wc',
+          key: '/series/regressed-doctor',
+          title: 'The Regressed Doctor Just Wanted to Live Quietly',
+          coverUrl: '',
+        );
+        const zeroGame = SourceEntry(
+          sourceId: 'mihon_wc',
+          key: '/series/zero-game',
+          title: 'Zero Game',
+          coverUrl: '',
+        );
+        const ogreCraft = SourceEntry(
+          sourceId: 'mihon_mf',
+          key: '/series/ogre-craft',
+          title: 'Ogre Craft',
+          coverUrl: '',
+        );
+
+        await service.prefetchForPreferences([regressed, zeroGame, ogreCraft]);
+
+        // Display caches stay completely isolated when useAniListMetadata is false.
+        expect(service.getCached('mihon_wc', '/series/regressed-doctor'), isNull);
+        expect(service.getCachedForEntry(regressed), isNull);
+
+        // Comic Preferences still classifies and hides both Manhwa entries.
+        expect(
+          isEntryVisible(
+            regressed,
+            hiddenTypes: const {'manhwa', 'manhua'},
+            hiddenGenres: const {},
+          ),
+          isFalse,
+        );
+        expect(
+          isEntryVisible(
+            zeroGame,
+            hiddenTypes: const {'manhwa', 'manhua'},
+            hiddenGenres: const {},
+          ),
+          isFalse,
+        );
+        expect(
+          isEntryVisible(
+            ogreCraft,
+            hiddenTypes: const {'manhwa', 'manhua'},
+            hiddenGenres: const {},
+          ),
+          isTrue,
+        );
+
+        // Reloading from disk keeps filter classification warm on Frame 0
+        // without leaking into display metadata.
+        final reloaded = MangaMetadataService(prefs: prefs, apiClient: api);
+        await reloaded.preload();
+        expect(reloaded.useAniListMetadata, isFalse);
+        expect(reloaded.getCachedForEntry(regressed), isNull);
+        expect(reloaded.getFilterMetadataForEntry(regressed)?.format, 'Manhwa');
+      },
+    );
+
+    test(
+      'ambiguous short title ("Mistake") falls back to source.details() and source Manhwa overrides mismatched AniList Manga',
+      () async {
+        SharedPreferences.setMockInitialValues({});
+        final prefs = await SharedPreferences.getInstance();
+        final mockHttp = MockClient((req) async {
+          final body = jsonDecode(req.body) as Map<String, dynamic>;
+          final vars = Map<String, dynamic>.from(body['variables'] as Map);
+          final data = <String, dynamic>{};
+          vars.forEach((alias, _) {
+            // Exact real AniList ambiguity for "Mistake": a JP anthology with
+            // "Mistake" in synonyms + a JP ONE_SHOT titled "Mistake".
+            data[alias] = {
+              'media': [
+                {
+                  'id': 89782,
+                  'format': 'MANGA',
+                  'countryOfOrigin': 'JP',
+                  'genres': ['Comedy'],
+                  'title': {
+                    'romaji': 'Jii Izonshou',
+                    'english': null,
+                    'userPreferred': 'Jii Izonshou',
+                  },
+                  'synonyms': ['Mistake', 'Other Story'],
+                },
+                {
+                  'id': 149589,
+                  'format': 'ONE_SHOT',
+                  'countryOfOrigin': 'JP',
+                  'genres': ['Drama'],
+                  'title': {
+                    'romaji': 'Mistake',
+                    'english': null,
+                    'userPreferred': 'Mistake',
+                  },
+                  'synonyms': const [],
+                },
+              ],
+            };
+          });
+          return http.Response(jsonEncode({'data': data}), 200);
+        });
+
+        final api = AniListApiClient(
+          client: mockHttp,
+          minInterval: Duration.zero,
+          sleep: (_) async {},
+        );
+        final service = MangaMetadataService(
+          prefs: prefs,
+          apiClient: api,
+          sourceDetailDelay: Duration.zero,
+        );
+        MangaMetadataService.instanceForTesting = service;
+        addTearDown(() {
+          MangaMetadataService.resetInstanceForTesting();
+          api.close();
+        });
+
+        var detailsCalls = 0;
+        final source = _DynamicFakeSource(
+          'mihon_wc',
+          onChapters: (_) async => const [],
+          onDetails: (e) async {
+            detailsCalls++;
+            return e.copyWith(genres: const ['Drama', 'Romance', 'Manhwa']);
+          },
+        );
+        const mistake = SourceEntry(
+          sourceId: 'mihon_wc',
+          key: '/series/mistake',
+          title: 'Mistake',
+          coverUrl: '',
+        );
+
+        await service.prefetchForPreferences(
+          [mistake],
+          sourceResolver: (id) => id == source.id ? source : null,
+        );
+
+        expect(detailsCalls, 1);
+        expect(
+          isEntryVisible(
+            mistake,
+            hiddenTypes: const {'manhwa', 'manhua'},
+            hiddenGenres: const {},
+          ),
+          isFalse,
+        );
+        expect(
+          isEntryVisible(
+            mistake,
+            hiddenTypes: const {'manga'},
+            hiddenGenres: const {},
+          ),
+          isTrue,
+        );
+
+        // Even if a mismatched AniList id>0 Manga entry exists in _memoryCache,
+        // source-native updateCached(Manhwa) must still win for Comic Preferences.
+        final wrongAniList = const UnifiedMangaMetadata(
+          id: 89782,
+          titleRomaji: 'Jii Izonshou',
+          coverUrl: '',
+          format: 'Manga',
+          genres: ['Comedy'],
+          synonyms: ['Mistake'],
+        );
+        const mistake2 = SourceEntry(
+          sourceId: 'mihon_wc',
+          key: '/series/mistake-2',
+          title: 'Mistake',
+          coverUrl: '',
+        );
+        final service2 = MangaMetadataService(
+          prefs: prefs,
+          resolveRemote: (_) async => [wrongAniList],
+          sourceDetailDelay: Duration.zero,
+        );
+        MangaMetadataService.instanceForTesting = service2;
+        await service2.resolveMetadata(mistake2);
+        await service2.updateCached(
+          mistake2.copyWith(genres: const ['Drama', 'Supernatural', 'Manhwa']),
+        );
+        expect(
+          isEntryVisible(
+            mistake2,
+            hiddenTypes: const {'manhwa', 'manhua'},
+            hiddenGenres: const {},
+          ),
+          isFalse,
+        );
+        expect(
+          isEntryVisible(
+            mistake2,
+            hiddenTypes: const {'manga'},
+            hiddenGenres: const {},
+          ),
+          isTrue,
+        );
+      },
+    );
+
+    test(
+      'cancelPrefetch() does not abort in-flight prefetchForPreferences batches',
+      () async {
+        SharedPreferences.setMockInitialValues({});
+        final prefs = await SharedPreferences.getInstance();
+        final batch1Gate = Completer<void>();
+        var batchCalls = 0;
+
+        final mockHttp = MockClient((req) async {
+          batchCalls++;
+          if (batchCalls == 1) {
+            await batch1Gate.future;
+          }
+          final body = jsonDecode(req.body) as Map<String, dynamic>;
+          final vars = Map<String, dynamic>.from(body['variables'] as Map);
+          final data = <String, dynamic>{};
+          vars.forEach((alias, q) {
+            data[alias] = {
+              'media': [
+                {
+                  'id': 5000 + batchCalls * 100 + alias.hashCode.abs() % 50,
+                  'format': 'MANGA',
+                  'countryOfOrigin': 'KR',
+                  'genres': ['Action'],
+                  'title': {
+                    'romaji': q.toString(),
+                    'english': q.toString(),
+                    'userPreferred': q.toString(),
+                  },
+                  'synonyms': const [],
+                },
+              ],
+            };
+          });
+          return http.Response(jsonEncode({'data': data}), 200);
+        });
+
+        final api = AniListApiClient(
+          client: mockHttp,
+          minInterval: Duration.zero,
+          sleep: (_) async {},
+        );
+        final service = MangaMetadataService(
+          prefs: prefs,
+          apiClient: api,
+          sourceDetailDelay: Duration.zero,
+        );
+        MangaMetadataService.instanceForTesting = service;
+        addTearDown(() {
+          MangaMetadataService.resetInstanceForTesting();
+          api.close();
+        });
+
+        final entries = [
+          for (var i = 0; i < 16; i++)
+            SourceEntry(
+              sourceId: 'mihon_wc',
+              key: '/s$i',
+              title: 'Manhwa Series Number $i',
+              coverUrl: '',
+            ),
+        ];
+
+        final future = service.prefetchForPreferences(entries);
+        await Future<void>.delayed(Duration.zero);
+        expect(batchCalls, 1);
+
+        // Simulate TrackerProvider.maybeSyncOnStartup() / DetailScreen cancelPrefetch().
+        service.cancelPrefetch();
+        batch1Gate.complete();
+        await future;
+
+        expect(batchCalls, 2);
+        expect(
+          isEntryVisible(
+            entries.last,
+            hiddenTypes: const {'manhwa'},
+            hiddenGenres: const {},
+          ),
+          isFalse,
+        );
+      },
+    );
+
+    test(
+      'UnifiedFeedController hides untagged Manhwa via source.details() when AniList metadata is off and tops up page 2',
+      () async {
+        SharedPreferences.setMockInitialValues({});
+        final prefs = await SharedPreferences.getInstance();
+        final mangaPrefs = MangaPreferencesStore(prefs: prefs);
+        await mangaPrefs.setTypeHidden('manhwa', hidden: true);
+        await mangaPrefs.setTypeHidden('manhua', hidden: true);
+
+        final service = MangaMetadataService(
+          prefs: prefs,
+          sourceDetailDelay: Duration.zero,
+        );
+        await service.setUseAniListMetadata(false);
+        MangaMetadataService.instanceForTesting = service;
+        addTearDown(MangaMetadataService.resetInstanceForTesting);
+
+        const regressed = SourceEntry(
+          sourceId: 'mihon_wc',
+          key: '/series/regressed',
+          title: 'The Regressed Doctor Just Wanted to Live Quietly',
+          coverUrl: '',
+        );
+        const mistake = SourceEntry(
+          sourceId: 'mihon_wc',
+          key: '/series/mistake',
+          title: 'Mistake',
+          coverUrl: '',
+        );
+        const ogreCraft = SourceEntry(
+          sourceId: 'mihon_wc',
+          key: '/series/ogre-craft',
+          title: 'Ogre Craft',
+          coverUrl: '',
+          genres: ['Comedy', 'Manga'],
+        );
+
+        final wcSource = _DynamicFakeSource(
+          'mihon_wc',
+          onChapters: (_) async => const [],
+          pagesByNumber: const {
+            1: SourceFeedPage(entries: [regressed, mistake], hasMore: true),
+            2: SourceFeedPage(entries: [ogreCraft], hasMore: false),
+          },
+          onDetails: (e) async => e.copyWith(
+            genres: const ['Drama', 'Supernatural', 'Manhwa'],
+          ),
+        );
+
+        final feedConfig = FeedConfigStore(prefs: prefs);
+        await feedConfig.add(
+          const FeedEntryConfig(
+            id: 'wc-latest',
+            sourceId: 'mihon_wc',
+            kind: FeedKind.latest,
+            label: 'Latest',
+          ),
+        );
+
+        final catalog = CatalogProvider(
+          chapterSources: [wcSource],
+          mangaPreferences: mangaPrefs,
+        );
+        final controller = UnifiedFeedController(
+          feedConfigStore: feedConfig,
+          savedSearchStore: SavedSearchStore(prefs: prefs),
+          snapshotStore: KomaFeedSnapshotStore(),
+          catalog: catalog,
+          metadataService: service,
+        );
+        addTearDown(() {
+          controller.dispose();
+          catalog.dispose();
+        });
+
+        await controller.refresh([wcSource]);
+        // Wait for async source.details() classification + page-2 auto-top-up.
+        for (var i = 0; i < 10; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+
+        final rail = controller.rails.single;
+        expect(rail.entries.map((e) => e.key).toList(), ['/series/ogre-craft']);
+        expect(rail.filteredAll, isFalse);
+      },
+    );
   });
 }

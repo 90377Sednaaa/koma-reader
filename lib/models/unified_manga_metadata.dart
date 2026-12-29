@@ -21,6 +21,7 @@ class UnifiedMangaMetadata {
     this.artists = const [],
     this.status = '',
     this.format = '',
+    this.isOneShot = false,
     this.averageScore,
     this.totalChapters,
     this.synonyms = const [],
@@ -69,6 +70,11 @@ class UnifiedMangaMetadata {
 
   /// Publication format (e.g. 'Manga', 'Manhwa', 'Manhua').
   final String format;
+
+  /// True when the upstream database explicitly classified this record as a
+  /// one-shot (`ONE_SHOT`), so ambiguous short-title filter matching can
+  /// distinguish a one-shot hit from a serialized source entry.
+  final bool isOneShot;
 
   /// AniList average score (0..100).
   final int? averageScore;
@@ -166,6 +172,10 @@ class UnifiedMangaMetadata {
           genres.add(g.toString().trim());
         }
       }
+    }
+    if (json['isAdult'] == true &&
+        !genres.any((g) => g.toLowerCase() == 'hentai')) {
+      genres.add('Hentai');
     }
 
     final tags = <String>[];
@@ -303,6 +313,7 @@ class UnifiedMangaMetadata {
       artists: artists,
       status: statusStr,
       format: formatStr,
+      isOneShot: rawFormat == 'ONE_SHOT',
       averageScore: json['averageScore'] is int
           ? json['averageScore'] as int
           : int.tryParse('${json['averageScore']}'),
@@ -343,6 +354,7 @@ class UnifiedMangaMetadata {
           const [],
       status: json['status'] as String? ?? '',
       format: json['format'] as String? ?? '',
+      isOneShot: json['isOneShot'] == true,
       averageScore: json['averageScore'] as int?,
       totalChapters: json['totalChapters'] as int?,
       synonyms: (json['synonyms'] as List<dynamic>?)
@@ -369,6 +381,7 @@ class UnifiedMangaMetadata {
         'artists': artists,
         'status': status,
         'format': format,
+        if (isOneShot) 'isOneShot': true,
         'averageScore': averageScore,
         'totalChapters': totalChapters,
         'synonyms': synonyms,

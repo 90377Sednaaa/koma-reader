@@ -547,27 +547,6 @@ class _UpcomingCalendarScreenState extends State<UpcomingCalendarScreen> {
                                             ],
                                           ),
                                         ),
-                                        const SizedBox(width: 8),
-                                        Container(
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 8,
-                                            vertical: 4,
-                                          ),
-                                          decoration: BoxDecoration(
-                                            color: colors.surfaceHigh,
-                                            borderRadius:
-                                                BorderRadius.circular(8),
-                                          ),
-                                          child: Text(
-                                            item.prediction.source.label,
-                                            style:
-                                                context.komaText.meta.copyWith(
-                                              fontSize: 10.5,
-                                              fontWeight: FontWeight.w600,
-                                              color: colors.textMuted,
-                                            ),
-                                          ),
-                                        ),
                                       ],
                                     ),
                                   ),

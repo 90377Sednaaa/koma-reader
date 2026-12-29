@@ -10,6 +10,7 @@ import '../models/detail_args.dart';
 import '../providers/bookmark_provider.dart';
 import '../providers/catalog_provider.dart';
 import '../services/chapter_source.dart';
+import '../services/metadata/manga_metadata_service.dart';
 import '../services/scraped_http_client.dart';
 import '../theme/app_theme.dart';
 import '../theme/koma_typography.dart';
@@ -87,6 +88,10 @@ class _SourceEntryQuickPeekSheetState extends State<SourceEntryQuickPeekSheet> {
     if (source == null) return;
     try {
       final enriched = await source.details(widget.entry);
+      if (enriched.genres.isNotEmpty ||
+          (enriched.format?.trim().isNotEmpty ?? false)) {
+        unawaited(MangaMetadataService.instance.updateCached(enriched));
+      }
       if (!mounted) return;
       setState(() => _enriched = enriched);
     } catch (_) {

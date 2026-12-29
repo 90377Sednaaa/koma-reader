@@ -287,11 +287,30 @@ String? inferEntryFormat(
   SourceEntry entry, {
   UnifiedMangaMetadata? metadata,
 }) {
-  final metaFormat = _normalizeCanonicalFormat(metadata?.format);
-  if (metaFormat != null) return metaFormat;
-
   final directFormat = _normalizeCanonicalFormat(entry.format);
   if (directFormat != null) return directFormat;
+
+  // Explicit non-Manga origin tags declared directly on the source entry
+  // ('Manhwa' / 'Manhua') take precedence over cross-title external guesses so
+  // an ambiguous title (e.g. 'Mistake') cannot be misclassified as 'Manga'.
+  for (final raw in entry.genres) {
+    for (final tag in splitGenreTags(raw)) {
+      final words = _formatWords(tag);
+      if (words.contains('manhua') ||
+          words.contains('chinesecomic') ||
+          _pairIn(words, 'chinese', 'comic')) {
+        return 'manhua';
+      }
+      if (words.contains('manhwa') ||
+          words.contains('koreancomic') ||
+          _pairIn(words, 'korean', 'comic')) {
+        return 'manhwa';
+      }
+    }
+  }
+
+  final metaFormat = _normalizeCanonicalFormat(metadata?.format);
+  if (metaFormat != null) return metaFormat;
 
   final tags = <String>[
     for (final raw in entry.genres) ...splitGenreTags(raw),
@@ -483,7 +502,8 @@ bool isEntryNsfw(
   bool sourceIsNsfw = false,
 }) {
   if (sourceIsNsfw) return true;
-  final meta = metadata ?? MangaMetadataService.instance.getCachedForEntry(entry);
+  final meta =
+      metadata ?? MangaMetadataService.instance.getFilterMetadataForEntry(entry);
   final tags = [
     for (final raw in entry.genres) ...splitGenreTags(raw),
     if (meta != null) ...[
@@ -507,32 +527,31 @@ bool isEntryVisible(
   bool sourceIsNsfw = false,
   UnifiedMangaMetadata? metadata,
 }) {
-  final meta = metadata ?? MangaMetadataService.instance.getCachedForEntry(entry);
+  final meta =
+      metadata ?? MangaMetadataService.instance.getFilterMetadataForEntry(entry);
   if (!showNsfw &&
       isEntryNsfw(entry, metadata: meta, sourceIsNsfw: sourceIsNsfw)) {
     return false;
   }
   if (hiddenTypes.isEmpty && hiddenGenres.isEmpty) return true;
 
-  // 1. AniList Canonical Metadata check (0ms Frame-0 L1 memory + title cache lookup)
-  if (meta != null && meta.format.isNotEmpty) {
-    final metaFormat = _normalizeCanonicalFormat(meta.format) ??
-        meta.format.trim().toLowerCase();
-    if (hiddenTypes.contains(metaFormat)) return false;
-  }
-
-  // 2. Direct format match from SourceEntry (case-insensitive)
+  // 1. Direct format match from SourceEntry (case-insensitive)
   final directFormat = _normalizeCanonicalFormat(entry.format) ??
       entry.format?.trim().toLowerCase();
   if (directFormat != null && hiddenTypes.contains(directFormat)) {
     return false;
   }
 
-  // 3. Inferred format check across tags, altTitles, Hangul script, and key slug.
+  // 2. Canonical format inference (source explicit origin tags -> cached
+  // filter/AniList format -> thematic/web/manga tags -> title markers ->
+  // Hangul/Kana scripts -> URL slug).
   if (hiddenTypes.isNotEmpty) {
     final inferred = inferEntryFormat(entry, metadata: meta);
-    if (inferred != null && hiddenTypes.contains(inferred)) {
-      return false;
+    if (inferred != null) {
+      if (hiddenTypes.contains(inferred)) return false;
+    } else if (meta != null && meta.format.isNotEmpty) {
+      final rawMetaFormat = meta.format.trim().toLowerCase();
+      if (hiddenTypes.contains(rawMetaFormat)) return false;
     }
     // When no explicit format property is declared, also hide if any tag implies
     // a hidden format (keeping generic Webtoon/Long Strip safe when inferred as Manhua).
