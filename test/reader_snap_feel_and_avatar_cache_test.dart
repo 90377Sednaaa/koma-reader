@@ -47,24 +47,24 @@ void main() {
   group('ReaderPageTurnFeel — Smooth (60Hz) vs Snappy', () {
     test('Smooth preset eliminates the 135ms zero-velocity cliff and uses slower quintic glide',
         () {
-      // Zero-velocity 40% snap: Smooth stays >= 340ms instead of dropping to 140ms.
+      // Zero-velocity 40% snap: Smooth stays >= 320ms with a relaxed glide.
       final smoothZeroVel = FastPageScrollPhysics.computeSettleDurationSeconds(
         distancePixels: 160.0,
         viewportDimension: 400.0,
         velocity: 0.0,
         feel: ReaderPageTurnFeel.smooth,
       );
-      expect(smoothZeroVel, greaterThanOrEqualTo(0.340));
-      expect(smoothZeroVel, lessThanOrEqualTo(0.500));
+      expect(smoothZeroVel, greaterThanOrEqualTo(0.320));
+      expect(smoothZeroVel, lessThanOrEqualTo(0.560));
 
-      // Brisk flick: Smooth floors at 340ms so Mihon's quintic tail glides smoothly on 60Hz.
+      // Brisk flick: Smooth floors at 320ms so the quintic tail glides smoothly on 60Hz.
       final smoothFastFlick = FastPageScrollPhysics.computeSettleDurationSeconds(
         distancePixels: 300.0,
         viewportDimension: 400.0,
         velocity: 8000.0,
         feel: ReaderPageTurnFeel.smooth,
       );
-      expect(smoothFastFlick, closeTo(0.340, 1e-6));
+      expect(smoothFastFlick, closeTo(0.320, 1e-6));
 
       // Both presets use Mihon's quintic (exponent 5) feathering curve, with
       // Smooth settling significantly longer than Snappy.
@@ -80,7 +80,7 @@ void main() {
         feel: ReaderPageTurnFeel.smooth,
       ).createBallisticSimulation(metrics, 0.0)! as ViewPagerQuinticSimulation;
       expect(smoothSim.exponent, 5);
-      expect(smoothSim.durationSeconds, greaterThanOrEqualTo(0.340));
+      expect(smoothSim.durationSeconds, greaterThanOrEqualTo(0.320));
 
       final snappySim = const FastPageScrollPhysics(
         feel: ReaderPageTurnFeel.snappy,

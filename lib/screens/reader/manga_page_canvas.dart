@@ -1,6 +1,7 @@
 import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart';
+import 'package:flutter/rendering.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/physics.dart';
 
@@ -31,6 +32,7 @@ class MangaPageCanvas extends StatefulWidget {
     required this.controller,
     this.scaleType = ReaderScaleType.fitScreen,
     this.backgroundColor = Colors.black,
+    this.paintBackground = true,
     this.cropBorders = false,
     this.spreadMode = ReaderSpreadMode.smartPan,
     this.forcedHalfIndex,
@@ -52,6 +54,12 @@ class MangaPageCanvas extends StatefulWidget {
   final MangaPageController controller;
   final ReaderScaleType scaleType;
   final Color backgroundColor;
+
+  /// When `false`, skips painting a per-page full-screen [ColoredBox] behind
+  /// the image because the enclosing [MangaPagedViewer] already paints
+  /// [backgroundColor] once. Eliminates redundant full-screen GPU overdraw and
+  /// prevents per-page black backdrops from bleeding at subpixel page seams.
+  final bool paintBackground;
   final bool cropBorders;
   final ReaderSpreadMode spreadMode;
 
@@ -670,157 +678,107 @@ class _MangaPageCanvasState extends State<MangaPageCanvas>
 
   @override
   Widget build(BuildContext context) {
-    return ColoredBox(
-      color: widget.backgroundColor,
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final nextSize = constraints.biggest;
-          if (_viewportSize != Size.zero &&
-              ((nextSize.width - _viewportSize.width).abs() > 1.0 ||
-                  (nextSize.height - _viewportSize.height).abs() > 1.0)) {
-            _flingAnim?.stop();
-            _snapAnim?.stop();
-            WidgetsBinding.instance.addPostFrameCallback((_) {
-              if (!mounted) return;
-              widget.controller.onViewportResized(nextSize);
-            });
-          }
-          _viewportSize = nextSize;
-          widget.controller.setViewportSize(nextSize);
-          if (_resolvedImageSize != null &&
-              widget.spreadMode == ReaderSpreadMode.smartPan &&
-              !_smartSpreadApplied &&
-              !widget.controller.isZoomed) {
-            _syncGeometryAndSpread();
-          }
-          Widget buildImage(BoxFit fit) {
-            final isLocal = _isLocalFileProvider;
-            Widget img = Image(
-              image: widget.imageProvider,
-              fit: fit,
-              alignment: Alignment.center,
-              // Medium is mipmapped bilinear: manga line art stays clean, but
-              // the fragment shader is a single bilinear tap instead of the
-              // bicubic kernel `high` asks for. On a 2-core Mali-G57 that
-              // difference is the raster budget while two full-page textures
-              // are moving at once.
-              filterQuality: FilterQuality.medium,
-              gaplessPlayback: true,
-              frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
-                // Paint decoded frames directly without an offscreen
-                // AnimatedOpacity `saveLayer` or a redundant 200px preview
-                // double-decode so 60Hz swipes stay within frame budget.
-                if (wasSynchronouslyLoaded || frame != null) {
-                  return child;
-                }
-                // Local/downloaded files decode in milliseconds; never flash
-                // the network loading indicator while disk decode completes.
-                if (isLocal) return const SizedBox.shrink();
-                return widget.loadingBuilder?.call(context, null) ??
-                    const SizedBox.shrink();
-              },
-              loadingBuilder: isLocal
-                  ? null
-                  : (context, child, loadingProgress) {
-                      if (loadingProgress == null) return child;
-                      return widget.loadingBuilder
-                              ?.call(context, loadingProgress) ??
-                          child;
-                    },
-              errorBuilder: widget.errorBuilder,
-            );
-            final filter = widget.colorFilter;
-            if (filter != null) {
-              img = ColorFiltered(
-                key: const ValueKey('reader_color_filter_layer'),
-                colorFilter: filter,
-                child: img,
-              );
-            }
-            return img;
-          }
-
-          Widget buildContent(int halfIndex) {
-            final rawSize = _resolvedImageSize;
-            final borders = widget.cropBorders
-                ? _borderCrop
-                : BorderCropInsets.zero;
-            final baseRect = borders.toNormalizedRect();
-            final isSplit = rawSize != null &&
-                widget.spreadMode == ReaderSpreadMode.splitHalves &&
-                isDoublePageSpread(Size(
-                  rawSize.width * baseRect.width,
-                  rawSize.height * baseRect.height,
-                ));
-            final cropRect = computeNormalizedPageCropRect(
-              borders: borders,
-              splitSpread: isSplit,
-              halfIndex: halfIndex,
-              isRtl: widget.isRtl,
-            );
-            final needsCrop = rawSize != null &&
-                (cropRect.left > 0.001 ||
-                    cropRect.top > 0.001 ||
-                    cropRect.right < 0.999 ||
-                    cropRect.bottom < 0.999);
-
-            if (!needsCrop) {
-              if (rawSize != null &&
-                  widget.scaleType != ReaderScaleType.fitScreen) {
-                // Render non-fitScreen modes at their true logical fitted size
-                // inside an unclipped OverflowBox so 1:1 physical pixels
-                // (`originalSize`) and overflowing axes (`fitWidth`/`fitHeight`)
-                // can pan and pinch-out cleanly without pre-clipping.
-                final fitted = MangaPageController.fittedContentSize(
-                  imageSize: rawSize,
-                  viewportSize: nextSize,
-                  scaleType: widget.scaleType,
-                  devicePixelRatio: _devicePixelRatio,
-                );
-                return SizedBox.expand(
-                  child: OverflowBox(
-                    minWidth: fitted.width,
-                    maxWidth: fitted.width,
-                    minHeight: fitted.height,
-                    maxHeight: fitted.height,
-                    alignment: Alignment.center,
-                    child: buildImage(BoxFit.fill),
-                  ),
-                );
+    final layout = LayoutBuilder(
+      builder: (context, constraints) {
+        final nextSize = constraints.biggest;
+        if (_viewportSize != Size.zero &&
+            ((nextSize.width - _viewportSize.width).abs() > 1.0 ||
+                (nextSize.height - _viewportSize.height).abs() > 1.0)) {
+          _flingAnim?.stop();
+          _snapAnim?.stop();
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted) return;
+            widget.controller.onViewportResized(nextSize);
+          });
+        }
+        _viewportSize = nextSize;
+        widget.controller.setViewportSize(nextSize);
+        if (_resolvedImageSize != null &&
+            widget.spreadMode == ReaderSpreadMode.smartPan &&
+            !_smartSpreadApplied &&
+            !widget.controller.isZoomed) {
+          _syncGeometryAndSpread();
+        }
+        Widget buildImage(BoxFit fit) {
+          final isLocal = _isLocalFileProvider;
+          Widget img = Image(
+            image: widget.imageProvider,
+            fit: fit,
+            alignment: Alignment.center,
+            // Medium is mipmapped bilinear: manga line art stays clean, but
+            // the fragment shader is a single bilinear tap instead of the
+            // bicubic kernel `high` asks for. On a 2-core Mali-G57 that
+            // difference is the raster budget while two full-page textures
+            // are moving at once.
+            filterQuality: FilterQuality.medium,
+            gaplessPlayback: true,
+            frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
+              // Paint decoded frames directly without an offscreen
+              // AnimatedOpacity `saveLayer` or a redundant 200px preview
+              // double-decode so 60Hz swipes stay within frame budget.
+              if (wasSynchronouslyLoaded || frame != null) {
+                return child;
               }
-              return SizedBox.expand(
-                child: buildImage(_boxFitFor(widget.scaleType)),
-              );
-            }
-
-            final cropW = rawSize.width * cropRect.width;
-            final cropH = rawSize.height * cropRect.height;
-            final dx = -rawSize.width * cropRect.left;
-            final dy = -rawSize.height * cropRect.top;
-            final croppedCanvas = ClipRect(
-              child: SizedBox(
-                width: cropW,
-                height: cropH,
-                child: OverflowBox(
-                  maxWidth: rawSize.width,
-                  maxHeight: rawSize.height,
-                  minWidth: rawSize.width,
-                  minHeight: rawSize.height,
-                  alignment: Alignment.topLeft,
-                  child: Transform.translate(
-                    offset: Offset(dx, dy),
-                    child: SizedBox(
-                      width: rawSize.width,
-                      height: rawSize.height,
-                      child: buildImage(BoxFit.fill),
-                    ),
-                  ),
-                ),
-              ),
+              // Local/downloaded files decode in milliseconds; never flash
+              // the network loading indicator while disk decode completes.
+              if (isLocal) return const SizedBox.shrink();
+              return widget.loadingBuilder?.call(context, null) ??
+                  const SizedBox.shrink();
+            },
+            loadingBuilder: isLocal
+                ? null
+                : (context, child, loadingProgress) {
+                    if (loadingProgress == null) return child;
+                    return widget.loadingBuilder
+                            ?.call(context, loadingProgress) ??
+                        child;
+                  },
+            errorBuilder: widget.errorBuilder,
+          );
+          final filter = widget.colorFilter;
+          if (filter != null) {
+            img = ColorFiltered(
+              key: const ValueKey('reader_color_filter_layer'),
+              colorFilter: filter,
+              child: img,
             );
-            if (widget.scaleType != ReaderScaleType.fitScreen) {
+          }
+          return img;
+        }
+
+        Widget buildContent(int halfIndex) {
+          final rawSize = _resolvedImageSize;
+          final borders = widget.cropBorders
+              ? _borderCrop
+              : BorderCropInsets.zero;
+          final baseRect = borders.toNormalizedRect();
+          final isSplit = rawSize != null &&
+              widget.spreadMode == ReaderSpreadMode.splitHalves &&
+              isDoublePageSpread(Size(
+                rawSize.width * baseRect.width,
+                rawSize.height * baseRect.height,
+              ));
+          final cropRect = computeNormalizedPageCropRect(
+            borders: borders,
+            splitSpread: isSplit,
+            halfIndex: halfIndex,
+            isRtl: widget.isRtl,
+          );
+          final needsCrop = rawSize != null &&
+              (cropRect.left > 0.001 ||
+                  cropRect.top > 0.001 ||
+                  cropRect.right < 0.999 ||
+                  cropRect.bottom < 0.999);
+
+          if (!needsCrop) {
+            if (rawSize != null &&
+                widget.scaleType != ReaderScaleType.fitScreen) {
+              // Render non-fitScreen modes at their true logical fitted size
+              // inside an unclipped OverflowBox so 1:1 physical pixels
+              // (`originalSize`) and overflowing axes (`fitWidth`/`fitHeight`)
+              // can pan and pinch-out cleanly without pre-clipping.
               final fitted = MangaPageController.fittedContentSize(
-                imageSize: Size(cropW, cropH),
+                imageSize: rawSize,
                 viewportSize: nextSize,
                 scaleType: widget.scaleType,
                 devicePixelRatio: _devicePixelRatio,
@@ -832,51 +790,173 @@ class _MangaPageCanvasState extends State<MangaPageCanvas>
                   minHeight: fitted.height,
                   maxHeight: fitted.height,
                   alignment: Alignment.center,
-                  child: FittedBox(
-                    fit: BoxFit.fill,
-                    child: croppedCanvas,
-                  ),
+                  child: buildImage(BoxFit.fill),
                 ),
               );
             }
             return SizedBox.expand(
-              child: FittedBox(
-                fit: _boxFitFor(widget.scaleType),
-                alignment: Alignment.center,
-                clipBehavior: Clip.hardEdge,
-                child: croppedCanvas,
-              ),
+              child: buildImage(_boxFitFor(widget.scaleType)),
             );
           }
 
-          return Listener(
-            behavior: HitTestBehavior.opaque,
-            onPointerDown: _onPointerDown,
-            onPointerMove: _onPointerMove,
-            onPointerUp: _onPointerUp,
-            onPointerCancel: _onPointerUp,
-            child: ClipRect(
-              child: ValueListenableBuilder<Matrix4>(
-                valueListenable: widget.controller.matrixNotifier,
-                builder: (context, matrix, child) {
-                  return Transform(
-                    transform: matrix,
-                    alignment: Alignment.topLeft,
-                    child: child,
-                  );
-                },
-                child: widget.forcedHalfIndex != null
-                    ? buildContent(widget.forcedHalfIndex!)
-                    : ValueListenableBuilder<int>(
-                        valueListenable: widget.controller.spreadHalfNotifier,
-                        builder: (context, halfIndex, _) =>
-                            buildContent(halfIndex),
-                      ),
+          final cropW = rawSize.width * cropRect.width;
+          final cropH = rawSize.height * cropRect.height;
+          final dx = -rawSize.width * cropRect.left;
+          final dy = -rawSize.height * cropRect.top;
+          final croppedCanvas = ClipRect(
+            child: SizedBox(
+              width: cropW,
+              height: cropH,
+              child: OverflowBox(
+                maxWidth: rawSize.width,
+                maxHeight: rawSize.height,
+                minWidth: rawSize.width,
+                minHeight: rawSize.height,
+                alignment: Alignment.topLeft,
+                child: Transform.translate(
+                  offset: Offset(dx, dy),
+                  child: SizedBox(
+                    width: rawSize.width,
+                    height: rawSize.height,
+                    child: buildImage(BoxFit.fill),
+                  ),
+                ),
               ),
             ),
           );
-        },
-      ),
+          if (widget.scaleType != ReaderScaleType.fitScreen) {
+            final fitted = MangaPageController.fittedContentSize(
+              imageSize: Size(cropW, cropH),
+              viewportSize: nextSize,
+              scaleType: widget.scaleType,
+              devicePixelRatio: _devicePixelRatio,
+            );
+            return SizedBox.expand(
+              child: OverflowBox(
+                minWidth: fitted.width,
+                maxWidth: fitted.width,
+                minHeight: fitted.height,
+                maxHeight: fitted.height,
+                alignment: Alignment.center,
+                child: FittedBox(
+                  fit: BoxFit.fill,
+                  child: croppedCanvas,
+                ),
+              ),
+            );
+          }
+          return SizedBox.expand(
+            child: FittedBox(
+              fit: _boxFitFor(widget.scaleType),
+              alignment: Alignment.center,
+              clipBehavior: Clip.hardEdge,
+              child: croppedCanvas,
+            ),
+          );
+        }
+
+        final pageContent = widget.forcedHalfIndex != null
+            ? buildContent(widget.forcedHalfIndex!)
+            : ValueListenableBuilder<int>(
+                valueListenable: widget.controller.spreadHalfNotifier,
+                builder: (context, halfIndex, _) => buildContent(halfIndex),
+              );
+
+        return Listener(
+          behavior: HitTestBehavior.opaque,
+          onPointerDown: _onPointerDown,
+          onPointerMove: _onPointerMove,
+          onPointerUp: _onPointerUp,
+          onPointerCancel: _onPointerUp,
+          child: ValueListenableBuilder<Matrix4>(
+            valueListenable: widget.controller.matrixNotifier,
+            builder: (context, matrix, child) {
+              final isIdentity = matrix.isIdentity();
+              final transformed = _PhysicalPixelSnapBox(
+                devicePixelRatio: _devicePixelRatio,
+                enabled: isIdentity,
+                child: Transform(
+                  transform: matrix,
+                  alignment: Alignment.topLeft,
+                  child: child,
+                ),
+              );
+              // Clip only when zoomed/panned or using an overflowing scale mode
+              // so idle 1.0x pages skip redundant clip passes and avoid
+              // fractional-pixel clip seams between adjacent PageView slots.
+              if (isIdentity && widget.scaleType == ReaderScaleType.fitScreen) {
+                return transformed;
+              }
+              return ClipRect(child: transformed);
+            },
+            child: pageContent,
+          ),
+        );
+      },
     );
+    if (!widget.paintBackground) return layout;
+    return ColoredBox(
+      color: widget.backgroundColor,
+      child: layout,
+    );
+  }
+}
+
+/// Snaps horizontal paint offsets to exact integer physical pixels while a page
+/// is unzoomed (`1.0×`), matching Android `ViewPager.scrollTo(int x, int y)` so
+/// adjacent pages abut on exact pixel boundaries with zero subpixel grey seam.
+class _PhysicalPixelSnapBox extends SingleChildRenderObjectWidget {
+  const _PhysicalPixelSnapBox({
+    required this.devicePixelRatio,
+    required this.enabled,
+    required super.child,
+  });
+
+  final double devicePixelRatio;
+  final bool enabled;
+
+  @override
+  _RenderPhysicalPixelSnapBox createRenderObject(BuildContext context) =>
+      _RenderPhysicalPixelSnapBox(devicePixelRatio, enabled);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderPhysicalPixelSnapBox renderObject,
+  ) {
+    renderObject
+      ..devicePixelRatio = devicePixelRatio
+      ..enabled = enabled;
+  }
+}
+
+class _RenderPhysicalPixelSnapBox extends RenderProxyBox {
+  _RenderPhysicalPixelSnapBox(this._devicePixelRatio, this._enabled);
+
+  double _devicePixelRatio;
+  bool _enabled;
+
+  set devicePixelRatio(double value) {
+    if (_devicePixelRatio == value) return;
+    _devicePixelRatio = value;
+    markNeedsPaint();
+  }
+
+  set enabled(bool value) {
+    if (_enabled == value) return;
+    _enabled = value;
+    markNeedsPaint();
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    if (!_enabled || _devicePixelRatio <= 0) {
+      super.paint(context, offset);
+      return;
+    }
+    final dpr = _devicePixelRatio;
+    final snappedX = (offset.dx * dpr).roundToDouble() / dpr;
+    final snappedY = (offset.dy * dpr).roundToDouble() / dpr;
+    super.paint(context, Offset(snappedX, snappedY));
   }
 }

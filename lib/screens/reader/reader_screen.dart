@@ -446,6 +446,13 @@ class ReaderScreenState extends State<ReaderScreen>
       return;
     }
     if (_pagedZoomActive.value != locked) {
+      if (SchedulerBinding.instance.schedulerPhase ==
+          SchedulerPhase.persistentCallbacks) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _syncPagedZoomLock(allowLockWhileScrolling: allowLockWhileScrolling);
+        });
+        return;
+      }
       _pagedZoomActive.value = locked;
     }
   }
@@ -501,6 +508,12 @@ class ReaderScreenState extends State<ReaderScreen>
   /// on the outer slot cannot fire twice; re-armed when a switch starts.
   bool _edgeFired = false;
   double _edgeOverscroll = 0.0;
+
+  /// True when the active drag began while already at the forward or backward
+  /// chain boundary so a firm swipe arriving onto `FINISHED` / `PREVIOUS`
+  /// cannot accidentally overscroll past it into the next chapter on the same
+  /// gesture.
+  bool _dragStartedAtEdge = false;
 
   /// True while the pager is at rest (not dragging, not settling).
   ///
@@ -1218,6 +1231,7 @@ class ReaderScreenState extends State<ReaderScreen>
     // the new list could suppress the first mapping if the two happen to sit
     // within one step of each other.
     _lastVerticalScrollEvalOffset = null;
+    _prefetchQueue.setPaused(false);
     // The strip zoom belongs to the vertical reader; the paged modes have
     // their own (PhotoView's) zoom.
     if (mode != ReaderMode.vertical) {
@@ -2892,8 +2906,52 @@ class ReaderScreenState extends State<ReaderScreen>
         _verticalLandingPending = true;
         _verticalLandingAttempts = 0;
       }
+      int? resolvedNewRaw;
       setState(() {
         _committedPrevChapterIndex = targetPrev;
+        final nextLayout = _chainLayout;
+        if (item.isPage) {
+          resolvedNewRaw = nextLayout.rawIndexForPage(
+            item.chapterIndex,
+            item.pageIndex,
+            spreadHalf: item.spreadHalf ?? 0,
+          );
+        } else if (item.isPrevInfo) {
+          // The old raw-0 PREVIOUS slot sat directly before [currentBase].
+          // After prepending [targetPrev], that same boundary is [targetPrev]'s
+          // trailing finishedInfo slot (rendered as PREVIOUS via
+          // _prevOrientedTransitions). When `alwaysShowChapterTransition` is
+          // false and there is no gap, fall back to the boundary page instead
+          // of raw 0 (which now points BEFORE [targetPrev] or to START OF BOOK).
+          final prevPages = _neighborUrls[targetPrev];
+          resolvedNewRaw = nextLayout.rawIndexForSlotKind(
+                EdgeSlotKind.finishedInfo,
+                targetPrev,
+              ) ??
+              (prevPages != null && prevPages.isNotEmpty
+                  ? nextLayout.rawIndexForPage(targetPrev, prevPages.length - 1)
+                  : null) ??
+              nextLayout.rawIndexForPage(currentBase, 0);
+        } else {
+          resolvedNewRaw = nextLayout.rawIndexForSlotKind(
+            item.slotKind,
+            item.chapterIndex,
+          );
+        }
+        // In paged mode, shift PagePosition's scroll offset silently BEFORE
+        // the rebuilt PageView paints so Frame T lands straight on `newRaw`
+        // without a 1-frame flash of [targetPrev] page 0 or wasted decodes.
+        if (_mode != ReaderMode.vertical &&
+            resolvedNewRaw != null &&
+            _pageController.hasClients &&
+            _pageController.position.hasViewportDimension) {
+          final width = _pageController.position.viewportDimension;
+          if (width > 0) {
+            _pageController.position.correctPixels(resolvedNewRaw! * width);
+            _clearPagedStepTarget();
+            _displayedRawIndex = resolvedNewRaw;
+          }
+        }
       });
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
@@ -2906,16 +2964,15 @@ class ReaderScreenState extends State<ReaderScreen>
             spreadHalf: item.spreadHalf ?? 0,
           );
         } else if (item.isPrevInfo) {
-          // The old raw-0 PREVIOUS slot sat directly before [currentBase].
-          // After prepending [targetPrev], that same boundary is [targetPrev]'s
-          // trailing finishedInfo slot (rendered as PREVIOUS via
-          // _prevOrientedTransitions). Without remapping here, rawIndexForSlotKind
-          // would fail to find prevInfo(-1) and leave the reader trapped on raw 0.
+          final prevPages = _neighborUrls[targetPrev];
           newRaw = layout.rawIndexForSlotKind(
                 EdgeSlotKind.finishedInfo,
                 targetPrev,
               ) ??
-              layout.rawIndexForSlotKind(item.slotKind, item.chapterIndex);
+              (prevPages != null && prevPages.isNotEmpty
+                  ? layout.rawIndexForPage(targetPrev, prevPages.length - 1)
+                  : null) ??
+              layout.rawIndexForPage(currentBase, 0);
         } else {
           newRaw = layout.rawIndexForSlotKind(item.slotKind, item.chapterIndex);
         }
@@ -2950,7 +3007,10 @@ class ReaderScreenState extends State<ReaderScreen>
             _verticalLandingPending = false;
           }
         } else if (_pageController.hasClients) {
-          _pageController.jumpToPage(newRaw);
+          final livePage = _pageController.page;
+          if (livePage == null || (livePage - newRaw).abs() > 0.01) {
+            _pageController.jumpToPage(newRaw);
+          }
           _clearPagedStepTarget();
         }
         _displayedRawIndex = newRaw;
@@ -3881,6 +3941,8 @@ class ReaderScreenState extends State<ReaderScreen>
       _splitSpreadPages.clear();
       _clearPagedStepTarget();
       _prefetchQueue.clearPending();
+      _prefetchQueue.setPaused(false);
+      _pagerIdle = true;
       // A new chapter is a new strip: per-chapter heights belong to the chapter
       // being left, while [_verticalChainHeights] stays keyed by
       // (chapterIndex, pageIndex) so a previously measured previous chapter at
@@ -4054,40 +4116,52 @@ class ReaderScreenState extends State<ReaderScreen>
 
   /// Precaches [urls] through one shared provider shape so visible images,
   /// prefetches and neighbour warm-ups all send identical CDN headers.
+  ///
   /// The set-guard runs BEFORE any await so repeated notifications cannot
-  /// start duplicate work.
+  /// start duplicate work. Images decode serially (1 at a time) and wait for
+  /// pager idle in paged modes so neighbor-chapter warmups never burst
+  /// multiple concurrent GPU texture uploads during active swipes.
   Future<void> _precacheWithHeaders(
     List<String> urls, {
     int? chapterIndex,
   }) async {
     if (!mounted || urls.isEmpty) return;
     final decodeWidth = readerDecodeWidth(context, scaleType: _scaleType);
-    final pending = <Future<void>>[];
+    final toWarm = <String>[];
     for (final url in urls) {
       if (url.isEmpty || !_prefetchedImageUrls.add(url)) continue;
       _prefetchQueue.markStarted(url);
+      toWarm.add(url);
+    }
+    if (toWarm.isEmpty) return;
+    final targetChapter = chapterIndex ?? _chapterIndex;
+    for (final url in toWarm) {
+      if (!mounted) return;
+      if (_mode != ReaderMode.vertical && !_pagerIdle) {
+        await _waitForPagerIdle();
+        if (!mounted) return;
+      }
       var failed = false;
-      pending.add(
-        precacheImage(
+      try {
+        await precacheImage(
           _singleUrlImageProvider(
             url,
             decodeWidth: decodeWidth,
-            chapterIndex: chapterIndex ?? _chapterIndex,
+            chapterIndex: targetChapter,
           ),
           context,
           onError: (_, _) {
             failed = true;
           },
-        ).whenComplete(() {
-          if (failed) {
-            _prefetchedImageUrls.remove(url);
-            _prefetchQueue.unmarkStarted(url);
-          }
-        }),
-      );
+        );
+      } catch (_) {
+        failed = true;
+      }
+      if (failed) {
+        _prefetchedImageUrls.remove(url);
+        _prefetchQueue.unmarkStarted(url);
+      }
     }
-    if (pending.isEmpty) return;
-    await Future.wait(pending.map((f) => f.catchError((Object _) {})));
   }
 
   /// Warms the pages beyond what the viewer already mounts, using
@@ -4781,10 +4855,11 @@ class ReaderScreenState extends State<ReaderScreen>
                     chapterIndexOverride: previousChapterIndex,
                     pageIndexOverride: previousPageIndex,
                     totalPagesOverride: previousTotalPages,
+                    notify: false,
                   );
                 }
                 if (mounted) {
-                  await _saveProgress(force: true);
+                  await _saveProgress(force: true, notify: false);
                 }
               }());
             },
@@ -4911,9 +4986,16 @@ class ReaderScreenState extends State<ReaderScreen>
   void _handleScrollNotification(ScrollNotification notification) {
     if (notification is ScrollStartNotification) {
       _pagerIdle = false;
+      if (_mode != ReaderMode.vertical) {
+        _prefetchQueue.setPaused(true);
+      }
       if (notification.dragDetails != null) {
         _userDragging = true;
         _canvasPointerHadScroll = true;
+        final m = notification.metrics;
+        _dragStartedAtEdge =
+            (m.maxScrollExtent > 0 && m.pixels >= m.maxScrollExtent - 1) ||
+                m.pixels <= m.minScrollExtent + 1;
         if (_mode == ReaderMode.vertical) {
           _verticalUserScrolledSinceMount = true;
           _verticalLandingPending = false;
@@ -4929,10 +5011,14 @@ class ReaderScreenState extends State<ReaderScreen>
     } else if (notification is ScrollEndNotification) {
       _userDragging = false;
       _edgeOverscroll = 0;
+      _dragStartedAtEdge = false;
       _schedulePagerIdle();
     } else if (notification is UserScrollNotification) {
       if (notification.direction != ScrollDirection.idle) {
         _pagerIdle = false;
+        if (_mode != ReaderMode.vertical) {
+          _prefetchQueue.setPaused(true);
+        }
         _userDragging = true;
         _canvasPointerHadScroll = true;
         if (_mode == ReaderMode.vertical) {
@@ -4955,6 +5041,7 @@ class ReaderScreenState extends State<ReaderScreen>
         !_switchingMode &&
         !_verticalLandingPending &&
         !_edgeFired &&
+        _dragStartedAtEdge &&
         _chapters != null) {
       if (_mode != ReaderMode.vertical && _pageController.hasClients) {
         final position = _pageController.position;
@@ -5071,6 +5158,7 @@ class ReaderScreenState extends State<ReaderScreen>
       if (!mounted) return;
       _idleFallbackTimer?.cancel();
       _pagerIdle = true;
+      _prefetchQueue.setPaused(false);
       _pagerIdleWaiter?.complete();
       _pagerIdleWaiter = null;
       final critical = List<VoidCallback>.from(_criticalIdleWork);
@@ -5140,6 +5228,8 @@ class ReaderScreenState extends State<ReaderScreen>
           scheduleFallback();
           return;
         }
+        _pagerIdle = true;
+        _prefetchQueue.setPaused(false);
         final critical = List<VoidCallback>.from(_criticalIdleWork);
         _criticalIdleWork.clear();
         for (final item in critical) {
@@ -6475,6 +6565,7 @@ class ReaderScreenState extends State<ReaderScreen>
             controller: pageController,
             scaleType: _scaleType,
             backgroundColor: _backgroundColor.color,
+            paintBackground: false,
             cropBorders: _cropBorders,
             spreadMode: _spreadMode,
             forcedHalfIndex: item.spreadHalf,
@@ -6555,13 +6646,18 @@ class ReaderScreenState extends State<ReaderScreen>
         );
       }
     } else if (item.slotKind == EdgeSlotKind.prevInfo) {
+      final effectiveCurrIdx = item.chapterIndex >= 0
+          ? item.chapterIndex
+          : (_chainLayout.chapters.isNotEmpty
+              ? _chainLayout.chapters.first.chapterIndex
+              : _chapterIndex);
       neighborLabel =
-          _chapterTransitionLabel(item.chapterIndex - 1) ?? item.neighborLabel;
-      chapterLabel = _chapterTransitionLabel(item.chapterIndex) ??
+          _chapterTransitionLabel(effectiveCurrIdx - 1) ?? item.neighborLabel;
+      chapterLabel = _chapterTransitionLabel(effectiveCurrIdx) ??
           _chapterTransitionLabel(_chapterIndex);
       missingCount = missingChaptersBetween(
-        chapterNumAt(item.chapterIndex - 1),
-        chapterNumAt(item.chapterIndex),
+        chapterNumAt(effectiveCurrIdx - 1),
+        chapterNumAt(effectiveCurrIdx),
       );
     }
 

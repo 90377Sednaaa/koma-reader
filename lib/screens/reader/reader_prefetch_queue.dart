@@ -34,6 +34,7 @@ class ReaderPrefetchQueue {
   int _anchorIndex = 0;
   int _generation = 0;
   bool _disposed = false;
+  bool _paused = false;
   bool _activePageLoading = false;
   int? _activeLoadingPageIndex;
 
@@ -52,6 +53,19 @@ class ReaderPrefetchQueue {
   /// Whether Chunk-1 priority is currently holding background prefetch slots
   /// while the visible anchor page finishes loading.
   bool get isActivePageLoading => _activePageLoading;
+
+  /// Whether background prefetch pumping is paused (e.g. while a paged reader
+  /// drag or ballistic settle animation is actively in flight so new decodes
+  /// and GPU texture uploads never hitch active frames).
+  bool get isPaused => _paused;
+
+  /// Pauses or resumes launching new background prefetches without dropping
+  /// queued URLs or cancelling in-flight work.
+  void setPaused(bool paused) {
+    if (_disposed || _paused == paused) return;
+    _paused = paused;
+    if (!_paused) _pump();
+  }
 
   /// Chunk-1 priority gate mirroring Mihon's `loadByRollingChunked(index, 1, 5)`.
   ///
@@ -161,7 +175,7 @@ class ReaderPrefetchQueue {
   int _totalInFlight = 0;
 
   void _pump() {
-    if (_disposed) return;
+    if (_disposed || _paused) return;
     final gen = _generation;
     final globalCap = maxConcurrency * 2;
     final effectiveCap = _activePageLoading ? 1 : maxConcurrency;

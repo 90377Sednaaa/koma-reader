@@ -28,35 +28,63 @@ void main() {
       expect(FastPageScrollPhysics.minFlingCommitDistance, 25.0);
     });
 
-    test('settle timing stays at ViewPager values', () {
+    test('settle timing stays within tuned bounds per feel', () {
       expect(FastPageScrollPhysics.maxSettleDurationMs, 600.0);
-      expect(FastPageScrollPhysics.zeroVelocityBaseMs, 100.0);
-      expect(FastPageScrollPhysics.smoothMinSettleDurationMs, 340.0);
-      expect(FastPageScrollPhysics.balancedMinSettleDurationMs, 240.0);
+      expect(FastPageScrollPhysics.smoothMinSettleDurationMs, 320.0);
+      expect(FastPageScrollPhysics.balancedMinSettleDurationMs, 220.0);
+      expect(FastPageScrollPhysics.snappyMinSettleDurationMs, 150.0);
     });
 
-    test('zero-velocity settle is (pageDelta + 1) * 100ms for snappy', () {
-      expect(
-        FastPageScrollPhysics.computeSettleDurationSeconds(
-          distancePixels: 400.0,
-          viewportDimension: 400.0,
-          velocity: 0.0,
-          feel: ReaderPageTurnFeel.snappy,
-        ),
-        closeTo(0.200, 1e-6),
-      );
-      expect(
-        FastPageScrollPhysics.computeSettleDurationSeconds(
-          distancePixels: 200.0,
-          viewportDimension: 400.0,
-          velocity: 0.0,
-          feel: ReaderPageTurnFeel.snappy,
-        ),
-        closeTo(0.150, 1e-6),
-      );
+    test('settle duration is continuous with zero cliff from v=0 to v=5 and strictly ordered across feels', () {
+      for (final distance in <double>[40, 150, 200, 300, 400]) {
+        for (final feel in ReaderPageTurnFeel.values) {
+          final atZero = FastPageScrollPhysics.computeSettleDurationSeconds(
+            distancePixels: distance,
+            viewportDimension: 400.0,
+            velocity: 0.0,
+            feel: feel,
+          );
+          final atFive = FastPageScrollPhysics.computeSettleDurationSeconds(
+            distancePixels: distance,
+            viewportDimension: 400.0,
+            velocity: 5.0,
+            feel: feel,
+          );
+          // Zero discontinuity cliff between dead-stop release and gentle tremor.
+          expect((atZero - atFive).abs(), lessThan(0.005));
+        }
+
+        // Strict ordering snappy < balanced < smooth across every velocity.
+        for (final velocity in <double>[0, 5, 200, 500, 1000, 1500, 2500, 4500, 8000]) {
+          final snappy = FastPageScrollPhysics.computeSettleDurationSeconds(
+            distancePixels: distance,
+            viewportDimension: 400.0,
+            velocity: velocity,
+            feel: ReaderPageTurnFeel.snappy,
+          );
+          final balanced = FastPageScrollPhysics.computeSettleDurationSeconds(
+            distancePixels: distance,
+            viewportDimension: 400.0,
+            velocity: velocity,
+            feel: ReaderPageTurnFeel.balanced,
+          );
+          final smooth = FastPageScrollPhysics.computeSettleDurationSeconds(
+            distancePixels: distance,
+            viewportDimension: 400.0,
+            velocity: velocity,
+            feel: ReaderPageTurnFeel.smooth,
+          );
+          expect(snappy, lessThan(balanced),
+              reason: 'snappy must be faster than balanced at dx=$distance v=$velocity');
+          expect(balanced, lessThan(smooth),
+              reason: 'balanced must be faster than smooth at dx=$distance v=$velocity');
+          expect(snappy, greaterThanOrEqualTo(0.150 - 1e-9));
+          expect(snappy, lessThanOrEqualTo(0.260 + 1e-9));
+        }
+      }
     });
 
-    test('smooth settle never drops below its 340ms floor or above 600ms', () {
+    test('smooth settle stays within [320ms, 560ms]', () {
       for (final distance in <double>[1, 40, 200, 400]) {
         for (final velocity in <double>[0, 120, 900, 6000]) {
           final seconds = FastPageScrollPhysics.computeSettleDurationSeconds(
@@ -65,13 +93,13 @@ void main() {
             velocity: velocity,
             feel: ReaderPageTurnFeel.smooth,
           );
-          expect(seconds, greaterThanOrEqualTo(0.340 - 1e-9));
-          expect(seconds, lessThanOrEqualTo(0.600 + 1e-9));
+          expect(seconds, greaterThanOrEqualTo(0.320 - 1e-9));
+          expect(seconds, lessThanOrEqualTo(0.560 + 1e-9));
         }
       }
     });
 
-    test('balanced settle stays in [240ms, 600ms] and sits between snappy and smooth', () {
+    test('balanced settle stays in [220ms, 400ms] and sits between snappy and smooth', () {
       expect(readerPageTurnFeelFromName('balanced'), ReaderPageTurnFeel.balanced);
       expect(
         ReaderPageTurnFeel.balanced.tapTurnDuration,
@@ -85,8 +113,8 @@ void main() {
             velocity: velocity,
             feel: ReaderPageTurnFeel.balanced,
           );
-          expect(seconds, greaterThanOrEqualTo(0.240 - 1e-9));
-          expect(seconds, lessThanOrEqualTo(0.600 + 1e-9));
+          expect(seconds, greaterThanOrEqualTo(0.220 - 1e-9));
+          expect(seconds, lessThanOrEqualTo(0.400 + 1e-9));
         }
       }
       final smoothMid = FastPageScrollPhysics.computeSettleDurationSeconds(

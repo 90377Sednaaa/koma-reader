@@ -2,13 +2,12 @@ import 'package:flutter/animation.dart';
 
 /// Page-turn snap physics & easing preset for paged reader modes.
 ///
-/// Both presets use AndroidX `ViewPager` / Mihon `DirectionalViewPager`'s
-/// quintic ease-out (`(t - 1)^5 + 1`), which enters at full glide speed and
-/// feathers smoothly into a dead stop with zero bounce:
-/// - [smooth]: default silky glide with a longer 340–600 ms settle window and
-///   360 ms tap turns so the feathering tail feels liquid-smooth on 60Hz panels.
-/// - [snappy]: brisk Mihon-style settle (`16–600 ms` velocity-scaled, 200 ms
-///   tap turns) for rapid page flipping.
+/// All presets use a velocity-matched quintic ease-out (`(t - 1)^5 + 1` tail)
+/// with continuous velocity scaling and zero overshoot:
+/// - [smooth]: silky 320–560 ms glide (360 ms tap turns).
+/// - [balanced]: crisp 220–400 ms mid-speed glide (260 ms tap turns).
+/// - [snappy]: taut 150–260 ms snap (200 ms tap turns) without slow-release
+///   stalls or 1-frame teleports.
 enum ReaderPageTurnFeel {
   smooth,
   balanced,

@@ -93,6 +93,7 @@ class _FakeUpdatesProvider extends UpdatesProvider {
     String? scopeLabel,
     bool advanceCursor = false,
     bool respectCategories = true,
+    bool? boundedBatch,
   }) async {
     refreshCalls++;
     _checking = true;

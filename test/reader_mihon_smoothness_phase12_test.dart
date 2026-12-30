@@ -97,8 +97,8 @@ void main() {
   });
 
   group('Phase 1: Exact Mihon ViewPager snap physics', () {
-    test('settle duration matches DirectionalViewPager (100ms zero-vel, 600ms cap, no 160ms fast floor)', () {
-      // Full-page zero-velocity settle = (1 + 1) * 100 = 200ms
+    test('settle duration scales smoothly in snappy mode without zero-vel cliff or 1-frame teleport', () {
+      // Full-page zero-velocity settle stays crisp at 260ms
       expect(
         FastPageScrollPhysics.computeSettleDurationSeconds(
           distancePixels: 400.0,
@@ -106,37 +106,33 @@ void main() {
           velocity: 0.0,
           feel: ReaderPageTurnFeel.snappy,
         ),
-        closeTo(0.200, 1e-6),
+        closeTo(0.260, 1e-6),
       );
-      // 40% drag zero-velocity settle = (0.4 + 1) * 100 = 140ms
-      expect(
-        FastPageScrollPhysics.computeSettleDurationSeconds(
-          distancePixels: 160.0,
-          viewportDimension: 400.0,
-          velocity: 0.0,
-          feel: ReaderPageTurnFeel.snappy,
-        ),
-        closeTo(0.140, 1e-6),
+      // 40% drag zero-velocity settle scales smoothly without a cliff
+      final zero40 = FastPageScrollPhysics.computeSettleDurationSeconds(
+        distancePixels: 160.0,
+        viewportDimension: 400.0,
+        velocity: 0.0,
+        feel: ReaderPageTurnFeel.snappy,
       );
-      // Moderate-slow release caps at Mihon's 600ms MAX_SETTLE_DURATION (not 480ms)
-      expect(
-        FastPageScrollPhysics.computeSettleDurationSeconds(
-          distancePixels: 280.0,
-          viewportDimension: 400.0,
-          velocity: 600.0,
-          feel: ReaderPageTurnFeel.snappy,
-        ),
-        closeTo(0.600, 1e-6),
+      expect(zero40, closeTo(0.221, 1e-3));
+      // Moderate flick stays snappy instead of stalling at 600ms
+      final moderateDuration = FastPageScrollPhysics.computeSettleDurationSeconds(
+        distancePixels: 280.0,
+        viewportDimension: 400.0,
+        velocity: 600.0,
+        feel: ReaderPageTurnFeel.snappy,
       );
-      // Fast flick is NOT artificially slowed by a 160ms floor
+      expect(moderateDuration, lessThan(0.260));
+      expect(moderateDuration, greaterThanOrEqualTo(0.150));
+      // Fast flick floors at 150ms (~9 frames @ 60Hz) instead of a 1-frame snap
       final fastDuration = FastPageScrollPhysics.computeSettleDurationSeconds(
         distancePixels: 300.0,
         viewportDimension: 400.0,
         velocity: 8000.0,
         feel: ReaderPageTurnFeel.snappy,
       );
-      expect(fastDuration, lessThan(0.150));
-      expect(fastDuration, greaterThanOrEqualTo(0.016));
+      expect(fastDuration, closeTo(0.150, 1e-6));
     });
 
     test('asymmetric 60% snap threshold uses drag-start page in both directions', () {

@@ -1148,9 +1148,13 @@ class UpdatesProvider extends ChangeNotifier {
     );
   }
 
-  /// Re-check saved titles using a bounded two-tier batch (12 active + 25 tail),
-  /// prioritizing sources with the largest entry count and throttling requests
-  /// sequentially per source.
+  /// Re-check saved titles, prioritizing sources with the largest entry count
+  /// and throttling requests sequentially per source.
+  ///
+  /// Automatic sweeps (`force: false`) use a bounded two-tier rotating batch
+  /// (12 active + 25 tail = 37) to stay polite in the background. Manual
+  /// refreshes (`force: true`) check all eligible titles unless [boundedBatch]
+  /// is explicitly set to `true`.
   Future<void> refresh(
     List<Bookmark> bookmarks, {
     required List<ChapterSource> sources,
@@ -1159,6 +1163,7 @@ class UpdatesProvider extends ChangeNotifier {
     bool preserveOtherUpdates = false,
     bool advanceCursor = true,
     bool respectCategories = true,
+    bool? boundedBatch,
     String? scopeLabel,
   }) async {
     await _ensureLoaded();
@@ -1208,27 +1213,31 @@ class UpdatesProvider extends ChangeNotifier {
         return;
       }
 
-      final active = eligible.take(activeBatchSize).toList();
+      final useBoundedBatch = boundedBatch ?? !force;
+      final List<Bookmark> batch;
       final tail = eligible.skip(activeBatchSize).toList();
-
-      final tailBatch = <Bookmark>[];
       int tailStart = 0;
       int tailCount = 0;
-      if (tail.isNotEmpty) {
-        tailStart = advanceCursor ? (_cursor.offset % tail.length) : 0;
-        tailCount = min(tailBatchSize, tail.length);
-        for (var i = 0; i < tailCount; i++) {
-          tailBatch.add(tail[(tailStart + i) % tail.length]);
+      if (useBoundedBatch) {
+        final active = eligible.take(activeBatchSize).toList();
+        final tailBatch = <Bookmark>[];
+        if (tail.isNotEmpty) {
+          tailStart = advanceCursor ? (_cursor.offset % tail.length) : 0;
+          tailCount = min(tailBatchSize, tail.length);
+          for (var i = 0; i < tailCount; i++) {
+            tailBatch.add(tail[(tailStart + i) % tail.length]);
+          }
         }
+        batch = [...active, ...tailBatch];
+      } else {
+        batch = eligible;
       }
-
-      final batch = [...active, ...tailBatch];
       _totalBatchCount = batch.length;
       _checkedCount = 0;
       notifyListeners();
 
       int newCursorOffset = _cursor.offset;
-      if (advanceCursor && tail.isNotEmpty && tailCount > 0) {
+      if (useBoundedBatch && advanceCursor && tail.isNotEmpty && tailCount > 0) {
         newCursorOffset = (tailStart + tailCount) % tail.length;
       }
 
@@ -1267,7 +1276,7 @@ class UpdatesProvider extends ChangeNotifier {
           groupWorker(),
       ]);
 
-      if (advanceCursor && tail.isNotEmpty && tailCount > 0) {
+      if (useBoundedBatch && advanceCursor && tail.isNotEmpty && tailCount > 0) {
         await _cursor.put(newCursorOffset);
       }
     } finally {

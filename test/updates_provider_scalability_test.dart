@@ -236,7 +236,7 @@ void main() {
     expect(LocalSource().updateConcurrency, 4);
   });
 
-  test('refresh bounds batch to 12 active + 25 tail items and saves disk once', () async {
+  test('automatic refresh bounds batch to 12 active + 25 tail items and saves disk once', () async {
     final countingStore = _CountingUpdatesStore();
     final cursor = UpdateSweepCursor();
     final source = _FakeSource('source_alpha');
@@ -257,9 +257,9 @@ void main() {
       sourceKey: 'title-$i',
     ));
 
-    await provider.refresh(bookmarks, sources: [source], force: true);
+    // Automatic sweep (force: false): bounded to 12 active + 25 tail = 37
+    await provider.refresh(bookmarks, sources: [source], force: false);
 
-    // 12 active + 25 tail = 37 titles checked in this batch
     expect(source.chaptersCallCount, 37);
     expect(provider.checkedCount, 37);
     expect(provider.totalBatchCount, 37);
@@ -271,7 +271,33 @@ void main() {
     expect(countingStore.saveCount, lessThanOrEqualTo(2));
   });
 
-  test('consecutive refreshes rotate the tail cursor correctly', () async {
+  test('manual forced refresh checks all eligible titles instead of capping at 37', () async {
+    final cursor = UpdateSweepCursor();
+    final source = _FakeSource('source_alpha');
+
+    final provider = UpdatesProvider(
+      readStore: NotificationReadStore(),
+      knownStore: UpdateKnownStore(),
+      sweepCursor: cursor,
+      updatesStore: InMemoryUpdatesStore(),
+    );
+    await provider.loadPersisted();
+
+    final bookmarks = List.generate(53, (i) => Bookmark(
+      key: 'wc:title-$i',
+      title: 'Title $i',
+      sourceId: 'source_alpha',
+      sourceKey: 'title-$i',
+    ));
+
+    await provider.refresh(bookmarks, sources: [source], force: true);
+
+    expect(source.chaptersCallCount, 53);
+    expect(provider.checkedCount, 53);
+    expect(provider.totalBatchCount, 53);
+  });
+
+  test('consecutive automatic refreshes rotate the tail cursor correctly', () async {
     final cursor = UpdateSweepCursor();
     final source = _FakeSource('source_alpha');
 
@@ -291,14 +317,14 @@ void main() {
       sourceKey: 'manga-$i',
     ));
 
-    // First refresh: active (0..11) + tail batch 25 (12..36)
-    await provider.refresh(bookmarks, sources: [source], force: true);
+    // First automatic refresh: active (0..11) + tail batch 25 (12..36)
+    await provider.refresh(bookmarks, sources: [source], force: false);
     expect(cursor.offset, 25);
 
     source.checkedKeys.clear();
 
-    // Second refresh: active (0..11) + next 25 tail items (wrap around 38 items: (25 + 25) % 38 = 12)
-    await provider.refresh(bookmarks, sources: [source], force: true);
+    // Second automatic refresh: active (0..11) + next 25 tail items (wrap around 38 items: (25 + 25) % 38 = 12)
+    await provider.refresh(bookmarks, sources: [source], force: false);
     expect(cursor.offset, (25 + 25) % 38);
     // Should have checked remaining tail items (37..49) and wrapped around to (12..)
     expect(source.checkedKeys.contains('manga-37'), isTrue);

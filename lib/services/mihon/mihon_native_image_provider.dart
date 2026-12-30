@@ -192,8 +192,19 @@ class MihonNativeImageProvider
     return decode(
       buffer,
       getTargetSize: (int intrinsicWidth, int intrinsicHeight) {
-        if (intrinsicWidth <= targetWidth) {
+        // Bound both width (targetWidth) and GPU-safe height (8192px) so tall
+        // narrow strips cannot allocate multi-dozen-MB textures or overflow
+        // mobile GL_MAX_TEXTURE_SIZE.
+        const maxDecodeHeight = 8192;
+        final exceedsWidth = intrinsicWidth > targetWidth;
+        final exceedsHeight = intrinsicHeight > maxDecodeHeight;
+        if (!exceedsWidth && !exceedsHeight) {
           return const ui.TargetImageSize();
+        }
+        final scaleW = exceedsWidth ? targetWidth / intrinsicWidth : 1.0;
+        final scaleH = exceedsHeight ? maxDecodeHeight / intrinsicHeight : 1.0;
+        if (scaleH < scaleW) {
+          return const ui.TargetImageSize(height: maxDecodeHeight);
         }
         return ui.TargetImageSize(width: targetWidth);
       },
