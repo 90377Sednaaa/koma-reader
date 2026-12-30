@@ -834,10 +834,16 @@ class ReaderScreenState extends State<ReaderScreen>
   bool _resamplingManaged = false;
 
   /// True when running under the real production [WidgetsFlutterBinding]
-  /// (as opposed to a headless test binding with a synthetic clock whose
-  /// events would stall in `PointerEventResampler`).
-  static bool shouldEnableTouchResampling(WidgetsBinding binding) =>
+  /// (as opposed to a headless test binding with a synthetic clock).
+  static bool isProductionBinding(WidgetsBinding binding) =>
       binding is WidgetsFlutterBinding;
+
+  /// Always `false`: Android's native `InputEventReceiver` already resamples
+  /// touch input to display VSync before delivering events to Flutter. Enabling
+  /// Flutter's software `PointerEventResampler` on top double-resamples input,
+  /// adds ~11 ms of artificial drag lag behind the thumb, and rewrites
+  /// `PointerEvent.timeStamp` onto vsync ticks (distorting `VelocityTracker`).
+  static bool shouldEnableTouchResampling(WidgetsBinding binding) => false;
 
   @override
   void initState() {
@@ -1423,7 +1429,7 @@ class ReaderScreenState extends State<ReaderScreen>
   ///
   /// Animated when [_pageTransitions] is enabled: Mihon drives tap and volume
   /// turns through `pager.setCurrentItem(pos, usePageTransitions)` using
-  /// [_pageTurnFeel.tapTurnDuration] and a quintic ease-out (`(t - 1)^5 + 1`).
+  /// [_pageTurnFeel.tapTurnDuration] and [_pageTurnFeel.tapTurnCurve].
   /// When disabled, cuts immediately via `jumpToPage`.
   void _stepPagedSlot(int delta) {
     if (!_pageController.hasClients) return;
@@ -3192,7 +3198,7 @@ class ReaderScreenState extends State<ReaderScreen>
   Future<void> _waitForActivePageSettled() {
     if (!_prefetchQueue.isActivePageLoading) return Future<void>.value();
     final waiter = _activePageSettledWaiter ??= Completer<void>();
-    final timeout = shouldEnableTouchResampling(WidgetsBinding.instance)
+    final timeout = isProductionBinding(WidgetsBinding.instance)
         ? const Duration(milliseconds: 1200)
         : const Duration(milliseconds: 80);
     return waiter.future.timeout(timeout, onTimeout: () {});
@@ -4172,7 +4178,7 @@ class ReaderScreenState extends State<ReaderScreen>
           }
         }
         await task();
-        if (mounted && shouldEnableTouchResampling(WidgetsBinding.instance)) {
+        if (mounted && isProductionBinding(WidgetsBinding.instance)) {
           await Future<void>.delayed(const Duration(milliseconds: 16));
         }
       } finally {

@@ -30,9 +30,9 @@ void main() {
 
     test('settle timing stays within tuned bounds per feel', () {
       expect(FastPageScrollPhysics.maxSettleDurationMs, 600.0);
-      expect(FastPageScrollPhysics.smoothMinSettleDurationMs, 320.0);
-      expect(FastPageScrollPhysics.balancedMinSettleDurationMs, 220.0);
-      expect(FastPageScrollPhysics.snappyMinSettleDurationMs, 150.0);
+      expect(FastPageScrollPhysics.smoothMinSettleDurationMs, 120.0);
+      expect(FastPageScrollPhysics.balancedMinSettleDurationMs, 100.0);
+      expect(FastPageScrollPhysics.snappyMinSettleDurationMs, 75.0);
     });
 
     test('settle duration is continuous with zero cliff from v=0 to v=5 and strictly ordered across feels', () {
@@ -78,13 +78,13 @@ void main() {
               reason: 'snappy must be faster than balanced at dx=$distance v=$velocity');
           expect(balanced, lessThan(smooth),
               reason: 'balanced must be faster than smooth at dx=$distance v=$velocity');
-          expect(snappy, greaterThanOrEqualTo(0.150 - 1e-9));
-          expect(snappy, lessThanOrEqualTo(0.260 + 1e-9));
+          expect(snappy, greaterThanOrEqualTo(0.075 - 1e-9));
+          expect(snappy, lessThanOrEqualTo(0.210 + 1e-9));
         }
       }
     });
 
-    test('smooth settle stays within [320ms, 560ms]', () {
+    test('smooth settle matches exact Mihon ViewPager 4*distance/v across [120ms, 600ms]', () {
       for (final distance in <double>[1, 40, 200, 400]) {
         for (final velocity in <double>[0, 120, 900, 6000]) {
           final seconds = FastPageScrollPhysics.computeSettleDurationSeconds(
@@ -93,18 +93,60 @@ void main() {
             velocity: velocity,
             feel: ReaderPageTurnFeel.smooth,
           );
-          expect(seconds, greaterThanOrEqualTo(0.320 - 1e-9));
-          expect(seconds, lessThanOrEqualTo(0.560 + 1e-9));
+          expect(seconds, greaterThanOrEqualTo(0.120 - 1e-9));
+          expect(seconds, lessThanOrEqualTo(0.600 + 1e-9));
         }
       }
+      // Verify wide, responsive Mihon velocity dynamic range (gentle flick vs fast flick).
+      final gentle = FastPageScrollPhysics.computeSettleDurationSeconds(
+        distancePixels: 340.0,
+        viewportDimension: 400.0,
+        velocity: 1000.0,
+        feel: ReaderPageTurnFeel.smooth,
+      );
+      final normal = FastPageScrollPhysics.computeSettleDurationSeconds(
+        distancePixels: 340.0,
+        viewportDimension: 400.0,
+        velocity: 2000.0,
+        feel: ReaderPageTurnFeel.smooth,
+      );
+      final fast = FastPageScrollPhysics.computeSettleDurationSeconds(
+        distancePixels: 340.0,
+        viewportDimension: 400.0,
+        velocity: 6000.0,
+        feel: ReaderPageTurnFeel.smooth,
+      );
+      expect(gentle, closeTo(0.600, 1e-6));
+      expect(normal, closeTo(0.466, 0.005));
+      expect(fast, closeTo(0.155, 0.005));
+      expect(gentle / fast, greaterThan(3.5),
+          reason: 'Mihon Smooth must have wide velocity dynamic range, never flat/samey');
     });
 
-    test('balanced settle stays in [220ms, 400ms] and sits between snappy and smooth', () {
+    test('balanced settle stays in [100ms, 380ms] with distinct quartic curve between snappy and smooth', () {
       expect(readerPageTurnFeelFromName('balanced'), ReaderPageTurnFeel.balanced);
+      expect(ReaderPageTurnFeel.smooth.curveExponent, 5);
+      expect(ReaderPageTurnFeel.balanced.curveExponent, 4);
+      expect(ReaderPageTurnFeel.snappy.curveExponent, 3);
+      expect(
+        ReaderPageTurnFeel.smooth.tapTurnDuration,
+        const Duration(milliseconds: 220),
+      );
       expect(
         ReaderPageTurnFeel.balanced.tapTurnDuration,
-        const Duration(milliseconds: 260),
+        const Duration(milliseconds: 175),
       );
+      expect(
+        ReaderPageTurnFeel.snappy.tapTurnDuration,
+        const Duration(milliseconds: 115),
+      );
+      // Distinct tap curves matching each preset's polynomial exponent.
+      expect(ReaderPageTurnFeel.smooth.tapTurnCurve.transform(0.5),
+          closeTo(1.0 - 0.03125, 1e-9));
+      expect(ReaderPageTurnFeel.balanced.tapTurnCurve.transform(0.5),
+          closeTo(1.0 - 0.0625, 1e-9));
+      expect(ReaderPageTurnFeel.snappy.tapTurnCurve.transform(0.5),
+          closeTo(1.0 - 0.125, 1e-9));
       for (final distance in <double>[1, 40, 200, 400]) {
         for (final velocity in <double>[0, 120, 900, 6000]) {
           final seconds = FastPageScrollPhysics.computeSettleDurationSeconds(
@@ -113,8 +155,8 @@ void main() {
             velocity: velocity,
             feel: ReaderPageTurnFeel.balanced,
           );
-          expect(seconds, greaterThanOrEqualTo(0.220 - 1e-9));
-          expect(seconds, lessThanOrEqualTo(0.400 + 1e-9));
+          expect(seconds, greaterThanOrEqualTo(0.100 - 1e-9));
+          expect(seconds, lessThanOrEqualTo(0.380 + 1e-9));
         }
       }
       final smoothMid = FastPageScrollPhysics.computeSettleDurationSeconds(
@@ -159,6 +201,98 @@ void main() {
         ReaderPageTurnFeel.balanced.tapTurnDuration,
         lessThan(ReaderPageTurnFeel.smooth.tapTurnDuration),
       );
+    });
+
+    test('all feels decelerate strictly monotonically with zero mid-flight braking and zero landing jerk', () {
+      for (final feel in ReaderPageTurnFeel.values) {
+        for (final velocity in <double>[0, 200, 600, 1500, 2500, 4500, 7000]) {
+          final duration = FastPageScrollPhysics.computeSettleDurationSeconds(
+            distancePixels: 340.0,
+            viewportDimension: 400.0,
+            velocity: velocity,
+            feel: feel,
+          );
+          // Test both pure preset simulation (used by FastPageScrollPhysics)
+          // and velocity-matched power simulation.
+          for (final vOpt in <double?>[null, velocity]) {
+            final sim = ViewPagerQuinticSimulation(
+              start: 60.0,
+              end: 400.0,
+              durationSeconds: duration,
+              exponent: feel.curveExponent,
+              initialVelocity: vOpt,
+            );
+            const steps = 40;
+            final dt = duration / steps;
+            var prevSpeed = sim.dx(0.0);
+            var prevPos = sim.x(0.0);
+            var prevDecel = double.infinity;
+            for (var i = 1; i <= steps; i++) {
+              final t = dt * i;
+              final pos = sim.x(t);
+              final speed = sim.dx(t);
+              final decel = prevSpeed - speed; // positive when decelerating
+              expect(pos, greaterThanOrEqualTo(prevPos - 1e-6),
+                  reason: '$feel v=$velocity vOpt=$vOpt must be monotonic');
+              expect(pos, lessThanOrEqualTo(400.0 + 1e-6),
+                  reason: '$feel v=$velocity vOpt=$vOpt must never overshoot');
+              expect(speed, lessThanOrEqualTo(prevSpeed + 1e-6),
+                  reason: '$feel v=$velocity vOpt=$vOpt must never accelerate after liftoff');
+              expect(decel, lessThanOrEqualTo(prevDecel + 1e-4),
+                  reason: '$feel v=$velocity vOpt=$vOpt deceleration must taper smoothly without mid-screen braking or wall-slam');
+              prevPos = pos;
+              prevSpeed = speed;
+              prevDecel = decel;
+            }
+          }
+        }
+      }
+
+      // Verify FastPageScrollPhysics produces exact undistorted Mihon quintic
+      // `(t - 1)^5 + 1` on Smooth (not flattened to slope 2.75).
+      final metrics = FixedScrollMetrics(
+        minScrollExtent: 0.0,
+        maxScrollExtent: 1200.0,
+        pixels: 60.0,
+        viewportDimension: 400.0,
+        axisDirection: AxisDirection.right,
+        devicePixelRatio: 3.0,
+      );
+      final smoothSim = const FastPageScrollPhysics(
+        feel: ReaderPageTurnFeel.smooth,
+      ).createBallisticSimulation(metrics, 1800.0)!
+          as ViewPagerQuinticSimulation;
+      expect(smoothSim.end, closeTo(400.0, 1e-6));
+      // At u = 0.25 of Mihon quintic: 1 - 0.75^5 = 0.7626953125
+      final atQuarter = smoothSim.x(smoothSim.durationSeconds * 0.25);
+      expect((atQuarter - 60.0) / 340.0, closeTo(1.0 - 0.2373046875, 1e-6));
+      // At u = 0.50 of Mihon quintic: 1 - 0.5^5 = 0.96875
+      final atHalf = smoothSim.x(smoothSim.durationSeconds * 0.50);
+      expect((atHalf - 60.0) / 340.0, closeTo(1.0 - 0.03125, 1e-6));
+
+      // Verify opposing-velocity snap-back returns crisply (~120-165ms) instead
+      // of crawling for 600ms after a sub-threshold forward drag.
+      final snapBackPhysics = FastPageScrollPhysics(
+        feel: ReaderPageTurnFeel.smooth,
+        dragStartPageProvider: () => 0,
+        dragStartPixelsProvider: () => 0.0,
+        dragPointerTravelProvider: () => 40.0,
+      );
+      final snapBackMetrics = FixedScrollMetrics(
+        minScrollExtent: 0.0,
+        maxScrollExtent: 1200.0,
+        pixels: 40.0,
+        viewportDimension: 400.0,
+        axisDirection: AxisDirection.right,
+        devicePixelRatio: 3.0,
+      );
+      final snapBack = snapBackPhysics.createBallisticSimulation(
+        snapBackMetrics,
+        350.0, // below 400dp/s forward -> snaps BACK to 0.0
+      )! as ViewPagerQuinticSimulation;
+      expect(snapBack.end, closeTo(0.0, 1e-6));
+      expect(snapBack.durationSeconds, lessThan(0.200),
+          reason: 'Opposing-velocity snap-back must return crisply, never crawl for 600ms');
     });
   });
 
@@ -246,6 +380,79 @@ void main() {
       final second = tester.widget<PageView>(find.byType(PageView)).physics;
 
       expect(identical(first, second), isTrue);
+    });
+
+    testWidgets('prebuilds N-1 and N+1 at rest without mounting N+2 on Frame 1 of drag',
+        (tester) async {
+      tester.view.physicalSize = const Size(400, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final built = <int>{};
+      final controller = PageController(initialPage: 2);
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: MangaPagedViewer(
+            itemCount: 8,
+            pageController: controller,
+            scrollPhysics:
+                const FastPageScrollPhysics(parent: ClampingScrollPhysics()),
+            itemBuilder: (_, i) {
+              built.add(i);
+              return ColoredBox(
+                color: i.isEven ? Colors.grey : Colors.blueGrey,
+                child: Center(child: Text('page $i')),
+              );
+            },
+          ),
+        ),
+      ));
+      await tester.pump();
+
+      // At rest on page 2, Mihon offscreenPageLimit = 1: pages 1, 2, 3 are built; 4 is not.
+      expect(built.containsAll(<int>{1, 2, 3}), isTrue);
+      expect(built.contains(4), isFalse);
+
+      // Drag 15% toward page 3 (60dp): page 4 (N+2) MUST NOT mount on Frame 1!
+      final gesture = await tester.startGesture(const Offset(300, 400));
+      await gesture.moveBy(const Offset(-60, 0));
+      await tester.pump();
+      expect(built.contains(4), isFalse,
+          reason: 'Page N+2 must not build/decode during initial drag frames');
+      await gesture.up();
+      await tester.pumpAndSettle();
+    });
+
+    testWidgets('live smooth, balanced, and snappy presets produce distinct glide trajectories',
+        (tester) async {
+      tester.view.physicalSize = const Size(400, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      Future<double> sampleAt(ReaderPageTurnFeel feel, int ms) async {
+        final controller = PageController();
+        addTearDown(controller.dispose);
+        await tester.pumpWidget(viewer(
+          controller,
+          FastPageScrollPhysics(
+            parent: const ClampingScrollPhysics(),
+            feel: feel,
+          ),
+        ));
+        await tester.pump();
+        await tester.fling(find.byType(PageView), const Offset(-100, 0), 1800);
+        await tester.pump(Duration(milliseconds: ms));
+        return controller.position.pixels;
+      }
+
+      // At 120ms after an identical 1800px/s flick, Snappy has progressed
+      // noticeably further than Balanced, which is noticeably ahead of Smooth.
+      final smoothPos = await sampleAt(ReaderPageTurnFeel.smooth, 120);
+      final balancedPos = await sampleAt(ReaderPageTurnFeel.balanced, 120);
+      final snappyPos = await sampleAt(ReaderPageTurnFeel.snappy, 120);
+      expect(smoothPos, lessThan(balancedPos));
+      expect(balancedPos, lessThan(snappyPos));
     });
   });
 

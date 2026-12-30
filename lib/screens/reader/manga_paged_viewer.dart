@@ -24,12 +24,14 @@ class MihonViewPagerCurve extends Curve {
   }
 }
 
-/// Ballistic [Simulation] driving paged reader snaps with an ease-out
-/// polynomial curve (`1 - (1 - t)^n`) over a finite, velocity-scaled duration.
+/// Ballistic [Simulation] driving paged reader snaps with a strictly easing
+/// power curve `1 - (1 - u)^p` over a finite, velocity-scaled duration.
 ///
-/// Uses `exponent = 5` (AndroidX `ViewPager` / Mihon `DirectionalViewPager`
-/// quintic `(t - 1)^5 + 1`) for all [ReaderPageTurnFeel] presets,
-/// differentiated by their settle duration window.
+/// Supports Mihon / AndroidX `ViewPager`'s exact quintic `(t - 1)^5 + 1`
+/// (`exponent = 5`, used by [ReaderPageTurnFeel.smooth]), fluid quartic
+/// `1 - (1 - t)^4` (`exponent = 4`, used by [ReaderPageTurnFeel.balanced]),
+/// and crisp cubic `1 - (1 - t)^3` (`exponent = 3`, used by
+/// [ReaderPageTurnFeel.snappy]).
 class ViewPagerQuinticSimulation extends Simulation {
   ViewPagerQuinticSimulation({
     required this.start,
@@ -47,12 +49,14 @@ class ViewPagerQuinticSimulation extends Simulation {
   final int exponent;
 
   /// Optional release velocity (logical px/s) to match continuously at `t = 0`.
-  /// When null, uses the classic `1 - (1 - u)^exponent` curve.
+  /// When null, uses the exact pure `1 - (1 - u)^exponent` ease-out curve
+  /// (bit-for-bit AndroidX `ViewPager` / Mihon `DirectionalViewPager` when
+  /// `exponent == 5`).
   final double? initialVelocity;
 
   double get _delta => end - start;
 
-  static double _pow(double base, int exp) {
+  static double _intPow(double base, int exp) {
     var result = 1.0;
     for (var i = 0; i < exp; i++) {
       result *= base;
@@ -60,17 +64,24 @@ class ViewPagerQuinticSimulation extends Simulation {
     return result;
   }
 
-  /// Normalized initial slope `s = f'(0) ∈ [minSlope, 5.0]` for the
-  /// velocity-matched quintic `f(u) = (5 - s)(1 - r^4) - (4 - s)(1 - r^5)`,
-  /// guaranteed monotonic (zero overshoot) with `f'(1) = f''(1) = 0` for all
-  /// `s ∈ [0, 5]`.
-  double? get _matchedSlope {
+  /// Effective power exponent `p ∈ [max(2.2, 0.55 * n), n]` for the velocity-
+  /// matched ease-out `f(u) = 1 - (1 - u)^p`.
+  ///
+  /// Because `p > 2.0` always:
+  /// - Exact endpoints: `f(0) = 0`, `f(1) = 1`.
+  /// - Exact 1:1 release velocity: `f'(0) = p` -> `dx(0) == v` inside `[minP, n]`.
+  /// - Zero landing velocity AND zero landing jerk: `f'(1) = 0`, `f''(1) = 0`.
+  /// - Strictly monotonically easing deceleration: `|f''(u)| = p(p-1)(1-u)^(p-2)`
+  ///   is largest at release (`u = 0`) and tapers smoothly to `0` at landing —
+  ///   NEVER accelerates post-liftoff, NEVER brakes harder mid-screen, and NEVER
+  ///   slams into a stop at `u = 1`.
+  double? get _matchedPower {
     final v = initialVelocity;
-    if (v == null || exponent != 5 || _delta.abs() < 1e-6) return null;
+    if (v == null || exponent < 3 || _delta.abs() < 1e-6) return null;
     final raw = (v * durationSeconds) / _delta;
-    final t = (v.abs() / 800.0).clamp(0.0, 1.0);
-    final minSlope = 1.5 + t;
-    return raw.clamp(minSlope, 5.0);
+    final minPower = math.max(2.2, exponent * 0.55);
+    final maxPower = exponent.toDouble();
+    return raw.clamp(minPower, maxPower);
   }
 
   @override
@@ -78,28 +89,24 @@ class ViewPagerQuinticSimulation extends Simulation {
     if (time <= 0.0) return start;
     if (time >= durationSeconds) return end;
     final rem = 1.0 - (time / durationSeconds);
-    final s = _matchedSlope;
-    if (s != null) {
-      final r4 = rem * rem * rem * rem;
-      final r5 = r4 * rem;
-      return start +
-          _delta * ((5.0 - s) * (1.0 - r4) - (4.0 - s) * (1.0 - r5));
+    final p = _matchedPower;
+    if (p != null) {
+      return start + _delta * (1.0 - math.pow(rem, p).toDouble());
     }
-    return start + _delta * (1.0 - _pow(rem, exponent));
+    return start + _delta * (1.0 - _intPow(rem, exponent));
   }
 
   @override
   double dx(double time) {
     if (time < 0.0 || time >= durationSeconds) return 0.0;
     final rem = 1.0 - (time / durationSeconds);
-    final s = _matchedSlope;
-    if (s != null) {
-      final r3 = rem * rem * rem;
+    final p = _matchedPower;
+    if (p != null) {
       return (_delta / durationSeconds) *
-          r3 *
-          ((20.0 - 4.0 * s) - (20.0 - 5.0 * s) * rem);
+          p *
+          math.pow(rem, p - 1.0).toDouble();
     }
-    return (_delta / durationSeconds) * exponent * _pow(rem, exponent - 1);
+    return (_delta / durationSeconds) * exponent * _intPow(rem, exponent - 1);
   }
 
   @override
@@ -137,19 +144,19 @@ class FastPageScrollPhysics extends PageScrollPhysics {
   /// Maximum settle duration in milliseconds (`ViewPager.MAX_SETTLE_DURATION`).
   static const double maxSettleDurationMs = 600.0;
 
-  /// Minimum settle floor in milliseconds for [ReaderPageTurnFeel.smooth] so
-  /// fast flicks and slow drag-releases always glide through the quintic
-  /// feathering tail cleanly across ~20 frames on 60Hz displays.
-  static const double smoothMinSettleDurationMs = 320.0;
+  /// Minimum fast-flick settle floor in milliseconds for
+  /// [ReaderPageTurnFeel.smooth] (~7 frames @ 60Hz / ~14 frames @ 120Hz),
+  /// preserving Mihon `DirectionalViewPager`'s full 5× dynamic range
+  /// (`120–600 ms`) without collapsing ultra-fast flicks into 1-frame snaps.
+  static const double smoothMinSettleDurationMs = 120.0;
 
-  /// Minimum settle floor in milliseconds for [ReaderPageTurnFeel.balanced]
-  /// (~13–14 frames on 60Hz displays).
-  static const double balancedMinSettleDurationMs = 220.0;
+  /// Minimum fast-flick settle floor in milliseconds for
+  /// [ReaderPageTurnFeel.balanced] (`100–380 ms`).
+  static const double balancedMinSettleDurationMs = 100.0;
 
-  /// Minimum settle floor in milliseconds for [ReaderPageTurnFeel.snappy]
-  /// (~9 frames on 60Hz / 18 frames on 120Hz displays) so rapid flicks feel
-  /// crisp and immediate without ever collapsing into a 1–2 frame teleport.
-  static const double snappyMinSettleDurationMs = 150.0;
+  /// Minimum fast-flick settle floor in milliseconds for
+  /// [ReaderPageTurnFeel.snappy] (`75–210 ms`) for crisp rapid-flip reading.
+  static const double snappyMinSettleDurationMs = 75.0;
 
   /// Selected page-turn feel (`smooth` default, `balanced`, or `snappy`).
   final ReaderPageTurnFeel feel;
@@ -173,17 +180,13 @@ class FastPageScrollPhysics extends PageScrollPhysics {
   final double? Function()? dragPointerTravelProvider;
 
   /// Optional provider returning the finger's own speed in scroll-axis
-  /// pixels/s, measured from raw pointer timestamps (`DateTime.now()` at
-  /// down/last move) rather than from `PointerEvent.timeStamp`.
+  /// pixels/s, measured from raw pointer timestamps (`Stopwatch` at down/move)
+  /// rather than from `PointerEvent.timeStamp`.
   ///
-  /// `GestureBinding.resamplingEnabled` (enabled by the reader) rewrites event
-  /// timestamps onto vsync boundaries. While the frame clock is loaded - the
-  /// first second after a chapter mounts, when pages are still decoding -
-  /// those rewritten stamps can make Flutter's [VelocityTracker] report a
-  /// near-zero release velocity, so a genuine fast flick is rejected and the
-  /// pager glides back to the page it started on. This wall-clock estimate is
-  /// immune to that and is only consulted when the framework velocity falls
-  /// below [minFlingCommitVelocity].
+  /// Acts as a rescue fallback if frame load during initial chapter mount or
+  /// ultra-short 1–2 frame flicks causes Flutter's [VelocityTracker] to report
+  /// a near-zero release velocity. Only consulted when the framework velocity
+  /// falls below [minFlingCommitVelocity].
   final double? Function()? dragGestureVelocityProvider;
 
   /// Returns a copy wired to live drag-start tracking providers while
@@ -217,14 +220,15 @@ class FastPageScrollPhysics extends PageScrollPhysics {
   /// Computes velocity-scaled settle duration (in seconds) for a remaining snap
   /// distance of [distancePixels].
   ///
-  /// Uses a C¹-continuous velocity blend `hypot(speed, vKnee)` so there is
-  /// never a discontinuity cliff between zero-velocity and slow-drag releases,
-  /// and all three feels remain strictly ordered (`snappy < balanced < smooth`)
-  /// across every realistic swipe velocity:
-  /// - [ReaderPageTurnFeel.smooth]: silky 320–560 ms glide.
-  /// - [ReaderPageTurnFeel.balanced]: crisp 220–400 ms mid-speed glide.
-  /// - [ReaderPageTurnFeel.snappy]: taut 150–260 ms snap without 1-frame
-  ///   teleports or 600 ms slow-release stalls.
+  /// Uses AndroidX `ViewPager` / Mihon `DirectionalViewPager`'s exact
+  /// velocity-reciprocal formula `velScale * 1000 * distance / speed` for all
+  /// real flicks (`|velocity| >= 400 dp/s`) and blends smoothly via a C¹
+  /// smoothstep below `400 dp/s` into `ViewPager`'s proportional zero-velocity
+  /// settle `(distanceRatio + 1) * zeroBaseMs` so there is never a cliff at
+  /// `v = 0` while preserving Mihon's full dynamic velocity range:
+  /// - [ReaderPageTurnFeel.smooth]: exact Mihon `4.0 * distance / v` (`120–600 ms`).
+  /// - [ReaderPageTurnFeel.balanced]: fluid quartic `2.7 * distance / v` (`100–380 ms`).
+  /// - [ReaderPageTurnFeel.snappy]: crisp rapid-flip `1.75 * distance / v` (`75–210 ms`).
   static double computeSettleDurationSeconds({
     required double distancePixels,
     required double viewportDimension,
@@ -238,43 +242,43 @@ class FastPageScrollPhysics extends PageScrollPhysics {
     final distance = halfWidth +
         halfWidth * distanceInfluenceForSnapDuration(distanceRatio);
 
-    final speed = velocity.abs();
     final (
       double minMs,
-      double zeroBaseMs,
-      double zeroSlopeMs,
       double maxMs,
       double velScale,
+      double zeroBaseMs,
     ) = switch (feel) {
       ReaderPageTurnFeel.smooth => (
           smoothMinSettleDurationMs,
-          350.0,
-          130.0,
-          520.0,
-          5.4,
+          maxSettleDurationMs,
+          4.0,
+          135.0,
         ),
       ReaderPageTurnFeel.balanced => (
           balancedMinSettleDurationMs,
-          270.0,
-          100.0,
           380.0,
-          3.8,
+          2.7,
+          105.0,
         ),
       ReaderPageTurnFeel.snappy => (
           snappyMinSettleDurationMs,
-          195.0,
-          65.0,
-          260.0,
-          2.6,
+          210.0,
+          1.75,
+          75.0,
         ),
     };
 
-    final zeroMs = zeroBaseMs + distanceRatio * zeroSlopeMs;
-    final scaledDistanceMs = velScale * 1000.0 * distance;
-    final vKnee = scaledDistanceMs / zeroMs;
-    final effectiveSpeed = math.sqrt(speed * speed + vKnee * vKnee);
-    final durationMs = scaledDistanceMs / effectiveSpeed;
-    return durationMs.clamp(minMs, maxMs) / 1000.0;
+    final zeroMs = ((distanceRatio + 1.0) * zeroBaseMs).clamp(minMs, maxMs);
+    final speed = velocity.abs();
+    if (speed <= 0.0) return zeroMs / 1000.0;
+
+    final flingMs = (velScale * 1000.0 * distance / speed).clamp(minMs, maxMs);
+    if (speed < minFlingCommitVelocity) {
+      final t = speed / minFlingCommitVelocity;
+      final blend = t * t * (3.0 - 2.0 * t);
+      return (zeroMs + (flingMs - zeroMs) * blend) / 1000.0;
+    }
+    return flingMs / 1000.0;
   }
 
   @override
@@ -412,20 +416,31 @@ class FastPageScrollPhysics extends PageScrollPhysics {
       return null;
     }
 
+    // Only apply release velocity to settle duration when it points along the
+    // snap vector. If a sub-threshold forward drag snaps BACK to the starting
+    // page (`commitVelocity * distance <= 0`), snap back crisply at the
+    // zero-velocity settle duration (~120-190ms) instead of crawling for 600ms.
+    final alignedVelocity =
+        (commitVelocity * distance > 0.0) ? commitVelocity : 0.0;
+
     final durationSeconds = computeSettleDurationSeconds(
       distancePixels: distance,
       viewportDimension: pageWidth,
-      velocity: commitVelocity,
+      velocity: alignedVelocity,
       feel: feel,
     );
     if (durationSeconds <= 0.0) return null;
 
+    // Pass `initialVelocity: null` so each preset runs its pure, undistorted
+    // ease-out polynomial (`(t - 1)^5 + 1` for Mihon Smooth, `1 - (1 - t)^4`
+    // for Balanced, `1 - (1 - t)^3` for Snappy) — exact parity with AndroidX
+    // `ViewPager`'s `Scroller(context, sInterpolator)` instead of flattening
+    // the curve slope below `n - 1`.
     return ViewPagerQuinticSimulation(
       start: position.pixels,
       end: target,
       durationSeconds: durationSeconds,
       exponent: feel.curveExponent,
-      initialVelocity: commitVelocity,
       tolerance: tolerance,
     );
   }
@@ -481,6 +496,19 @@ class MangaPagedViewer extends StatefulWidget {
 }
 
 class _MangaPagedViewerState extends State<MangaPagedViewer> {
+  /// Cache 20% of a viewport beyond the visible page on each side when
+  /// [MangaPagedViewer.allowImplicitScrolling] is enabled.
+  ///
+  /// At rest on page `N`, both `N - 1` and `N + 1` intersect the cache region
+  /// and stay pre-built (exact Mihon `offscreenPageLimit = 1`). Unlike
+  /// `PageView`'s default `1.0` viewport cache extent — which immediately
+  /// mounts and starts decoding page `N + 2` on Frame 1 of every drag — `0.20`
+  /// keeps `N - 1` alive through the drag-cancel zone (`0–20%`) and defers
+  /// building `N + 2` until `80%` of the page turn is already complete,
+  /// eliminating Frame-1 widget-build and image-decode hitches.
+  static const ScrollCacheExtent _pagingCacheExtent =
+      ScrollCacheExtent.viewport(0.20);
+
   int? _dragStartPage;
   double? _dragStartPixels;
   int? _activePointer;
@@ -533,11 +561,9 @@ class _MangaPagedViewerState extends State<MangaPagedViewer> {
     // landing — a second ballistic pass must NEVER turn an extra page.
     if (_gestureVelocityConsumed) return null;
     _gestureVelocityConsumed = true;
-    // The estimate exists to compensate for pointer resampling, which only runs
-    // under the production binding (see `shouldEnableTouchResampling`). A test
-    // binding advances a synthetic clock while `Stopwatch` keeps ticking,
-    // so a wall-clock speed there is noise, not a gesture (unless explicitly
-    // opted in by a regression test).
+    // Only run under the real production binding (a test binding advances a
+    // synthetic clock while `Stopwatch` keeps ticking, so a wall-clock speed
+    // there is noise unless explicitly opted in by a regression test).
     if (WidgetsBinding.instance is! WidgetsFlutterBinding &&
         !MangaPagedViewer.debugAllowGestureVelocityInTests) {
       return null;
@@ -655,6 +681,8 @@ class _MangaPagedViewerState extends State<MangaPagedViewer> {
           pageSnapping: false,
           onPageChanged: widget.onPageChanged,
           allowImplicitScrolling: widget.allowImplicitScrolling,
+          scrollCacheExtent:
+              widget.allowImplicitScrolling ? _pagingCacheExtent : null,
           physics: locked
               ? NeverScrollableScrollPhysics(parent: _effectivePhysics)
               : _effectivePhysics,

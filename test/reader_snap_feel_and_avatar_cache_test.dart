@@ -45,29 +45,30 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   group('ReaderPageTurnFeel — Smooth (60Hz) vs Snappy', () {
-    test('Smooth preset eliminates the 135ms zero-velocity cliff and uses slower quintic glide',
+    test('Smooth preset matches Mihon quintic glide and differs distinctly from Snappy',
         () {
-      // Zero-velocity 40% snap: Smooth stays >= 320ms with a relaxed glide.
+      // Zero-velocity 40% snap: Smooth scales cleanly around ~190ms with zero cliff.
       final smoothZeroVel = FastPageScrollPhysics.computeSettleDurationSeconds(
         distancePixels: 160.0,
         viewportDimension: 400.0,
         velocity: 0.0,
         feel: ReaderPageTurnFeel.smooth,
       );
-      expect(smoothZeroVel, greaterThanOrEqualTo(0.320));
-      expect(smoothZeroVel, lessThanOrEqualTo(0.560));
+      expect(smoothZeroVel, greaterThanOrEqualTo(0.180));
+      expect(smoothZeroVel, lessThanOrEqualTo(0.280));
 
-      // Brisk flick: Smooth floors at 320ms so the quintic tail glides smoothly on 60Hz.
+      // Ultra-fast flick: Smooth floors at 120ms (~7 frames @ 60Hz / 14 @ 120Hz)
+      // while gentle flicks glide up to 600ms (Mihon ViewPager dynamic range).
       final smoothFastFlick = FastPageScrollPhysics.computeSettleDurationSeconds(
         distancePixels: 300.0,
         viewportDimension: 400.0,
         velocity: 8000.0,
         feel: ReaderPageTurnFeel.smooth,
       );
-      expect(smoothFastFlick, closeTo(0.320, 1e-6));
+      expect(smoothFastFlick, closeTo(0.120, 1e-6));
 
-      // Both presets use Mihon's quintic (exponent 5) feathering curve, with
-      // Smooth settling significantly longer than Snappy.
+      // Smooth uses Mihon's quintic (exponent 5) while Snappy uses a crisp
+      // cubic (exponent 3) with a distinctly shorter settle window.
       final metrics = FixedScrollMetrics(
         minScrollExtent: 0.0,
         maxScrollExtent: 1200.0,
@@ -80,13 +81,13 @@ void main() {
         feel: ReaderPageTurnFeel.smooth,
       ).createBallisticSimulation(metrics, 0.0)! as ViewPagerQuinticSimulation;
       expect(smoothSim.exponent, 5);
-      expect(smoothSim.durationSeconds, greaterThanOrEqualTo(0.320));
+      expect(smoothSim.durationSeconds, greaterThanOrEqualTo(0.180));
 
       final snappySim = const FastPageScrollPhysics(
         feel: ReaderPageTurnFeel.snappy,
       ).createBallisticSimulation(metrics, 0.0)! as ViewPagerQuinticSimulation;
-      expect(snappySim.exponent, 5);
-      expect(smoothSim.durationSeconds, greaterThan(snappySim.durationSeconds + 0.15));
+      expect(snappySim.exponent, 3);
+      expect(smoothSim.durationSeconds, greaterThan(snappySim.durationSeconds + 0.08));
     });
 
     testWidgets(
