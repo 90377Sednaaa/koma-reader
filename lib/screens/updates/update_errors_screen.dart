@@ -9,6 +9,7 @@ import '../../providers/catalog_provider.dart';
 import '../../providers/updates_provider.dart';
 import '../../services/bookmark_source_entry.dart';
 import '../../services/chapter_source.dart';
+import '../../services/mihon/mihon_extension_service.dart';
 import '../../services/update_error_store.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/koma_typography.dart';
@@ -117,7 +118,10 @@ class UpdateErrorsScreen extends StatelessWidget {
                         ),
                         onDismissed: (_) =>
                             unawaited(updates.dismissError(err.bookmarkKey)),
-                        child: _UpdateErrorTile(entry: err),
+                        child: _UpdateErrorTile(
+                          entry: err,
+                          onRetry: () => _retryEntry(context, err),
+                        ),
                       ),
                     ),
                 ],
@@ -125,15 +129,77 @@ class UpdateErrorsScreen extends StatelessWidget {
             ),
     );
   }
+
+  Future<void> _retryEntry(BuildContext context, UpdateErrorEntry entry) async {
+    final bookmarks = context.read<BookmarkProvider?>();
+    final catalog = context.read<CatalogProvider?>();
+    final updates = context.read<UpdatesProvider>();
+    final bookmark = bookmarks?.forKey(entry.bookmarkKey);
+    if (bookmark == null) {
+      await updates.dismissError(entry.bookmarkKey);
+      if (!context.mounted) return;
+      showKomaSnackbar(
+        context,
+        message: 'Removed stale error for ${entry.title}',
+      );
+      return;
+    }
+    if (catalog == null) return;
+    if (bookmark.sourceId.startsWith('mihon_') &&
+        catalog.sourceFor(bookmark.sourceId) == null) {
+      final extService = MihonExtensionService.instance;
+      if (!extService.isInitialized) {
+        try {
+          await extService.initialize();
+        } catch (_) {}
+      }
+      await catalog.waitForExtensionSync();
+    }
+    final resolved = catalog.sourceFor(bookmark.sourceId);
+    final ordered = catalog.orderedSources;
+    final sources = resolved != null && !ordered.any((s) => s.id == resolved.id)
+        ? <ChapterSource>[resolved, ...ordered]
+        : ordered;
+    final ok = await updates.retryError(bookmark, sources);
+    if (!context.mounted) return;
+    showKomaSnackbar(
+      context,
+      message: ok ? 'Updated ${entry.title}' : 'Retry failed for ${entry.title}',
+    );
+  }
 }
 
-class _UpdateErrorTile extends StatelessWidget {
-  const _UpdateErrorTile({required this.entry});
+class _UpdateErrorTile extends StatefulWidget {
+  const _UpdateErrorTile({
+    required this.entry,
+    required this.onRetry,
+  });
 
   final UpdateErrorEntry entry;
+  final Future<void> Function() onRetry;
+
+  @override
+  State<_UpdateErrorTile> createState() => _UpdateErrorTileState();
+}
+
+class _UpdateErrorTileState extends State<_UpdateErrorTile> {
+  bool _retrying = false;
+
+  Future<void> _handleRetry() async {
+    if (_retrying) return;
+    setState(() => _retrying = true);
+    try {
+      await widget.onRetry();
+    } finally {
+      if (mounted) {
+        setState(() => _retrying = false);
+      }
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
+    final entry = widget.entry;
     final colors = context.komaColors;
     final webUrl = entry.sourceKey.startsWith('http') ? entry.sourceKey : null;
 
@@ -184,45 +250,26 @@ class _UpdateErrorTile extends StatelessWidget {
             Row(
               children: [
                 TextButton.icon(
-                  onPressed: () async {
-                    final bookmarks = context.read<BookmarkProvider?>();
-                    final catalog = context.read<CatalogProvider?>();
-                    final updates = context.read<UpdatesProvider>();
-                    final bookmark = bookmarks?.forKey(entry.bookmarkKey);
-                    if (bookmark == null) {
-                      await updates.dismissError(entry.bookmarkKey);
-                      if (!context.mounted) return;
-                      showKomaSnackbar(
-                        context,
-                        message: 'Removed stale error for ${entry.title}',
-                      );
-                      return;
-                    }
-                    if (catalog == null) return;
-                    if (bookmark.sourceId.startsWith('mihon_') &&
-                        catalog.sourceFor(bookmark.sourceId) == null) {
-                      await catalog.waitForExtensionSync();
-                    }
-                    final ok = await updates.retryError(
-                      bookmark,
-                      catalog.orderedSources,
-                    );
-                    if (!context.mounted) return;
-                    showKomaSnackbar(
-                      context,
-                      message: ok
-                          ? 'Updated ${entry.title}'
-                          : 'Retry failed for ${entry.title}',
-                    );
-                  },
-                  icon: Icon(
-                    Icons.refresh_rounded,
-                    size: 16,
-                    color: colors.textPrimary,
-                  ),
+                  onPressed: _retrying ? null : _handleRetry,
+                  icon: _retrying
+                      ? SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: colors.textMuted,
+                          ),
+                        )
+                      : Icon(
+                          Icons.refresh_rounded,
+                          size: 16,
+                          color: colors.textPrimary,
+                        ),
                   label: Text(
-                    'Retry',
-                    style: TextStyle(color: colors.textPrimary),
+                    _retrying ? 'Retrying...' : 'Retry',
+                    style: TextStyle(
+                      color: _retrying ? colors.textMuted : colors.textPrimary,
+                    ),
                   ),
                 ),
                 if (webUrl != null)

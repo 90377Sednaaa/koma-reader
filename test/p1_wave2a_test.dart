@@ -528,6 +528,144 @@ void main() {
       await tester.pump(const Duration(milliseconds: 200));
       expect(updates.persistentErrors, isEmpty);
     });
+
+    testWidgets(
+      'UpdateErrorsScreen removes persisted error from UI when Retry succeeds with no new chapters',
+      (tester) async {
+        SharedPreferences.setMockInitialValues({});
+        final errStore = UpdateErrorStore.inMemory();
+        await errStore.upsert(
+          const UpdateErrorEntry(
+            bookmarkKey: 'stub_s1_sk1',
+            title: 'Recovered Manga',
+            coverUrl: '',
+            sourceId: 's1',
+            sourceKey: 'sk1',
+            errorType: 'Network / Timeout',
+            errorMessage: 'Timed out',
+            occurredAtMs: 200,
+          ),
+        );
+
+        final source = _StubSource(
+          id: 's1',
+          chapterList: const [Chapter(id: 'c1', number: 1, title: 'Ch. 1')],
+        );
+        final updates = UpdatesProvider(errorStore: errStore);
+        await updates.loadPersisted();
+
+        final bookmarks = BookmarkProvider();
+        await bookmarks.toggleEntry(
+          key: 'stub_s1_sk1',
+          sourceId: 's1',
+          sourceKey: 'sk1',
+          title: 'Recovered Manga',
+          coverUrl: '',
+        );
+        final catalog = CatalogProvider(chapterSources: [source]);
+
+        var notifications = 0;
+        updates.addListener(() => notifications++);
+
+        await tester.pumpWidget(
+          MultiProvider(
+            providers: [
+              ChangeNotifierProvider.value(value: updates),
+              ChangeNotifierProvider.value(value: bookmarks),
+              ChangeNotifierProvider.value(value: catalog),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.buildTheme(
+                preset: AppThemePreset.monochrome,
+                brightness: Brightness.dark,
+              ),
+              home: const UpdateErrorsScreen(),
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 200));
+
+        expect(find.text('Recovered Manga'), findsOneWidget);
+        expect(find.text('Retry'), findsOneWidget);
+
+        await tester.tap(find.text('Retry'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 250));
+
+        expect(notifications, greaterThan(0));
+        expect(updates.persistentErrors, isEmpty);
+        expect(await errStore.loadAll(), isEmpty);
+        expect(find.text('Recovered Manga'), findsNothing);
+        expect(find.text('No update errors'), findsOneWidget);
+        expect(find.text('Updated Recovered Manga'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'UpdateErrorsScreen keeps error in UI when Retry fails',
+      (tester) async {
+        SharedPreferences.setMockInitialValues({});
+        final errStore = UpdateErrorStore.inMemory();
+        await errStore.upsert(
+          const UpdateErrorEntry(
+            bookmarkKey: 'stub_s1_sk1',
+            title: 'Still Failing Manga',
+            coverUrl: '',
+            sourceId: 's1',
+            sourceKey: 'sk1',
+            errorType: 'HTTP Error',
+            errorMessage: 'HTTP 503',
+            occurredAtMs: 200,
+          ),
+        );
+
+        final failingSource = _StubSource(
+          id: 's1',
+          chaptersError: 'HTTP 502 Bad Gateway',
+        );
+        final updates = UpdatesProvider(errorStore: errStore);
+        await updates.loadPersisted();
+
+        final bookmarks = BookmarkProvider();
+        await bookmarks.toggleEntry(
+          key: 'stub_s1_sk1',
+          sourceId: 's1',
+          sourceKey: 'sk1',
+          title: 'Still Failing Manga',
+          coverUrl: '',
+        );
+        final catalog = CatalogProvider(chapterSources: [failingSource]);
+
+        await tester.pumpWidget(
+          MultiProvider(
+            providers: [
+              ChangeNotifierProvider.value(value: updates),
+              ChangeNotifierProvider.value(value: bookmarks),
+              ChangeNotifierProvider.value(value: catalog),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.buildTheme(
+                preset: AppThemePreset.monochrome,
+                brightness: Brightness.dark,
+              ),
+              home: const UpdateErrorsScreen(),
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 200));
+
+        await tester.tap(find.text('Retry'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 250));
+
+        expect(updates.persistentErrors.length, 1);
+        expect(find.text('Still Failing Manga'), findsOneWidget);
+        expect(find.text('Retry'), findsOneWidget);
+        expect(find.text('Retry failed for Still Failing Manga'), findsOneWidget);
+      },
+    );
   });
 
   group('P1.#15 Library tri-state filters, rich search, grouping & sorts', () {

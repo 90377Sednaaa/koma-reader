@@ -299,9 +299,9 @@ class UpdatesProvider extends ChangeNotifier {
 
   Future<void> dismissError(String key) async {
     final removed = _persistentErrors.remove(key) != null;
-    _errors.remove(key);
+    final removedInMemory = _errors.remove(key) != null;
+    if (removed || removedInMemory) notifyListeners();
     await _errorStore.remove(key);
-    if (removed) notifyListeners();
   }
 
   Future<void> clearAllErrors() async {
@@ -1390,6 +1390,11 @@ class UpdatesProvider extends ChangeNotifier {
         bookmark.completedChapterIds.isNotEmpty;
 
     _errors.remove(bookmark.key);
+    final removedPersistentError =
+        _persistentErrors.remove(bookmark.key) != null;
+    if (removedPersistentError) {
+      await _errorStore.remove(bookmark.key);
+    }
     final updated = TitleUpdate(
       key: bookmark.key,
       title: bookmark.title,
@@ -1556,9 +1561,11 @@ class UpdatesProvider extends ChangeNotifier {
           bookmark.completedChapterIds.isNotEmpty;
 
       final recoveredFromError = _errors.remove(bookmark.key) != null;
-      if (_persistentErrors.remove(bookmark.key) != null) {
-        unawaited(_errorStore.remove(bookmark.key));
-      }
+      final recoveredFromPersistentError =
+          _persistentErrors.remove(bookmark.key) != null;
+      final Future<void>? errorRemoval = recoveredFromPersistentError
+          ? _errorStore.remove(bookmark.key)
+          : null;
 
       final updated = TitleUpdate(
         key: bookmark.key,
@@ -1599,8 +1606,12 @@ class UpdatesProvider extends ChangeNotifier {
         _newlyNotifiable.add(updated);
       }
       if (recoveredFromError ||
+          recoveredFromPersistentError ||
           (newCount > 0 && (prev == null || prev.newCount != newCount))) {
         notifyListeners();
+      }
+      if (errorRemoval != null) {
+        await errorRemoval;
       }
       return true;
     } catch (e) {
