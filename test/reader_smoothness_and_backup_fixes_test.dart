@@ -115,6 +115,150 @@ void main() {
       expect(matched.dx(0.0), closeTo(3000.0, 1e-6));
     });
 
+    test('single swipe consumes gesture velocity so BallisticScrollActivity._end does not double-swipe (9 -> 10, never 11)', () {
+      var consumed = false;
+      double? oneShotGestureVelocity() {
+        if (consumed) return null;
+        consumed = true;
+        return 1600.0;
+      }
+
+      final physics = FastPageScrollPhysics(
+        parent: const ClampingScrollPhysics(),
+        feel: ReaderPageTurnFeel.snappy,
+        dragStartPageProvider: () => 9,
+        dragStartPixelsProvider: () => 3600.0,
+        dragPointerTravelProvider: () => 70.0,
+        dragGestureVelocityProvider: oneShotGestureVelocity,
+      );
+
+      // Step 1: initial flick release from page 9 (pixels = 9.15 * 400 = 3660)
+      // with framework velocity >= 400 px/s.
+      final launch = physics.createBallisticSimulation(
+        FixedScrollMetrics(
+          minScrollExtent: 0.0,
+          maxScrollExtent: 6000.0,
+          pixels: 3660.0,
+          viewportDimension: 400.0,
+          axisDirection: AxisDirection.right,
+          devicePixelRatio: 3.0,
+        ),
+        1600.0,
+      );
+      expect(launch, isA<ViewPagerQuinticSimulation>());
+      expect((launch! as ViewPagerQuinticSimulation).end, closeTo(4000.0, 1e-6));
+      expect(consumed, isTrue,
+          reason: 'One-shot gesture velocity must be consumed on launch even '
+              'when framework velocity already exceeds 400 px/s');
+
+      // Step 2: BallisticScrollActivity._end() ALWAYS calls goBallistic(0.0)
+      // upon landing at page 10 (pixels = 4000.0) before ScrollEndNotification
+      // clears drag state. Must return null and NEVER advance to page 11!
+      final settleCheck = physics.createBallisticSimulation(
+        FixedScrollMetrics(
+          minScrollExtent: 0.0,
+          maxScrollExtent: 6000.0,
+          pixels: 4000.0,
+          viewportDimension: 400.0,
+          axisDirection: AxisDirection.right,
+          devicePixelRatio: 3.0,
+        ),
+        0.0,
+      );
+      expect(settleCheck, isNull,
+          reason: 'Landing on page 10 must settle cleanly, never double-swipe to page 11');
+    });
+
+    test('even a non-one-shot gesture velocity provider cannot double-swipe on BallisticScrollActivity._end', () {
+      // Belt-and-suspenders check: even if a provider returned a stale speed on
+      // the zero-velocity settle call after already landing on page 10 from 9,
+      // FastPageScrollPhysics still refuses to advance to page 11.
+      final physics = FastPageScrollPhysics(
+        parent: const ClampingScrollPhysics(),
+        feel: ReaderPageTurnFeel.snappy,
+        dragStartPageProvider: () => 9,
+        dragStartPixelsProvider: () => 3600.0,
+        dragPointerTravelProvider: () => 70.0,
+        dragGestureVelocityProvider: () => 1600.0,
+      );
+      final settleCheck = physics.createBallisticSimulation(
+        FixedScrollMetrics(
+          minScrollExtent: 0.0,
+          maxScrollExtent: 6000.0,
+          pixels: 4000.0,
+          viewportDimension: 400.0,
+          axisDirection: AxisDirection.right,
+          devicePixelRatio: 3.0,
+        ),
+        0.0,
+      );
+      expect(settleCheck, isNull);
+    });
+
+    testWidgets('MangaPagedViewer single swipe with live gesture velocity advances strictly 1 page (9 -> 10, LTR & RTL)', (tester) async {
+      MangaPagedViewer.debugAllowGestureVelocityInTests = true;
+      addTearDown(() => MangaPagedViewer.debugAllowGestureVelocityInTests = false);
+
+      tester.view.physicalSize = const Size(400, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      for (final isRtl in <bool>[false, true]) {
+        final controller = PageController(initialPage: 9, keepPage: false);
+        addTearDown(controller.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: MangaPagedViewer(
+                key: ValueKey('double_swipe_rtl_$isRtl'),
+                itemCount: 15,
+                pageController: controller,
+                reverse: isRtl,
+                scrollPhysics: const FastPageScrollPhysics(
+                  parent: ClampingScrollPhysics(),
+                  feel: ReaderPageTurnFeel.snappy,
+                ),
+                itemBuilder: (_, i) => ColoredBox(
+                  color: Colors.black,
+                  child: Center(child: Text('Page $i')),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(controller.page, closeTo(9.0, 0.01));
+
+        // Simulate a realistic wall-clock swipe (> 6ms between pointer moves so
+        // `_gesturePixelVelocity` computes a genuine high release speed).
+        final dxStep = isRtl ? 45.0 : -45.0;
+        final gesture = await tester.startGesture(const Offset(200, 400));
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 12)));
+        await gesture.moveBy(Offset(dxStep, 0));
+        await tester.pump(const Duration(milliseconds: 12));
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 12)));
+        await gesture.moveBy(Offset(dxStep, 0));
+        await tester.pump(const Duration(milliseconds: 12));
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 12)));
+        await gesture.moveBy(Offset(dxStep, 0));
+        await tester.pump(const Duration(milliseconds: 12));
+        await gesture.up();
+
+        // Advance well past two full settle animations so any double-swipe
+        // would have landed on page 11.
+        for (var i = 0; i < 20; i++) {
+          await tester.pump(const Duration(milliseconds: 50));
+        }
+
+        expect(
+          controller.page,
+          closeTo(10.0, 0.01),
+          reason: 'Single swipe from page 9 (${isRtl ? "RTL" : "LTR"}) must land on page 10, never double-swipe to 11',
+        );
+      }
+    });
+
     test('chained flick near settle tail advances to anchorPage + 1 instead of stalling', () {
       final metrics = FixedScrollMetrics(
         minScrollExtent: 0.0,

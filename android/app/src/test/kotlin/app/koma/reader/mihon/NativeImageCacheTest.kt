@@ -256,6 +256,70 @@ class NativeImageCacheTest {
     }
 
     @Test
+    fun cancelFetchesExceptCancelsAbandonedUrlsAndPreservesActiveWindow() = runBlocking {
+        val cache = NativeImageCache(cacheRoot = tempDir)
+        val entered = CountDownLatch(3)
+        val release = CountDownLatch(1)
+        val payload = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 4, 3, 2, 1)
+
+        val client = OkHttpClient.Builder()
+            .addInterceptor(
+                Interceptor { chain ->
+                    entered.countDown()
+                    val deadline = System.currentTimeMillis() + 3_000L
+                    while (!chain.call().isCanceled() &&
+                        !release.await(15, TimeUnit.MILLISECONDS) &&
+                        System.currentTimeMillis() < deadline
+                    ) {
+                        // wait for cancel or release
+                    }
+                    if (chain.call().isCanceled()) {
+                        throw IOException("Canceled")
+                    }
+                    Response.Builder()
+                        .request(chain.request())
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(payload.toResponseBody("image/jpeg".toMediaType()))
+                        .build()
+                },
+            )
+            .build()
+
+        val urlOld1 = "https://cdn.example.com/p1.jpg"
+        val urlOld2 = "https://cdn.example.com/p2.jpg"
+        val urlKeep = "https://cdn.example.com/p30.jpg"
+
+        val jobOld1 = async(Dispatchers.Default) {
+            runCatching {
+                cache.fetchToFile(1L, urlOld1, "reader", client, Request.Builder().url(urlOld1).build(), tag = "ch_1")
+            }
+        }
+        val jobOld2 = async(Dispatchers.Default) {
+            runCatching {
+                cache.fetchToFile(1L, urlOld2, "reader", client, Request.Builder().url(urlOld2).build(), tag = "ch_1")
+            }
+        }
+        val jobKeep = async(Dispatchers.Default) {
+            runCatching {
+                cache.fetchToFile(1L, urlKeep, "reader", client, Request.Builder().url(urlKeep).build(), tag = "ch_1")
+            }
+        }
+
+        assertTrue(entered.await(2, TimeUnit.SECONDS))
+        cache.cancelFetchesExcept(tag = "ch_1", keepUrls = setOf(urlKeep))
+        delay(50)
+        release.countDown()
+
+        assertTrue("Abandoned p1 should be canceled on scrub", jobOld1.await().isFailure)
+        assertTrue("Abandoned p2 should be canceled on scrub", jobOld2.await().isFailure)
+        val kept = jobKeep.await()
+        assertTrue("Active window page p30 must survive scrub cancel", kept.isSuccess)
+        assertArrayEquals(payload, kept.getOrThrow().readBytes())
+    }
+
+    @Test
     fun poolCacheBytesAndClearPoolAreIsolatedAndTrimSkipsFreshTmp() = runBlocking {
         val cache = NativeImageCache(cacheRoot = tempDir)
         val validJpeg = ByteArray(64) { i ->

@@ -296,9 +296,28 @@ class FastPageScrollPhysics extends PageScrollPhysics {
         ratio: 1.0,
       );
 
-  double _resolveCommitVelocity(double velocity) {
-    if (velocity.abs() >= minFlingCommitVelocity) return velocity;
+  double _resolveCommitVelocity(ScrollMetrics position, double velocity) {
+    // Always consume the one-shot gesture velocity token on the initial
+    // ballistic launch even when Flutter's own `velocity` is already >= 400.
+    // Otherwise `BallisticScrollActivity._end()` calls `goBallistic(0.0)` when
+    // the first page turn lands on page N+1, reads the unconsumed token from
+    // the previous swipe, and launches a second page turn to page N+2!
     final gestureVelocity = dragGestureVelocityProvider?.call();
+    if (velocity.abs() >= minFlingCommitVelocity) return velocity;
+
+    // Belt-and-suspenders guard against `BallisticScrollActivity._end()`
+    // re-triggering on a zero-velocity settle pass after the pager has already
+    // arrived squarely on a different integer page from `dragStartPage`.
+    final pageWidth = position.viewportDimension;
+    final anchorPage = dragStartPageProvider?.call();
+    if (pageWidth > 0.0 && anchorPage != null) {
+      final exactPage = position.pixels / pageWidth;
+      final nearest = exactPage.round();
+      if (nearest != anchorPage && (exactPage - nearest).abs() < 1e-2) {
+        return velocity;
+      }
+    }
+
     if (gestureVelocity != null &&
         gestureVelocity.abs() > minFlingCommitVelocity) {
       return gestureVelocity;
@@ -386,7 +405,7 @@ class FastPageScrollPhysics extends PageScrollPhysics {
     }
 
     final tolerance = toleranceFor(position);
-    final commitVelocity = _resolveCommitVelocity(velocity);
+    final commitVelocity = _resolveCommitVelocity(position, velocity);
     final target = _targetPixels(position, velocity, commitVelocity);
     final distance = target - position.pixels;
     if (distance.abs() <= tolerance.distance) {
@@ -423,6 +442,13 @@ class FastPageScrollPhysics extends PageScrollPhysics {
 /// - [loadingBuilder] exposed so tests and page canvases share one progress
 ///   contract.
 class MangaPagedViewer extends StatefulWidget {
+  /// Test-only override allowing [_MangaPagedViewerState._gesturePixelVelocity]
+  /// to run under `TestWidgetsFlutterBinding` so widget tests can exercise the
+  /// exact production gesture-velocity lifecycle (including
+  /// `BallisticScrollActivity._end()` -> `goBallistic(0.0)`).
+  @visibleForTesting
+  static bool debugAllowGestureVelocityInTests = false;
+
   const MangaPagedViewer({
     super.key,
     required this.itemCount,
@@ -503,13 +529,19 @@ class _MangaPagedViewerState extends State<MangaPagedViewer> {
   double? _gesturePixelVelocity() {
     // Hand the estimate out at most once per gesture: the reader drives the
     // pager from two places while a zoomed panel is pulled past its edge, and
-    // a second ballistic pass must not turn an extra page.
+    // `BallisticScrollActivity._end()` always invokes `goBallistic(0.0)` upon
+    // landing — a second ballistic pass must NEVER turn an extra page.
     if (_gestureVelocityConsumed) return null;
+    _gestureVelocityConsumed = true;
     // The estimate exists to compensate for pointer resampling, which only runs
     // under the production binding (see `shouldEnableTouchResampling`). A test
     // binding advances a synthetic clock while `Stopwatch` keeps ticking,
-    // so a wall-clock speed there is noise, not a gesture.
-    if (WidgetsBinding.instance is! WidgetsFlutterBinding) return null;
+    // so a wall-clock speed there is noise, not a gesture (unless explicitly
+    // opted in by a regression test).
+    if (WidgetsBinding.instance is! WidgetsFlutterBinding &&
+        !MangaPagedViewer.debugAllowGestureVelocityInTests) {
+      return null;
+    }
     if (_gestureSamples.length < 2) return null;
     final newest = _gestureSamples.last;
     final prev = _gestureSamples[_gestureSamples.length - 2];
@@ -532,7 +564,7 @@ class _MangaPagedViewerState extends State<MangaPagedViewer> {
     if (tailDx.abs() >= 2.0 && tailDx.sign != dx.sign) return null;
 
     final screenVelocity = dx / (micros / 1000000.0);
-    _gestureVelocityConsumed = true;
+    _gestureSamples.clear();
     // Screen dx -> scroll-axis pixels: dragging left increases the offset in
     // LTR and decreases it in RTL.
     return widget.reverse ? screenVelocity : -screenVelocity;

@@ -2397,13 +2397,20 @@ class MihonExtensionService extends ChangeNotifier {
   }
 
   /// Cancels in-flight native OkHttp image fetches matching [tag] (or all
-  /// tagged fetches when [tag] is omitted). Best-effort; never throws.
-  Future<void> cancelImageFetches({String? tag}) async {
+  /// tagged fetches when [tag] is omitted). When [keepUrls] is provided with a
+  /// non-null [tag], preserves active fetches inside [keepUrls] and cancels
+  /// only abandoned URLs outside the window (Mihon scrub cancellation).
+  /// Best-effort; never throws.
+  Future<void> cancelImageFetches({
+    String? tag,
+    Iterable<String>? keepUrls,
+  }) async {
     if (!kIsWeb && !Platform.isAndroid && !debugMockAndroid) return;
     try {
       await _channel
           .invokeMethod<bool>('cancelImageFetches', {
         'tag': ?tag,
+        if (keepUrls != null) 'keepUrls': keepUrls.toList(growable: false),
       }).timeout(_timeoutFor('cancelImageFetches'));
     } catch (_) {}
   }

@@ -553,6 +553,7 @@ class ReaderScreenState extends State<ReaderScreen>
   final Set<(int, int)> _deferredPageErrors = {};
   final Set<(int, int)> _settledPages = {};
   Timer? _activePageGateTimer;
+  Completer<void>? _activePageSettledWaiter;
   String? _activeFetchTag;
 
   /// In-flight page-list requests keyed by chapter index - joins duplicate
@@ -637,7 +638,9 @@ class ReaderScreenState extends State<ReaderScreen>
   late final ReaderPrefetchQueue _prefetchQueue = ReaderPrefetchQueue(
     loader: _precacheSingleUrl,
     maxConcurrency: 2,
+    onWindowJump: _onPrefetchWindowJump,
   );
+  Future<void> _bgDecodeTail = Future<void>.value();
   bool _nextChapterPrefetched = false;
   bool _prevChapterPrefetched = false;
   DateTime? _lastContinuousPrefetchAt;
@@ -739,6 +742,7 @@ class ReaderScreenState extends State<ReaderScreen>
   bool get _overlayVisible => _overlayVisibleNotifier.value;
   final ValueNotifier<int?> _scrubPreviewPage = ValueNotifier<int?>(null);
   Timer? _overlayTimer;
+  Timer? _progressSaveTimer;
   DateTime _lastSave = DateTime.now();
 
   /// True when [_chapters] came from the offline [DownloadStore] fallback
@@ -993,6 +997,13 @@ class ReaderScreenState extends State<ReaderScreen>
     _readStopwatch.stop();
     _prefetchQueue.dispose();
     _activePageGateTimer?.cancel();
+    _completeActivePageSettledWaiter();
+    _progressSaveTimer?.cancel();
+    _progressSaveTimer = null;
+    if (_pagerIdleWaiter != null && !_pagerIdleWaiter!.isCompleted) {
+      _pagerIdleWaiter!.complete();
+    }
+    _pagerIdleWaiter = null;
     if (_nativeMihonSourceId != null && _activeFetchTag != null) {
       unawaited(MihonExtensionService.instance
           .cancelImageFetches(tag: _activeFetchTag));
@@ -3150,6 +3161,43 @@ class ReaderScreenState extends State<ReaderScreen>
     }
   }
 
+  void _onPrefetchWindowJump(int anchorIndex, Set<String> windowUrls) {
+    final tag = _activeFetchTag;
+    if (_nativeMihonSourceId == null || tag == null) return;
+    final protectedUrls = <String>{
+      ...windowUrls,
+      ..._chunksOf(anchorIndex),
+      if (anchorIndex + 1 < _pages.length) ..._chunksOf(anchorIndex + 1),
+    };
+    unawaited(
+      MihonExtensionService.instance.cancelImageFetches(
+        tag: tag,
+        keepUrls: protectedUrls,
+      ),
+    );
+  }
+
+  void _completeActivePageSettledWaiter() {
+    final waiter = _activePageSettledWaiter;
+    _activePageSettledWaiter = null;
+    if (waiter != null && !waiter.isCompleted) {
+      waiter.complete();
+    }
+  }
+
+  /// Waits for the visible anchor page to finish decoding (or a bounded
+  /// safety timeout) so background neighbor-chapter scrapes/decodes never
+  /// compete with the page the user is actively waiting on (Mihon
+  /// `ReaderViewModel.preloadNextChapterAfter` / `HttpPageLoader` priority).
+  Future<void> _waitForActivePageSettled() {
+    if (!_prefetchQueue.isActivePageLoading) return Future<void>.value();
+    final waiter = _activePageSettledWaiter ??= Completer<void>();
+    final timeout = shouldEnableTouchResampling(WidgetsBinding.instance)
+        ? const Duration(milliseconds: 1200)
+        : const Duration(milliseconds: 80);
+    return waiter.future.timeout(timeout, onTimeout: () {});
+  }
+
   /// Arms Chunk-1 prefetch priority for `(chapterIndex, pageIndex)` so
   /// background prefetch slots yield until the visible anchor page finishes
   /// decoding or fails (with a 4s safety valve against stalled streams).
@@ -3157,12 +3205,14 @@ class ReaderScreenState extends State<ReaderScreen>
     _activePageGateTimer?.cancel();
     if (_pages.isEmpty || _settledPages.contains((chapterIndex, pageIndex))) {
       _prefetchQueue.setActivePageLoading(false);
+      _completeActivePageSettledWaiter();
       return;
     }
     _prefetchQueue.setActivePageLoading(true, pageIndex: pageIndex);
     _activePageGateTimer = Timer(const Duration(seconds: 4), () {
       if (!mounted) return;
       _prefetchQueue.setActivePageLoading(false, pageIndex: pageIndex);
+      _completeActivePageSettledWaiter();
     });
   }
 
@@ -3171,6 +3221,7 @@ class ReaderScreenState extends State<ReaderScreen>
     if (chapterIndex == _chapterIndex && pageIndex == _pageIndex) {
       _activePageGateTimer?.cancel();
       _prefetchQueue.setActivePageLoading(false, pageIndex: pageIndex);
+      _completeActivePageSettledWaiter();
     }
     // The retried page reached a frame (or failed again): the placeholder can
     // give way to whatever the image actually is now. Settling is reported
@@ -4092,21 +4143,95 @@ class ReaderScreenState extends State<ReaderScreen>
     );
   }
 
+  /// Serializes all background CPU decodes and GPU texture uploads strictly
+  /// 1-at-a-time (Mihon `WebGpuViewer` single decode thread + `ImageDecoder`
+  /// `Semaphore(1)`), yielding during active paged swipes and pacing back-to-
+  /// back disk-cache hits by one frame on real devices so multiple 15.5MB RGBA
+  /// textures never upload in the same vsync.
+  Future<void> _runSerializedBackgroundDecode(
+    Future<void> Function() task, {
+    required bool yieldToActivePage,
+  }) {
+    final prev = _bgDecodeTail;
+    final completer = Completer<void>();
+    _bgDecodeTail = completer.future;
+    unawaited(() async {
+      try {
+        await prev;
+        if (!mounted) return;
+        if (_mode != ReaderMode.vertical && !_pagerIdle) {
+          await _waitForPagerIdle();
+          if (!mounted) return;
+        }
+        if (yieldToActivePage && _prefetchQueue.isActivePageLoading) {
+          await _waitForActivePageSettled();
+          if (!mounted) return;
+          if (_mode != ReaderMode.vertical && !_pagerIdle) {
+            await _waitForPagerIdle();
+            if (!mounted) return;
+          }
+        }
+        await task();
+        if (mounted && shouldEnableTouchResampling(WidgetsBinding.instance)) {
+          await Future<void>.delayed(const Duration(milliseconds: 16));
+        }
+      } finally {
+        if (!completer.isCompleted) completer.complete();
+      }
+    }());
+    return completer.future;
+  }
+
   Future<void> _precacheSingleUrl(String url) async {
     if (!mounted || url.isEmpty) return;
     _prefetchedImageUrls.add(url);
     final decodeWidth = readerDecodeWidth(context, scaleType: _scaleType);
+    final targetChapter = _chapterIndex;
+    // Allow 2 OkHttp HTTP/2 downloads to warm NativeImageCache concurrently
+    // (Mihon `HttpPageLoader`), then serialize CPU decode + GPU texture upload
+    // 1-at-a-time through `_runSerializedBackgroundDecode`.
+    final nativeId = _nativeMihonSourceId;
+    if (canUseNativeMihonImageFetch(nativeId, url)) {
+      final manager = _pageManager;
+      final hasLocal = manager is DownloadAwareCacheManager &&
+          manager.localFileForUrl(url) != null;
+      if (!hasLocal) {
+        try {
+          await MihonExtensionService.instance.fetchImageToFile(
+            sourceId: nativeId!,
+            url: url,
+            pool: 'reader',
+            tag: _fetchTagForChapter(targetChapter),
+          );
+        } catch (_) {
+          _prefetchedImageUrls.remove(url);
+          _prefetchQueue.unmarkStarted(url);
+          return;
+        }
+        if (!mounted) return;
+      }
+    }
     var failed = false;
-    await precacheImage(
-      _singleUrlImageProvider(
-        url,
-        decodeWidth: decodeWidth,
-        chapterIndex: _chapterIndex,
-      ),
-      context,
-      onError: (_, _) {
-        failed = true;
+    await _runSerializedBackgroundDecode(
+      () async {
+        if (!mounted) return;
+        try {
+          await precacheImage(
+            _singleUrlImageProvider(
+              url,
+              decodeWidth: decodeWidth,
+              chapterIndex: targetChapter,
+            ),
+            context,
+            onError: (_, _) {
+              failed = true;
+            },
+          );
+        } catch (_) {
+          failed = true;
+        }
       },
+      yieldToActivePage: false,
     );
     if (failed) {
       _prefetchedImageUrls.remove(url);
@@ -4118,9 +4243,10 @@ class ReaderScreenState extends State<ReaderScreen>
   /// prefetches and neighbour warm-ups all send identical CDN headers.
   ///
   /// The set-guard runs BEFORE any await so repeated notifications cannot
-  /// start duplicate work. Images decode serially (1 at a time) and wait for
-  /// pager idle in paged modes so neighbor-chapter warmups never burst
-  /// multiple concurrent GPU texture uploads during active swipes.
+  /// start duplicate work. Images decode serially (1 at a time) through
+  /// [_runSerializedBackgroundDecode] and yield to both active swipes and
+  /// active visible-page loads so neighbor-chapter warmups never compete with
+  /// the page currently being read.
   Future<void> _precacheWithHeaders(
     List<String> urls, {
     int? chapterIndex,
@@ -4137,26 +4263,28 @@ class ReaderScreenState extends State<ReaderScreen>
     final targetChapter = chapterIndex ?? _chapterIndex;
     for (final url in toWarm) {
       if (!mounted) return;
-      if (_mode != ReaderMode.vertical && !_pagerIdle) {
-        await _waitForPagerIdle();
-        if (!mounted) return;
-      }
       var failed = false;
-      try {
-        await precacheImage(
-          _singleUrlImageProvider(
-            url,
-            decodeWidth: decodeWidth,
-            chapterIndex: targetChapter,
-          ),
-          context,
-          onError: (_, _) {
+      await _runSerializedBackgroundDecode(
+        () async {
+          if (!mounted) return;
+          try {
+            await precacheImage(
+              _singleUrlImageProvider(
+                url,
+                decodeWidth: decodeWidth,
+                chapterIndex: targetChapter,
+              ),
+              context,
+              onError: (_, _) {
+                failed = true;
+              },
+            );
+          } catch (_) {
             failed = true;
-          },
-        );
-      } catch (_) {
-        failed = true;
-      }
+          }
+        },
+        yieldToActivePage: true,
+      );
       if (failed) {
         _prefetchedImageUrls.remove(url);
         _prefetchQueue.unmarkStarted(url);
@@ -4242,6 +4370,8 @@ class ReaderScreenState extends State<ReaderScreen>
 
   Future<void> _prebufferEntireNextChapter(int nextIndex) async {
     try {
+      await _waitForActivePageSettled();
+      if (!mounted) return;
       if (_preloadNextWifiOnly) {
         final unmetered = await isOnUnmeteredNetworkNow();
         if (!unmetered || !mounted) return;
@@ -4292,6 +4422,8 @@ class ReaderScreenState extends State<ReaderScreen>
 
   Future<void> _prebufferPrevChapterTail(int prevIndex) async {
     try {
+      await _waitForActivePageSettled();
+      if (!mounted) return;
       if (_preloadNextWifiOnly) {
         final unmetered = await isOnUnmeteredNetworkNow();
         if (!unmetered || !mounted) return;
@@ -4346,6 +4478,8 @@ class ReaderScreenState extends State<ReaderScreen>
   /// open, so that backward swipe queued behind the unrelated
   /// next-chapter fetch and the panel felt locked for as long as it took.
   Future<void> _preloadNeighbors(int index) async {
+    await _waitForActivePageSettled();
+    if (!mounted) return;
     final chapters = _chapters;
     if (chapters == null) return;
     _preloadChapterPages(index - 1);
@@ -4914,10 +5048,11 @@ class ReaderScreenState extends State<ReaderScreen>
           _prefetchAheadImages();
           _checkSmartNextChapterBuffering();
           _checkPrevChapterBuffering();
-          // Silent: the position is written to memory and SQLite, but the
-          // routes stacked behind the reader must not be marked dirty on
-          // every turn. Exiting or switching chapters notifies instead.
-          _saveProgress(notify: false);
+          // Trailing 2s debounce (Mihon ReaderViewModel.PROGRESS_SAVE_DELAY)
+          // so rapid page turns never contend on SQLite while still
+          // guaranteeing the final settled page persists (and completing the
+          // last page flushes immediately).
+          _scheduleProgressSave();
         });
         break;
 
@@ -4992,6 +5127,12 @@ class ReaderScreenState extends State<ReaderScreen>
       if (notification.dragDetails != null) {
         _userDragging = true;
         _canvasPointerHadScroll = true;
+        // Mihon parity (PagerViewer / WebtoonViewer / WebGpuViewer): dismiss
+        // the reader HUD bars as soon as the user manually drags or scrolls
+        // pages instead of leaving chrome lingering for 3 seconds.
+        if (_overlayVisible && !_isScrubbingSlider && !_isSettingsSheetOpen) {
+          _hideOverlay();
+        }
         final m = notification.metrics;
         _dragStartedAtEdge =
             (m.maxScrollExtent > 0 && m.pixels >= m.maxScrollExtent - 1) ||
@@ -5627,6 +5768,24 @@ class ReaderScreenState extends State<ReaderScreen>
     _handleDisplayIndex(mappedRaw);
   }
 
+  /// Schedules a Mihon-style trailing-debounced progress write (2s after the
+  /// reader settles on an intermediate page, or immediately on reaching the
+  /// last page of the chapter).
+  void _scheduleProgressSave() {
+    _progressSaveTimer?.cancel();
+    _progressSaveTimer = null;
+    if (!mounted || _leaving || _pages.isEmpty) return;
+    if (_pageIndex >= _pages.length - 1) {
+      unawaited(_saveProgress(force: true, notify: false));
+      return;
+    }
+    _progressSaveTimer = Timer(const Duration(seconds: 2), () {
+      _progressSaveTimer = null;
+      if (!mounted || _leaving) return;
+      unawaited(_saveProgress(force: true, notify: false));
+    });
+  }
+
   Future<void> _saveProgress({
     bool force = false,
     bool? markCompleted,
@@ -5635,6 +5794,10 @@ class ReaderScreenState extends State<ReaderScreen>
     int? totalPagesOverride,
     bool notify = true,
   }) async {
+    if (force) {
+      _progressSaveTimer?.cancel();
+      _progressSaveTimer = null;
+    }
     final chapters = _chapters;
     // A chapter open moves [_chapterIndex] before its pages arrive. Until they
     // do, the chapter actually on screen is the snapshot (see
@@ -6263,7 +6426,14 @@ class ReaderScreenState extends State<ReaderScreen>
                     _canvasPointerDownPos = event.position;
                     _canvasPointerMaxDrift = 0.0;
                     _canvasPointerMultiTouch = false;
-                    _canvasPointerHadScroll = false;
+                    // Mihon parity (WebtoonRecyclerView.tapDuringManualScroll):
+                    // tapping the screen while a vertical ballistic fling is
+                    // coasting brakes the scroll without toggling the HUD.
+                    final brakingBallisticScroll =
+                        _mode == ReaderMode.vertical &&
+                        _verticalController.hasClients &&
+                        _verticalController.position.isScrollingNotifier.value;
+                    _canvasPointerHadScroll = brakingBallisticScroll;
                   } else {
                     _canvasPointerMultiTouch = true;
                   }

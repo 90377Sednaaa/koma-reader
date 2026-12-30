@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart';
@@ -10,6 +11,7 @@ import '../../models/reader_spread_mode.dart';
 import 'manga_page_controller.dart';
 import '../../services/mihon/mihon_native_image_provider.dart';
 import 'reader_border_crop.dart';
+import 'reader_image_decode.dart';
 
 typedef MangaPageLoadingBuilder = Widget Function(
   BuildContext context,
@@ -143,6 +145,68 @@ class _MangaPageCanvasState extends State<MangaPageCanvas>
   bool _spreadReported = false;
   double _devicePixelRatio = 1.0;
 
+  // On-demand crisp high-res zoom upgrade (Mihon sharp-zoom equivalent):
+  // stays null at 1.0x so 11+ pages remain warm in ImageCache, upgrades
+  // once settled at >= 1.75x zoom, and evicts immediately upon zooming out.
+  ImageProvider? _highResProvider;
+  Timer? _highResZoomTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.controller.matrixNotifier.addListener(_onControllerMatrixChanged);
+  }
+
+  void _onControllerMatrixChanged() {
+    final zoom = widget.controller.zoom;
+    if (zoom <= 1.15) {
+      _clearHighResZoomProvider(rebuild: true);
+      return;
+    }
+    if (zoom < kReaderHighResZoomThreshold) {
+      _highResZoomTimer?.cancel();
+      _highResZoomTimer = null;
+      return;
+    }
+    if (_highResProvider != null) return;
+    // Wait until pinch/fling settles so deep-zoom decode never contends with
+    // active gesture frames.
+    if (_pointers.length >= 2 ||
+        (_flingAnim?.isAnimating ?? false) ||
+        (_snapAnim?.isAnimating ?? false)) {
+      _highResZoomTimer?.cancel();
+      _highResZoomTimer = null;
+      return;
+    }
+    _highResZoomTimer?.cancel();
+    _highResZoomTimer = Timer(const Duration(milliseconds: 180), () {
+      _highResZoomTimer = null;
+      if (!mounted) return;
+      if (widget.controller.zoom < kReaderHighResZoomThreshold) return;
+      if (_pointers.length >= 2 ||
+          (_flingAnim?.isAnimating ?? false) ||
+          (_snapAnim?.isAnimating ?? false)) {
+        return;
+      }
+      final upgraded = buildReaderHighResZoomProvider(widget.imageProvider);
+      if (upgraded != null && upgraded != _highResProvider) {
+        setState(() => _highResProvider = upgraded);
+      }
+    });
+  }
+
+  void _clearHighResZoomProvider({required bool rebuild}) {
+    _highResZoomTimer?.cancel();
+    _highResZoomTimer = null;
+    final previous = _highResProvider;
+    if (previous == null) return;
+    _highResProvider = null;
+    unawaited(previous.evict().catchError((Object _) => false));
+    if (rebuild && mounted) {
+      setState(() {});
+    }
+  }
+
   bool get _isLocalFileProvider {
     final p = widget.imageProvider;
     if (p is FileImage) return true;
@@ -219,6 +283,8 @@ class _MangaPageCanvasState extends State<MangaPageCanvas>
 
   @override
   void dispose() {
+    widget.controller.matrixNotifier.removeListener(_onControllerMatrixChanged);
+    _clearHighResZoomProvider(rebuild: false);
     _detachImageStream();
     _flingAnim?.dispose();
     _snapAnim?.dispose();
@@ -228,7 +294,13 @@ class _MangaPageCanvasState extends State<MangaPageCanvas>
   @override
   void didUpdateWidget(covariant MangaPageCanvas oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller.matrixNotifier
+          .removeListener(_onControllerMatrixChanged);
+      widget.controller.matrixNotifier.addListener(_onControllerMatrixChanged);
+    }
     if (oldWidget.imageProvider != widget.imageProvider) {
+      _clearHighResZoomProvider(rebuild: false);
       _resolvedImageSize = null;
       _borderCrop = BorderCropInsets.zero;
       _smartSpreadApplied = false;
@@ -559,6 +631,10 @@ class _MangaPageCanvasState extends State<MangaPageCanvas>
           _canPan &&
           velocity.distance > 120.0) {
         _startFling(velocity);
+      } else {
+        // Pinch or drag settled without a fling/snap: re-evaluate on-demand
+        // high-res zoom upgrade now that fingers have lifted.
+        _onControllerMatrixChanged();
       }
     }
   }
@@ -634,6 +710,14 @@ class _MangaPageCanvasState extends State<MangaPageCanvas>
       );
       if (anim.value > 1.0 && widget.controller.offset == prevOffset) {
         anim.stop();
+        _onControllerMatrixChanged();
+      }
+    });
+    anim.addStatusListener((status) {
+      if ((status == AnimationStatus.completed ||
+              status == AnimationStatus.dismissed) &&
+          mounted) {
+        _onControllerMatrixChanged();
       }
     });
     anim.animateWith(sim);
@@ -666,11 +750,12 @@ class _MangaPageCanvasState extends State<MangaPageCanvas>
       );
     });
     anim.addStatusListener((status) {
-      if (status == AnimationStatus.completed &&
-          mounted &&
-          (targetZoom - MangaPageController.minZoom).abs() <= 0.01 &&
-          !widget.controller.canPan(_viewportSize)) {
-        widget.controller.reset();
+      if (status == AnimationStatus.completed && mounted) {
+        if ((targetZoom - MangaPageController.minZoom).abs() <= 0.01 &&
+            !widget.controller.canPan(_viewportSize)) {
+          widget.controller.reset();
+        }
+        _onControllerMatrixChanged();
       }
     });
     anim.forward(from: 0.0);
@@ -701,8 +786,9 @@ class _MangaPageCanvasState extends State<MangaPageCanvas>
         }
         Widget buildImage(BoxFit fit) {
           final isLocal = _isLocalFileProvider;
+          final effectiveProvider = _highResProvider ?? widget.imageProvider;
           Widget img = Image(
-            image: widget.imageProvider,
+            image: effectiveProvider,
             fit: fit,
             alignment: Alignment.center,
             // Medium is mipmapped bilinear: manga line art stays clean, but

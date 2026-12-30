@@ -189,6 +189,7 @@ class TallStripAwareImage extends StatefulWidget {
     required this.fallback,
     this.nativeSourceId,
     this.fetchTag,
+    this.probeTrigger,
   });
 
   final String url;
@@ -197,6 +198,13 @@ class TallStripAwareImage extends StatefulWidget {
   final Widget fallback;
   final String? nativeSourceId;
   final String? fetchTag;
+
+  /// Optional signal fired once [fallback] finishes decoding its primary
+  /// native image. When provided, probing waits for that signal (unless the
+  /// file or intrinsic dimensions are already known), eliminating duplicate
+  /// `fetchImageToFile` IPCs and skipping `sliceTallImage` completely for
+  /// normal-height pages (`<= kTallStripMaxHeight`).
+  final Listenable? probeTrigger;
 
   @override
   State<TallStripAwareImage> createState() => _TallStripAwareImageState();
@@ -219,15 +227,22 @@ class _TallStripAwareImageState extends State<TallStripAwareImage> {
   @override
   void initState() {
     super.initState();
+    widget.probeTrigger?.addListener(_onProbeTriggered);
     _syncFromCacheOrProbe();
   }
 
   @override
   void dispose() {
+    widget.probeTrigger?.removeListener(_onProbeTriggered);
     _probeGeneration++;
     _cancelActiveSlice();
     _detachScrollListener();
     super.dispose();
+  }
+
+  void _onProbeTriggered() {
+    if (!mounted) return;
+    _syncFromCacheOrProbe(fromTrigger: true);
   }
 
   void _cancelActiveSlice() {
@@ -290,6 +305,10 @@ class _TallStripAwareImageState extends State<TallStripAwareImage> {
   @override
   void didUpdateWidget(covariant TallStripAwareImage oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.probeTrigger != widget.probeTrigger) {
+      oldWidget.probeTrigger?.removeListener(_onProbeTriggered);
+      widget.probeTrigger?.addListener(_onProbeTriggered);
+    }
     if (oldWidget.url != widget.url ||
         oldWidget.nativeSourceId != widget.nativeSourceId) {
       _cancelActiveSlice();
@@ -326,7 +345,7 @@ class _TallStripAwareImageState extends State<TallStripAwareImage> {
     });
   }
 
-  void _syncFromCacheOrProbe() {
+  void _syncFromCacheOrProbe({bool fromTrigger = false}) {
     if (widget.url.isEmpty) return;
     if (TallStripCache.containsFiles(widget.url)) {
       // Trust the cache entry (including null negative-cache entries for
@@ -342,6 +361,27 @@ class _TallStripAwareImageState extends State<TallStripAwareImage> {
       _tiles = TallStripCache.peek(widget.url);
       return;
     }
+    // Fast-path skip: if MihonNativeImageProvider already observed this page's
+    // intrinsic dimensions and it fits within GPU limits, negative-cache
+    // immediately without firing a native MethodChannel / BitmapFactory call.
+    final intrinsic = MihonNativeImageProvider.intrinsicSizeForUrl(widget.url);
+    if (intrinsic != null && intrinsic.height <= kTallStripMaxHeight) {
+      TallStripCache.putFiles(widget.url, null);
+      return;
+    }
+    // When a native fallback owns the initial download, wait for it to finish
+    // before probing unless the disk file is already known — avoids sending a
+    // duplicate `fetchImageToFile` IPC for every vertical page.
+    if (!fromTrigger &&
+        widget.probeTrigger != null &&
+        canUseNativeMihonImageFetch(widget.nativeSourceId, widget.url) &&
+        MihonNativeImageProvider.resolvedFilePathForUrl(
+              widget.nativeSourceId!,
+              widget.url,
+            ) ==
+            null) {
+      return;
+    }
     _probeAsync();
   }
 
@@ -354,6 +394,13 @@ class _TallStripAwareImageState extends State<TallStripAwareImage> {
       }
     }
     if (canUseNativeMihonImageFetch(widget.nativeSourceId, widget.url)) {
+      final knownPath = MihonNativeImageProvider.resolvedFilePathForUrl(
+        widget.nativeSourceId!,
+        widget.url,
+      );
+      if (knownPath != null && knownPath.isNotEmpty) {
+        return knownPath;
+      }
       try {
         final nativePath = await MihonExtensionService.instance.fetchImageToFile(
           sourceId: widget.nativeSourceId!,

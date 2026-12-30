@@ -23,10 +23,17 @@ class ReaderPrefetchQueue {
   ReaderPrefetchQueue({
     required this.loader,
     this.maxConcurrency = 2,
+    this.onWindowJump,
   }) : assert(maxConcurrency > 0);
 
   final Future<void> Function(String url) loader;
   final int maxConcurrency;
+
+  /// Optional callback fired whenever the reading anchor jumps by more than 2
+  /// pages (e.g. slider scrub or fast jump), allowing hosts to cancel
+  /// abandoned native OkHttp downloads outside [keepUrls] (Mihon
+  /// `HttpPageLoader.onPageSelected` rolling-window cancellation).
+  final void Function(int anchorIndex, Set<String> keepUrls)? onWindowJump;
 
   final List<PrefetchRequest> _pending = [];
   final Set<String> _startedOrDone = {};
@@ -102,11 +109,19 @@ class ReaderPrefetchQueue {
     required List<PrefetchRequest> requests,
   }) {
     if (_disposed) return;
-    if ((anchorIndex - _anchorIndex).abs() > 2) {
+    final jumped = (anchorIndex - _anchorIndex).abs() > 2;
+    if (jumped) {
       _generation++;
       _activeCount = 0;
     }
     _anchorIndex = anchorIndex;
+    if (jumped && onWindowJump != null) {
+      final keepUrls = <String>{
+        for (final req in requests)
+          if (req.url.isNotEmpty) req.url,
+      };
+      onWindowJump!(anchorIndex, keepUrls);
+    }
 
     // Retain any still-relevant queued pages immediately ahead of the new
     // anchor, while dropping stale pages far behind or far ahead of it.

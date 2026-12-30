@@ -111,6 +111,52 @@ ImageProvider wrapReaderImageProvider(
   return ResizeImage.resizeIfNeeded(maxWidth, null, provider);
 }
 
+/// Maximum decoded pixel width for on-demand crisp zoom upgrades (when zoomed
+/// past [kReaderHighResZoomThreshold]). Mirrors Mihon's tiled sharp-zoom
+/// fidelity without inflating the 1.0x `ImageCache` working set.
+const int kReaderHighResZoomMaxWidth = 3600;
+
+/// Minimum zoom multiplier at which [MangaPageCanvas] upgrades the settled
+/// page to a higher-resolution decode ([kReaderHighResZoomMaxWidth]).
+const double kReaderHighResZoomThreshold = 1.75;
+
+/// Derives an on-demand high-resolution [ImageProvider] (bounded at [maxWidth]
+/// so ultra-wide scans stay GPU-safe) for a settled zoomed-in page, sharing
+/// the exact same disk/network cache entry as [provider].
+///
+/// Returns `null` when [provider] is already unbounded (`originalSize`),
+/// already at or above [maxWidth], or an in-memory placeholder.
+ImageProvider? buildReaderHighResZoomProvider(
+  ImageProvider provider, {
+  int maxWidth = kReaderHighResZoomMaxWidth,
+}) {
+  if (maxWidth <= 0 || provider is MemoryImage) return null;
+  if (provider is MihonNativeImageProvider) {
+    final currentMax = provider.maxWidth;
+    if (currentMax == null || currentMax >= maxWidth) return null;
+    return MihonNativeImageProvider(
+      sourceId: provider.sourceId,
+      url: provider.url,
+      pageUrl: provider.pageUrl,
+      pageIndex: provider.pageIndex,
+      pool: provider.pool,
+      generation: provider.generation,
+      maxWidth: maxWidth,
+      fetchTag: provider.fetchTag,
+      cacheManager: provider.cacheManager,
+      service: provider.service,
+    );
+  }
+  if (provider is ResizeImage) {
+    final currentWidth = provider.width;
+    if (currentWidth == null || currentWidth >= maxWidth) return null;
+    final inner = provider.imageProvider;
+    if (inner is MemoryImage) return null;
+    return ResizeImage.resizeIfNeeded(maxWidth, null, inner);
+  }
+  return null;
+}
+
 /// Derives a tiny `200px`-wide preview [ImageProvider] sharing the exact same
 /// disk/network cache entry as [provider] so a page appears almost immediately
 /// and sharpens into the full-resolution frame instead of popping from blank.

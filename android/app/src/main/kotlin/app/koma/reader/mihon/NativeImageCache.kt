@@ -43,6 +43,7 @@ class NativeImageCache(
     private val evictEveryNWrites: Int = 40,
 ) {
     private class InFlightFetch(
+        val url: String,
         val deferred: CompletableDeferred<File>,
     ) {
         val callRef = AtomicReference<Call?>(null)
@@ -111,7 +112,7 @@ class NativeImageCache(
             }
         }
 
-        val entry = InFlightFetch(CompletableDeferred())
+        val entry = InFlightFetch(url, CompletableDeferred())
         val winner = if (forceRefresh) {
             val superseded = inFlight.put(dedupeKey, entry)
             if (superseded != null) {
@@ -320,6 +321,35 @@ class NativeImageCache(
                         entry.callRef.get()?.let(toCancel::add)
                     }
                 }
+            }
+        }
+        for (call in toCancel) {
+            runCatching { call.cancel() }
+        }
+    }
+
+    /**
+     * Cancels active OkHttp downloads tagged with [tag] whose URL is NOT in
+     * [keepUrls] (Mihon `HttpPageLoader.onPageSelected` rolling-window scrub
+     * cancellation). Keeps shared fetches alive if another tag still awaits
+     * them, and never touches calls inside [keepUrls].
+     */
+    fun cancelFetchesExcept(tag: String, keepUrls: Set<String>) {
+        val toCancel = mutableListOf<Call>()
+        synchronized(tagLock) {
+            val bucket = activeFetchesByTag[tag] ?: return
+            val iter = bucket.iterator()
+            while (iter.hasNext()) {
+                val entry = iter.next()
+                if (entry.url in keepUrls) continue
+                iter.remove()
+                entry.tagCounts.remove(tag)
+                if (entry.tagCounts.isEmpty()) {
+                    entry.callRef.get()?.let(toCancel::add)
+                }
+            }
+            if (bucket.isEmpty()) {
+                activeFetchesByTag.remove(tag)
             }
         }
         for (call in toCancel) {

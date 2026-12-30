@@ -197,6 +197,8 @@ class _ReaderPageImageState extends State<ReaderPageImage> {
   int _autoRetryAttempt = 0;
   Timer? _retryTimer;
   String? _lastScheduledKey;
+  final ValueNotifier<int> _nativeSettledTrigger = ValueNotifier<int>(0);
+  bool _notifiedNativeSettle = false;
 
   List<String> get urls => widget.urls;
   Map<String, String>? get headers => widget.headers;
@@ -227,12 +229,14 @@ class _ReaderPageImageState extends State<ReaderPageImage> {
       _retryTimer = null;
       _autoRetryAttempt = 0;
       _lastScheduledKey = null;
+      _notifiedNativeSettle = false;
     }
   }
 
   @override
   void dispose() {
     _retryTimer?.cancel();
+    _nativeSettledTrigger.dispose();
     super.dispose();
   }
 
@@ -378,6 +382,20 @@ class _ReaderPageImageState extends State<ReaderPageImage> {
         filterQuality: FilterQuality.medium,
         frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
           if (wasSynchronouslyLoaded || frame != null) {
+            final intrinsic = MihonNativeImageProvider.intrinsicSizeForUrl(url);
+            if (intrinsic != null) {
+              ReaderPageAspectRatioCache.record(
+                url,
+                width: intrinsic.width,
+                height: intrinsic.height,
+              );
+            }
+            if (!_notifiedNativeSettle) {
+              _notifiedNativeSettle = true;
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (mounted) _nativeSettledTrigger.value++;
+              });
+            }
             onPageSettled?.call();
             return child;
           }
@@ -476,12 +494,15 @@ class _ReaderPageImageState extends State<ReaderPageImage> {
     if (!splitTallStrips || url.isEmpty) {
       return _applyColorFilter(wrapCrop(imageWidget));
     }
+    final useNativeProbeTrigger =
+        localFile == null && canUseNativeMihonImageFetch(nativeSourceId, url);
     return _applyColorFilter(wrapCrop(TallStripAwareImage(
       url: url,
       cacheManager: cacheManager,
       headers: headers,
       nativeSourceId: nativeSourceId,
       fetchTag: fetchTag,
+      probeTrigger: useNativeProbeTrigger ? _nativeSettledTrigger : null,
       fallback: imageWidget,
     )));
   }

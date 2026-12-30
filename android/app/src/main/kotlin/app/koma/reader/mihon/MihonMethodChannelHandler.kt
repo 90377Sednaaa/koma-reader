@@ -758,7 +758,14 @@ class MihonMethodChannelHandler(
 
                     "cancelImageFetches" -> {
                         val fetchTag = call.argument<String>("tag")
-                        imageCache.cancelFetches(fetchTag)
+                        val keepUrls = call.argument<List<*>>("keepUrls")
+                            ?.mapNotNull { it?.toString()?.takeIf { s -> s.isNotBlank() } }
+                            ?.toSet()
+                        if (fetchTag != null && keepUrls != null) {
+                            imageCache.cancelFetchesExcept(fetchTag, keepUrls)
+                        } else {
+                            imageCache.cancelFetches(fetchTag)
+                        }
                         safeReply.success(true)
                     }
 

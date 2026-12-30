@@ -48,7 +48,10 @@ class NativeImageRegionChannel(
         @Volatile var job: Job? = null,
     )
 
-    private val sliceSemaphore = Semaphore(2)
+    // Strictly serialize native BitmapRegionDecoder allocations (matching
+    // Mihon's `ImageDecoder` Semaphore(1)) so two tall webtoon strips never
+    // spike CPU or native heap simultaneously during fast flings.
+    private val sliceSemaphore = Semaphore(1)
     private val inFlightSlices = ConcurrentHashMap<String, InFlightSlice>()
     private val requestToDedupeKey = ConcurrentHashMap<String, String>()
 

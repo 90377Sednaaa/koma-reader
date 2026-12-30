@@ -63,12 +63,42 @@ class MihonNativeImageProvider
   static const int _maxTrackedPaths = 256;
   static final LinkedHashMap<String, String> _resolvedPaths =
       LinkedHashMap<String, String>();
+  static final LinkedHashMap<String, ui.Size> _intrinsicSizes =
+      LinkedHashMap<String, ui.Size>();
 
   /// Returns the most recently resolved on-disk cache path for [provider], if
   /// known, so native helpers (e.g. border-crop thumbnail scanning) can read
   /// the disk file directly without a GPU texture readback.
   static String? resolvedFilePathFor(MihonNativeImageProvider provider) =>
       _resolvedPaths['${provider.sourceId}|${provider.pool}|${provider.url}'];
+
+  /// Returns the cached disk path for ([sourceId], [pool], [url]) if already
+  /// resolved in this session, avoiding duplicate `fetchImageToFile` IPCs.
+  static String? resolvedFilePathForUrl(
+    String sourceId,
+    String url, {
+    String pool = 'reader',
+  }) =>
+      _resolvedPaths['$sourceId|$pool|$url'];
+
+  /// Returns the decoded intrinsic image dimensions for [url] if observed
+  /// during codec initialization (`getTargetSize`), allowing vertical strip
+  /// handling to skip native `BitmapRegionDecoder` probes for standard pages.
+  static ui.Size? intrinsicSizeForUrl(String url) => _intrinsicSizes[url];
+
+  @visibleForTesting
+  static void recordIntrinsicSizeForTesting(String url, ui.Size size) {
+    _rememberIntrinsicSize(url, size);
+  }
+
+  static void _rememberIntrinsicSize(String url, ui.Size size) {
+    if (url.isEmpty || size.width <= 0 || size.height <= 0) return;
+    _intrinsicSizes.remove(url);
+    _intrinsicSizes[url] = size;
+    while (_intrinsicSizes.length > _maxTrackedPaths) {
+      _intrinsicSizes.remove(_intrinsicSizes.keys.first);
+    }
+  }
 
   static void _rememberResolvedPath(MihonNativeImageProvider key, String path) {
     final k = '${key.sourceId}|${key.pool}|${key.url}';
@@ -84,10 +114,14 @@ class MihonNativeImageProvider
   static void clearResolvedPaths({String? pool}) {
     if (pool == null) {
       _resolvedPaths.clear();
+      _intrinsicSizes.clear();
       return;
     }
     final marker = '|$pool|';
     _resolvedPaths.removeWhere((k, _) => k.contains(marker));
+    if (pool == 'reader') {
+      _intrinsicSizes.clear();
+    }
   }
 
   /// Optional maximum decoded width in physical pixels.
@@ -186,17 +220,21 @@ class MihonNativeImageProvider
     }
     _rememberResolvedPath(key, file.path);
     final targetWidth = key.maxWidth;
-    if (targetWidth == null || targetWidth <= 0) {
-      return decode(buffer);
-    }
     return decode(
       buffer,
       getTargetSize: (int intrinsicWidth, int intrinsicHeight) {
-        // Bound both width (targetWidth) and GPU-safe height (8192px) so tall
-        // narrow strips cannot allocate multi-dozen-MB textures or overflow
-        // mobile GL_MAX_TEXTURE_SIZE.
+        if (intrinsicWidth > 0 && intrinsicHeight > 0) {
+          _rememberIntrinsicSize(
+            key.url,
+            ui.Size(intrinsicWidth.toDouble(), intrinsicHeight.toDouble()),
+          );
+        }
+        // Bound both width (targetWidth when set) and GPU-safe height (8192px)
+        // so tall narrow strips cannot allocate multi-dozen-MB textures or
+        // overflow mobile GL_MAX_TEXTURE_SIZE.
         const maxDecodeHeight = 8192;
-        final exceedsWidth = intrinsicWidth > targetWidth;
+        final hasTargetWidth = targetWidth != null && targetWidth > 0;
+        final exceedsWidth = hasTargetWidth && intrinsicWidth > targetWidth;
         final exceedsHeight = intrinsicHeight > maxDecodeHeight;
         if (!exceedsWidth && !exceedsHeight) {
           return const ui.TargetImageSize();
