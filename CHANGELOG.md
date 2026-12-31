@@ -4,6 +4,15 @@ All notable user-facing changes to Koma are documented in this file.
 
 ## [Unreleased]
 
+## [1.1.6] - 2026-12-31
+
+### Improved
+- **Consistent online reader startup smoothness:** Deferred redundant background chapter-list scrapes and SQLite chapter syncs until the opening page settles (and applied unchanged refreshes silently without full-screen rebuilds), kept `+3..+N` lookahead and previous-chapter tails disk-only at open with automatic zero-IPC promotion into `ImageCache` as you advance, added a fast-path `NativeImageCache` disk lookup (`peekCachedFile`) and in-memory resolved-path LRU in `MihonNativeImageProvider` while skipping high-frequency image breadcrumbs, cancelled speculative Home/Detail metadata prefetches when opening the reader, deferred transition-mascot decodes until idle, gated non-active deferred page `setState()` calls on pager idle, and scoped native aspect-ratio persistence to vertical mode with a 5-second debounce.
+- **Filter bottom sheets polish:** Unified **Search** and **Browse** filter sheets onto a flat source header bar with zero nested cards, aligned small and large select triggers (`Order By`, `Genres`, etc.) flush-right with consistent `surfaceHigh` pill styling, fixed clipped list items and invisible search fields inside `MihonSelectPicker` by framing results in a cleanly clipped rounded well below a bounded search input, and standardized all filter typography onto `KomaText` roles.
+
+### Fixed
+- **Jump to Page resetting on partial last page:** Fixed selecting the last page (e.g., Page 9 of 9) from the bottom **Jump to Page** control on Title Details losing its state and snapping back to Page 1 when the chapters card shrank off-screen; the card now preserves its page state (`AutomaticKeepAliveClientMixin`), scrolls cleanly back into view above **Similar Series**, and formats ascending (`Oldest first`) chapter ranges low-to-high (`1-30` .. `241-245`).
+
 ## [1.1.5] - 2026-12-27
 
 ### Added
