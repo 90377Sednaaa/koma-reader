@@ -256,14 +256,15 @@ class _MihonFilterSheetState extends State<MihonFilterSheet> {
           return TextButton(
             onPressed: _clearAll,
             style: TextButton.styleFrom(
-              foregroundColor: colors.textMuted,
-              padding: const EdgeInsets.symmetric(horizontal: 8),
+              foregroundColor: colors.primary,
+              padding: const EdgeInsets.symmetric(horizontal: 10),
               minimumSize: const Size(0, 44),
               tapTargetSize: MaterialTapTargetSize.shrinkWrap,
             ),
             child: Text(
               'Clear all',
               style: context.komaText.label.copyWith(
+                color: colors.primary,
                 fontWeight: FontWeight.w700,
               ),
             ),
@@ -277,99 +278,86 @@ class _MihonFilterSheetState extends State<MihonFilterSheet> {
     );
   }
 
-  /// One source card, the same shape the Search tab's unified sheet renders
-  /// for a community extension, with the filter controls inside it.
+  /// Flat source bar directly on the sheet canvas (matching Search's
+  /// `_FilterSheet`) with zero nested cards around [MihonFilterList].
   Widget _body(KomaColors colors) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
-      child: Container(
-        padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(
-          color: colors.surface,
-          borderRadius: BorderRadius.circular(20),
-          border: Border.all(
-            color: context.komaHairline(Colors.white.withValues(alpha: 0.06)),
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final dividerColor = context.komaHairline(
+      isDark
+          ? Colors.white.withValues(alpha: 0.08)
+          : Colors.black.withValues(alpha: 0.08),
+    );
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
+          child: Row(
+            children: [
+              SourceLogo(
+                sourceId: 'mihon_${widget.sourceId}',
+                size: 32,
+                borderRadius: 9,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      widget.sourceName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: context.komaText.bodyStrong,
+                    ),
+                    const SizedBox(height: 1),
+                    Text(
+                      '${widget.lang.toUpperCase()} extension filters',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: context.komaText.meta,
+                    ),
+                  ],
+                ),
+              ),
+              // The count is the honest "is the reader filtering?" signal:
+              // the native payload is always full (see [mihonActiveFilterCount]).
+              ValueListenableBuilder<int>(
+                valueListenable: _activeCount,
+                builder: (context, count, _) {
+                  if (count <= 0) return const SizedBox.shrink();
+                  return Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color: colors.primary.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(
+                      '$count active',
+                      style: context.komaText.meta.copyWith(
+                        fontWeight: FontWeight.w700,
+                        color: colors.primary,
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ],
           ),
         ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Container(
-                  width: 36,
-                  height: 36,
-                  decoration: BoxDecoration(
-                    color: colors.surfaceHigh,
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(
-                      color: context.komaHairline(
-                        Colors.white.withValues(alpha: 0.08),
-                      ),
-                    ),
-                  ),
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(9),
-                    child: SourceLogo(
-                      sourceId: 'mihon_${widget.sourceId}',
-                      size: 36,
-                      borderRadius: 9,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        widget.sourceName,
-                        style: context.komaText.bodySmallStrong.copyWith(
-                          fontWeight: FontWeight.w800,
-                        ),
-                      ),
-                      const SizedBox(height: 1),
-                      Text(
-                        '${widget.lang.toUpperCase()} extension filters',
-                        style: context.komaText.meta,
-                      ),
-                    ],
-                  ),
-                ),
-                // The count is the honest "is the reader filtering?" signal:
-                // the native payload is always full (see [mihonActiveFilterCount]).
-                ValueListenableBuilder<int>(
-                  valueListenable: _activeCount,
-                  builder: (context, count, _) {
-                    if (count <= 0) return const SizedBox.shrink();
-                    return Padding(
-                      padding: const EdgeInsets.only(right: 4),
-                      child: Text(
-                        '$count active',
-                        style: context.komaText.meta.copyWith(
-                          fontWeight: FontWeight.w700,
-                          color: colors.primary,
-                        ),
-                      ),
-                    );
-                  },
-                ),
-              ],
-            ),
-            const SizedBox(height: 14),
-            Container(height: 1, color: colors.textMuted.withValues(alpha: 0.08)),
-            const SizedBox(height: 14),
-            _filtersArea(colors),
-          ],
-        ),
-      ),
+        Divider(height: 1, thickness: 1, color: dividerColor),
+        _filtersArea(colors),
+      ],
     );
   }
 
-  /// The filter list is the card's flexible body: a long vocabulary scrolls
-  /// inside the card while the header (source name + live count) stays put.
-  /// Every other state is content-sized, so a short sheet stays short.
+  /// The filter list owns the flexible body so a long vocabulary scrolls
+  /// smoothly while the source bar stays pinned above.
   Widget _filtersArea(KomaColors colors) {
     if (_status == _SheetStatus.ready && _working.isNotEmpty) {
       return Flexible(
@@ -377,12 +365,15 @@ class _MihonFilterSheetState extends State<MihonFilterSheet> {
           key: ValueKey('mihon-filter-list-$_generation'),
           filters: _working,
           onChanged: _refreshActiveCount,
-          padding: EdgeInsets.zero,
+          padding: const EdgeInsets.fromLTRB(20, 14, 20, 20),
           scrollable: true,
         ),
       );
     }
-    return _cardBody(colors);
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+      child: _cardBody(colors),
+    );
   }
 
   Widget _cardBody(KomaColors colors) {
@@ -489,29 +480,28 @@ class _MihonFilterSheetState extends State<MihonFilterSheet> {
   Widget _actions(KomaColors colors) {
     final ready = _status == _SheetStatus.ready;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 12, 20, 14),
+      padding: const EdgeInsets.fromLTRB(20, 10, 20, 14),
       child: Row(
         children: [
           Expanded(
             child: PressableScale(
               onTap: () => Navigator.of(context).pop(),
               child: Container(
-                padding: const EdgeInsets.symmetric(vertical: 14),
+                height: 48,
+                alignment: Alignment.center,
                 decoration: BoxDecoration(
                   color: colors.surface,
-                  borderRadius: BorderRadius.circular(16),
+                  borderRadius: BorderRadius.circular(14),
                   border: Border.all(
                     color: context.komaHairline(
                       Colors.white.withValues(alpha: 0.08),
                     ),
                   ),
                 ),
-                child: Center(
-                  child: Text(
-                    'Cancel',
-                    style: context.komaText.bodyStrong.copyWith(
-                      color: colors.textMuted,
-                    ),
+                child: Text(
+                  'Cancel',
+                  style: context.komaText.button.copyWith(
+                    color: colors.textMuted,
                   ),
                 ),
               ),
@@ -528,10 +518,11 @@ class _MihonFilterSheetState extends State<MihonFilterSheet> {
               child: Opacity(
                 opacity: ready ? 1 : 0.5,
                 child: Container(
-                  padding: const EdgeInsets.symmetric(vertical: 14),
+                  height: 48,
+                  alignment: Alignment.center,
                   decoration: BoxDecoration(
                     color: colors.primary,
-                    borderRadius: BorderRadius.circular(16),
+                    borderRadius: BorderRadius.circular(14),
                   ),
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.center,

@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 
 import '../../services/mihon/mihon_extension_model.dart';
 import '../../theme/app_theme.dart';
+import '../../theme/koma_typography.dart';
 import '../../widgets/pressable.dart';
 import 'mihon_select_picker.dart';
 
@@ -95,11 +96,25 @@ class _MihonFilterListState extends State<MihonFilterList> {
     super.dispose();
   }
 
-  /// Outline for idle chips, fields and cards. The old stroke was the surface
-  /// colour at 20-35% opacity, which is the sheet colour - the controls looked
-  /// borderless. A light stroke keeps every option readable as a control.
-  Color get _idleBorder =>
-      context.komaHairline(Colors.white.withValues(alpha: 0.18));
+  /// Subtle hairline for filter cards resting on the `surfaceHigh` sheet canvas.
+  Color get _cardBorder {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return context.komaHairline(
+      isDark
+          ? Colors.white.withValues(alpha: 0.08)
+          : Colors.black.withValues(alpha: 0.08),
+    );
+  }
+
+  /// Hairline for interactive pills, chips, and search inputs inside cards.
+  Color get _idleBorder {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return context.komaHairline(
+      isDark
+          ? Colors.white.withValues(alpha: 0.14)
+          : Colors.black.withValues(alpha: 0.12),
+    );
+  }
 
   String _slotKey(int index, String name) => '$index:$name';
 
@@ -127,7 +142,10 @@ class _MihonFilterListState extends State<MihonFilterList> {
         mainAxisSize: MainAxisSize.min,
         children: [
           for (var i = 0; i < widget.filters.length; i++) ...[
-            if (i > 0) const SizedBox(height: 14),
+            if (i > 0)
+              SizedBox(
+                height: widget.filters[i] is MihonFilterHeader ? 16 : 10,
+              ),
             KeyedSubtree(
               key: ValueKey('mihon-filter-$i'),
               child: RepaintBoundary(
@@ -154,21 +172,16 @@ class _MihonFilterListState extends State<MihonFilterList> {
   Widget _buildFilter(KomaColors colors, MihonFilter filter, int index) {
     if (filter is MihonFilterHeader) {
       return Padding(
-        padding: const EdgeInsets.only(left: 2, top: 2),
+        padding: const EdgeInsets.only(left: 4, top: 2),
         child: Text(
           filter.name.toUpperCase(),
-          style: TextStyle(
-            fontSize: 11,
-            fontWeight: FontWeight.w800,
-            letterSpacing: 0.8,
-            color: colors.textMuted,
-          ),
+          style: context.komaText.eyebrow,
         ),
       );
     }
 
     if (filter is MihonFilterSeparator) {
-      return Divider(height: 1, color: colors.surfaceHigh);
+      return Divider(height: 1, thickness: 1, color: _cardBorder);
     }
 
     if (filter is MihonFilterSort) {
@@ -182,19 +195,27 @@ class _MihonFilterListState extends State<MihonFilterList> {
                 Expanded(
                   child: Text(
                     filter.name,
-                    style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: context.komaText.bodyStrong,
                   ),
                 ),
+                const SizedBox(width: 12),
                 PressableScale(
                   onTap: () {
+                    HapticFeedback.selectionClick();
                     filter.ascending = !filter.ascending;
                     _commit();
                   },
                   child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                    constraints: const BoxConstraints(minHeight: 34),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 6,
+                    ),
                     decoration: BoxDecoration(
                       color: colors.surfaceHigh,
-                      borderRadius: BorderRadius.circular(9),
+                      borderRadius: BorderRadius.circular(10),
                       border: Border.all(color: _idleBorder),
                     ),
                     child: Row(
@@ -204,14 +225,13 @@ class _MihonFilterListState extends State<MihonFilterList> {
                           filter.ascending
                               ? Icons.arrow_upward_rounded
                               : Icons.arrow_downward_rounded,
-                          size: 13,
+                          size: 14,
                           color: colors.primary,
                         ),
                         const SizedBox(width: 4),
                         Text(
                           filter.ascending ? 'Asc' : 'Desc',
-                          style: TextStyle(
-                            fontSize: 11.5,
+                          style: context.komaText.label.copyWith(
                             fontWeight: FontWeight.w700,
                             color: colors.primary,
                           ),
@@ -222,12 +242,13 @@ class _MihonFilterListState extends State<MihonFilterList> {
                 ),
               ],
             ),
-            const SizedBox(height: 10),
+            const SizedBox(height: 12),
             _chipWrap(
               colors,
               values: filter.values,
               isSelected: (i) => filter.selectedIndex == i,
               onTap: (i) {
+                HapticFeedback.selectionClick();
                 filter.selectedIndex = i;
                 _commit();
               },
@@ -252,16 +273,20 @@ class _MihonFilterListState extends State<MihonFilterList> {
     }
 
     if (filter is MihonFilterCheckBox) {
-      return _card(
-        colors,
-        Row(
+      return Container(
+        padding: const EdgeInsets.fromLTRB(16, 6, 12, 6),
+        decoration: _cardDecoration(colors),
+        child: Row(
           children: [
             Expanded(
               child: Text(
                 filter.name,
-                style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: context.komaText.bodyStrong,
               ),
             ),
+            const SizedBox(width: 12),
             Switch(
               value: filter.state,
               onChanged: (value) {
@@ -279,20 +304,20 @@ class _MihonFilterListState extends State<MihonFilterList> {
       final key = _slotKey(index, filter.name);
       final controller = _textController(key, filter.state);
       return Container(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
         decoration: _cardDecoration(colors),
         child: TextField(
           controller: controller,
           scrollPadding: const EdgeInsets.only(bottom: 120),
-          style: TextStyle(fontSize: 13.5, color: colors.textPrimary),
+          style: context.komaText.body.copyWith(height: 1.3),
           decoration: InputDecoration(
             filled: false,
             border: InputBorder.none,
             enabledBorder: InputBorder.none,
             focusedBorder: InputBorder.none,
             hintText: filter.name,
-            hintStyle: TextStyle(color: colors.textMuted, fontSize: 13),
-            contentPadding: const EdgeInsets.symmetric(vertical: 14),
+            hintStyle: context.komaText.bodySmall,
+            contentPadding: const EdgeInsets.symmetric(vertical: 12),
           ),
           onChanged: (value) {
             filter.state = value;
@@ -329,6 +354,7 @@ class _MihonFilterListState extends State<MihonFilterList> {
         blockItems.add((childIdx, item));
       }
     }
+    final activeCount = _activeInGroup(group);
 
     return _card(
       colors,
@@ -340,50 +366,66 @@ class _MihonFilterListState extends State<MihonFilterList> {
               Expanded(
                 child: Text(
                   group.name,
-                  style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: context.komaText.bodyStrong,
                 ),
               ),
-              if (_activeInGroup(group) > 0)
+              if (activeCount > 0) ...[
+                const SizedBox(width: 8),
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 3,
+                  ),
                   decoration: BoxDecoration(
                     color: colors.primary.withValues(alpha: 0.16),
                     borderRadius: BorderRadius.circular(8),
                   ),
                   child: Text(
-                    '${_activeInGroup(group)}',
-                    style: TextStyle(
-                      fontSize: 10.5,
-                      fontWeight: FontWeight.w800,
+                    '$activeCount',
+                    style: context.komaText.badge.copyWith(
                       color: colors.primary,
+                      fontFeatures: const [FontFeature.tabularFigures()],
                     ),
                   ),
                 ),
+              ],
             ],
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 12),
           // Block-level filters (Select, Text, Sort, Header, Separator) need a
           // bounded width and cannot live inside the chip Wrap.
-          for (final (childIdx, item) in blockItems) ...[
-            _groupBlockItem(colors, index: index, childIdx: childIdx, item: item),
-            const SizedBox(height: 8),
+          for (var b = 0; b < blockItems.length; b++) ...[
+            if (b > 0) const SizedBox(height: 10),
+            _groupBlockItem(
+              colors,
+              index: index,
+              childIdx: blockItems[b].$1,
+              item: blockItems[b].$2,
+            ),
           ],
+          if (blockItems.isNotEmpty && chips.isNotEmpty)
+            const SizedBox(height: 12),
           if (chips.isNotEmpty) ...[
-            if (chips.length > 12) _chipSearchField(colors, key, group.name, query),
+            if (chips.length > 12)
+              _chipSearchField(colors, key, group.name, query),
             ValueListenableBuilder<String>(
               valueListenable: query,
               builder: (context, query, _) {
                 final matching = _matching(chips, query);
                 final expanded = _expanded.contains(key);
                 final folded = !expanded && matching.length > _kGroupFoldLimit;
-                final visible = folded ? matching.take(_kGroupFoldLimit).toList() : matching;
+                final visible = folded
+                    ? matching.take(_kGroupFoldLimit).toList()
+                    : matching;
                 return Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     if (matching.isEmpty)
                       Text(
                         'No match',
-                        style: TextStyle(fontSize: 12, color: colors.textMuted),
+                        style: context.komaText.bodySmall,
                       )
                     else
                       Wrap(
@@ -395,22 +437,22 @@ class _MihonFilterListState extends State<MihonFilterList> {
                       ),
                     if (folded)
                       Padding(
-                        padding: const EdgeInsets.only(top: 10),
+                        padding: const EdgeInsets.only(top: 12),
                         child: PressableScale(
                           onTap: () => setState(() => _expanded.add(key)),
                           child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 7,
+                            ),
                             decoration: BoxDecoration(
                               color: colors.surfaceHigh,
                               borderRadius: BorderRadius.circular(10),
-                              border: Border.all(
-                                color: _idleBorder,
-                              ),
+                              border: Border.all(color: _idleBorder),
                             ),
                             child: Text(
                               'Show all ${matching.length}',
-                              style: TextStyle(
-                                fontSize: 11.5,
+                              style: context.komaText.label.copyWith(
                                 fontWeight: FontWeight.w700,
                                 color: colors.primary,
                               ),
@@ -420,15 +462,17 @@ class _MihonFilterListState extends State<MihonFilterList> {
                       ),
                     if (expanded && matching.length > _kGroupFoldLimit)
                       Padding(
-                        padding: const EdgeInsets.only(top: 10),
+                        padding: const EdgeInsets.only(top: 12),
                         child: PressableScale(
                           onTap: () => setState(() => _expanded.remove(key)),
-                          child: Text(
-                            'Show less',
-                            style: TextStyle(
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w700,
-                              color: colors.primary,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 4),
+                            child: Text(
+                              'Show less',
+                              style: context.komaText.label.copyWith(
+                                fontWeight: FontWeight.w700,
+                                color: colors.primary,
+                              ),
                             ),
                           ),
                         ),
@@ -467,21 +511,23 @@ class _MihonFilterListState extends State<MihonFilterList> {
       return Container(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
         decoration: BoxDecoration(
-          color: colors.surfaceHigh.withValues(alpha: 0.45),
+          color: colors.surfaceHigh,
           borderRadius: BorderRadius.circular(12),
           border: Border.all(color: _idleBorder),
         ),
         child: TextField(
           controller: controller,
           scrollPadding: const EdgeInsets.only(bottom: 120),
-          style: TextStyle(fontSize: 13, color: colors.textPrimary),
+          style: context.komaText.bodySmall.copyWith(
+            color: colors.textPrimary,
+          ),
           decoration: InputDecoration(
             filled: false,
             border: InputBorder.none,
             enabledBorder: InputBorder.none,
             focusedBorder: InputBorder.none,
             hintText: item.name,
-            hintStyle: TextStyle(color: colors.textMuted, fontSize: 12.5),
+            hintStyle: context.komaText.bodySmall,
             contentPadding: const EdgeInsets.symmetric(vertical: 10),
           ),
           onChanged: (value) {
@@ -500,19 +546,27 @@ class _MihonFilterListState extends State<MihonFilterList> {
               Expanded(
                 child: Text(
                   item.name,
-                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: context.komaText.bodySmallStrong,
                 ),
               ),
+              const SizedBox(width: 12),
               PressableScale(
                 onTap: () {
+                  HapticFeedback.selectionClick();
                   item.ascending = !item.ascending;
                   _commit();
                 },
                 child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 9,
+                    vertical: 5,
+                  ),
                   decoration: BoxDecoration(
                     color: colors.surfaceHigh,
-                    borderRadius: BorderRadius.circular(8),
+                    borderRadius: BorderRadius.circular(9),
+                    border: Border.all(color: _idleBorder),
                   ),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
@@ -521,14 +575,13 @@ class _MihonFilterListState extends State<MihonFilterList> {
                         item.ascending
                             ? Icons.arrow_upward_rounded
                             : Icons.arrow_downward_rounded,
-                        size: 12,
+                        size: 13,
                         color: colors.primary,
                       ),
                       const SizedBox(width: 4),
                       Text(
                         item.ascending ? 'Asc' : 'Desc',
-                        style: TextStyle(
-                          fontSize: 11,
+                        style: context.komaText.label.copyWith(
                           fontWeight: FontWeight.w700,
                           color: colors.primary,
                         ),
@@ -545,6 +598,7 @@ class _MihonFilterListState extends State<MihonFilterList> {
             values: item.values,
             isSelected: (i) => item.selectedIndex == i,
             onTap: (i) {
+              HapticFeedback.selectionClick();
               item.selectedIndex = i;
               _commit();
             },
@@ -557,17 +611,12 @@ class _MihonFilterListState extends State<MihonFilterList> {
         padding: const EdgeInsets.only(top: 4),
         child: Text(
           item.name.toUpperCase(),
-          style: TextStyle(
-            fontSize: 10.5,
-            fontWeight: FontWeight.w800,
-            letterSpacing: 0.7,
-            color: colors.textMuted,
-          ),
+          style: context.komaText.eyebrow,
         ),
       );
     }
     if (item is MihonFilterSeparator) {
-      return Divider(height: 1, color: colors.surfaceHigh);
+      return Divider(height: 1, thickness: 1, color: _cardBorder);
     }
     return const SizedBox.shrink();
   }
@@ -618,9 +667,9 @@ class _MihonFilterListState extends State<MihonFilterList> {
       child: ValueListenableBuilder<String>(
         valueListenable: notifier,
         builder: (context, query, _) => Container(
-          height: 38,
+          height: 40,
           clipBehavior: Clip.antiAlias,
-          padding: const EdgeInsets.only(left: 11, right: 2),
+          padding: const EdgeInsets.only(left: 12, right: 4),
           decoration: BoxDecoration(
             color: colors.surfaceHigh,
             borderRadius: BorderRadius.circular(12),
@@ -628,13 +677,15 @@ class _MihonFilterListState extends State<MihonFilterList> {
           ),
           child: Row(
             children: [
-              Icon(Icons.search_rounded, size: 15, color: colors.textMuted),
-              const SizedBox(width: 7),
+              Icon(Icons.search_rounded, size: 17, color: colors.textMuted),
+              const SizedBox(width: 8),
               Expanded(
                 child: TextField(
                   controller: controller,
                   scrollPadding: const EdgeInsets.only(bottom: 120),
-                  style: TextStyle(fontSize: 12.5, color: colors.textPrimary),
+                  style: context.komaText.bodySmall.copyWith(
+                    color: colors.textPrimary,
+                  ),
                   decoration: InputDecoration(
                     filled: false,
                     isDense: true,
@@ -642,10 +693,7 @@ class _MihonFilterListState extends State<MihonFilterList> {
                     enabledBorder: InputBorder.none,
                     focusedBorder: InputBorder.none,
                     hintText: 'Filter ${label.toLowerCase()}',
-                    hintStyle: TextStyle(
-                      color: colors.textMuted.withValues(alpha: 0.7),
-                      fontSize: 12,
-                    ),
+                    hintStyle: context.komaText.bodySmall,
                     contentPadding: EdgeInsets.zero,
                   ),
                   onChanged: (value) => notifier.value = value.trim(),
@@ -657,10 +705,17 @@ class _MihonFilterListState extends State<MihonFilterList> {
                     controller.clear();
                     notifier.value = '';
                   },
-                  icon: Icon(Icons.close_rounded, size: 14, color: colors.textMuted),
+                  icon: Icon(
+                    Icons.close_rounded,
+                    size: 16,
+                    color: colors.textMuted,
+                  ),
                   visualDensity: VisualDensity.compact,
                   padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                  constraints: const BoxConstraints(
+                    minWidth: 32,
+                    minHeight: 32,
+                  ),
                 ),
             ],
           ),
@@ -670,18 +725,18 @@ class _MihonFilterListState extends State<MihonFilterList> {
   }
 
   Widget _triStateChip(KomaColors colors, MihonFilterTriState chip) {
-    var background = colors.surfaceHigh.withValues(alpha: 0.5);
+    var background = colors.surfaceHigh;
     var border = _idleBorder;
     var textColor = colors.textPrimary;
     IconData? icon;
 
     if (chip.isIncluded) {
-      background = _kIncludeGreen.withValues(alpha: 0.2);
+      background = _kIncludeGreen.withValues(alpha: 0.16);
       border = _kIncludeGreen;
       textColor = _kIncludeGreen;
       icon = Icons.add_rounded;
     } else if (chip.isExcluded) {
-      background = _kExcludeRed.withValues(alpha: 0.2);
+      background = _kExcludeRed.withValues(alpha: 0.16);
       border = _kExcludeRed;
       textColor = _kExcludeRed;
       icon = Icons.remove_rounded;
@@ -689,27 +744,27 @@ class _MihonFilterListState extends State<MihonFilterList> {
 
     return PressableScale(
       onTap: () {
+        HapticFeedback.selectionClick();
         chip.cycle();
         _commit();
       },
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
         decoration: BoxDecoration(
           color: background,
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(11),
           border: Border.all(color: border),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
             if (icon != null) ...[
-              Icon(icon, size: 13, color: textColor),
+              Icon(icon, size: 14, color: textColor),
               const SizedBox(width: 4),
             ],
             Text(
               chip.name,
-              style: TextStyle(
-                fontSize: 12,
+              style: context.komaText.label.copyWith(
                 fontWeight: chip.isIgnored ? FontWeight.w500 : FontWeight.w700,
                 color: textColor,
               ),
@@ -724,22 +779,24 @@ class _MihonFilterListState extends State<MihonFilterList> {
     final selected = chip.state;
     return PressableScale(
       onTap: () {
+        HapticFeedback.selectionClick();
         chip.state = !chip.state;
         _commit();
       },
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
         decoration: BoxDecoration(
-          color: selected ? colors.primary.withValues(alpha: 0.2) : colors.surfaceHigh.withValues(alpha: 0.5),
-          borderRadius: BorderRadius.circular(12),
+          color: selected
+              ? colors.primary.withValues(alpha: 0.18)
+              : colors.surfaceHigh,
+          borderRadius: BorderRadius.circular(11),
           border: Border.all(
             color: selected ? colors.primary : _idleBorder,
           ),
         ),
         child: Text(
           chip.name,
-          style: TextStyle(
-            fontSize: 12,
+          style: context.komaText.label.copyWith(
             fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
             color: selected ? colors.primary : colors.textPrimary,
           ),
@@ -765,19 +822,16 @@ class _MihonFilterListState extends State<MihonFilterList> {
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
               decoration: BoxDecoration(
                 color: isSelected(i)
-                    ? colors.primary.withValues(alpha: 0.2)
-                    : colors.surfaceHigh.withValues(alpha: 0.5),
-                borderRadius: BorderRadius.circular(12),
+                    ? colors.primary.withValues(alpha: 0.18)
+                    : colors.surfaceHigh,
+                borderRadius: BorderRadius.circular(11),
                 border: Border.all(
-                  color: isSelected(i)
-                      ? colors.primary
-                      : _idleBorder,
+                  color: isSelected(i) ? colors.primary : _idleBorder,
                 ),
               ),
               child: Text(
                 values[i],
-                style: TextStyle(
-                  fontSize: 12,
+                style: context.komaText.label.copyWith(
                   fontWeight: isSelected(i) ? FontWeight.w700 : FontWeight.w500,
                   color: isSelected(i) ? colors.primary : colors.textPrimary,
                 ),
@@ -891,106 +945,165 @@ class _MihonFilterListState extends State<MihonFilterList> {
     // A huge vocabulary goes through the lazy searchable picker: DropdownButton
     // lays out every item just to size itself.
     final usePicker = values.length > kMihonSelectPickerThreshold;
-    return Row(
-      children: [
-        Expanded(
-          child: Text(
-            name,
-            style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
-          ),
-        ),
-        if (values.isEmpty)
-          Text(
-            '-',
-            style: TextStyle(fontSize: 13, color: colors.textMuted),
-          )
-        else if (usePicker)
-          Flexible(
-            child: PressableScale(
-              onTap: () {
-                setState(() {
-                  _activePickerSlot =
-                      _activePickerSlot == slot ? null : slot;
-                });
-              },
-              child: Container(
-                key: ValueKey('mihon-select-row-$name'),
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                decoration: BoxDecoration(
-                  color: colors.surfaceHigh.withValues(alpha: 0.4),
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(
-                    color: _idleBorder,
-                  ),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Flexible(
-                      child: Text(
-                        values[safe],
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 13,
-                          color: colors.textPrimary,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 4),
-                    Icon(
-                      active
-                          ? Icons.expand_less_rounded
-                          : Icons.expand_more_rounded,
-                      size: 16,
-                      color: colors.textMuted,
-                    ),
-                  ],
-                ),
+    final hasNonDefault = values.isNotEmpty && safe != 0;
+    final triggerBorder = active || hasNonDefault
+        ? colors.primary.withValues(alpha: 0.5)
+        : _idleBorder;
+    final triggerTextStyle = context.komaText.bodySmallStrong.copyWith(
+      fontWeight: FontWeight.w500,
+      color: hasNonDefault ? colors.primary : colors.textPrimary,
+    );
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final maxTriggerWidth =
+            (constraints.maxWidth * 0.58).clamp(120.0, 260.0);
+        return Row(
+          children: [
+            Expanded(
+              child: Text(
+                name,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: context.komaText.bodyStrong,
               ),
             ),
-          )
-        else
-          Flexible(
-            child: DropdownButton<int>(
-              value: safe,
-              isExpanded: true,
-              alignment: AlignmentDirectional.centerEnd,
-              dropdownColor: colors.surfaceHigh,
-              borderRadius: BorderRadius.circular(14),
-              underline: const SizedBox.shrink(),
-              style: TextStyle(fontSize: 13, color: colors.textPrimary),
-              items: [
-                for (var i = 0; i < values.length; i++)
-                  DropdownMenuItem<int>(
-                    value: i,
-                    child: Text(
-                      values[i],
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 13, color: colors.textPrimary),
+            const SizedBox(width: 12),
+            if (values.isEmpty)
+              Text('—', style: context.komaText.bodySmall)
+            else if (usePicker)
+              ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: maxTriggerWidth),
+                child: PressableScale(
+                  onTap: () {
+                    HapticFeedback.selectionClick();
+                    setState(() {
+                      _activePickerSlot =
+                          _activePickerSlot == slot ? null : slot;
+                    });
+                  },
+                  child: Container(
+                    key: ValueKey('mihon-select-row-$name'),
+                    constraints: const BoxConstraints(minHeight: 38),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: colors.surfaceHigh,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: triggerBorder),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Flexible(
+                          child: Text(
+                            values[safe],
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: triggerTextStyle,
+                          ),
+                        ),
+                        const SizedBox(width: 4),
+                        Icon(
+                          active
+                              ? Icons.keyboard_arrow_up_rounded
+                              : Icons.keyboard_arrow_down_rounded,
+                          size: 18,
+                          color: active ? colors.primary : colors.textMuted,
+                        ),
+                      ],
                     ),
                   ),
-              ],
-              onChanged: (value) {
-                if (value == null) return;
-                HapticFeedback.selectionClick();
-                onChanged(value);
-              },
-            ),
-          ),
-      ],
+                ),
+              )
+            else
+              ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: maxTriggerWidth),
+                child: Container(
+                  constraints: const BoxConstraints(minHeight: 38),
+                  padding: const EdgeInsets.fromLTRB(12, 4, 8, 4),
+                  decoration: BoxDecoration(
+                    color: colors.surfaceHigh,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: triggerBorder),
+                  ),
+                  child: DropdownButtonHideUnderline(
+                    child: DropdownButton<int>(
+                      value: safe,
+                      isDense: true,
+                      isExpanded: false,
+                      dropdownColor: colors.surfaceHigh,
+                      borderRadius: BorderRadius.circular(14),
+                      icon: Padding(
+                        padding: const EdgeInsets.only(left: 4),
+                        child: Icon(
+                          Icons.keyboard_arrow_down_rounded,
+                          size: 18,
+                          color: colors.textMuted,
+                        ),
+                      ),
+                      style: triggerTextStyle,
+                      selectedItemBuilder: (context) => [
+                        for (var i = 0; i < values.length; i++)
+                          ConstrainedBox(
+                            constraints: BoxConstraints(
+                              maxWidth: (maxTriggerWidth - 46).clamp(64.0, 210.0),
+                            ),
+                            child: Align(
+                              alignment: AlignmentDirectional.centerStart,
+                              child: Text(
+                                values[i],
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: triggerTextStyle,
+                              ),
+                            ),
+                          ),
+                      ],
+                      items: [
+                        for (var i = 0; i < values.length; i++)
+                          DropdownMenuItem<int>(
+                            value: i,
+                            child: Text(
+                              values[i],
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: i == safe
+                                  ? context.komaText.bodySmallStrong
+                                      .copyWith(color: colors.primary)
+                                  : context.komaText.bodySmall.copyWith(
+                                      color: colors.textPrimary,
+                                      fontWeight: FontWeight.w500,
+                                    ),
+                            ),
+                          ),
+                      ],
+                      onChanged: (value) {
+                        if (value == null) return;
+                        HapticFeedback.selectionClick();
+                        onChanged(value);
+                      },
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        );
+      },
     );
   }
 
   BoxDecoration _cardDecoration(KomaColors colors) => BoxDecoration(
-        color: colors.surfaceHigh.withValues(alpha: 0.4),
+        color: colors.surface,
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: _idleBorder),
+        border: Border.all(color: _cardBorder),
       );
 
   Widget _card(KomaColors colors, Widget child) {
     return Container(
-      padding: const EdgeInsets.all(14),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
       decoration: _cardDecoration(colors),
       child: child,
     );

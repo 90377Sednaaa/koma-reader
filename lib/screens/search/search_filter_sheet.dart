@@ -397,6 +397,12 @@ class _FilterSheetState extends State<_FilterSheet> {
               builder: (_, _, _) => _activeSourceFilterCount > 0
                   ? TextButton(
                       onPressed: _clearActiveSource,
+                      style: TextButton.styleFrom(
+                        foregroundColor: colors.primary,
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                        minimumSize: const Size(0, 44),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
                       child: Text(
                         'Reset',
                         style: context.komaText.label.copyWith(
@@ -461,8 +467,8 @@ class _FilterSheetState extends State<_FilterSheet> {
                         children: [
                           SourceLogo(
                             sourceId: source.id,
-                            size: 28,
-                            borderRadius: 8,
+                            size: 32,
+                            borderRadius: 9,
                           ),
                           const SizedBox(width: 10),
                           Expanded(
@@ -470,10 +476,7 @@ class _FilterSheetState extends State<_FilterSheet> {
                               source.name,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: context.komaText.body.copyWith(
-                                fontWeight: FontWeight.w700,
-                                color: colors.textPrimary,
-                              ),
+                              style: context.komaText.bodyStrong,
                             ),
                           ),
                           ValueListenableBuilder<int>(
@@ -482,12 +485,23 @@ class _FilterSheetState extends State<_FilterSheet> {
                               final count = _activeSourceFilterCount;
                               if (count <= 0) return const SizedBox.shrink();
                               return Padding(
-                                padding: const EdgeInsets.only(right: 6),
-                                child: Text(
-                                  '$count active',
-                                  style: context.komaText.meta.copyWith(
-                                    color: colors.primary,
-                                    fontWeight: FontWeight.w700,
+                                padding: const EdgeInsets.only(right: 8),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 3,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color:
+                                        colors.primary.withValues(alpha: 0.14),
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                  child: Text(
+                                    '$count active',
+                                    style: context.komaText.meta.copyWith(
+                                      color: colors.primary,
+                                      fontWeight: FontWeight.w700,
+                                    ),
                                   ),
                                 ),
                               );
@@ -499,7 +513,7 @@ class _FilterSheetState extends State<_FilterSheet> {
                               children: [
                                 Text(
                                   'Change',
-                                  style: context.komaText.meta.copyWith(
+                                  style: context.komaText.label.copyWith(
                                     color: colors.textMuted,
                                     fontWeight: FontWeight.w600,
                                   ),

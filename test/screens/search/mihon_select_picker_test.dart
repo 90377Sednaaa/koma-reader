@@ -12,6 +12,7 @@ import 'package:koma/services/mihon/mihon_extension_model.dart';
 import 'package:koma/services/mihon/mihon_extension_service.dart';
 import 'package:koma/services/mihon/mihon_source_adapter.dart';
 import 'package:koma/theme/app_theme.dart';
+import 'package:koma/theme/koma_typography.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -196,6 +197,74 @@ void main() {
     final filterCalls = calls.where((call) => call.method == 'getFilters').toList();
     expect(filterCalls, hasLength(1));
     expect((filterCalls.single.arguments as Map)['sourceId'], '1');
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'select triggers right-align flush and inline picker aligns with card content using KomaText roles',
+      (tester) async {
+    tester.view.physicalSize = const Size(400, 840);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final orderBy = MihonFilterSelect(
+      'Order By',
+      values: const ['Relevance', 'Latest', 'Popular'],
+      state: 0,
+    );
+    final genres = MihonFilterSelect(
+      'Genres',
+      values: [
+        'All',
+        for (var i = 1; i <= 40; i++) 'Genre $i ($i)',
+      ],
+      state: 0,
+    );
+
+    await pumpFilterList(tester, [orderBy, genres]);
+
+    final orderLabelRect = tester.getRect(find.text('Order By'));
+    final genresLabelRect = tester.getRect(find.text('Genres'));
+    expect(orderLabelRect.left, closeTo(genresLabelRect.left, 0.5));
+
+    // Both the small DropdownButton trigger and large searchable trigger must
+    // sit flush-right inside their cards (NOT stranded at the 50% midpoint).
+    final dropdownTriggerRect =
+        tester.getRect(find.byType(DropdownButton<int>));
+    final pickerTriggerRect =
+        tester.getRect(find.byKey(const ValueKey('mihon-select-row-Genres')));
+    expect(
+      pickerTriggerRect.right,
+      greaterThan(330),
+      reason: 'Large select trigger must right-align near the card right edge',
+    );
+    expect(
+      (dropdownTriggerRect.right - pickerTriggerRect.right).abs(),
+      lessThanOrEqualTo(12.0),
+      reason: 'Small and large select triggers should align cleanly on the right',
+    );
+
+    // Filter labels must carry KomaText typography (Poppins + primary ink).
+    final orderText = tester.widget<Text>(find.text('Order By'));
+    expect(orderText.style?.fontFamily, kKomaFontFamily);
+    expect(orderText.style?.fontSize, KomaText.sizeBody);
+
+    // Expand inline picker: search field must align flush with "Genres" label
+    // (no leftover 20px modal double-indent).
+    await tester.tap(find.byKey(const ValueKey('mihon-select-row-Genres')));
+    await tester.pumpAndSettle();
+
+    final searchRect = tester.getRect(find.byType(TextField));
+    expect(
+      searchRect.left,
+      closeTo(genresLabelRect.left, 1.0),
+      reason: 'Inline picker search field must align flush with card content',
+    );
+    expect(
+      searchRect.right,
+      closeTo(pickerTriggerRect.right, 1.0),
+      reason: 'Inline picker search field must span full card content width',
+    );
     expect(tester.takeException(), isNull);
   });
 }
