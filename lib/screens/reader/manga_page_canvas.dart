@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart';
 import 'package:material_ui/material_ui.dart';
@@ -146,9 +147,12 @@ class _MangaPageCanvasState extends State<MangaPageCanvas>
   double _devicePixelRatio = 1.0;
 
   // On-demand crisp high-res zoom upgrade (Mihon sharp-zoom equivalent):
-  // stays null at 1.0x so 11+ pages remain warm in ImageCache, upgrades
-  // once settled at >= 1.75x zoom, and evicts immediately upon zooming out.
+  // stays null at 1.0x so 11+ pages remain warm in ImageCache, pre-decodes
+  // off-widget once settled at >= 1.75x zoom so the swap never blinks, and
+  // evicts immediately upon zooming out.
   ImageProvider? _highResProvider;
+  ImageStream? _highResStream;
+  ImageStreamListener? _highResStreamListener;
   Timer? _highResZoomTimer;
 
   @override
@@ -168,7 +172,7 @@ class _MangaPageCanvasState extends State<MangaPageCanvas>
       _highResZoomTimer = null;
       return;
     }
-    if (_highResProvider != null) return;
+    if (_highResProvider != null || _highResStream != null) return;
     // Wait until pinch/fling settles so deep-zoom decode never contends with
     // active gesture frames.
     if (_pointers.length >= 2 ||
@@ -190,14 +194,46 @@ class _MangaPageCanvasState extends State<MangaPageCanvas>
       }
       final upgraded = buildReaderHighResZoomProvider(widget.imageProvider);
       if (upgraded != null && upgraded != _highResProvider) {
-        setState(() => _highResProvider = upgraded);
+        _preloadHighResZoomProvider(upgraded);
       }
     });
+  }
+
+  void _preloadHighResZoomProvider(ImageProvider upgraded) {
+    _detachHighResStream();
+    final stream = upgraded.resolve(createLocalImageConfiguration(context));
+    _highResStream = stream;
+    _highResStreamListener = ImageStreamListener(
+      (ImageInfo info, bool _) {
+        info.dispose();
+        if (!mounted || widget.controller.zoom < kReaderHighResZoomThreshold) {
+          _detachHighResStream();
+          unawaited(upgraded.evict().catchError((Object _) => false));
+          return;
+        }
+        if (_highResProvider != upgraded) {
+          setState(() => _highResProvider = upgraded);
+        }
+      },
+      onError: (_, _) {
+        _detachHighResStream();
+      },
+    );
+    stream.addListener(_highResStreamListener!);
+  }
+
+  void _detachHighResStream() {
+    if (_highResStream != null && _highResStreamListener != null) {
+      _highResStream!.removeListener(_highResStreamListener!);
+    }
+    _highResStream = null;
+    _highResStreamListener = null;
   }
 
   void _clearHighResZoomProvider({required bool rebuild}) {
     _highResZoomTimer?.cancel();
     _highResZoomTimer = null;
+    _detachHighResStream();
     final previous = _highResProvider;
     if (previous == null) return;
     _highResProvider = null;
@@ -811,7 +847,9 @@ class _MangaPageCanvasState extends State<MangaPageCanvas>
               return widget.loadingBuilder?.call(context, null) ??
                   const SizedBox.shrink();
             },
-            loadingBuilder: isLocal
+            loadingBuilder: (isLocal ||
+                    _highResProvider != null ||
+                    _resolvedImageSize != null)
                 ? null
                 : (context, child, loadingProgress) {
                     if (loadingProgress == null) return child;
@@ -948,6 +986,9 @@ class _MangaPageCanvasState extends State<MangaPageCanvas>
                 builder: (context, halfIndex, _) => buildContent(halfIndex),
               );
 
+        final isScrollingListenable =
+            Scrollable.maybeOf(context)?.position.isScrollingNotifier;
+
         return Listener(
           behavior: HitTestBehavior.opaque,
           onPointerDown: _onPointerDown,
@@ -961,19 +1002,24 @@ class _MangaPageCanvasState extends State<MangaPageCanvas>
               final transformed = _PhysicalPixelSnapBox(
                 devicePixelRatio: _devicePixelRatio,
                 enabled: isIdentity,
+                isScrollingListenable: isScrollingListenable,
                 child: Transform(
                   transform: matrix,
                   alignment: Alignment.topLeft,
                   child: child,
                 ),
               );
-              // Clip only when zoomed/panned or using an overflowing scale mode
-              // so idle 1.0x pages skip redundant clip passes and avoid
-              // fractional-pixel clip seams between adjacent PageView slots.
-              if (isIdentity && widget.scaleType == ReaderScaleType.fitScreen) {
-                return transformed;
-              }
-              return ClipRect(child: transformed);
+              // Keep ClipRect unconditionally in the tree and toggle its
+              // clipBehavior (`Clip.none` is a zero-cost pass-through) so
+              // starting or ending a double-tap zoom never changes widget-tree
+              // shape or remounts the Image subtree (preventing zoom blink).
+              return ClipRect(
+                clipBehavior:
+                    isIdentity && widget.scaleType == ReaderScaleType.fitScreen
+                        ? Clip.none
+                        : Clip.hardEdge,
+                child: transformed,
+              );
             },
             child: pageContent,
           ),
@@ -988,22 +1034,31 @@ class _MangaPageCanvasState extends State<MangaPageCanvas>
   }
 }
 
-/// Snaps horizontal paint offsets to exact integer physical pixels while a page
-/// is unzoomed (`1.0×`), matching Android `ViewPager.scrollTo(int x, int y)` so
-/// adjacent pages abut on exact pixel boundaries with zero subpixel grey seam.
+/// Snaps paint offsets to exact integer physical pixels only while a page is
+/// unzoomed (`1.0×`) AND the enclosing pager is at rest (`!isScrolling`).
+///
+/// Leaving snapping disabled during active drags and ballistic settles avoids
+/// 1-pixel stair-stepping judder during slow 90/120 Hz settle tails while
+/// keeping idle pages crisp on exact physical pixel boundaries.
 class _PhysicalPixelSnapBox extends SingleChildRenderObjectWidget {
   const _PhysicalPixelSnapBox({
     required this.devicePixelRatio,
     required this.enabled,
+    this.isScrollingListenable,
     required super.child,
   });
 
   final double devicePixelRatio;
   final bool enabled;
+  final ValueListenable<bool>? isScrollingListenable;
 
   @override
   _RenderPhysicalPixelSnapBox createRenderObject(BuildContext context) =>
-      _RenderPhysicalPixelSnapBox(devicePixelRatio, enabled);
+      _RenderPhysicalPixelSnapBox(
+        devicePixelRatio,
+        enabled,
+        isScrollingListenable,
+      );
 
   @override
   void updateRenderObject(
@@ -1012,15 +1067,21 @@ class _PhysicalPixelSnapBox extends SingleChildRenderObjectWidget {
   ) {
     renderObject
       ..devicePixelRatio = devicePixelRatio
-      ..enabled = enabled;
+      ..enabled = enabled
+      ..isScrollingListenable = isScrollingListenable;
   }
 }
 
 class _RenderPhysicalPixelSnapBox extends RenderProxyBox {
-  _RenderPhysicalPixelSnapBox(this._devicePixelRatio, this._enabled);
+  _RenderPhysicalPixelSnapBox(
+    this._devicePixelRatio,
+    this._enabled,
+    this._isScrollingListenable,
+  );
 
   double _devicePixelRatio;
   bool _enabled;
+  ValueListenable<bool>? _isScrollingListenable;
 
   set devicePixelRatio(double value) {
     if (_devicePixelRatio == value) return;
@@ -1034,9 +1095,36 @@ class _RenderPhysicalPixelSnapBox extends RenderProxyBox {
     markNeedsPaint();
   }
 
+  set isScrollingListenable(ValueListenable<bool>? value) {
+    if (_isScrollingListenable == value) return;
+    if (attached) {
+      _isScrollingListenable?.removeListener(_onScrollingChanged);
+    }
+    _isScrollingListenable = value;
+    if (attached) {
+      _isScrollingListenable?.addListener(_onScrollingChanged);
+    }
+    markNeedsPaint();
+  }
+
+  void _onScrollingChanged() => markNeedsPaint();
+
+  @override
+  void attach(PipelineOwner owner) {
+    super.attach(owner);
+    _isScrollingListenable?.addListener(_onScrollingChanged);
+  }
+
+  @override
+  void detach() {
+    _isScrollingListenable?.removeListener(_onScrollingChanged);
+    super.detach();
+  }
+
   @override
   void paint(PaintingContext context, Offset offset) {
-    if (!_enabled || _devicePixelRatio <= 0) {
+    final isScrolling = _isScrollingListenable?.value ?? false;
+    if (!_enabled || isScrolling || _devicePixelRatio <= 0) {
       super.paint(context, offset);
       return;
     }

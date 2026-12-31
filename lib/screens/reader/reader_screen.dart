@@ -4188,11 +4188,77 @@ class ReaderScreenState extends State<ReaderScreen>
     return completer.future;
   }
 
+  /// Returns true when [url] belongs to the immediate paged decode window
+  /// (`_pageIndex - 1 .. _pageIndex + 2`). Distant lookahead pages (`+3..+N`)
+  /// warm the disk cache only so opening a chapter or flipping rapidly never
+  /// floods Flutter's shared `ImageCache` with 10+ concurrent GPU uploads.
+  bool _isImmediatePagedDecodeUrl(String url) {
+    if (_mode == ReaderMode.vertical) return true;
+    final len = _pages.length;
+    if (len == 0) return false;
+    final start = (_pageIndex - 1).clamp(0, len - 1);
+    final end = (_pageIndex + 2).clamp(0, len - 1);
+    for (var i = start; i <= end; i++) {
+      if (_chunksOf(i).contains(url)) return true;
+    }
+    return false;
+  }
+
+  /// Downloads [url] into the native or disk cache without decoding an RGBA
+  /// bitmap into Flutter's shared `ImageCache`.
+  Future<bool> _warmUrlToDiskOnly(
+    String url, {
+    required int targetChapter,
+  }) async {
+    if (!mounted || url.isEmpty) return false;
+    if (url.startsWith('file://')) return true;
+    final manager = _pageManager;
+    if (manager is DownloadAwareCacheManager &&
+        manager.localFileForUrl(url) != null) {
+      return true;
+    }
+    final nativeId = _nativeMihonSourceId;
+    if (canUseNativeMihonImageFetch(nativeId, url)) {
+      try {
+        await MihonExtensionService.instance.fetchImageToFile(
+          sourceId: nativeId!,
+          url: url,
+          pool: 'reader',
+          tag: _fetchTagForChapter(targetChapter),
+        );
+        return true;
+      } catch (_) {
+        return false;
+      }
+    }
+    if (manager != null) {
+      try {
+        await manager.downloadFile(url, authHeaders: _source.imageHeaders);
+        return true;
+      } catch (_) {
+        return false;
+      }
+    }
+    return false;
+  }
+
   Future<void> _precacheSingleUrl(String url) async {
     if (!mounted || url.isEmpty) return;
     _prefetchedImageUrls.add(url);
     final decodeWidth = readerDecodeWidth(context, scaleType: _scaleType);
     final targetChapter = _chapterIndex;
+    final eagerDecode = _isImmediatePagedDecodeUrl(url);
+    if (!eagerDecode) {
+      final warmed = await _warmUrlToDiskOnly(
+        url,
+        targetChapter: targetChapter,
+      );
+      if (!warmed) {
+        _prefetchedImageUrls.remove(url);
+        _prefetchQueue.unmarkStarted(url);
+      }
+      return;
+    }
     // Allow 2 OkHttp HTTP/2 downloads to warm NativeImageCache concurrently
     // (Mihon `HttpPageLoader`), then serialize CPU decode + GPU texture upload
     // 1-at-a-time through `_runSerializedBackgroundDecode`.
@@ -4249,10 +4315,10 @@ class ReaderScreenState extends State<ReaderScreen>
   /// prefetches and neighbour warm-ups all send identical CDN headers.
   ///
   /// The set-guard runs BEFORE any await so repeated notifications cannot
-  /// start duplicate work. Images decode serially (1 at a time) through
-  /// [_runSerializedBackgroundDecode] and yield to both active swipes and
-  /// active visible-page loads so neighbor-chapter warmups never compete with
-  /// the page currently being read.
+  /// start duplicate work. In paged mode, only the immediate landing page
+  /// (`toWarm.first`) is eagerly decoded into `ImageCache`; remaining neighbor
+  /// pages warm disk cache only so opening a chapter never triggers a multi-
+  /// page GPU texture-upload burst.
   Future<void> _precacheWithHeaders(
     List<String> urls, {
     int? chapterIndex,
@@ -4267,8 +4333,20 @@ class ReaderScreenState extends State<ReaderScreen>
     }
     if (toWarm.isEmpty) return;
     final targetChapter = chapterIndex ?? _chapterIndex;
-    for (final url in toWarm) {
+    for (var i = 0; i < toWarm.length; i++) {
+      final url = toWarm[i];
       if (!mounted) return;
+      if (_mode != ReaderMode.vertical && i > 0) {
+        final warmed = await _warmUrlToDiskOnly(
+          url,
+          targetChapter: targetChapter,
+        );
+        if (!warmed) {
+          _prefetchedImageUrls.remove(url);
+          _prefetchQueue.unmarkStarted(url);
+        }
+        continue;
+      }
       var failed = false;
       await _runSerializedBackgroundDecode(
         () async {

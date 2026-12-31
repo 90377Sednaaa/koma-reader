@@ -2,15 +2,17 @@ import 'package:flutter/animation.dart';
 
 /// Page-turn snap physics & easing preset for paged reader modes.
 ///
-/// Each preset uses a distinct pure ease-out polynomial curve with zero
-/// overshoot, zero mid-flight braking, and zero landing jerk (`f''(1) = 0`):
-/// - [smooth]: Exact Mihon / AndroidX `ViewPager` quintic `(t - 1)^5 + 1`
-///   glide (`120–600 ms` velocity-scaled, `220 ms` tap turns).
-/// - [balanced]: Fluid quartic ease-out `1 - (1 - t)^4` (`100–380 ms`
-///   velocity-scaled, `175 ms` tap turns) sitting cleanly between Mihon's
-///   long feathering tail and rapid-flip snapping.
-/// - [snappy]: Rapid-flip cubic ease-out `1 - (1 - t)^3` (`75–210 ms`
-///   velocity-scaled, `115 ms` tap turns) for brisk, immediate page turns.
+/// Uses a hybrid motion model:
+/// - **Finger swipes** run a velocity-continuous, critically-damped
+///   `PageSnapSpringSimulation` (`ratio >= 1.0`, zero bounce/overshoot) so the
+///   page always leaves your thumb at its exact 1:1 release velocity without
+///   any lift-off lurch, differentiated by spring stiffness:
+///   - [smooth]: `stiffness = 240`, `ratio = 1.00` (velvety, unhurried glide).
+///   - [balanced]: `stiffness = 380`, `ratio = 1.00` (fluid, responsive glide).
+///   - [snappy]: `stiffness = 650`, `ratio = 1.00` (crisp, tight lock-in).
+/// - **Tap-zone & volume-key turns** (zero initial finger velocity) use pure
+///   polynomial ease-out curves (`quintic` 220 ms / `quartic` 175 ms /
+///   `cubic` 115 ms).
 enum ReaderPageTurnFeel {
   smooth,
   balanced,
@@ -31,7 +33,19 @@ enum ReaderPageTurnFeel {
           'Crisp, rapid-flip cubic page snap with short deceleration',
       };
 
-  /// Polynomial ease-out exponent used by `ViewPagerQuinticSimulation`:
+  /// Base spring stiffness (`mass = 1.0`) for finger-swipe page snaps.
+  double get springStiffness => switch (this) {
+        ReaderPageTurnFeel.smooth => 240.0,
+        ReaderPageTurnFeel.balanced => 380.0,
+        ReaderPageTurnFeel.snappy => 650.0,
+      };
+
+  /// Critically-damped (`1.0`) damping ratio for finger-swipe page snaps,
+  /// giving the fastest zero-overshoot settle without an overdamped tail.
+  double get springDampingRatio => 1.0;
+
+  /// Polynomial ease-out exponent used by tap/volume turns and
+  /// `ViewPagerQuinticSimulation`:
   /// - [smooth]: `5` (exact Mihon / AndroidX `ViewPager` quintic `(t - 1)^5 + 1`)
   /// - [balanced]: `4` (fluid quartic ease-out `1 - (1 - t)^4`)
   /// - [snappy]: `3` (crisp cubic ease-out `1 - (1 - t)^3`)

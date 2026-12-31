@@ -67,8 +67,8 @@ void main() {
       );
       expect(smoothFastFlick, closeTo(0.120, 1e-6));
 
-      // Smooth uses Mihon's quintic (exponent 5) while Snappy uses a crisp
-      // cubic (exponent 3) with a distinctly shorter settle window.
+      // Smooth uses a softer critically-damped spring while Snappy uses a
+      // stiffer spring that settles noticeably faster at the same release speed.
       final metrics = FixedScrollMetrics(
         minScrollExtent: 0.0,
         maxScrollExtent: 1200.0,
@@ -79,15 +79,15 @@ void main() {
       );
       final smoothSim = const FastPageScrollPhysics(
         feel: ReaderPageTurnFeel.smooth,
-      ).createBallisticSimulation(metrics, 0.0)! as ViewPagerQuinticSimulation;
-      expect(smoothSim.exponent, 5);
-      expect(smoothSim.durationSeconds, greaterThanOrEqualTo(0.180));
+      ).createBallisticSimulation(metrics, 0.0)! as PageSnapSpringSimulation;
+      expect(smoothSim.spring.stiffness, ReaderPageTurnFeel.smooth.springStiffness);
+      expect(smoothSim.end, closeTo(0.0, 1e-6));
 
       final snappySim = const FastPageScrollPhysics(
         feel: ReaderPageTurnFeel.snappy,
-      ).createBallisticSimulation(metrics, 0.0)! as ViewPagerQuinticSimulation;
-      expect(snappySim.exponent, 3);
-      expect(smoothSim.durationSeconds, greaterThan(snappySim.durationSeconds + 0.08));
+      ).createBallisticSimulation(metrics, 0.0)! as PageSnapSpringSimulation;
+      expect(snappySim.spring.stiffness, ReaderPageTurnFeel.snappy.springStiffness);
+      expect(snappySim.x(0.10), lessThan(smoothSim.x(0.10)));
     });
 
     testWidgets(

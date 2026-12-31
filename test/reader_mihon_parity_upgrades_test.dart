@@ -1,6 +1,8 @@
 import 'dart:convert';
+import 'dart:ui' as ui;
 
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -40,6 +42,25 @@ class _TrackingBookmarkStore extends BookmarkStore {
 
   @override
   Future<void> deleteBookmark(String key) async {}
+}
+
+class _TestPngImageProvider extends ImageProvider<_TestPngImageProvider> {
+  const _TestPngImageProvider();
+
+  @override
+  Future<_TestPngImageProvider> obtainKey(ImageConfiguration configuration) =>
+      SynchronousFuture<_TestPngImageProvider>(this);
+
+  @override
+  ImageStreamCompleter loadImage(
+    _TestPngImageProvider key,
+    ImageDecoderCallback decode,
+  ) {
+    return MultiFrameImageStreamCompleter(
+      codec: ui.ImmutableBuffer.fromUint8List(_png1x1).then(decode),
+      scale: 1.0,
+    );
+  }
 }
 
 class _MultiPageSource extends ChapterSource {
@@ -207,15 +228,16 @@ void main() {
       expect(buildReaderHighResZoomProvider(MemoryImage(_png1x1)), isNull);
     });
 
-    testWidgets('MangaPageCanvas upgrades Image provider when settled >= 1.75x and reverts at 1.0x',
+    testWidgets('MangaPageCanvas upgrades Image provider when settled >= 1.75x and reverts at 1.0x without blink',
         (tester) async {
       final ctrl = MangaPageController();
       addTearDown(ctrl.dispose);
       final bounded = ResizeImage.resizeIfNeeded(
         1620,
         null,
-        const CachedNetworkImageProvider('https://example.com/zoom_page.jpg'),
+        const _TestPngImageProvider(),
       );
+      var loadingBuilderCalls = 0;
 
       await tester.pumpWidget(
         MaterialApp(
@@ -223,31 +245,45 @@ void main() {
             body: MangaPageCanvas(
               imageProvider: bounded,
               controller: ctrl,
+              loadingBuilder: (_, _) {
+                loadingBuilderCalls++;
+                return const SizedBox.shrink();
+              },
             ),
           ),
         ),
       );
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 40)));
       await tester.pump();
 
       Image currentImage() => tester.widget<Image>(find.byType(Image).first);
       expect((currentImage().image as ResizeImage).width, 1620);
+      final callsBeforeZoom = loadingBuilderCalls;
 
-      // Zoom past threshold and allow 180ms settle timer to fire.
+      // Zoom past threshold and allow 180ms settle timer + off-widget decode to complete.
       ctrl.setTransform(
         zoom: 2.2,
         offset: Offset.zero,
         viewportSize: const Size(400, 800),
       );
       await tester.pump(const Duration(milliseconds: 220));
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 40)));
+      await tester.pump();
       expect(
         (currentImage().image as ResizeImage).width,
         kReaderHighResZoomMaxWidth,
       );
+      expect(
+        loadingBuilderCalls,
+        callsBeforeZoom,
+        reason: 'High-res upgrade must pre-decode off-widget without flashing loadingBuilder',
+      );
 
-      // Zoom back to 1.0x -> immediately reverts to bounded provider.
+      // Zoom back to 1.0x -> immediately reverts to bounded provider without blink.
       ctrl.reset();
       await tester.pump();
       expect((currentImage().image as ResizeImage).width, 1620);
+      expect(loadingBuilderCalls, callsBeforeZoom);
     });
   });
 

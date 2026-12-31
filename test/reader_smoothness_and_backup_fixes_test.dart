@@ -145,8 +145,8 @@ void main() {
         ),
         1600.0,
       );
-      expect(launch, isA<ViewPagerQuinticSimulation>());
-      expect((launch! as ViewPagerQuinticSimulation).end, closeTo(4000.0, 1e-6));
+      expect(launch, isA<PageSnapSpringSimulation>());
+      expect((launch! as PageSnapSpringSimulation).end, closeTo(4000.0, 1e-6));
       expect(consumed, isTrue,
           reason: 'One-shot gesture velocity must be consumed on launch even '
               'when framework velocity already exceeds 400 px/s');
@@ -274,7 +274,7 @@ void main() {
         dragPointerTravelProvider: () => 55.0,
       );
       final sim = physics.createBallisticSimulation(metrics, 1400.0)!
-          as ViewPagerQuinticSimulation;
+          as PageSnapSpringSimulation;
       expect(sim.end, closeTo(1200.0, 1e-6)); // page 3, not swallowed on page 2
 
       // Symmetric backward chained flick from page 2.05 (settling onto 2) -> page 1
@@ -287,7 +287,7 @@ void main() {
         devicePixelRatio: 3.0,
       );
       final backSim = physics.createBallisticSimulation(backMetrics, -1400.0)!
-          as ViewPagerQuinticSimulation;
+          as PageSnapSpringSimulation;
       expect(backSim.end, closeTo(400.0, 1e-6)); // page 1
     });
   });

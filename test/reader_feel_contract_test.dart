@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
@@ -7,6 +9,8 @@ import 'package:koma/models/bookmark.dart';
 import 'package:koma/models/chapter.dart';
 import 'package:koma/models/reader_page_turn_feel.dart';
 import 'package:koma/providers/bookmark_provider.dart';
+import 'package:koma/screens/reader/manga_page_canvas.dart';
+import 'package:koma/screens/reader/manga_page_controller.dart';
 import 'package:koma/screens/reader/manga_paged_viewer.dart';
 import 'package:koma/screens/reader/reader_screen.dart';
 import 'package:koma/services/bookmark_store.dart';
@@ -23,8 +27,8 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   group('Feel contract: tuned constants', () {
-    test('fling commit gate stays at ViewPager values', () {
-      expect(FastPageScrollPhysics.minFlingCommitVelocity, 400.0);
+    test('fling commit gate uses responsive 180 dp/s threshold and 25 dp travel', () {
+      expect(FastPageScrollPhysics.minFlingCommitVelocity, 180.0);
       expect(FastPageScrollPhysics.minFlingCommitDistance, 25.0);
     });
 
@@ -248,8 +252,10 @@ void main() {
         }
       }
 
-      // Verify FastPageScrollPhysics produces exact undistorted Mihon quintic
-      // `(t - 1)^5 + 1` on Smooth (not flattened to slope 2.75).
+      // Verify FastPageScrollPhysics launches a velocity-continuous,
+      // critically-damped PageSnapSpringSimulation with exact 1:1 release
+      // velocity and zero overshoot across all speeds (including near-edge
+      // high-velocity flicks).
       final metrics = FixedScrollMetrics(
         minScrollExtent: 0.0,
         maxScrollExtent: 1200.0,
@@ -258,20 +264,50 @@ void main() {
         axisDirection: AxisDirection.right,
         devicePixelRatio: 3.0,
       );
-      final smoothSim = const FastPageScrollPhysics(
-        feel: ReaderPageTurnFeel.smooth,
-      ).createBallisticSimulation(metrics, 1800.0)!
-          as ViewPagerQuinticSimulation;
-      expect(smoothSim.end, closeTo(400.0, 1e-6));
-      // At u = 0.25 of Mihon quintic: 1 - 0.75^5 = 0.7626953125
-      final atQuarter = smoothSim.x(smoothSim.durationSeconds * 0.25);
-      expect((atQuarter - 60.0) / 340.0, closeTo(1.0 - 0.2373046875, 1e-6));
-      // At u = 0.50 of Mihon quintic: 1 - 0.5^5 = 0.96875
-      final atHalf = smoothSim.x(smoothSim.durationSeconds * 0.50);
-      expect((atHalf - 60.0) / 340.0, closeTo(1.0 - 0.03125, 1e-6));
+      for (final feel in ReaderPageTurnFeel.values) {
+        for (final v in <double>[250.0, 1000.0, 1800.0, 4500.0]) {
+          final sim = FastPageScrollPhysics(
+            feel: feel,
+          ).createBallisticSimulation(metrics, v)! as PageSnapSpringSimulation;
+          expect(sim.end, closeTo(400.0, 1e-6));
+          expect(sim.dx(0.0), closeTo(v, 1e-3),
+              reason: '$feel must preserve exact 1:1 release velocity at v=$v');
+          var prev = sim.x(0.0);
+          for (var i = 1; i <= 40; i++) {
+            final t = 0.02 * i;
+            final pos = sim.x(t);
+            expect(pos, greaterThanOrEqualTo(prev - 1e-6),
+                reason: '$feel v=$v must advance monotonically');
+            expect(pos, lessThanOrEqualTo(400.0 + 1e-6),
+                reason: '$feel v=$v must never overshoot target');
+            prev = pos;
+          }
+          expect(sim.isDone(1.0), isTrue);
+          expect(sim.x(1.0), closeTo(400.0, 1e-6));
+        }
+      }
 
-      // Verify opposing-velocity snap-back returns crisply (~120-165ms) instead
-      // of crawling for 600ms after a sub-threshold forward drag.
+      // Near-edge high-velocity flick (only 60 dp left at 3500 dp/s) must still
+      // never overshoot past the target page.
+      final nearEdgeMetrics = FixedScrollMetrics(
+        minScrollExtent: 0.0,
+        maxScrollExtent: 1200.0,
+        pixels: 340.0,
+        viewportDimension: 400.0,
+        axisDirection: AxisDirection.right,
+        devicePixelRatio: 3.0,
+      );
+      final nearEdgeSim = const FastPageScrollPhysics(
+        feel: ReaderPageTurnFeel.smooth,
+      ).createBallisticSimulation(nearEdgeMetrics, 3500.0)!
+          as PageSnapSpringSimulation;
+      expect(nearEdgeSim.end, closeTo(400.0, 1e-6));
+      for (var i = 0; i <= 40; i++) {
+        expect(nearEdgeSim.x(0.005 * i), lessThanOrEqualTo(400.0 + 1e-6));
+      }
+
+      // Verify sub-threshold snap-back returns cleanly to 0.0 without
+      // overshooting past 0.0 or stalling.
       final snapBackPhysics = FastPageScrollPhysics(
         feel: ReaderPageTurnFeel.smooth,
         dragStartPageProvider: () => 0,
@@ -288,11 +324,14 @@ void main() {
       );
       final snapBack = snapBackPhysics.createBallisticSimulation(
         snapBackMetrics,
-        350.0, // below 400dp/s forward -> snaps BACK to 0.0
-      )! as ViewPagerQuinticSimulation;
+        120.0, // below 180dp/s forward -> snaps BACK to 0.0
+      )! as PageSnapSpringSimulation;
       expect(snapBack.end, closeTo(0.0, 1e-6));
-      expect(snapBack.durationSeconds, lessThan(0.200),
-          reason: 'Opposing-velocity snap-back must return crisply, never crawl for 600ms');
+      expect(snapBack.dx(0.0), closeTo(120.0, 1e-3));
+      for (var i = 0; i <= 40; i++) {
+        expect(snapBack.x(0.02 * i), greaterThanOrEqualTo(0.0 - 1e-6));
+      }
+      expect(snapBack.isDone(0.60), isTrue);
     });
   });
 
@@ -454,6 +493,76 @@ void main() {
       expect(smoothPos, lessThan(balancedPos));
       expect(balancedPos, lessThan(snappyPos));
     });
+
+    testWidgets(
+      'double-tap zoom preserves Image element identity without ClipRect remount blink',
+      (tester) async {
+        // 1x1 valid transparent PNG.
+        final pngBytes = Uint8List.fromList(<int>[
+          0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+          0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+          0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+          0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
+          0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41,
+          0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
+          0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00,
+          0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE,
+          0x42, 0x60, 0x82,
+        ]);
+        final ctrl = MangaPageController();
+        addTearDown(ctrl.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 400,
+                height: 800,
+                child: MangaPageCanvas(
+                  imageProvider: MemoryImage(pngBytes),
+                  controller: ctrl,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        final beforeElement = tester.element(find.byType(Image));
+        final beforeClip = tester.widget<ClipRect>(find.byType(ClipRect).last);
+        expect(beforeClip.clipBehavior, Clip.none);
+
+        // Zoom in (simulating double-tap zoom to 2.2x).
+        ctrl.setTransform(
+          zoom: 2.2,
+          offset: const Offset(-100, -150),
+          viewportSize: const Size(400, 800),
+        );
+        await tester.pump();
+
+        final zoomedElement = tester.element(find.byType(Image));
+        final zoomedClip = tester.widget<ClipRect>(find.byType(ClipRect).last);
+        expect(zoomedClip.clipBehavior, Clip.hardEdge);
+        expect(
+          identical(beforeElement, zoomedElement),
+          isTrue,
+          reason: 'Zooming in must not remount Image (prevents double-tap blink)',
+        );
+
+        // Zoom back out to 1.0x.
+        ctrl.reset();
+        await tester.pump();
+
+        final afterElement = tester.element(find.byType(Image));
+        final afterClip = tester.widget<ClipRect>(find.byType(ClipRect).last);
+        expect(afterClip.clipBehavior, Clip.none);
+        expect(
+          identical(beforeElement, afterElement),
+          isTrue,
+          reason: 'Zooming back out must not remount Image',
+        );
+      },
+    );
   });
 
   group('Feel contract: no remount under a finger', () {

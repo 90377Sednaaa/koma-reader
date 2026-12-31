@@ -145,46 +145,46 @@ void main() {
             devicePixelRatio: 3.0,
           );
 
-      // Started on page 1 (400px), dragged forward 55% (620px) -> snaps BACK to page 1
+      // Started on page 1 (400px), dragged forward 45% (580px) -> snaps BACK to page 1
       final forwardPhysics = FastPageScrollPhysics(
         parent: const ClampingScrollPhysics(),
         dragStartPageProvider: () => 1,
         dragStartPixelsProvider: () => 400.0,
       );
-      final snapBack55 = forwardPhysics.createBallisticSimulation(
+      final snapBack45 = forwardPhysics.createBallisticSimulation(
+        metricsAt(580.0),
+        0.0,
+      )! as PageSnapSpringSimulation;
+      expect(snapBack45.end, closeTo(400.0, 1e-6));
+
+      // Dragged forward 55% (620px, past 50% midpoint) -> commits to page 2 (800px)
+      final commit55 = forwardPhysics.createBallisticSimulation(
         metricsAt(620.0),
         0.0,
-      )! as ViewPagerQuinticSimulation;
-      expect(snapBack55.end, closeTo(400.0, 1e-6));
+      )! as PageSnapSpringSimulation;
+      expect(commit55.end, closeTo(800.0, 1e-6));
 
-      // Dragged forward 62% (648px) -> commits to page 2 (800px)
-      final commit62 = forwardPhysics.createBallisticSimulation(
-        metricsAt(648.0),
-        0.0,
-      )! as ViewPagerQuinticSimulation;
-      expect(commit62.end, closeTo(800.0, 1e-6));
-
-      // Started on page 2 (800px), dragged backward 55% (580px, page 1.45) -> snaps BACK to page 2
+      // Started on page 2 (800px), dragged backward 45% (620px, page 1.55) -> snaps BACK to page 2
       final backwardPhysics = FastPageScrollPhysics(
         parent: const ClampingScrollPhysics(),
         dragStartPageProvider: () => 2,
         dragStartPixelsProvider: () => 800.0,
       );
-      final backSnap55 = backwardPhysics.createBallisticSimulation(
+      final backSnap45 = backwardPhysics.createBallisticSimulation(
+        metricsAt(620.0),
+        0.0,
+      )! as PageSnapSpringSimulation;
+      expect(backSnap45.end, closeTo(800.0, 1e-6));
+
+      // Dragged backward 55% (580px, page 1.45) -> commits to page 1 (400px)
+      final backCommit55 = backwardPhysics.createBallisticSimulation(
         metricsAt(580.0),
         0.0,
-      )! as ViewPagerQuinticSimulation;
-      expect(backSnap55.end, closeTo(800.0, 1e-6));
-
-      // Dragged backward 62% (552px, page 1.38) -> commits to page 1 (400px)
-      final backCommit62 = backwardPhysics.createBallisticSimulation(
-        metricsAt(552.0),
-        0.0,
-      )! as ViewPagerQuinticSimulation;
-      expect(backCommit62.end, closeTo(400.0, 1e-6));
+      )! as PageSnapSpringSimulation;
+      expect(backCommit55.end, closeTo(400.0, 1e-6));
     });
 
-    test('fling commit requires > 400 logical px/s AND > 25dp total travel (7dp past touch slop)', () {
+    test('fling commit requires > 180 logical px/s AND > 25dp total travel (7dp past touch slop)', () {
       FixedScrollMetrics metricsAt(double pixels) => FixedScrollMetrics(
             minScrollExtent: 0.0,
             maxScrollExtent: 1200.0,
@@ -200,25 +200,25 @@ void main() {
         dragStartPixelsProvider: () => 400.0,
       );
 
-      // 350 dp/s is below Mihon's 400 dp/s threshold -> snaps back
+      // 140 dp/s is below the 180 dp/s threshold -> snaps back
       final lazyFlick = physics.createBallisticSimulation(
         metricsAt(440.0),
-        350.0,
-      )! as ViewPagerQuinticSimulation;
+        140.0,
+      )! as PageSnapSpringSimulation;
       expect(lazyFlick.end, closeTo(400.0, 1e-6));
 
-      // 500 dp/s with only 4dp scroll delta (< 7dp past slop) -> snaps back
+      // 240 dp/s with only 4dp scroll delta (< 7dp past slop) -> snaps back
       final microNudge = physics.createBallisticSimulation(
         metricsAt(404.0),
-        500.0,
-      )! as ViewPagerQuinticSimulation;
+        240.0,
+      )! as PageSnapSpringSimulation;
       expect(microNudge.end, closeTo(400.0, 1e-6));
 
-      // 500 dp/s (logical!) with 20dp scroll delta (> 7dp) -> commits forward even on 3x DPR
+      // Casual 240 dp/s (logical!) with 20dp scroll delta (> 7dp) -> commits forward effortlessly
       final genuineFlick = physics.createBallisticSimulation(
         metricsAt(420.0),
-        500.0,
-      )! as ViewPagerQuinticSimulation;
+        240.0,
+      )! as PageSnapSpringSimulation;
       expect(genuineFlick.end, closeTo(800.0, 1e-6));
 
       // Fast 1-2 frame flick: finger moved 60dp from PointerDown (> 25dp),
@@ -232,13 +232,13 @@ void main() {
       final fastForward = fastFlickPhysics.createBallisticSimulation(
         metricsAt(403.0),
         1200.0,
-      )! as ViewPagerQuinticSimulation;
+      )! as PageSnapSpringSimulation;
       expect(fastForward.end, closeTo(800.0, 1e-6));
 
       final fastBackward = fastFlickPhysics.createBallisticSimulation(
         metricsAt(397.0),
         -1200.0,
-      )! as ViewPagerQuinticSimulation;
+      )! as PageSnapSpringSimulation;
       expect(fastBackward.end, closeTo(0.0, 1e-6));
 
       // True micro-nudge (12dp total pointer travel < 25dp) still snaps back.
@@ -251,7 +251,7 @@ void main() {
       final tinyNudge = tinyNudgePhysics.createBallisticSimulation(
         metricsAt(403.0),
         500.0,
-      )! as ViewPagerQuinticSimulation;
+      )! as PageSnapSpringSimulation;
       expect(tinyNudge.end, closeTo(400.0, 1e-6));
     });
 
@@ -279,20 +279,20 @@ void main() {
       final rescued = physicsWith(1500.0).createBallisticSimulation(
         metricsAt(403.0),
         0.0,
-      )! as ViewPagerQuinticSimulation;
+      )! as PageSnapSpringSimulation;
       expect(rescued.end, closeTo(800.0, 1e-6));
 
       final rescuedBackward = physicsWith(-1500.0).createBallisticSimulation(
         metricsAt(397.0),
         0.0,
-      )! as ViewPagerQuinticSimulation;
+      )! as PageSnapSpringSimulation;
       expect(rescuedBackward.end, closeTo(0.0, 1e-6));
 
-      // A slow drag is not rescued: 250dp/s stays under the commit threshold.
-      final slowDrag = physicsWith(250.0).createBallisticSimulation(
+      // A slow drag is not rescued: 120dp/s stays under the 180dp/s commit threshold.
+      final slowDrag = physicsWith(120.0).createBallisticSimulation(
         metricsAt(403.0),
         0.0,
-      )! as ViewPagerQuinticSimulation;
+      )! as PageSnapSpringSimulation;
       expect(slowDrag.end, closeTo(400.0, 1e-6));
 
       // The 25dp distance gate still applies to the fallback.
@@ -303,7 +303,7 @@ void main() {
         dragPointerTravelProvider: () => 12.0,
         dragGestureVelocityProvider: () => 1500.0,
       ).createBallisticSimulation(metricsAt(403.0), 0.0)!
-          as ViewPagerQuinticSimulation;
+          as PageSnapSpringSimulation;
       expect(shortTwitch.end, closeTo(400.0, 1e-6));
 
       // A trustworthy framework velocity always wins over the fallback.
@@ -314,7 +314,7 @@ void main() {
         dragPointerTravelProvider: () => 60.0,
         dragGestureVelocityProvider: () => -1500.0,
       ).createBallisticSimulation(metricsAt(403.0), 1200.0)!
-          as ViewPagerQuinticSimulation;
+          as PageSnapSpringSimulation;
       expect(frameworkWins.end, closeTo(800.0, 1e-6));
     });
   });

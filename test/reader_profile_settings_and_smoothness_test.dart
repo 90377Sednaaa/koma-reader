@@ -322,29 +322,31 @@ void main() {
         devicePixelRatio: 2.0,
       );
 
-      // Slow release (< 400 dp/s) before halfway snaps smoothly back to page 1 (400px).
+      // Slow release (< 180 dp/s) before halfway snaps smoothly back to page 1 (400px).
       final snapBack = physics.createBallisticSimulation(metrics, 80.0);
-      expect(snapBack, isA<ViewPagerQuinticSimulation>());
-      final backSim = snapBack! as ViewPagerQuinticSimulation;
+      expect(snapBack, isA<PageSnapSpringSimulation>());
+      final backSim = snapBack! as PageSnapSpringSimulation;
       expect(backSim.end, closeTo(400.0, 1e-6));
-      expect(backSim.x(backSim.durationSeconds), closeTo(400.0, 1e-6));
-      expect(backSim.isDone(backSim.durationSeconds), isTrue);
+      expect(backSim.dx(0.0), closeTo(80.0, 1e-3));
+      expect(backSim.isDone(0.8), isTrue);
+      expect(backSim.x(0.8), closeTo(400.0, 1e-6));
 
-      // Brisk flick (> 400 dp/s) commits forward to page 2 (800px) with zero overshoot.
+      // Brisk flick (> 180 dp/s) commits forward to page 2 (800px) with zero overshoot.
       final flickForward = physics.createBallisticSimulation(metrics, 2600.0);
-      expect(flickForward, isA<ViewPagerQuinticSimulation>());
-      final fwdSim = flickForward! as ViewPagerQuinticSimulation;
+      expect(flickForward, isA<PageSnapSpringSimulation>());
+      final fwdSim = flickForward! as PageSnapSpringSimulation;
       expect(fwdSim.end, closeTo(800.0, 1e-6));
+      expect(fwdSim.dx(0.0), closeTo(2600.0, 1e-3));
       for (var i = 0; i <= 20; i++) {
-        final t = fwdSim.durationSeconds * (i / 20.0);
+        final t = 0.03 * i;
         final pos = fwdSim.x(t);
         expect(pos, greaterThanOrEqualTo(460.0));
         expect(pos, lessThanOrEqualTo(800.0));
       }
-      // Faster flick settles faster than a slower flick.
+      // Faster flick progresses further at the same elapsed time.
       final fasterFlick = physics.createBallisticSimulation(metrics, 4500.0)!
-          as ViewPagerQuinticSimulation;
-      expect(fasterFlick.durationSeconds, lessThan(fwdSim.durationSeconds));
+          as PageSnapSpringSimulation;
+      expect(fasterFlick.x(0.08), greaterThan(fwdSim.x(0.08)));
     });
   });
 

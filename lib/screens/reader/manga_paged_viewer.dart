@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
+import 'package:flutter/physics.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../models/reader_page_turn_feel.dart';
@@ -113,14 +114,106 @@ class ViewPagerQuinticSimulation extends Simulation {
   bool isDone(double time) => time >= durationSeconds;
 }
 
-/// Mihon / Android `ViewPager`-matched [PageScrollPhysics] that replaces
-/// Flutter's default spring snap with Android `ViewPager`'s quintic ease-out
-/// (`(t - 1)^5 + 1`), velocity-scaled settle duration, and fling commit
-/// threshold.
+/// Velocity-continuous, critically-damped spring [Simulation] for paged finger
+/// swipes.
 ///
-/// Swipes glide immediately on release, never overshoot into neighboring pages,
-/// and terminate cleanly on the exact settle frame so `ScrollEndNotification`
-/// (which starts prefetching) fires without an asymptotic spring tail.
+/// Uses the finger's exact release velocity (`dx(0) == velocity`) at every
+/// speed — from `0 px/s` dead-stop releases to rapid flicks — eliminating the
+/// fixed-curve lift-off lurch while guaranteeing zero overshoot into adjacent
+/// pages.
+class PageSnapSpringSimulation extends Simulation {
+  PageSnapSpringSimulation({
+    required this.start,
+    required this.end,
+    required this.velocity,
+    required double baseStiffness,
+    required double dampingRatio,
+    Tolerance tolerance = defaultTolerance,
+  })  : assert(baseStiffness > 0),
+        assert(dampingRatio >= 1.0),
+        _effectiveSpring = _buildNonOvershootSpring(
+          distance: end - start,
+          velocity: velocity,
+          baseStiffness: baseStiffness,
+          dampingRatio: dampingRatio,
+        ),
+        super(tolerance: tolerance) {
+    _inner = SpringSimulation(
+      _effectiveSpring,
+      start,
+      end,
+      velocity,
+      tolerance: tolerance,
+    );
+  }
+
+  /// Practical landing tolerance (`1.0 dp`, `15.0 dp/s`) so
+  /// `ScrollEndNotification` fires crisply once the page is visually landed
+  /// rather than stalling on an invisible sub-pixel asymptotic tail.
+  static const Tolerance defaultTolerance = Tolerance(
+    distance: 1.0,
+    velocity: 15.0,
+  );
+
+  final double start;
+  final double end;
+  final double velocity;
+  final SpringDescription _effectiveSpring;
+  late final SpringSimulation _inner;
+
+  SpringDescription get spring => _effectiveSpring;
+
+  static SpringDescription _buildNonOvershootSpring({
+    required double distance,
+    required double velocity,
+    required double baseStiffness,
+    required double dampingRatio,
+  }) {
+    var stiffness = baseStiffness;
+    final dx = distance.abs();
+    // For a critically/overdamped spring (`dampingRatio >= 1.0`), `x(t)` never
+    // crosses `end` when `omega_0 >= |v| / |dx|` along the target vector.
+    if (dx > 1e-3 && velocity * distance > 0.0) {
+      final omegaMin = velocity.abs() / dx;
+      final minStiffness = omegaMin * omegaMin;
+      if (minStiffness > stiffness) {
+        stiffness = minStiffness;
+      }
+    }
+    return SpringDescription.withDampingRatio(
+      mass: 1.0,
+      stiffness: stiffness,
+      ratio: dampingRatio,
+    );
+  }
+
+  @override
+  double x(double time) {
+    if (time <= 0.0) return start;
+    if (_inner.isDone(time)) return end;
+    final value = _inner.x(time);
+    if (end >= start && value > end) return end;
+    if (end < start && value < end) return end;
+    return value;
+  }
+
+  @override
+  double dx(double time) {
+    if (time < 0.0 || _inner.isDone(time)) return 0.0;
+    return _inner.dx(time);
+  }
+
+  @override
+  bool isDone(double time) => _inner.isDone(time);
+}
+
+/// Hybrid [PageScrollPhysics] for paged manga reading:
+/// - **Finger swipes** launch a velocity-continuous, critically-damped
+///   [PageSnapSpringSimulation] tuned per [ReaderPageTurnFeel] preset, with a
+///   lightweight `180 dp/s` + 50% midpoint commit gate so casual one-handed
+///   flicks feel effortless without ever overshooting.
+/// - **Tap/volume turns** continue to use [ReaderPageTurnFeel.tapTurnCurve]
+///   (quintic / quartic / cubic ease-out).
 class FastPageScrollPhysics extends PageScrollPhysics {
   const FastPageScrollPhysics({
     super.parent,
@@ -132,10 +225,9 @@ class FastPageScrollPhysics extends PageScrollPhysics {
   });
 
   /// Minimum release velocity (logical px/s) to commit a page turn before
-  /// crossing the 60% drag threshold — exact match to AndroidX `ViewPager` /
-  /// Mihon `DirectionalViewPager`'s `MIN_FLING_VELOCITY = 400 dips/s`
-  /// (Flutter scroll velocities are already in logical px/s).
-  static const double minFlingCommitVelocity = 400.0;
+  /// crossing the 50% midpoint — low enough for effortless one-handed flicks
+  /// while still letting deliberate slow drags cancel cleanly.
+  static const double minFlingCommitVelocity = 180.0;
 
   /// Minimum finger travel (logical px) for a fling to commit a page turn —
   /// exact match to `DirectionalViewPager.MIN_DISTANCE_FOR_FLING = 25 dips`.
@@ -296,8 +388,8 @@ class FastPageScrollPhysics extends PageScrollPhysics {
   @override
   SpringDescription get spring => SpringDescription.withDampingRatio(
         mass: 1.0,
-        stiffness: 650.0,
-        ratio: 1.0,
+        stiffness: feel.springStiffness,
+        ratio: feel.springDampingRatio,
       );
 
   double _resolveCommitVelocity(ScrollMetrics position, double velocity) {
@@ -336,8 +428,6 @@ class FastPageScrollPhysics extends PageScrollPhysics {
   ) {
     final pageWidth = position.viewportDimension;
     final exactPage = position.pixels / pageWidth;
-    final currentPage = exactPage.floor();
-    final pageOffset = exactPage - currentPage;
     final anchorPage = dragStartPageProvider?.call();
     final dragStartPixels = dragStartPixelsProvider?.call();
     final pointerTravel = dragPointerTravelProvider?.call();
@@ -381,12 +471,9 @@ class FastPageScrollPhysics extends PageScrollPhysics {
         targetPage = exactPage.ceilToDouble();
         if ((targetPage - exactPage).abs() < 1e-3) targetPage += 1.0;
       }
-    } else if (anchorPage != null) {
-      // Exact Mihon / DirectionalViewPager 60% snap threshold:
-      // forward from anchor requires >= 0.60; backward requires < 0.40.
-      final truncator = currentPage >= anchorPage ? 0.4 : 0.6;
-      targetPage = (currentPage + (pageOffset + truncator).floor()).toDouble();
     } else {
+      // Standard 50% midpoint for slow/stationary releases so casual drags
+      // never fight the reader.
       targetPage = exactPage.roundToDouble();
     }
     return (targetPage * pageWidth)
@@ -416,32 +503,16 @@ class FastPageScrollPhysics extends PageScrollPhysics {
       return null;
     }
 
-    // Only apply release velocity to settle duration when it points along the
-    // snap vector. If a sub-threshold forward drag snaps BACK to the starting
-    // page (`commitVelocity * distance <= 0`), snap back crisply at the
-    // zero-velocity settle duration (~120-190ms) instead of crawling for 600ms.
-    final alignedVelocity =
-        (commitVelocity * distance > 0.0) ? commitVelocity : 0.0;
-
-    final durationSeconds = computeSettleDurationSeconds(
-      distancePixels: distance,
-      viewportDimension: pageWidth,
-      velocity: alignedVelocity,
-      feel: feel,
-    );
-    if (durationSeconds <= 0.0) return null;
-
-    // Pass `initialVelocity: null` so each preset runs its pure, undistorted
-    // ease-out polynomial (`(t - 1)^5 + 1` for Mihon Smooth, `1 - (1 - t)^4`
-    // for Balanced, `1 - (1 - t)^3` for Snappy) — exact parity with AndroidX
-    // `ViewPager`'s `Scroller(context, sInterpolator)` instead of flattening
-    // the curve slope below `n - 1`.
-    return ViewPagerQuinticSimulation(
+    // Launch a critically-damped spring from the exact release velocity so
+    // there is zero lift-off speed jump at any swipe speed and zero overshoot.
+    final clampedVelocity = commitVelocity.clamp(-6000.0, 6000.0);
+    return PageSnapSpringSimulation(
       start: position.pixels,
       end: target,
-      durationSeconds: durationSeconds,
-      exponent: feel.curveExponent,
-      tolerance: tolerance,
+      velocity: clampedVelocity,
+      baseStiffness: feel.springStiffness,
+      dampingRatio: feel.springDampingRatio,
+      tolerance: PageSnapSpringSimulation.defaultTolerance,
     );
   }
 }
