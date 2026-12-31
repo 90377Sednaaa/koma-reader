@@ -454,4 +454,37 @@ class NativeImageCacheTest {
         assertFalse(check('<'.code, 'h'.code, 't'.code, 'm'.code))
         assertFalse(check('{'.code, '"'.code, 'a'.code))
     }
+
+    @Test
+    fun peekCachedFileReturnsWarmEntryAndThrottlesMtimeTouches() {
+        val cache = NativeImageCache(cacheRoot = tempDir)
+        val url = "https://cdn.example.com/warm-peek.jpg"
+        assertEquals(null, cache.peekCachedFile(7L, "reader", url))
+
+        val target = cache.cacheFileFor(7L, "reader", url)
+        target.writeBytes(ByteArray(0))
+        assertEquals(null, cache.peekCachedFile(7L, "reader", url))
+
+        target.writeBytes(byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 1))
+        val recentMtime = System.currentTimeMillis() - 5_000L
+        target.setLastModified(recentMtime)
+        val roundedRecent = target.lastModified()
+
+        val hit1 = cache.peekCachedFile(7L, "reader", url)
+        assertEquals(target.absolutePath, hit1?.absolutePath)
+        assertEquals(
+            "Recent cache hit should not rewrite mtime within 60s throttle window",
+            roundedRecent,
+            target.lastModified(),
+        )
+
+        val staleMtime = System.currentTimeMillis() - 120_000L
+        target.setLastModified(staleMtime)
+        val hit2 = cache.peekCachedFile(7L, "reader", url)
+        assertEquals(target.absolutePath, hit2?.absolutePath)
+        assertTrue(
+            "Stale cache hit (>60s) should refresh mtime for LRU ordering",
+            target.lastModified() > staleMtime,
+        )
+    }
 }

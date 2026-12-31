@@ -382,13 +382,16 @@ class _ReaderPageImageState extends State<ReaderPageImage> {
         filterQuality: FilterQuality.medium,
         frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
           if (wasSynchronouslyLoaded || frame != null) {
-            final intrinsic = MihonNativeImageProvider.intrinsicSizeForUrl(url);
-            if (intrinsic != null) {
-              ReaderPageAspectRatioCache.record(
-                url,
-                width: intrinsic.width,
-                height: intrinsic.height,
-              );
+            if (splitTallStrips) {
+              final intrinsic =
+                  MihonNativeImageProvider.intrinsicSizeForUrl(url);
+              if (intrinsic != null) {
+                ReaderPageAspectRatioCache.record(
+                  url,
+                  width: intrinsic.width,
+                  height: intrinsic.height,
+                );
+              }
             }
             if (!_notifiedNativeSettle) {
               _notifiedNativeSettle = true;

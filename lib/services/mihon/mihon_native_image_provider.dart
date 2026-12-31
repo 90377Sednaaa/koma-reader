@@ -100,13 +100,40 @@ class MihonNativeImageProvider
     }
   }
 
-  static void _rememberResolvedPath(MihonNativeImageProvider key, String path) {
-    final k = '${key.sourceId}|${key.pool}|${key.url}';
+  /// Records a native disk cache [path] for ([sourceId], [pool], [url]) so
+  /// subsequent decodes (e.g. after disk-only prefetching) open the file
+  /// directly via [ui.ImmutableBuffer.fromFilePath] with zero MethodChannel IPC.
+  static void rememberResolvedPathForUrl(
+    String sourceId,
+    String url,
+    String path, {
+    String pool = 'reader',
+  }) {
+    if (sourceId.isEmpty || url.isEmpty || path.isEmpty) return;
+    final k = '$sourceId|$pool|$url';
     _resolvedPaths.remove(k);
     _resolvedPaths[k] = path;
     while (_resolvedPaths.length > _maxTrackedPaths) {
       _resolvedPaths.remove(_resolvedPaths.keys.first);
     }
+  }
+
+  /// Drops a single tracked disk path after a file-not-found or retry.
+  static void forgetResolvedPathForUrl(
+    String sourceId,
+    String url, {
+    String pool = 'reader',
+  }) {
+    _resolvedPaths.remove('$sourceId|$pool|$url');
+  }
+
+  static void _rememberResolvedPath(MihonNativeImageProvider key, String path) {
+    rememberResolvedPathForUrl(
+      key.sourceId,
+      key.url,
+      path,
+      pool: key.pool,
+    );
   }
 
   /// Drops tracked disk paths (all pools when [pool] is null, or a single pool
@@ -166,11 +193,25 @@ class MihonNativeImageProvider
   ) async {
     File? file;
     DownloadAwareCacheManager? localManager;
+    var fromDownloadStore = false;
+    var fromResolvedPathCache = false;
     if (key.generation == 0) {
       final manager = key.cacheManager ?? DownloadAwareCacheManager.instance;
       if (manager is DownloadAwareCacheManager) {
         localManager = manager;
         file = await manager.localFileForUrlAsync(key.url);
+        fromDownloadStore = file != null;
+      }
+      if (file == null) {
+        final cachedPath = resolvedFilePathForUrl(
+          key.sourceId,
+          key.url,
+          pool: key.pool,
+        );
+        if (cachedPath != null && cachedPath.isNotEmpty) {
+          file = File(cachedPath);
+          fromResolvedPathCache = true;
+        }
       }
     }
 
@@ -191,24 +232,28 @@ class MihonNativeImageProvider
       return File(path);
     }
 
-    final fromDownloadStore = file != null;
     file ??= await fetchFromNative();
 
     ui.ImmutableBuffer buffer;
     try {
       buffer = await ui.ImmutableBuffer.fromFilePath(file.path);
-    } on FileSystemException catch (_) {
+    } catch (_) {
       if (fromDownloadStore && localManager != null) {
         // The cached local path vanished from disk; drop the stale verified
         // entry and fall back to fetching from the native source.
         localManager.invalidateVerifiedPath(file.path);
       }
+      if (fromResolvedPathCache) {
+        forgetResolvedPathForUrl(key.sourceId, key.url, pool: key.pool);
+      }
       // Also handles the race where async NativeImageCache LRU trimming
       // evicted the returned file right before ImmutableBuffer opened it.
-      file = await fetchFromNative(forceRefresh: !fromDownloadStore);
+      file = await fetchFromNative(
+        forceRefresh: !fromDownloadStore && !fromResolvedPathCache,
+      );
       try {
         buffer = await ui.ImmutableBuffer.fromFilePath(file.path);
-      } on FileSystemException catch (e2) {
+      } catch (e2) {
         throw StateError(
           'Native image file does not exist: ${file.path} ($e2)',
         );
@@ -216,6 +261,9 @@ class MihonNativeImageProvider
     }
     if (buffer.length == 0) {
       buffer.dispose();
+      if (fromResolvedPathCache) {
+        forgetResolvedPathForUrl(key.sourceId, key.url, pool: key.pool);
+      }
       throw StateError('Native image file is empty: ${file.path}');
     }
     _rememberResolvedPath(key, file.path);

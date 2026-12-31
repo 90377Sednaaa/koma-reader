@@ -298,7 +298,7 @@ class ReaderPageAspectRatioCache {
   static void _schedulePersist() {
     _dirty = true;
     _saveTimer?.cancel();
-    _saveTimer = Timer(const Duration(milliseconds: 1200), () {
+    _saveTimer = Timer(const Duration(milliseconds: 5000), () {
       _saveTimer = null;
       if (!_dirty) return;
       _dirty = false;

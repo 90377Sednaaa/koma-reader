@@ -81,6 +81,21 @@ class NativeImageCache(
     }
 
     /**
+     * Fast-path disk cache lookup without building an OkHttp [Request] or
+     * resolving extension headers. Throttles `setLastModified` touches to once
+     * per minute so rapid page re-reads avoid flash metadata churn.
+     */
+    fun peekCachedFile(sourceId: Long?, pool: String, url: String): File? {
+        val target = cacheFileFor(sourceId, pool, url)
+        if (!target.exists() || target.length() <= 0L) return null
+        val now = System.currentTimeMillis()
+        if (now - target.lastModified() >= MTIME_TOUCH_INTERVAL_MS) {
+            target.setLastModified(now)
+        }
+        return target
+    }
+
+    /**
      * Fetches [url] via [client] + [request] into a disk file under [pool],
      * deduplicating concurrent callers and returning the cached file path.
      */
@@ -93,11 +108,10 @@ class NativeImageCache(
         forceRefresh: Boolean = false,
         tag: String? = null,
     ): File {
-        val target = cacheFileFor(sourceId, pool, url)
-        if (!forceRefresh && target.exists() && target.length() > 0L) {
-            target.setLastModified(System.currentTimeMillis())
-            return target
+        if (!forceRefresh) {
+            peekCachedFile(sourceId, pool, url)?.let { return it }
         }
+        val target = cacheFileFor(sourceId, pool, url)
 
         val dedupeKey = "${sourceId ?: 0L}|$pool|$url"
         val tagKey = tag ?: DEFAULT_TAG
@@ -402,6 +416,7 @@ class NativeImageCache(
 
     companion object {
         private const val DEFAULT_TAG = "__default__"
+        private const val MTIME_TOUCH_INTERVAL_MS = 60_000L
         internal val NO_STORE_CACHE_CONTROL: CacheControl =
             CacheControl.Builder().noStore().build()
 

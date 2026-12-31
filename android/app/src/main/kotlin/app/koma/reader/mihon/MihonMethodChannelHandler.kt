@@ -160,10 +160,16 @@ class MihonMethodChannelHandler(
         val safeReply = SafeReply(result, mainHandler, tag)
         val method = call.method
         val startedAt = android.os.SystemClock.elapsedRealtime()
+        val trackBreadcrumb =
+            method != "fetchImageToFile" && method != "cancelImageFetches"
         scope.launch {
             // Written off the Android Main thread so channel dispatch never
             // contends on MihonBreadcrumb.lock or starts its HandlerThread.
-            MihonBreadcrumb.mark("$method begin")
+            // Skip high-frequency image proxy calls so reader page loads do
+            // not churn flash storage on every page turn.
+            if (trackBreadcrumb) {
+                MihonBreadcrumb.mark("$method begin")
+            }
             try {
                 when (call.method) {
                     "listExtensions" -> {
@@ -686,7 +692,6 @@ class MihonMethodChannelHandler(
                     }
 
                     "fetchImageToFile" -> {
-                        invalidateCachesIfStale()
                         val sourceId = getSourceId(call)
                         val url = call.argument<String>("url")
                         val pageUrl = call.argument<String>("pageUrl") ?: ""
@@ -698,10 +703,25 @@ class MihonMethodChannelHandler(
                             safeReply.error("INVALID_ARGS", "url is required")
                             return@launch
                         }
+                        val trimmedUrl = url.trim()
+                        // Fast-path disk hit for already-absolute URLs: skip
+                        // source lookup, extension header/imageRequest building,
+                        // and cache-epoch checks whenever the file is already
+                        // warm in NativeImageCache.
+                        if (!forceRefresh &&
+                            (trimmedUrl.startsWith("http://") ||
+                                trimmedUrl.startsWith("https://"))
+                        ) {
+                            imageCache.peekCachedFile(sourceId, pool, trimmedUrl)
+                                ?.let { cached ->
+                                    safeReply.success(cached.absolutePath)
+                                    return@launch
+                                }
+                        }
+                        invalidateCachesIfStale()
                         NetworkHelper.INSTANCE.attachContext(context)
                         val httpSource = sourceId.takeIf { it > 0L }?.let { manager.getSource(it) as? HttpSource }
                         val client = httpSource?.client ?: NetworkHelper.INSTANCE.client
-                        val trimmedUrl = url.trim()
                         val resolvedUrl = when {
                             trimmedUrl.startsWith("//") -> "https:$trimmedUrl"
                             trimmedUrl.startsWith("/") && httpSource != null && httpSource.baseUrl.isNotBlank() ->
@@ -1225,9 +1245,11 @@ class MihonMethodChannelHandler(
                 )
                 safeReply.error("METHOD_ERROR", e.message ?: e.toString())
             } finally {
-                MihonBreadcrumb.mark(
-                    "$method end ${android.os.SystemClock.elapsedRealtime() - startedAt}ms"
-                )
+                if (trackBreadcrumb) {
+                    MihonBreadcrumb.mark(
+                        "$method end ${android.os.SystemClock.elapsedRealtime() - startedAt}ms"
+                    )
+                }
             }
         }
     }

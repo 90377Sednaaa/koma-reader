@@ -42,6 +42,7 @@ import '../../services/download_store.dart';
 import '../../services/koma_expressions.dart';
 import '../../services/koma_image_caches.dart';
 import '../../services/local_source.dart';
+import '../../services/metadata/manga_metadata_service.dart';
 import '../../services/reader_prefetch.dart';
 import '../../services/reader_prefs_store.dart';
 import '../../services/reading_history_store.dart';
@@ -635,6 +636,7 @@ class ReaderScreenState extends State<ReaderScreen>
   /// Every image url already handed to [precacheImage] - the set-guard that
   /// keeps repeated scroll notifications from starting duplicate work.
   final Set<String> _prefetchedImageUrls = {};
+  final Set<String> _diskOnlyPrefetchedUrls = {};
   late final ReaderPrefetchQueue _prefetchQueue = ReaderPrefetchQueue(
     loader: _precacheSingleUrl,
     maxConcurrency: 2,
@@ -653,6 +655,7 @@ class ReaderScreenState extends State<ReaderScreen>
     // prefetch tracking and tall-strip tile cache so memory is released and
     // evicted pages can be re-prefetched on demand.
     _prefetchedImageUrls.clear();
+    _diskOnlyPrefetchedUrls.clear();
     _prefetchQueue.resetAll();
     TallStripCache.clear();
   }
@@ -848,6 +851,9 @@ class ReaderScreenState extends State<ReaderScreen>
   @override
   void initState() {
     super.initState();
+    // Stop any speculative Home/Detail AniList metadata prefetches so online
+    // chapter startup gets uncontested CPU, network, and image-cache priority.
+    MangaMetadataService.instance.cancelPrefetch();
     _hiddenOrigins = widget.hiddenOrigins ?? const <String>{};
     _downloadedOnly = widget.downloadedOnly ?? false;
     if (widget.initialChapterId != null && widget.initialChapterId!.isNotEmpty) {
@@ -967,14 +973,30 @@ class ReaderScreenState extends State<ReaderScreen>
       if (KomaExpressions.enabledRead(context)) {
         final dpr = MediaQuery.devicePixelRatioOf(context);
         final cachePx = (160 * dpr).round().clamp(160, 640);
-        for (final asset in KomaExpressions.transitionAssets) {
-          unawaited(
-            precacheImage(
-              ResizeImage(AssetImage(asset), width: cachePx, height: cachePx),
-              context,
-            ).catchError((_) {}),
-          );
-        }
+        // Defer transition-mascot decodes until after the opening page settles
+        // so Frame 1 and initial online page loads never contend with end-of-
+        // chapter illustrations.
+        unawaited(() async {
+          await _waitForActivePageSettled();
+          if (!mounted) return;
+          if (isProductionBinding(WidgetsBinding.instance)) {
+            await Future<void>.delayed(const Duration(milliseconds: 600));
+            if (!mounted) return;
+          }
+          if (_mode != ReaderMode.vertical) {
+            await _waitForPagerIdle();
+            if (!mounted) return;
+          }
+          for (final asset in KomaExpressions.transitionAssets) {
+            if (!mounted) return;
+            unawaited(
+              precacheImage(
+                ResizeImage(AssetImage(asset), width: cachePx, height: cachePx),
+                context,
+              ).catchError((_) {}),
+            );
+          }
+        }());
       }
     }
     if (!_connectivityBound) {
@@ -1555,6 +1577,7 @@ class ReaderScreenState extends State<ReaderScreen>
           }
           _syncPagedZoomLock();
           _prefetchedImageUrls.clear();
+          _diskOnlyPrefetchedUrls.clear();
           _prefetchQueue.resetAll();
           setState(() => _scaleType = scale);
           await _readerPrefs.setScaleType(scale);
@@ -2392,12 +2415,32 @@ class ReaderScreenState extends State<ReaderScreen>
     if (!mounted) return;
 
     // Detail or ChapterStore already holds this title's chapter list, so open
-    // the resume chapter before the list round-trip. The refresh below still
-    // runs; it only remaps the index, so a chapter published since last load
-    // cannot slide the reader onto a different chapter mid-read.
+    // the resume chapter before the list round-trip. Wait for the opening page
+    // to settle before refreshing the chapter list in the background so Page 1
+    // never competes with a redundant HTML scrape or rate-limit slot.
     Future<void>? earlyOpen;
     if (_chapters != null && _chapters!.isNotEmpty) {
       earlyOpen = _openChapter(_resolveStartIndex(_chapters!));
+      await earlyOpen.catchError((Object _) {});
+      if (!mounted) return;
+      await _waitForActivePageSettled();
+      if (!mounted) return;
+      // When DetailScreen already passed fresh chapters (or ChapterStore
+      // opened the chapter cleanly), let the initial reading window finish
+      // loading before issuing a background chapter-list scrape. Skip the
+      // stagger if the early open errored so stale-memo recovery stays instant.
+      if (isProductionBinding(WidgetsBinding.instance) && _pageError == null) {
+        final hasFreshInitialChapters =
+            widget.initialChapters != null && widget.initialChapters!.isNotEmpty;
+        await Future<void>.delayed(
+          Duration(milliseconds: hasFreshInitialChapters ? 1200 : 500),
+        );
+        if (!mounted) return;
+        if (_mode != ReaderMode.vertical) {
+          await _waitForPagerIdle();
+          if (!mounted) return;
+        }
+      }
     }
 
     var sourceReturnedChapters = false;
@@ -2412,7 +2455,11 @@ class ReaderScreenState extends State<ReaderScreen>
       if (chapters.isNotEmpty) {
         sourceReturnedChapters = true;
         _allChapters = chapters;
-        unawaited(_chapterStore.syncSourceChapters(_bookmarkKey, chapters));
+        unawaited(_waitForPagerIdle().then((_) {
+          if (mounted) {
+            unawaited(_chapterStore.syncSourceChapters(_bookmarkKey, chapters));
+          }
+        }));
         final filtered = _filterReadingChapters(chapters);
         if (filtered.isEmpty) {
           setState(() {
@@ -2422,40 +2469,58 @@ class ReaderScreenState extends State<ReaderScreen>
           });
           return;
         }
-        var listChanged = false;
-        setState(() {
-          final openId = _chapters != null && _chapterIndex < _chapters!.length
-              ? _chapters![_chapterIndex].id
-              : null;
-          final previousIndex = _chapterIndex;
-          final oldChapters = _chapters;
-          listChanged = _chapters == null ||
-              _chapters!.length != filtered.length ||
-              (openId != null &&
-                  filtered.indexWhere((c) => c.id == openId) != previousIndex);
+        final openId = _chapters != null && _chapterIndex < _chapters!.length
+            ? _chapters![_chapterIndex].id
+            : null;
+        final previousIndex = _chapterIndex;
+        final listChanged = _chapters == null ||
+            _chapters!.length != filtered.length ||
+            (openId != null &&
+                filtered.indexWhere((c) => c.id == openId) != previousIndex);
+        if (earlyOpen != null && !listChanged && !_loadedOffline && _error == null) {
+          // Identical chapter list while already online: refresh metadata
+          // silently without triggering a full ReaderScreen rebuild mid-read.
           _chapters = filtered;
-          _loadedOffline = false;
-          _error = null;
-          _errorTitle = null;
-          _errorIsOffline = false;
-          if (openId != null) {
-            final remapped = filtered.indexWhere((c) => c.id == openId);
+        } else {
+          if (earlyOpen != null && _mode != ReaderMode.vertical && !_pagerIdle) {
+            await _waitForPagerIdle();
+            if (!mounted) return;
+          }
+          var appliedListChanged = false;
+          setState(() {
+            final liveOpenId =
+                _chapters != null && _chapterIndex < _chapters!.length
+                    ? _chapters![_chapterIndex].id
+                    : openId;
+            final livePrevIndex = _chapterIndex;
+            final liveOldChapters = _chapters;
+            final remapped = liveOpenId != null
+                ? filtered.indexWhere((c) => c.id == liveOpenId)
+                : -1;
+            appliedListChanged = liveOldChapters == null ||
+                liveOldChapters.length != filtered.length ||
+                (liveOpenId != null && remapped != livePrevIndex);
+            _chapters = filtered;
+            _loadedOffline = false;
+            _error = null;
+            _errorTitle = null;
+            _errorIsOffline = false;
             if (remapped >= 0) {
               _chapterIndex = remapped;
-              if (_baseChapterIndex == previousIndex) {
+              if (_baseChapterIndex == livePrevIndex) {
                 _baseChapterIndex = remapped;
               }
             }
-          }
-          // Chapter indices shift when the offline-only list expands to the
-          // full online one, so the index-keyed caches have to move with it -
-          // but re-keyed, not dropped: dropping them removes preloaded
-          // chapters from the chain and clamps the strip to its end.
-          if (listChanged) {
-            _rekeyChapterCaches(oldChapters, filtered);
-          }
-        });
-        if (listChanged) _reanchorAfterChainChange();
+            // Chapter indices shift when the offline-only list expands to the
+            // full online one, so the index-keyed caches have to move with it -
+            // but re-keyed, not dropped: dropping them removes preloaded
+            // chapters from the chain and clamps the strip to its end.
+            if (appliedListChanged) {
+              _rekeyChapterCaches(liveOldChapters, filtered);
+            }
+          });
+          if (appliedListChanged) _reanchorAfterChainChange();
+        }
       } else if (_source.id != 'local' && _knownOfflineSync() == true) {
         // Some extensions return an empty list instead of throwing when
         // offline; fall through to the offline DownloadStore collapse path.
@@ -2877,12 +2942,25 @@ class ReaderScreenState extends State<ReaderScreen>
         _committedPrevChapterIndex != prevIndex &&
         (_neighborUrls[prevIndex]?.isNotEmpty ?? false);
     if (!needsFrontInsert) {
-      if (SchedulerBinding.instance.schedulerPhase != SchedulerPhase.idle) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) setState(() {});
-        });
+      void rebuildChain() {
+        if (!mounted) return;
+        if (SchedulerBinding.instance.schedulerPhase != SchedulerPhase.idle) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) setState(() {});
+          });
+        } else {
+          setState(() {});
+        }
+      }
+      final raw = _displayedRawIndex;
+      final atFinishedSlot =
+          raw != null && _chainLayout.resolve(raw).isFinishedInfo;
+      if (_mode != ReaderMode.vertical &&
+          !atFinishedSlot &&
+          (!_pagerIdle || _userDragging)) {
+        _whenPagerIdle(rebuildChain, coalesce: false);
       } else {
-        setState(() {});
+        rebuildChain();
       }
       return;
     }
@@ -3280,15 +3358,30 @@ class ReaderScreenState extends State<ReaderScreen>
       if (chapterIndex == _chapterIndex &&
           pageIndex < _pages.length &&
           pageIndex < _pageChunks.length) {
-        setState(() {
-          final updatedPages = List<String>.from(_pages);
-          updatedPages[pageIndex] = resolved;
-          _pages = updatedPages;
-          final updatedChunks = List<List<String>>.from(_pageChunks);
-          updatedChunks[pageIndex] = <String>[resolved];
-          _pageChunks = updatedChunks;
-          _pageErrors.remove(pageIndex);
-        });
+        void applySingleResolved() {
+          if (!mounted ||
+              _chapterIndex != chapterIndex ||
+              pageIndex >= _pages.length ||
+              pageIndex >= _pageChunks.length) {
+            return;
+          }
+          setState(() {
+            final updatedPages = List<String>.from(_pages);
+            updatedPages[pageIndex] = resolved;
+            _pages = updatedPages;
+            final updatedChunks = List<List<String>>.from(_pageChunks);
+            updatedChunks[pageIndex] = <String>[resolved];
+            _pageChunks = updatedChunks;
+            _pageErrors.remove(pageIndex);
+          });
+        }
+        if (_mode != ReaderMode.vertical &&
+            pageIndex != _pageIndex &&
+            (!_pagerIdle || _userDragging)) {
+          _whenPagerIdle(applySingleResolved, coalesce: false);
+        } else {
+          applySingleResolved();
+        }
         if (pageIndex != _pageIndex) {
           _prefetchQueue.schedule(
             anchorIndex: _pageIndex,
@@ -3366,10 +3459,10 @@ class ReaderScreenState extends State<ReaderScreen>
       final liveRefs = _deferredPageRefs[chapterIndex];
       final neighbor = _neighborUrls[chapterIndex];
       List<List<String>>? updatedNeighbor;
-      List<String>? updatedPages;
-      List<List<String>>? updatedChunks;
+      final resolvedByIndex = <int, String>{};
       final prefetchRequests = <PrefetchRequest>[];
       var currentChapterChanged = false;
+      var affectsActivePage = false;
 
       for (final pageIndex in targets) {
         final refIndex = batchRefs
@@ -3383,6 +3476,7 @@ class ReaderScreenState extends State<ReaderScreen>
             _recordPageError(pageIndex);
             _onPageImageSettled(chapterIndex, pageIndex);
             currentChapterChanged = true;
+            if (pageIndex == _pageIndex) affectsActivePage = true;
           }
           continue;
         }
@@ -3397,13 +3491,12 @@ class ReaderScreenState extends State<ReaderScreen>
         if (chapterIndex == _chapterIndex &&
             pageIndex < _pages.length &&
             pageIndex < _pageChunks.length) {
-          updatedPages ??= List<String>.from(_pages);
-          updatedChunks ??= List<List<String>>.from(_pageChunks);
-          updatedPages[pageIndex] = resolved;
-          updatedChunks[pageIndex] = <String>[resolved];
+          resolvedByIndex[pageIndex] = resolved;
           _pageErrors.remove(pageIndex);
           currentChapterChanged = true;
-          if (pageIndex != _pageIndex) {
+          if (pageIndex == _pageIndex) {
+            affectsActivePage = true;
+          } else {
             prefetchRequests.add(
               PrefetchRequest(pageIndex: pageIndex, url: resolved),
             );
@@ -3415,10 +3508,32 @@ class ReaderScreenState extends State<ReaderScreen>
         _neighborUrls[chapterIndex] = updatedNeighbor;
       }
       if (currentChapterChanged) {
-        setState(() {
-          if (updatedPages != null) _pages = updatedPages;
-          if (updatedChunks != null) _pageChunks = updatedChunks;
-        });
+        void applyBatchResolved() {
+          if (!mounted || _chapterIndex != chapterIndex) return;
+          setState(() {
+            if (resolvedByIndex.isNotEmpty) {
+              final updatedPages = List<String>.from(_pages);
+              final updatedChunks = List<List<String>>.from(_pageChunks);
+              resolvedByIndex.forEach((pageIndex, resolved) {
+                if (pageIndex < updatedPages.length &&
+                    pageIndex < updatedChunks.length) {
+                  updatedPages[pageIndex] = resolved;
+                  updatedChunks[pageIndex] = <String>[resolved];
+                  _pageErrors.remove(pageIndex);
+                }
+              });
+              _pages = updatedPages;
+              _pageChunks = updatedChunks;
+            }
+          });
+        }
+        if (_mode != ReaderMode.vertical &&
+            !affectsActivePage &&
+            (!_pagerIdle || _userDragging)) {
+          _whenPagerIdle(applyBatchResolved, coalesce: false);
+        } else {
+          applyBatchResolved();
+        }
       }
       if (prefetchRequests.isNotEmpty) {
         _prefetchQueue.schedule(
@@ -3679,6 +3794,7 @@ class ReaderScreenState extends State<ReaderScreen>
       exitSave = _saveProgress(
         force: true,
         markCompleted: movingForward && leavingAtEnd ? true : null,
+        notify: false,
       ).timeout(const Duration(milliseconds: 1500)).catchError((Object _) {});
     }
 
@@ -4084,10 +4200,10 @@ class ReaderScreenState extends State<ReaderScreen>
     _armActivePageGate(_chapterIndex, _pageIndex);
     if (afterSave != null) {
       unawaited(afterSave.whenComplete(() {
-        if (mounted) unawaited(_saveProgress(force: true));
+        if (mounted) unawaited(_saveProgress(force: true, notify: false));
       }));
     } else {
-      unawaited(_saveProgress(force: true));
+      unawaited(_saveProgress(force: true, notify: false));
     }
     if (enterAtEnd) {
       _prefetchBehindImages(anchor: _currentPageCount - 1);
@@ -4219,14 +4335,31 @@ class ReaderScreenState extends State<ReaderScreen>
     }
     final nativeId = _nativeMihonSourceId;
     if (canUseNativeMihonImageFetch(nativeId, url)) {
+      if (MihonNativeImageProvider.resolvedFilePathForUrl(
+            nativeId!,
+            url,
+            pool: 'reader',
+          ) !=
+          null) {
+        return true;
+      }
       try {
-        await MihonExtensionService.instance.fetchImageToFile(
-          sourceId: nativeId!,
+        final path = await MihonExtensionService.instance.fetchImageToFile(
+          sourceId: nativeId,
           url: url,
           pool: 'reader',
           tag: _fetchTagForChapter(targetChapter),
         );
-        return true;
+        if (path != null && path.isNotEmpty) {
+          MihonNativeImageProvider.rememberResolvedPathForUrl(
+            nativeId,
+            url,
+            path,
+            pool: 'reader',
+          );
+          return true;
+        }
+        return false;
       } catch (_) {
         return false;
       }
@@ -4253,8 +4386,11 @@ class ReaderScreenState extends State<ReaderScreen>
         url,
         targetChapter: targetChapter,
       );
-      if (!warmed) {
+      if (warmed) {
+        _diskOnlyPrefetchedUrls.add(url);
+      } else {
         _prefetchedImageUrls.remove(url);
+        _diskOnlyPrefetchedUrls.remove(url);
         _prefetchQueue.unmarkStarted(url);
       }
       return;
@@ -4265,28 +4401,56 @@ class ReaderScreenState extends State<ReaderScreen>
     final nativeId = _nativeMihonSourceId;
     if (canUseNativeMihonImageFetch(nativeId, url)) {
       final manager = _pageManager;
-      final hasLocal = manager is DownloadAwareCacheManager &&
-          manager.localFileForUrl(url) != null;
+      final hasLocal = (manager is DownloadAwareCacheManager &&
+              manager.localFileForUrl(url) != null) ||
+          MihonNativeImageProvider.resolvedFilePathForUrl(
+                nativeId!,
+                url,
+                pool: 'reader',
+              ) !=
+              null;
       if (!hasLocal) {
         try {
-          await MihonExtensionService.instance.fetchImageToFile(
-            sourceId: nativeId!,
+          final path = await MihonExtensionService.instance.fetchImageToFile(
+            sourceId: nativeId,
             url: url,
             pool: 'reader',
             tag: _fetchTagForChapter(targetChapter),
           );
+          if (path != null && path.isNotEmpty) {
+            MihonNativeImageProvider.rememberResolvedPathForUrl(
+              nativeId,
+              url,
+              path,
+              pool: 'reader',
+            );
+          }
         } catch (_) {
           _prefetchedImageUrls.remove(url);
+          _diskOnlyPrefetchedUrls.remove(url);
           _prefetchQueue.unmarkStarted(url);
           return;
         }
         if (!mounted) return;
       }
     }
+    // If the user already flipped past this page or switched chapters while it
+    // was downloading, keep the warmed disk file marked for future RAM
+    // promotion and skip the wasted RGBA texture upload.
+    if (_chapterIndex != targetChapter || !_isImmediatePagedDecodeUrl(url)) {
+      _diskOnlyPrefetchedUrls.add(url);
+      return;
+    }
     var failed = false;
+    var skippedDecode = false;
     await _runSerializedBackgroundDecode(
       () async {
-        if (!mounted) return;
+        if (!mounted ||
+            _chapterIndex != targetChapter ||
+            !_isImmediatePagedDecodeUrl(url)) {
+          skippedDecode = true;
+          return;
+        }
         try {
           await precacheImage(
             _singleUrlImageProvider(
@@ -4303,11 +4467,16 @@ class ReaderScreenState extends State<ReaderScreen>
           failed = true;
         }
       },
-      yieldToActivePage: false,
+      yieldToActivePage: true,
     );
-    if (failed) {
+    if (skippedDecode) {
+      _diskOnlyPrefetchedUrls.add(url);
+    } else if (failed) {
       _prefetchedImageUrls.remove(url);
+      _diskOnlyPrefetchedUrls.remove(url);
       _prefetchQueue.unmarkStarted(url);
+    } else {
+      _diskOnlyPrefetchedUrls.remove(url);
     }
   }
 
@@ -4322,12 +4491,25 @@ class ReaderScreenState extends State<ReaderScreen>
   Future<void> _precacheWithHeaders(
     List<String> urls, {
     int? chapterIndex,
+    bool diskOnly = false,
   }) async {
     if (!mounted || urls.isEmpty) return;
     final decodeWidth = readerDecodeWidth(context, scaleType: _scaleType);
     final toWarm = <String>[];
     for (final url in urls) {
-      if (url.isEmpty || !_prefetchedImageUrls.add(url)) continue;
+      if (url.isEmpty) continue;
+      final newlyAdded = _prefetchedImageUrls.add(url);
+      if (!newlyAdded) {
+        // When a boundary prebuffer requests full RAM decoding (`diskOnly == false`),
+        // allow the lead page previously warmed to disk only to promote into
+        // ImageCache without re-downloading.
+        if (!diskOnly &&
+            toWarm.isEmpty &&
+            _diskOnlyPrefetchedUrls.remove(url)) {
+          toWarm.add(url);
+        }
+        continue;
+      }
       _prefetchQueue.markStarted(url);
       toWarm.add(url);
     }
@@ -4336,13 +4518,23 @@ class ReaderScreenState extends State<ReaderScreen>
     for (var i = 0; i < toWarm.length; i++) {
       final url = toWarm[i];
       if (!mounted) return;
-      if (_mode != ReaderMode.vertical && i > 0) {
-        final warmed = await _warmUrlToDiskOnly(
-          url,
-          targetChapter: targetChapter,
-        );
-        if (!warmed) {
+      if (diskOnly || (_mode != ReaderMode.vertical && i > 0)) {
+        final hasDiskTarget = canUseNativeMihonImageFetch(
+              _nativeMihonSourceId,
+              url,
+            ) ||
+            _pageManager != null;
+        final warmed = hasDiskTarget
+            ? await _warmUrlToDiskOnly(
+                url,
+                targetChapter: targetChapter,
+              )
+            : true;
+        if (warmed) {
+          _diskOnlyPrefetchedUrls.add(url);
+        } else {
           _prefetchedImageUrls.remove(url);
+          _diskOnlyPrefetchedUrls.remove(url);
           _prefetchQueue.unmarkStarted(url);
         }
         continue;
@@ -4371,7 +4563,10 @@ class ReaderScreenState extends State<ReaderScreen>
       );
       if (failed) {
         _prefetchedImageUrls.remove(url);
+        _diskOnlyPrefetchedUrls.remove(url);
         _prefetchQueue.unmarkStarted(url);
+      } else {
+        _diskOnlyPrefetchedUrls.remove(url);
       }
     }
   }
@@ -4385,6 +4580,23 @@ class ReaderScreenState extends State<ReaderScreen>
   /// after it to avoid double-fetching. In vertical mode, tall webtoon strips
   /// can push `current + 1` outside `ListView`'s cache extent, so the window
   /// starts at `current + 1`.
+  /// Promotes previously disk-warmed lookahead pages (`+3..+N`) back into the
+  /// prefetch queue once the reader moves within the immediate paged decode
+  /// window (`_pageIndex - 1 .. _pageIndex + 2`), so they decode from local
+  /// disk into `ImageCache` with zero network/IPC before `PageView` mounts them.
+  void _promoteDiskOnlyWindowUrls(Iterable<int> indices) {
+    if (_mode == ReaderMode.vertical || _diskOnlyPrefetchedUrls.isEmpty) return;
+    for (final i in indices) {
+      for (final url in _chunksOf(i)) {
+        if (url.isEmpty || !_isImmediatePagedDecodeUrl(url)) continue;
+        if (_diskOnlyPrefetchedUrls.remove(url)) {
+          _prefetchedImageUrls.remove(url);
+          _prefetchQueue.unmarkStarted(url);
+        }
+      }
+    }
+  }
+
   void _prefetchAheadImages({int? anchor}) {
     if (!mounted || _pages.isEmpty || _isScrubbingSlider) return;
     final current = anchor ?? _pageIndex;
@@ -4402,6 +4614,7 @@ class ReaderScreenState extends State<ReaderScreen>
       anchor: current,
       windowIndices: window,
     );
+    _promoteDiskOnlyWindowUrls(window);
     _prefetchQueue.schedule(
       anchorIndex: current,
       requests: [
@@ -4426,6 +4639,7 @@ class ReaderScreenState extends State<ReaderScreen>
       anchor: current,
       windowIndices: targets,
     );
+    _promoteDiskOnlyWindowUrls(targets);
     _prefetchQueue.schedule(
       anchorIndex: current,
       requests: [
@@ -4455,13 +4669,13 @@ class ReaderScreenState extends State<ReaderScreen>
   Future<void> _prebufferEntireNextChapter(int nextIndex) async {
     try {
       await _waitForActivePageSettled();
-      if (!mounted) return;
+      if (!mounted || _chapterIndex != nextIndex - 1) return;
       if (_preloadNextWifiOnly) {
         final unmetered = await isOnUnmeteredNetworkNow();
-        if (!unmetered || !mounted) return;
+        if (!unmetered || !mounted || _chapterIndex != nextIndex - 1) return;
       }
       final pages = await _chapterPageList(nextIndex);
-      if (!mounted || pages.isEmpty) return;
+      if (!mounted || pages.isEmpty || _chapterIndex != nextIndex - 1) return;
       // Only the head of the next chapter is DECODED into the image cache.
       // The url list itself is already warm (that is what makes the switch
       // instant); decoding a whole chapter of full-resolution pages would
@@ -4504,26 +4718,67 @@ class ReaderScreenState extends State<ReaderScreen>
     }
   }
 
+  bool _isRestingOnPrevTransition() {
+    final raw = _displayedRawIndex;
+    if (raw == null) return false;
+    final slot = _chainLayout.resolve(raw);
+    return slot.isPrevInfo ||
+        (slot.isFinishedInfo && slot.chapterIndex < _chapterIndex);
+  }
+
+  void _promotePrevChapterTailToRam(int prevIndex) {
+    if (_mode == ReaderMode.vertical || prevIndex < 0) return;
+    final pages = _neighborUrls[prevIndex];
+    if (pages == null || pages.isEmpty) return;
+    final tailUrls = prebufferPrevTail(
+      [
+        for (final page in pages) ...page,
+      ],
+      maxImages: recommendedPrebufferMaxImages(
+        PaintingBinding.instance.imageCache.maximumSizeBytes,
+      ),
+    );
+    if (tailUrls.isEmpty) return;
+    unawaited(_precacheWithHeaders(
+      tailUrls,
+      chapterIndex: prevIndex,
+      diskOnly: false,
+    ));
+  }
+
   Future<void> _prebufferPrevChapterTail(int prevIndex) async {
     try {
       await _waitForActivePageSettled();
-      if (!mounted) return;
+      if (!mounted || _chapterIndex != prevIndex + 1) return;
+      if (isProductionBinding(WidgetsBinding.instance)) {
+        await Future<void>.delayed(const Duration(milliseconds: 350));
+        if (!mounted || _chapterIndex != prevIndex + 1) return;
+      }
+      if (_mode != ReaderMode.vertical) {
+        await _waitForPagerIdle();
+        if (!mounted || _chapterIndex != prevIndex + 1) return;
+      }
       if (_preloadNextWifiOnly) {
         final unmetered = await isOnUnmeteredNetworkNow();
-        if (!unmetered || !mounted) return;
+        if (!unmetered || !mounted || _chapterIndex != prevIndex + 1) return;
       }
       final pages = await _chapterPageList(prevIndex);
-      if (!mounted || pages.isEmpty) return;
-      await _precacheWithHeaders(
-        prebufferPrevTail(
-          [
-            for (final page in pages) ...page,
-          ],
-          maxImages: recommendedPrebufferMaxImages(
-            PaintingBinding.instance.imageCache.maximumSizeBytes,
-          ),
+      if (!mounted || pages.isEmpty || _chapterIndex != prevIndex + 1) return;
+      final tailUrls = prebufferPrevTail(
+        [
+          for (final page in pages) ...page,
+        ],
+        maxImages: recommendedPrebufferMaxImages(
+          PaintingBinding.instance.imageCache.maximumSizeBytes,
         ),
+      );
+      await _precacheWithHeaders(
+        tailUrls,
         chapterIndex: prevIndex,
+        // Keep previous-chapter tail on disk only during normal forward reading
+        // on Page 0; promote the landing page into GPU RAM only once the reader
+        // actually swipes backward onto the PREVIOUS transition tile.
+        diskOnly: _mode != ReaderMode.vertical && !_isRestingOnPrevTransition(),
       );
     } catch (_) {
       // Best-effort pre-buffering.
@@ -4563,7 +4818,19 @@ class ReaderScreenState extends State<ReaderScreen>
   /// next-chapter fetch and the panel felt locked for as long as it took.
   Future<void> _preloadNeighbors(int index) async {
     await _waitForActivePageSettled();
-    if (!mounted) return;
+    if (!mounted || _chapterIndex != index) return;
+    // Give the opening chapter's immediate reading window (+1/+2) a brief
+    // uncontested head start on real devices so online chapter startup matches
+    // offline smoothness instead of competing with neighbor-chapter scrapes
+    // and auto-downloads during the first page turns.
+    if (isProductionBinding(WidgetsBinding.instance)) {
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      if (!mounted || _chapterIndex != index) return;
+    }
+    if (_mode != ReaderMode.vertical) {
+      await _waitForPagerIdle();
+      if (!mounted || _chapterIndex != index) return;
+    }
     final chapters = _chapters;
     if (chapters == null) return;
     _preloadChapterPages(index - 1);
@@ -4575,7 +4842,7 @@ class ReaderScreenState extends State<ReaderScreen>
       final allowNetworkPreload = isNextDownloaded ||
           !_preloadNextWifiOnly ||
           await isOnUnmeteredNetworkNow();
-      if (!mounted) return;
+      if (!mounted || _chapterIndex != index) return;
       if (allowNetworkPreload) {
         List<List<String>>? nextPages = _neighborUrls[nextIndex];
         if (nextPages == null) {
@@ -4587,19 +4854,33 @@ class ReaderScreenState extends State<ReaderScreen>
           }
         }
         if (mounted &&
+            _chapterIndex == index &&
             nextPages != null &&
             nextPages.isNotEmpty &&
             _deferredPageRefs.containsKey(nextIndex)) {
           await _ensurePagesResolvedBatch(nextIndex, const [0, 1]);
           nextPages = _neighborUrls[nextIndex] ?? nextPages;
         }
-        if (mounted && nextPages != null && nextPages.isNotEmpty) {
+        if (mounted &&
+            _chapterIndex == index &&
+            nextPages != null &&
+            nextPages.isNotEmpty) {
+          final nextHeadUrls = <String>[
+            for (final page in nextPages.take(2)) ...page,
+          ];
+          // Early in a multi-page paged chapter, warm next-chapter head pages
+          // to disk only so GPU ImageCache & decode threads stay dedicated to
+          // the active chapter. Near the end of the chapter,
+          // `_checkSmartNextChapterBuffering` promotes the head into RAM.
+          final nearNextBoundary = shouldPrebufferNextChapter(
+            pageIndex: _pageIndex,
+            totalPages: _pages.length,
+          );
           try {
             await _precacheWithHeaders(
-              [
-                for (final page in nextPages.take(2)) ...page,
-              ],
+              nextHeadUrls,
               chapterIndex: nextIndex,
+              diskOnly: _mode != ReaderMode.vertical && !nearNextBoundary,
             );
           } catch (_) {
             // Preloading is best-effort.
@@ -4607,6 +4888,7 @@ class ReaderScreenState extends State<ReaderScreen>
         }
       }
     }
+    if (!mounted || _chapterIndex != index) return;
     await _maybeAutoDownloadNextChapter(index);
   }
 
@@ -5161,6 +5443,7 @@ class ReaderScreenState extends State<ReaderScreen>
           _pageIndex = 0;
           _pageNotifier.value = 0;
           _checkPrevChapterBuffering();
+          _promotePrevChapterTailToRam(_chapterIndex - 1);
         }
         _syncPagedZoomLock();
         break;
@@ -5175,6 +5458,7 @@ class ReaderScreenState extends State<ReaderScreen>
           _pageNotifier.value = 0;
         }
         _preloadChapterPages(_chapterIndex - 1);
+        _promotePrevChapterTailToRam(_chapterIndex - 1);
         _checkPrevChapterBuffering();
         _syncPagedZoomLock();
         break;
@@ -5455,6 +5739,8 @@ class ReaderScreenState extends State<ReaderScreen>
         }
         _pagerIdle = true;
         _prefetchQueue.setPaused(false);
+        _pagerIdleWaiter?.complete();
+        _pagerIdleWaiter = null;
         final critical = List<VoidCallback>.from(_criticalIdleWork);
         _criticalIdleWork.clear();
         for (final item in critical) {
