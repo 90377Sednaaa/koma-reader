@@ -45,7 +45,9 @@ class _TrackingBookmarkStore extends BookmarkStore {
 }
 
 class _TestPngImageProvider extends ImageProvider<_TestPngImageProvider> {
-  const _TestPngImageProvider();
+  const _TestPngImageProvider(this.image);
+
+  final ui.Image image;
 
   @override
   Future<_TestPngImageProvider> obtainKey(ImageConfiguration configuration) =>
@@ -56,11 +58,18 @@ class _TestPngImageProvider extends ImageProvider<_TestPngImageProvider> {
     _TestPngImageProvider key,
     ImageDecoderCallback decode,
   ) {
-    return MultiFrameImageStreamCompleter(
-      codec: ui.ImmutableBuffer.fromUint8List(_png1x1).then(decode),
-      scale: 1.0,
+    return OneFrameImageStreamCompleter(
+      SynchronousFuture<ImageInfo>(ImageInfo(image: image.clone())),
     );
   }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is _TestPngImageProvider && identical(other.image, image));
+
+  @override
+  int get hashCode => identityHashCode(image);
 }
 
 class _MultiPageSource extends ChapterSource {
@@ -230,12 +239,17 @@ void main() {
 
     testWidgets('MangaPageCanvas upgrades Image provider when settled >= 1.75x and reverts at 1.0x without blink',
         (tester) async {
+      final testImage = (await tester.runAsync(
+        () => createTestImage(width: 2, height: 2),
+      ))!;
+      addTearDown(testImage.dispose);
+
       final ctrl = MangaPageController();
       addTearDown(ctrl.dispose);
       final bounded = ResizeImage.resizeIfNeeded(
         1620,
         null,
-        const _TestPngImageProvider(),
+        _TestPngImageProvider(testImage),
       );
       var loadingBuilderCalls = 0;
 
@@ -253,7 +267,6 @@ void main() {
           ),
         ),
       );
-      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 40)));
       await tester.pump();
 
       Image currentImage() => tester.widget<Image>(find.byType(Image).first);
@@ -267,7 +280,6 @@ void main() {
         viewportSize: const Size(400, 800),
       );
       await tester.pump(const Duration(milliseconds: 220));
-      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 40)));
       await tester.pump();
       expect(
         (currentImage().image as ResizeImage).width,
