@@ -162,7 +162,11 @@ class _ChaptersCard extends StatefulWidget {
 /// line-heights and the gap in sync or that arithmetic drifts.
 const double _chapterRowExtent = 60.0;
 
-class _ChaptersCardState extends State<_ChaptersCard> {
+class _ChaptersCardState extends State<_ChaptersCard>
+    with AutomaticKeepAliveClientMixin {
+  @override
+  bool get wantKeepAlive => true;
+
   /// Displayed page, 1-based (1 = newest rows).
   int _selectedPage = 1;
 
@@ -366,6 +370,28 @@ class _ChaptersCardState extends State<_ChaptersCard> {
     widget.onViewOptionsChanged?.call(options);
   }
 
+  void _scrollCardHeaderIntoViewIfAboveViewport() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final renderObject = context.findRenderObject();
+      if (renderObject == null || !renderObject.attached) return;
+      final scrollable = Scrollable.maybeOf(context);
+      if (scrollable == null) return;
+      final viewport = RenderAbstractViewport.maybeOf(renderObject);
+      if (viewport == null) return;
+      final revealTop = viewport.getOffsetToReveal(renderObject, 0.0).offset;
+      final pos = scrollable.position;
+      if (!pos.hasPixels || !pos.hasContentDimensions) return;
+      final target = (revealTop - 16.0).clamp(
+        pos.minScrollExtent,
+        pos.maxScrollExtent,
+      );
+      if (pos.pixels > target) {
+        pos.jumpTo(target);
+      }
+    });
+  }
+
   void _goToPage(int page) {
     final count = chapterPageCount(
       _visibleCount,
@@ -376,6 +402,7 @@ class _ChaptersCardState extends State<_ChaptersCard> {
     if (clamped == _selectedPage) return;
     unawaited(HapticFeedback.selectionClick());
     setState(() => _selectedPage = clamped);
+    _scrollCardHeaderIntoViewIfAboveViewport();
   }
 
   void _openPagePicker(List<Chapter>? chapters, int currentPage, int totalPages) {
@@ -388,6 +415,7 @@ class _ChaptersCardState extends State<_ChaptersCard> {
         totalPages: totalPages,
         chapters: chapters,
         pageSize: chapterPageSize,
+        ascending: _ascending,
         onPageSelected: (p) => _goToPage(p),
       ),
     );
@@ -440,6 +468,7 @@ class _ChaptersCardState extends State<_ChaptersCard> {
 
   @override
   Widget build(BuildContext context) {
+    super.build(context);
     final colors = context.komaColors;
     final chapters = widget.chapters;
     final availableVolumes = chapters == null
@@ -489,13 +518,12 @@ class _ChaptersCardState extends State<_ChaptersCard> {
             pageSize: chapterPageSize,
           );
     // Page label speaks the real chapter numbers of the DISPLAYED slice;
-    // the ascending view re-reverses its slice so the label helper's
-    // newest-first math stays truthful.
+    // in ascending view `rows` is already low-to-high, which is the ascending
+    // input `chapterRangeLabel` expects.
     final rangeLabel = rows.isEmpty
         ? ''
         : _ascending
-            ? chapterRangeLabel(
-                chapters: rows.reversed.toList(), page: 1)
+            ? chapterRangeLabel(chapters: rows, page: 1)
             : chapterRangeLabel(chapters: visible!, page: safePage);
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 0, 20, 0),

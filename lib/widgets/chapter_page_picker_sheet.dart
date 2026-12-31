@@ -19,6 +19,7 @@ class ChapterPagePickerSheet extends StatefulWidget {
     required this.chapters,
     required this.onPageSelected,
     this.pageSize = chapterPageSize,
+    this.ascending = false,
   });
 
   final int currentPage;
@@ -26,6 +27,7 @@ class ChapterPagePickerSheet extends StatefulWidget {
   final List<Chapter> chapters;
   final ValueChanged<int> onPageSelected;
   final int pageSize;
+  final bool ascending;
 
   @override
   State<ChapterPagePickerSheet> createState() => _ChapterPagePickerSheetState();
@@ -45,18 +47,35 @@ class _ChapterPagePickerSheetState extends State<ChapterPagePickerSheet> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.chapters != widget.chapters ||
         oldWidget.totalPages != widget.totalPages ||
-        oldWidget.pageSize != widget.pageSize) {
+        oldWidget.pageSize != widget.pageSize ||
+        oldWidget.ascending != widget.ascending) {
       _ranges = _computeRanges();
     }
   }
 
   List<String> _computeRanges() => List<String>.generate(
         widget.totalPages,
-        (i) => chapterRangeLabel(
-          chapters: widget.chapters,
-          page: i + 1,
-          pageSize: widget.pageSize,
-        ),
+        (i) {
+          final page = i + 1;
+          if (!widget.ascending) {
+            return chapterRangeLabel(
+              chapters: widget.chapters,
+              page: page,
+              pageSize: widget.pageSize,
+            );
+          }
+          final slice = sliceChapterPage(
+            chapters: widget.chapters,
+            page: page,
+            pageSize: widget.pageSize,
+          );
+          if (slice.isEmpty) return '';
+          return chapterRangeLabel(
+            chapters: slice,
+            page: 1,
+            pageSize: widget.pageSize,
+          );
+        },
       );
 
   @override
