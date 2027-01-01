@@ -37,14 +37,19 @@ int _tierRank(MatchTier tier) => switch (tier) {
 /// Builds a prioritized, deduplicated list of fallback queries for [media]
 /// when the primary search returns zero results:
 ///  1. First meaningful token ([shortSearchQuery]) for strict site searches
-///  2. Distinct alternate official titles (`titleEnglish`, `titleRomaji`)
-///  3. Subtitle-stripped prefix (e.g. `"Frieren: Beyond Journey's End"` -> `"Frieren"`)
-///  4. Token-dropped shortened queries ([shortenedSearchQueries])
-///  5. Latin-script synonyms
+///  2. Distinct alternate official titles (`titleEnglish`, `titleRomaji`) —
+///     preferring their clean subtitle prefix first when the full title is long
+///  3. Subtitle/clause-stripped prefix (`: `, ` - `, ` ~`, ` / `, `...`) —
+///     never splitting mid-word hyphens (`One-Eyed`, `Nijuunen-go`)
+///  4. Leading 4-word clean prefix for long light-novel/isekai titles
+///  5. Latin-script synonyms (and clean subtitle prefixes for long synonyms)
+///  6. Token-dropped shortened queries ([shortenedSearchQueries])
+///  7. Trailing 3-word phrase for long Romaji titles whose middle words vary
+///     in compound spacing (`Miru Me` vs `Mirume`)
 List<String> buildAniListFallbackQueries(
   AniListMedia media, {
   required String primaryQuery,
-  int maxFallbacks = 4,
+  int maxFallbacks = 6,
 }) {
   final ordered = <String>[];
   final seen = <String>{primaryQuery.trim().toLowerCase()};
@@ -57,37 +62,61 @@ List<String> buildAniListFallbackQueries(
     if (seen.add(key)) ordered.add(folded);
   }
 
-  // 1. Short first-token fallback on primary query (proven fast & effective).
-  addQuery(shortSearchQuery(primaryQuery));
-
-  // 2. Distinct alternate official titles (English / Romaji).
-  addQuery(media.titleEnglish);
-  addQuery(media.titleRomaji);
-
-  // 3. Subtitle-stripped prefix (e.g. "Frieren: Beyond Journey's End" -> "Frieren").
-  for (final base in [
-    primaryQuery,
-    media.titleEnglish,
-    media.titleRomaji,
-  ]) {
-    final folded = foldTypographicPunctuation(base).trim();
-    final splitIdx = folded.indexOf(RegExp(r'[:\-–—]'));
-    if (splitIdx >= 3) {
-      addQuery(folded.substring(0, splitIdx).trim());
+  void addOfficialTitle(String raw) {
+    final cleaned = stripEditionTags(raw);
+    if (cleaned.isEmpty) return;
+    final prefix = subtitlePrefixOf(cleaned);
+    if (prefix != null && cleaned.length > 50) {
+      addQuery(prefix);
+    }
+    addQuery(cleaned);
+    if (prefix != null) {
+      addQuery(prefix);
     }
   }
 
-  // 4. Token-dropped shortened queries on primary title.
-  for (final s in shortenedSearchQueries(primaryQuery)) {
-    addQuery(s);
-  }
+  final cleanedPrimary = stripEditionTags(primaryQuery);
+
+  // 1. Short first-token fallback on primary query (proven fast & effective).
+  addQuery(shortSearchQuery(cleanedPrimary.isNotEmpty ? cleanedPrimary : primaryQuery));
+
+  // 2. Clean subtitle/clause prefix on primary query (safe separators only).
+  addQuery(subtitlePrefixOf(cleanedPrimary));
+
+  // 3. Distinct alternate official titles (English / Romaji), preferring
+  //    clean main titles before 150-char light-novel subtitles.
+  addOfficialTitle(media.titleEnglish);
+  addOfficialTitle(media.titleRomaji);
+
+  // 4. Clean 4-word leading prefix for long titles (>= 6 words) whose later
+  //    words often diverge on numerals or spelling (20-nengo vs Nijuunen-go).
+  addQuery(leadingSearchPrefix(cleanedPrimary));
 
   // 5. Latin-script synonyms (skip pure CJK synonyms on EN/Romaji sources).
   final latinRe = RegExp(r'[A-Za-z]{3,}');
   for (final syn in media.synonyms) {
-    if (latinRe.hasMatch(syn)) {
-      addQuery(syn);
+    if (!latinRe.hasMatch(syn)) continue;
+    final cleanedSyn = stripEditionTags(syn);
+    final synPrefix = subtitlePrefixOf(cleanedSyn);
+    if (synPrefix != null && cleanedSyn.length > 60) {
+      addQuery(synPrefix);
     }
+    addQuery(cleanedSyn);
+  }
+
+  // 6. Token-dropped shortened queries on primary title.
+  for (final s in shortenedSearchQueries(primaryQuery)) {
+    addQuery(s);
+  }
+
+  // 7. Trailing 3-word phrase fallback for long multi-word titles when a
+  //    middle compound word differs in spacing ("Miru Me" vs "Mirume").
+  final cleanTokens = cleanSearchQuery(primaryQuery)
+      .split(RegExp(r'\s+'))
+      .where((t) => t.isNotEmpty)
+      .toList(growable: false);
+  if (cleanTokens.length >= 6) {
+    addQuery(cleanTokens.sublist(cleanTokens.length - 3).join(' '));
   }
 
   if (ordered.length > maxFallbacks) {
@@ -101,17 +130,19 @@ Future<SourceMatch?> matchOnSource({
   required ChapterSource source,
   TrackerServiceId service = TrackerServiceId.anilist,
   double fuzzyThreshold = 0.65,
-  int maxFallbacks = 4,
+  int maxFallbacks = 6,
 }) async {
   final cluster = TitleCluster(media.searchableTitles);
   if (cluster.isEmpty) return null;
 
+  final rawPrimary = media.titleUserPreferred.isNotEmpty
+      ? media.titleUserPreferred
+      : media.titleEnglish.isNotEmpty
+          ? media.titleEnglish
+          : media.titleRomaji;
+  final strippedPrimary = stripEditionTags(rawPrimary);
   final primaryQuery = foldTypographicPunctuation(
-    media.titleUserPreferred.isNotEmpty
-        ? media.titleUserPreferred
-        : media.titleEnglish.isNotEmpty
-            ? media.titleEnglish
-            : media.titleRomaji,
+    strippedPrimary.isNotEmpty ? strippedPrimary : rawPrimary,
   ).trim();
   if (primaryQuery.isEmpty) return null;
 
@@ -136,10 +167,12 @@ Future<SourceMatch?> matchOnSource({
 
   // Build follow-up queries:
   // - If primary search returned ZERO results, try full bounded fallbacks
-  //   (short token, alternate official title, subtitle prefix, shortened, synonyms).
-  // - If primary search returned unrelated results, only retry genuinely
-  //   different official titles (English <-> Romaji) so we don't spam noisy
-  //   single-token retries when a source simply doesn't carry the series.
+  //   (short token, subtitle prefix, alternate official titles, leading
+  //   prefix, synonyms, shortened).
+  // - If primary search returned unrelated results, retry genuinely distinct
+  //   official titles (English <-> Romaji + their clean subtitle prefixes),
+  //   Latin synonyms, and a clean 4-word leading prefix for long (>= 6 word)
+  //   titles without spamming noisy single-token retries on short titles.
   final List<String> followUps;
   if (candidates.isEmpty) {
     followUps = buildAniListFallbackQueries(
@@ -158,15 +191,32 @@ Future<SourceMatch?> matchOnSource({
       }
     }
 
-    addFollowUp(media.titleEnglish);
-    addFollowUp(media.titleRomaji);
+    void addOfficialFollowUp(String raw) {
+      final cleaned = stripEditionTags(raw);
+      if (cleaned.isEmpty) return;
+      final prefix = subtitlePrefixOf(cleaned);
+      if (prefix != null && cleaned.length > 50) {
+        addFollowUp(prefix);
+      }
+      addFollowUp(cleaned);
+      if (prefix != null) {
+        addFollowUp(prefix);
+      }
+    }
+
+    addOfficialFollowUp(media.titleEnglish);
+    addOfficialFollowUp(media.titleRomaji);
     addFollowUp(subtitlePrefixOf(primaryQuery));
-    addFollowUp(subtitlePrefixOf(media.titleEnglish));
+    addFollowUp(leadingSearchPrefix(primaryQuery));
     final latinRe = RegExp(r'[A-Za-z]{3,}');
     for (final syn in media.synonyms) {
-      if (latinRe.hasMatch(syn)) {
-        addFollowUp(syn);
+      if (!latinRe.hasMatch(syn)) continue;
+      final cleanedSyn = stripEditionTags(syn);
+      final synPrefix = subtitlePrefixOf(cleanedSyn);
+      if (synPrefix != null && cleanedSyn.length > 60) {
+        addFollowUp(synPrefix);
       }
+      addFollowUp(cleanedSyn);
     }
   }
 

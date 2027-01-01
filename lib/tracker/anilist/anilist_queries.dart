@@ -95,9 +95,10 @@ mutation (\$id: Int) {
 const String anilistMediaSearchQuery = '''
 query (\$search: String) {
   Page(perPage: 8) {
-    media(search: \$search, type: MANGA) {
+    media(search: \$search, type: MANGA, format_not: NOVEL) {
       id
       idMal
+      format
       chapters
       volumes
       synonyms

@@ -12,6 +12,7 @@ import 'dart:io';
 import 'package:http/http.dart' as http;
 
 import '../anilist/anilist_models.dart';
+import '../matching/title_matcher.dart' show foldTypographicPunctuation;
 import '../tracker_models.dart';
 import '../tracker_rate_limiter.dart';
 import '../tracker_service_id.dart';
@@ -167,7 +168,7 @@ class MangaUpdatesTrackerApiClient {
       'POST',
       Uri.parse('$baseUrl/series/search'),
       body: {
-        'search': query.trim(),
+        'search': foldTypographicPunctuation(query).trim(),
         'stype': 'title',
         'perpage': 8,
       },

@@ -21,6 +21,7 @@ import '../../theme/app_theme.dart';
 import '../../theme/koma_typography.dart';
 import '../../tracker/anilist/anilist_models.dart';
 import '../../tracker/matching/match_engine.dart';
+import '../../tracker/matching/title_matcher.dart';
 import '../../tracker/tracker_service_id.dart';
 import '../../tracker/tracker_status.dart';
 import '../../widgets/cover_image.dart';
@@ -156,6 +157,11 @@ class _AniListImportScreenState extends State<AniListImportScreen> {
       if (bookmarks != null)
         for (final b in bookmarks.items.values) _normalizeTitle(b.title),
     };
+    final existingClusters = <TitleCluster>[
+      if (bookmarks != null)
+        for (final b in bookmarks.items.values)
+          if (b.title.trim().isNotEmpty) TitleCluster([b.title]),
+    ];
     final inLibrary = <int>{};
     for (final entry in entries) {
       if (tracker.mappingForMediaId(entry.media.id, service: widget.service) !=
@@ -165,6 +171,12 @@ class _AniListImportScreenState extends State<AniListImportScreen> {
       }
       final norm = _normalizeTitle(entry.media.titleUserPreferred);
       if (norm.isNotEmpty && existingTitles.contains(norm)) {
+        inLibrary.add(entry.media.id);
+        continue;
+      }
+      final cluster = TitleCluster(entry.media.searchableTitles);
+      if (!cluster.isEmpty &&
+          existingClusters.any((c) => c.normalizedMatches(cluster))) {
         inLibrary.add(entry.media.id);
       }
     }
@@ -1471,7 +1483,32 @@ class _ManualSearchSheetState extends State<_ManualSearchSheet> {
   @override
   void initState() {
     super.initState();
-    _controller.text = widget.entry.media.titleUserPreferred;
+    _controller.text =
+        foldTypographicPunctuation(widget.entry.media.titleUserPreferred)
+            .trim();
+  }
+
+  List<String> _quickQueries() {
+    final media = widget.entry.media;
+    final out = <String>[];
+    final seen = <String>{};
+    void add(String? raw) {
+      if (raw == null || out.length >= 4) return;
+      final clean = cleanSearchQuery(raw);
+      if (clean.length < 3) return;
+      if (seen.add(clean.toLowerCase())) out.add(clean);
+    }
+
+    add(subtitlePrefixOf(media.titleRomaji));
+    add(leadingSearchPrefix(media.titleRomaji));
+    add(media.titleEnglish);
+    add(media.titleRomaji);
+    final latinRe = RegExp(r'[A-Za-z]{3,}');
+    for (final syn in media.synonyms) {
+      if (!latinRe.hasMatch(syn)) continue;
+      add(subtitlePrefixOf(syn) ?? syn);
+    }
+    return out;
   }
 
   List<SourceEntry>? _results;
@@ -1543,6 +1580,45 @@ class _ManualSearchSheetState extends State<_ManualSearchSheet> {
             ),
           ),
           const SizedBox(height: 10),
+          () {
+            final suggestions = _quickQueries();
+            if (suggestions.length <= 1) return const SizedBox.shrink();
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.symmetric(horizontal: 20),
+                child: Row(
+                  children: [
+                    for (var i = 0; i < suggestions.length; i++) ...[
+                      if (i > 0) const SizedBox(width: 8),
+                      ActionChip(
+                        backgroundColor: colors.surfaceHigh,
+                        side: BorderSide.none,
+                        label: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 220),
+                          child: Text(
+                            suggestions[i],
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: colors.textPrimary,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        onPressed: () {
+                          _controller.text = suggestions[i];
+                          _run(suggestions[i]);
+                        },
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            );
+          }(),
           Expanded(child: _resultsBody()),
         ],
       ),

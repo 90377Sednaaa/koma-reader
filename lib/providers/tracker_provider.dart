@@ -994,6 +994,7 @@ class TrackerProvider extends ChangeNotifier {
       ];
       UnifiedMangaMetadata? bestRich;
       var bestRichScore = 0.0;
+      UnifiedMangaMetadata? oneShotExactRich;
       for (final m in eligibleRich) {
         final cluster = TitleCluster([
           m.titleEnglish,
@@ -1003,15 +1004,23 @@ class TrackerProvider extends ChangeNotifier {
           ...m.synonyms,
         ]);
         if (cluster.normalizedMatches(targetCluster)) {
-          bestRich = m;
-          bestRichScore = 1.0;
-          break;
+          if (!_isOneShotMediaType(m.format)) {
+            bestRich = m;
+            bestRichScore = 1.0;
+            break;
+          }
+          oneShotExactRich ??= m;
+          continue;
         }
         final score = cluster.fuzzyScoreAgainst(targetCluster);
         if (score > bestRichScore) {
           bestRichScore = score;
           bestRich = m;
         }
+      }
+      if (bestRichScore < 1.0 && oneShotExactRich != null) {
+        bestRich = oneShotExactRich;
+        bestRichScore = 1.0;
       }
       if (bestRich != null && bestRichScore >= 0.78) {
         final lookup = TitleAliasLookup(
@@ -1039,18 +1048,28 @@ class TrackerProvider extends ChangeNotifier {
       );
       AniListMedia? best;
       var bestScore = 0.0;
+      AniListMedia? oneShotExact;
       for (final m in hits) {
+        if (m.format.trim().toUpperCase() == 'NOVEL') continue;
         final cluster = TitleCluster(m.searchableTitles);
         if (cluster.normalizedMatches(targetCluster)) {
-          best = m;
-          bestScore = 1.0;
-          break;
+          if (!_isOneShotMediaType(m.format)) {
+            best = m;
+            bestScore = 1.0;
+            break;
+          }
+          oneShotExact ??= m;
+          continue;
         }
         final score = cluster.fuzzyScoreAgainst(targetCluster);
         if (score > bestScore) {
           bestScore = score;
           best = m;
         }
+      }
+      if (bestScore < 1.0 && oneShotExact != null) {
+        best = oneShotExact;
+        bestScore = 1.0;
       }
       if (best != null && bestScore >= 0.78) {
         final lookup = TitleAliasLookup(
@@ -1069,6 +1088,11 @@ class TrackerProvider extends ChangeNotifier {
     } catch (_) {}
 
     return null;
+  }
+
+  static bool _isOneShotMediaType(String? mediaType) {
+    final norm = (mediaType ?? '').trim().toLowerCase().replaceAll('_', '');
+    return norm == 'oneshot';
   }
 
   static bool _hasStrongSearchHit(
@@ -1104,7 +1128,7 @@ class TrackerProvider extends ChangeNotifier {
       } else {
         final cluster = TitleCluster([hit.title, ...hit.altTitles]);
         score = cluster.normalizedMatches(target)
-            ? 1.0
+            ? (_isOneShotMediaType(hit.mediaType) ? 0.98 : 1.0)
             : cluster.fuzzyScoreAgainst(target);
       }
       indexed.add((i, hit, score));
@@ -1217,6 +1241,7 @@ class TrackerProvider extends ChangeNotifier {
       addCandidate(subtitlePrefixOf(bridge.titleRomaji));
       addCandidate(subtitlePrefixOf(bridge.titleEnglish));
     }
+    addCandidate(leadingSearchPrefix(cleanedTitle.isNotEmpty ? cleanedTitle : title));
     for (final s in shortenedSearchQueries(cleanedTitle.isNotEmpty ? cleanedTitle : title)) {
       addCandidate(s);
     }
@@ -1261,9 +1286,14 @@ class TrackerProvider extends ChangeNotifier {
           continue;
         }
         if (results.isEmpty) continue;
+        TrackerSearchResult? oneShotExact;
         for (final hit in results) {
           final cluster = TitleCluster([hit.title, ...hit.altTitles]);
-          if (cluster.normalizedMatches(target)) return hit;
+          if (cluster.normalizedMatches(target)) {
+            if (!_isOneShotMediaType(hit.mediaType)) return hit;
+            oneShotExact ??= hit;
+            continue;
+          }
           final score = cluster.fuzzyScoreAgainst(target);
           final currentBest = bestOverall;
           if (score > bestOverallScore) {
@@ -1278,6 +1308,7 @@ class TrackerProvider extends ChangeNotifier {
             runnerUpScore = score;
           }
         }
+        if (oneShotExact != null) return oneShotExact;
         if (bestOverallScore >= 0.88) break;
       }
       return null;
@@ -2308,20 +2339,26 @@ class TrackerProvider extends ChangeNotifier {
     switch (service) {
       case TrackerServiceId.anilist:
         final token = await _tokens.readAniListToken() ?? '';
-        final hits = await _api.searchMedia(accessToken: token, query: clean);
-        return [
+        final folded = foldTypographicPunctuation(clean);
+        final hits = await _api.searchMedia(accessToken: token, query: folded);
+        final mapped = [
           for (final m in hits)
-            TrackerSearchResult(
-              service: TrackerServiceId.anilist,
-              remoteId: m.id,
-              title: m.titleUserPreferred.isNotEmpty
-                  ? m.titleUserPreferred
-                  : (m.titleEnglish.isNotEmpty ? m.titleEnglish : m.titleRomaji),
-              altTitles: m.searchableTitles,
-              coverUrl: m.coverUrl,
-              totalChapters: m.totalChapters,
-            ),
+            if (m.format.trim().toUpperCase() != 'NOVEL')
+              TrackerSearchResult(
+                service: TrackerServiceId.anilist,
+                remoteId: m.id,
+                title: m.titleUserPreferred.isNotEmpty
+                    ? m.titleUserPreferred
+                    : (m.titleEnglish.isNotEmpty
+                        ? m.titleEnglish
+                        : m.titleRomaji),
+                altTitles: m.searchableTitles,
+                coverUrl: m.coverUrl,
+                totalChapters: m.totalChapters,
+                mediaType: m.format.isNotEmpty ? m.format.toLowerCase() : null,
+              ),
         ];
+        return _rankSearchHits(mapped, [clean, stripEditionTags(clean)]);
       case TrackerServiceId.mal:
         return _searchMalWithRomajiBridge(
           clean,
@@ -2531,17 +2568,24 @@ class TrackerProvider extends ChangeNotifier {
       }
 
       // 5. Search MAL v2 with Romaji / alternate official titles (Romaji
-      //    first since MAL indexes canonical entries in Romaji).
+      //    first since MAL indexes canonical entries in Romaji; prefer clean
+      //    subtitle prefix first for >50-char light-novel titles).
       if (bridge != null && !_hasStrongSearchHit(byId.values, targetVariants)) {
+        final cleanedRomaji = stripEditionTags(bridge.titleRomaji);
+        final cleanedPreferred = stripEditionTags(bridge.titleUserPreferred);
+        final cleanedEnglish = stripEditionTags(bridge.titleEnglish);
+        final romajiPrefix = subtitlePrefixOf(cleanedRomaji);
         final altQueries = <String>[
-          if (bridge.titleRomaji.trim().isNotEmpty) bridge.titleRomaji.trim(),
-          if (bridge.titleUserPreferred.trim().isNotEmpty)
-            bridge.titleUserPreferred.trim(),
-          if (bridge.titleEnglish.trim().isNotEmpty) bridge.titleEnglish.trim(),
+          if (romajiPrefix != null && cleanedRomaji.length > 50) romajiPrefix,
+          if (cleanedRomaji.isNotEmpty) cleanedRomaji,
+          ?romajiPrefix,
+          ?leadingSearchPrefix(cleanedRomaji),
+          if (cleanedPreferred.isNotEmpty) cleanedPreferred,
+          if (cleanedEnglish.isNotEmpty) cleanedEnglish,
         ];
         var ran = 0;
         for (final alt in altQueries) {
-          if (ran >= 2) break;
+          if (ran >= 3) break;
           final sanitized = MalTrackerApiClient.sanitizeSearchQuery(alt);
           if (sanitized.length < 3 ||
               triedQueries.contains(sanitized.toLowerCase())) {
@@ -2553,11 +2597,18 @@ class TrackerProvider extends ChangeNotifier {
         }
       }
 
-      // 6. Subtitle-stripped fallback (e.g. "Frieren: Beyond Journey's End" -> "Frieren").
+      // 6. Subtitle-stripped & leading-prefix fallbacks (e.g.
+      //    "Frieren: Beyond Journey's End" -> "Frieren", long LN titles -> 4 words).
       if (!_hasStrongSearchHit(byId.values, targetVariants)) {
         final prefix = subtitlePrefixOf(effectiveQuery);
         if (prefix != null) {
           await runMalQuery(prefix);
+        }
+      }
+      if (!_hasStrongSearchHit(byId.values, targetVariants)) {
+        final lead = leadingSearchPrefix(effectiveQuery);
+        if (lead != null) {
+          await runMalQuery(lead);
         }
       }
 
@@ -2655,10 +2706,15 @@ class TrackerProvider extends ChangeNotifier {
       for (final h in initialHits) h.remoteId: h,
     };
     final tried = <String>{query.toLowerCase()};
+    final cleanedRomaji = stripEditionTags(bridge.titleRomaji);
+    final romajiPrefix = subtitlePrefixOf(cleanedRomaji);
     for (final alt in [
-      bridge.titleRomaji,
-      bridge.titleEnglish,
-      bridge.titleUserPreferred,
+      if (romajiPrefix != null && cleanedRomaji.length > 50) romajiPrefix,
+      cleanedRomaji,
+      ?romajiPrefix,
+      ?leadingSearchPrefix(cleanedRomaji),
+      stripEditionTags(bridge.titleEnglish),
+      stripEditionTags(bridge.titleUserPreferred),
     ]) {
       final cleanAlt = alt.trim();
       if (cleanAlt.isEmpty || !tried.add(cleanAlt.toLowerCase())) continue;
@@ -3582,6 +3638,7 @@ class TrackerProvider extends ChangeNotifier {
       addCandidate(cachedBridge.titleUserPreferred);
     }
     addCandidate(subtitlePrefixOf(cleaned.isNotEmpty ? cleaned : title));
+    addCandidate(leadingSearchPrefix(cleaned.isNotEmpty ? cleaned : title));
     for (final shortened in shortenedSearchQueries(title)) {
       addCandidate(shortened);
     }
@@ -3616,20 +3673,27 @@ class TrackerProvider extends ChangeNotifier {
         if (results.isEmpty) continue;
         AniListMedia? best;
         var bestScore = 0.0;
+        int? oneShotExactId;
         for (final media in results) {
+          if (media.format.trim().toUpperCase() == 'NOVEL') continue;
           final cluster = TitleCluster([
             media.titleRomaji,
             media.titleEnglish,
             media.titleNative,
             ...media.synonyms,
           ]);
-          if (cluster.normalizedMatches(target)) return media.id;
+          if (cluster.normalizedMatches(target)) {
+            if (!_isOneShotMediaType(media.format)) return media.id;
+            oneShotExactId ??= media.id;
+            continue;
+          }
           final score = cluster.fuzzyScoreAgainst(target);
           if (score > bestScore) {
             bestScore = score;
             best = media;
           }
         }
+        if (oneShotExactId != null) return oneShotExactId;
         if (bestScore > bestOverallScore) {
           bestOverallScore = bestScore;
           bestOverall = best;
@@ -4146,11 +4210,14 @@ class TrackerProvider extends ChangeNotifier {
       }
     }
 
-    // Subtitle-stripped prefix fallback (e.g. "Pick Me Up: Infinite Gacha" -> "Pick Me Up").
+    // Subtitle-stripped prefix & leading-prefix fallbacks (e.g.
+    // "Pick Me Up: Infinite Gacha" -> "Pick Me Up", long LN titles -> 4 words).
     add(subtitlePrefixOf(cleaned));
+    add(leadingSearchPrefix(cleaned));
     if (meta != null) {
       add(subtitlePrefixOf(meta.titleEnglish));
       add(subtitlePrefixOf(meta.titleRomaji));
+      add(leadingSearchPrefix(meta.titleRomaji));
     }
 
     return out;
@@ -4444,12 +4511,17 @@ class TrackerProvider extends ChangeNotifier {
               final effectiveTarget = bridgedNow != null
                   ? TitleCluster([...localQueries, ...bridgedNow.allTitles])
                   : targetCluster;
+              TrackerSearchResult? oneShotExact;
               for (final hit in hits) {
                 final cluster = TitleCluster([hit.title, ...hit.altTitles]);
                 if (cluster.normalizedMatches(effectiveTarget)) {
-                  bestHit = hit;
-                  bestScore = 1.0;
-                  break;
+                  if (!_isOneShotMediaType(hit.mediaType)) {
+                    bestHit = hit;
+                    bestScore = 1.0;
+                    break;
+                  }
+                  oneShotExact ??= hit;
+                  continue;
                 }
                 final score = cluster.fuzzyScoreAgainst(effectiveTarget);
                 if (score > bestScore) {
@@ -4463,6 +4535,10 @@ class TrackerProvider extends ChangeNotifier {
                     score > runnerUpScore) {
                   runnerUpScore = score;
                 }
+              }
+              if (bestScore < 1.0 && oneShotExact != null) {
+                bestHit = oneShotExact;
+                bestScore = 1.0;
               }
               if (bestScore >= 0.88) break;
             }

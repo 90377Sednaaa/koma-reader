@@ -83,6 +83,7 @@ AniListMedia _parseMedia(Map<dynamic, dynamic> media) {
   return AniListMedia(
     id: _toInt(media['id']),
     malId: (rawMalId != null && rawMalId > 0) ? rawMalId : null,
+    format: media['format']?.toString() ?? '',
     totalChapters: _toIntOrNull(media['chapters']),
     totalVolumes: _toIntOrNull(media['volumes']),
     titleRomaji: t('romaji'),

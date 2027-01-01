@@ -23,7 +23,7 @@ class _FakeFirestore extends BookmarkStore {
 void main() {
   testWidgets('renders totals, streak, activity and top titles from '
       'tiers + event log', (tester) async {
-    final now = DateTime.now();
+    final now = DateTime(2026, 11, 26, 15);
     SharedPreferences.setMockInitialValues({});
     final events = ReadEventStore();
     await events.load();
@@ -59,7 +59,7 @@ void main() {
       providers: [
         ChangeNotifierProvider<BookmarkProvider>.value(value: bookmarks),
       ],
-      child: MaterialApp(home: StatsScreen(readEvents: events)),
+      child: MaterialApp(home: StatsScreen(readEvents: events, now: now)),
     ));
     await tester.pump(const Duration(milliseconds: 100));
     await tester.pump(const Duration(milliseconds: 100));

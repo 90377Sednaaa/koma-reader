@@ -17,6 +17,8 @@ import '../services/metadata/manga_metadata_service.dart';
 import '../services/mihon/mihon_extension_model.dart';
 import '../services/mihon/mihon_extension_service.dart';
 import '../services/mihon/mihon_source_adapter.dart';
+import '../tracker/matching/title_matcher.dart'
+    show cleanSearchQuery, foldTypographicPunctuation;
 
 /// Collapses entries from multiple sources into one row per work.
 ///
@@ -1600,14 +1602,28 @@ class CatalogProvider extends ChangeNotifier {
             ? <String, dynamic>{'filters': mihonFilters?[source.id] ?? const []}
             : const <String, dynamic>{};
         final params = preferenceExtraParamsFor(source.id, existing: baseParams);
-        var result = await source.searchPage(query,
+        final folded = foldTypographicPunctuation(query).trim();
+        final effectiveQuery = folded.isNotEmpty ? folded : query;
+        var result = await source.searchPage(effectiveQuery,
             extraParams: params, page: page);
         if (result.entries.isEmpty && source.lastError != null) {
           return SourceFeedPage.failed(source.lastError!);
         }
-        if (result.entries.isEmpty && query.trim().isNotEmpty) {
-          final titleCaseQuery = toTitleCase(query.trim());
-          if (titleCaseQuery != query.trim()) {
+        if (result.entries.isEmpty && effectiveQuery.isNotEmpty) {
+          final cleaned = cleanSearchQuery(effectiveQuery);
+          if (cleaned.isNotEmpty && cleaned != effectiveQuery) {
+            final retryClean = await source.searchPage(cleaned,
+                extraParams: params, page: page);
+            if (retryClean.entries.isNotEmpty) {
+              result = retryClean;
+            } else if (source.lastError != null) {
+              return SourceFeedPage.failed(source.lastError!);
+            }
+          }
+        }
+        if (result.entries.isEmpty && effectiveQuery.isNotEmpty) {
+          final titleCaseQuery = toTitleCase(effectiveQuery);
+          if (titleCaseQuery != effectiveQuery) {
             final retry = await source.searchPage(titleCaseQuery,
                 extraParams: params, page: page);
             if (retry.entries.isNotEmpty) {

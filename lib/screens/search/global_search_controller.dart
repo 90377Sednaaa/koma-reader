@@ -8,6 +8,8 @@ import '../../services/chapter_source.dart';
 import '../../services/crash_log_service.dart';
 import '../../services/manga_preferences.dart';
 import '../../services/metadata/manga_metadata_service.dart';
+import '../../tracker/matching/title_matcher.dart'
+    show cleanSearchQuery, foldTypographicPunctuation;
 
 enum GlobalRailStatus {
   loading,
@@ -376,14 +378,33 @@ class GlobalSearchController extends ChangeNotifier {
         const <String, dynamic>{};
 
     try {
+      final folded = foldTypographicPunctuation(query).trim();
+      final effectiveQuery = folded.isNotEmpty ? folded : query;
       var result = await source
-          .searchPage(query, extraParams: params, page: 1)
+          .searchPage(effectiveQuery, extraParams: params, page: 1)
           .timeout(requestTimeout);
       if (_disposed || gen != _generation) return;
 
-      if (result.entries.isEmpty && query.isNotEmpty) {
-        final titleCase = _toTitleCase(query);
-        if (titleCase != query) {
+      if (result.entries.isEmpty &&
+          (source.lastError == null || source.lastError!.trim().isEmpty) &&
+          effectiveQuery.isNotEmpty) {
+        final cleaned = cleanSearchQuery(effectiveQuery);
+        if (cleaned.isNotEmpty && cleaned != effectiveQuery) {
+          final retryClean = await source
+              .searchPage(cleaned, extraParams: params, page: 1)
+              .timeout(requestTimeout);
+          if (_disposed || gen != _generation) return;
+          if (retryClean.entries.isNotEmpty) {
+            result = retryClean;
+          }
+        }
+      }
+
+      if (result.entries.isEmpty &&
+          (source.lastError == null || source.lastError!.trim().isEmpty) &&
+          effectiveQuery.isNotEmpty) {
+        final titleCase = _toTitleCase(effectiveQuery);
+        if (titleCase != effectiveQuery) {
           final retry = await source
               .searchPage(titleCase, extraParams: params, page: 1)
               .timeout(requestTimeout);

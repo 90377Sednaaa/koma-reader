@@ -12,6 +12,7 @@ import 'dart:io';
 import 'package:http/http.dart' as http;
 
 import '../anilist/anilist_models.dart';
+import '../matching/title_matcher.dart' show foldTypographicPunctuation;
 import '../tracker_models.dart';
 import '../tracker_rate_limiter.dart';
 import '../tracker_service_id.dart';
@@ -210,7 +211,9 @@ class KitsuTrackerApiClient {
   Future<List<TrackerSearchResult>> searchManga({
     required String query,
   }) async {
-    final encoded = Uri.encodeQueryComponent(query.trim());
+    final encoded = Uri.encodeQueryComponent(
+      foldTypographicPunctuation(query).trim(),
+    );
     final decoded = await _request(
       'GET',
       Uri.parse('$_edgeUrl/manga?filter[text]=$encoded&page[limit]=8'),

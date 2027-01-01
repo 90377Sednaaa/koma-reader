@@ -11,6 +11,7 @@
 // keeps the title as a stub rather than silently re-pointing it - so the
 // matching logic lives here and runs only when the user asks for it.
 import '../models/bookmark.dart';
+import '../tracker/matching/title_matcher.dart' show foldTypographicPunctuation;
 import 'backup/backup_restorer.dart' show mergeBookmarks;
 import 'chapter_source.dart';
 
@@ -64,7 +65,7 @@ class SourceMatcher {
   /// ranking order). A source that throws (offline, dead host) is skipped
   /// rather than failing the whole search.
   Future<List<SourceMatch>> searchAll(String title) async {
-    final query = title.trim();
+    final query = foldTypographicPunctuation(title).trim();
     final normQuery = normalize(query);
     if (normQuery.isEmpty) return const [];
 

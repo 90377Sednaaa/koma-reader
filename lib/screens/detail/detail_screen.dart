@@ -153,7 +153,7 @@ List<String> buildSuggestionSearchQueries({
 
   void addQuery(String? raw, {bool allowPunctuationVariant = false}) {
     if (raw == null || out.length >= maxQueries) return;
-    final trimmed = raw.trim();
+    final trimmed = foldTypographicPunctuation(raw).trim();
     if (trimmed.length < 2) return;
     final norm = normalizeTitleForMatch(trimmed);
     if (norm.isEmpty) return;
@@ -171,18 +171,26 @@ List<String> buildSuggestionSearchQueries({
   }
 
   // 1. Primary display title, English title, Romaji title, userPreferred title.
-  addQuery(manga.displayTitle);
+  addQuery(stripEditionTags(manga.displayTitle));
   addQuery(manga.titleEnglish);
   addQuery(metadata?.titleEnglish);
-  addQuery(manga.title);
-  addQuery(metadata?.titleRomaji);
+  addQuery(stripEditionTags(manga.title));
+  if (metadata != null && metadata.titleRomaji.trim().isNotEmpty) {
+    final cleanedRomaji = stripEditionTags(metadata.titleRomaji);
+    final romajiPrefix = subtitlePrefixOf(cleanedRomaji);
+    if (romajiPrefix != null && cleanedRomaji.length > 50) {
+      addQuery(romajiPrefix);
+    }
+    addQuery(cleanedRomaji);
+  }
   addQuery(metadata?.titleUserPreferred);
 
   // 2. Clean punctuation variant if the primary title contains symbols that
   // often yield 0 results on strict site search engines (e.g. "Re:Zero" / "Title!").
-  final primaryRaw = manga.displayTitle.trim();
-  if (_kQueryPunctuationPattern.hasMatch(primaryRaw)) {
-    final cleaned = primaryRaw
+  final primaryRaw = foldTypographicPunctuation(manga.displayTitle).trim();
+  if (_kQueryPunctuationPattern.hasMatch(primaryRaw) ||
+      primaryRaw.contains('...')) {
+    final cleaned = cleanSearchQuery(primaryRaw)
         .replaceAll(_kQueryPunctuationPattern, ' ')
         .replaceAll(RegExp(r'\s+'), ' ')
         .trim();
@@ -204,7 +212,7 @@ List<String> buildSuggestionSearchQueries({
     }
   }
 
-  // 4. Subtitle-stripped prefixes of English & Romaji titles + shortened query.
+  // 4. Subtitle-stripped prefixes of English & Romaji titles + leading/shortened query.
   for (final candidate in <String?>[
     manga.displayTitle,
     manga.titleEnglish,
@@ -213,10 +221,16 @@ List<String> buildSuggestionSearchQueries({
     metadata?.titleRomaji,
   ]) {
     if (candidate == null || candidate.trim().isEmpty) continue;
-    final prefix = _stripSubtitlePrefix(candidate.trim());
+    final prefix = _stripSubtitlePrefix(candidate.trim()) ??
+        subtitlePrefixOf(candidate.trim());
     if (prefix != null) {
       addQuery(prefix);
-    } else if (candidate.trim().split(RegExp(r'\s+')).length >= 4) {
+    }
+    final lead = leadingSearchPrefix(candidate.trim());
+    if (lead != null) {
+      addQuery(lead);
+    } else if (prefix == null &&
+        candidate.trim().split(RegExp(r'\s+')).length >= 4) {
       final shortened = shortSearchQuery(candidate.trim());
       if (shortened != null) addQuery(shortened);
     }
@@ -282,11 +296,28 @@ String? _stripSubtitlePrefix(String raw) {
   return prefix;
 }
 
+final RegExp _kJapaneseCounterAfterDigitRe = RegExp(
+  r'^(?:nengo|nen|kaime|kame|dome|banme|shuume|shume|kagetsu|nichime|sai|nin)$',
+);
+
 Set<String> _sequelTokensOf(Iterable<String> titles) {
   final tokens = <String>{};
   for (final t in titles) {
-    for (final part in normalizeMangaTitle(t).split(' ')) {
-      if (_kSequelMarkers.contains(part)) tokens.add(part);
+    final parts = normalizeMangaTitle(t)
+        .split(' ')
+        .where((p) => p.isNotEmpty)
+        .toList(growable: false);
+    for (var i = 0; i < parts.length; i++) {
+      final part = parts[i];
+      if (!_kSequelMarkers.contains(part)) continue;
+      // Do not treat Japanese counter phrases like "2-kaime" ("2nd time") or
+      // "3-nen" ("3 years") as sequel volume/part markers.
+      if (i + 1 < parts.length &&
+          RegExp(r'^\d+$').hasMatch(part) &&
+          _kJapaneseCounterAfterDigitRe.hasMatch(parts[i + 1])) {
+        continue;
+      }
+      tokens.add(part);
     }
   }
   return tokens;
@@ -506,10 +537,11 @@ SourceEntry? matchSuggestionSearchHit(
     final hitSequels = _sequelTokensOf([hit.title, stripped]);
     if (!setEquals(hitSequels, allowedSequels)) continue;
 
-    final score = _strictFuzzyTitleScore(
-      candidates,
-      [hit.title, if (stripped.isNotEmpty) stripped],
-    );
+    final hitTitles = [hit.title, if (stripped.isNotEmpty) stripped];
+    final strictScore = _strictFuzzyTitleScore(candidates, hitTitles);
+    final alignedTypo =
+        candidateCluster.strictTypoScoreAgainst(TitleCluster(hitTitles));
+    final score = alignedTypo > strictScore ? alignedTypo : strictScore;
     if (score >= 0.88 && score > bestScore) {
       bestScore = score;
       bestHit = hit;

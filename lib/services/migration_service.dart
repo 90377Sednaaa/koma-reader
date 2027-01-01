@@ -41,14 +41,18 @@ String _toTitleCase(String text) {
 }
 
 List<String> _subtitleStrippedVariants(String title) {
-  final folded = foldTypographicPunctuation(title).trim();
+  final folded = stripEditionTags(title);
   if (folded.isEmpty) return const [];
   final out = <String>[];
-  for (final sep in const [': ', ' - ', ' — ', ' / ', ' (', ' [']) {
+  final primaryPrefix = subtitlePrefixOf(folded);
+  if (primaryPrefix != null) out.add(primaryPrefix);
+  for (final sep in const [': ', ' - ', ' — ', ' ~', ' / ', '...', ' (', ' [']) {
     final idx = folded.indexOf(sep);
     if (idx >= 2) {
       final prefix = folded.substring(0, idx).trim();
-      if (prefix.isNotEmpty && prefix.length < folded.length) {
+      if (prefix.isNotEmpty &&
+          prefix.length < folded.length &&
+          !out.contains(prefix)) {
         out.add(prefix);
       }
     }
@@ -165,15 +169,7 @@ Future<List<MigrationCandidate>> findCandidates({
   return result.candidates;
 }
 
-final RegExp _migrationEditionSuffixRe = RegExp(
-  r'\s*[\(\[](?:official|colored|colour|digital|color|webtoon|manga|manhwa|manhua|full\s*color|hq|raw|uncensored)[^\)\]]*[\)\]]',
-  caseSensitive: false,
-);
-
-String _stripEditionSuffix(String title) => title
-    .replaceAll(_migrationEditionSuffixRe, ' ')
-    .replaceAll(RegExp(r'\s+'), ' ')
-    .trim();
+String _stripEditionSuffix(String title) => stripEditionTags(title);
 
 List<MigrationCandidate> _rankMigrationCandidates({
   required List<SourceEntry> entries,

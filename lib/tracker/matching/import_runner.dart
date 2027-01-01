@@ -9,6 +9,7 @@ import '../../services/title_normalizer.dart';
 import '../anilist/anilist_models.dart';
 import '../tracker_service_id.dart';
 import 'match_engine.dart';
+import 'title_matcher.dart';
 
 /// Progress state emitted during bulk library import.
 class ImportProgress {
@@ -147,11 +148,17 @@ class ImportRunner {
       );
     }
 
-    // Build pre-normalized set of existing library titles for 3-tier dedup
+    // Build pre-normalized set & TitleClusters of existing library titles
+    // for 3-tier dedup across English/Romaji/spacing variants.
     final existingTitles = <String>{
       if (bookmarks != null)
         for (final b in bookmarks!.items.values) _normalize(b.title),
     };
+    final existingClusters = <TitleCluster>[
+      if (bookmarks != null)
+        for (final b in bookmarks!.items.values)
+          if (b.title.trim().isNotEmpty) TitleCluster([b.title]),
+    ];
 
     var nextIndex = 0;
 
@@ -175,8 +182,15 @@ class ImportRunner {
           continue;
         }
 
-        // Tier 2: Check if library already contains this normalized title
-        if (normTitle.isNotEmpty && existingTitles.contains(normTitle)) {
+        // Tier 2: Check if library already contains this title (including
+        // Romaji/English/compound-spacing variants across searchableTitles).
+        final targetCluster = TitleCluster(target.media.searchableTitles);
+        final matchedExisting =
+            (normTitle.isNotEmpty && existingTitles.contains(normTitle)) ||
+                (!targetCluster.isEmpty &&
+                    existingClusters
+                        .any((c) => c.normalizedMatches(targetCluster)));
+        if (matchedExisting) {
           alreadyInLibrary.add(target);
           checked++;
           emit(title);
@@ -219,6 +233,7 @@ class ImportRunner {
               );
               imported.add(target);
               if (normTitle.isNotEmpty) existingTitles.add(normTitle);
+              if (!targetCluster.isEmpty) existingClusters.add(targetCluster);
             } catch (_) {
               notFound.add(target);
             }
